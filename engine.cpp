@@ -1,0 +1,1059 @@
+// Staunton - engine.cpp (split from the single-file build in v1.23)
+#include "Staunton.h"
+
+// ----------------------------- game state -----------------------------
+
+
+Move Mk(int from, int to, int promo , bool ep , bool ck , bool cq ) {
+    Move m; m.from = from; m.to = to; m.promo = promo;
+    m.isEP = ep; m.isCastleK = ck; m.isCastleQ = cq;
+    return m;
+}
+
+
+GameState state;
+vector<GameState> undoStack;
+vector<string> positionHistory;
+vector<string> moveLog;
+vector<string> coordHistory;
+vector<Move> currentLegal;
+bool gameOver = false;
+bool started = false;
+string statusText = "White to move";
+int selectedFrom = -1;
+int hoverSq = -1; // square under the mouse (v1.15 hover frame)
+int lastMoveFrom = -1, lastMoveTo = -1;
+bool promoPending = false;
+int promoFrom = -1, promoTo = -1;
+bool aiEnabled = false;
+bool aiPlaysWhite = false;
+int aiLevel = 1;               // 0 Easy, 1 Medium, 2 Hard
+bool aiPending = false;
+bool aiAfterAnim = false;
+float aiWait = 0.0f;
+AnimState anim;
+// a captured piece's flight to its tray slot (v1.16): it holds on
+// its square for the impact, then arcs to the tray, shrinking to
+// tray size, and the tray starts drawing it the frame it lands
+CapFlight capFlight;
+float promoSpin = 0.0f;
+int lastTickMs = 0;
+void OnTimer(int);
+void KickTimer();
+int hintFrom = -1, hintTo = -1;
+int hintUntilMs = 0;
+string hintText;
+
+// ----------------------------- v1.4: time controls, themes, review -----------------------------
+const TimeControl TC_LIST[6] = {
+    {"10+0", 600.0f, 0.0f}, {"5+0", 300.0f, 0.0f}, {"3+2", 180.0f, 2.0f},
+    {"5+3", 300.0f, 3.0f}, {"15+10", 900.0f, 10.0f}, {"No clock", 0.0f, 0.0f}
+};
+int tcIndex = 0;        // chosen preset (applies at Restart)
+int activeTc = 0;       // preset the current game's clocks came from
+bool clocksOn = true;
+
+const Theme THEMES[4] = {
+    {"Classic",    {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {0.45f, 0.30f, 0.16f}, {0.87f, 0.79f, 0.63f}},
+    {"Walnut",     {0.93f, 0.85f, 0.71f}, {0.52f, 0.35f, 0.19f}, {0.30f, 0.19f, 0.10f}, {0.85f, 0.75f, 0.58f}},
+    {"Tournament", {0.95f, 0.93f, 0.82f}, {0.24f, 0.44f, 0.29f}, {0.16f, 0.26f, 0.18f}, {0.80f, 0.85f, 0.75f}},
+    {"Slate",      {0.78f, 0.83f, 0.88f}, {0.33f, 0.40f, 0.51f}, {0.20f, 0.22f, 0.26f}, {0.75f, 0.79f, 0.84f}}
+};
+int themeIndex = 0;
+
+bool reviewing = false;
+int reviewPly = -1;
+GameState liveBackup;
+void ExitReview();
+int EvalBoard(const GameState& s);
+
+// v1.5: resign + draw-offer state
+bool resignArmed = false;
+int resignArmUntilMs = 0;
+bool drawOfferPending = false;
+bool drawOfferByWhite = false;
+int lastDrawDeclinePly = -1;
+
+// v1.6: UI states, menu, music
+UiState ui = UI_MENU;
+bool paused = false;
+int menuSel = 0;
+int pauseSel = 0;
+int controlsReturn = 0; // 0 = main menu, 1 = pause
+int settingsSel = 0;
+int settingsReturn = 0; // 0 = main menu, 1 = pause
+int graphicsSel = 0;    // graphics tab state (functions live below)
+int graphicsReturn = 0; // 0 = main menu, 1 = pause
+int arrowPopRow = -1, arrowPopDir = 0, arrowPopStartMs = 0;
+bool playAsBlack = false;
+string menuStatus;
+
+string SquareName(int sq) {
+    string s;
+    s += char('a' + (sq % 8));
+    s += char('8' - (sq / 8));
+    return s;
+}
+
+GameState InitialState() {
+    GameState s;
+    int back[8] = {ROOK, KNIGHT, BISHOP, QUEEN, KING, BISHOP, KNIGHT, ROOK};
+    for (int i = 0; i < 64; i++) s.b[i] = 0;
+    for (int c = 0; c < 8; c++) {
+        s.b[c] = -back[c];
+        s.b[8 + c] = -PAWN;
+        s.b[48 + c] = PAWN;
+        s.b[56 + c] = back[c];
+    }
+    s.wt = true; s.castling = 15; s.ep = -1; s.half = 0;
+    s.wc = TC_LIST[tcIndex].base; s.bc = TC_LIST[tcIndex].base;
+    return s;
+}
+
+string PositionKey(const GameState& s) {
+    string k;
+    for (int i = 0; i < 64; i++) { k += char('a' + (s.b[i] + 6)); }
+    k += s.wt ? 'w' : 'b';
+    k += char('0' + s.castling);
+    k += to_string(s.ep);
+    return k;
+}
+
+int FindKing(const GameState& s, bool white) {
+    int target = white ? KING : -KING;
+    for (int i = 0; i < 64; i++) if (s.b[i] == target) return i;
+    return -1;
+}
+
+// ----------------------------- rules engine -----------------------------
+bool IsAttacked(const GameState& s, int sq, bool byWhite) {
+    int r = sq / 8, c = sq % 8;
+    int pr = byWhite ? r + 1 : r - 1;
+    if (pr >= 0 && pr < 8) {
+        for (int dc = -1; dc <= 1; dc += 2) {
+            int cc = c + dc;
+            if (cc >= 0 && cc < 8 && s.b[pr * 8 + cc] == (byWhite ? PAWN : -PAWN)) return true;
+        }
+    }
+    const int kn[8][2] = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}};
+    for (int i = 0; i < 8; i++) {
+        int rr = r + kn[i][0], cc = c + kn[i][1];
+        if (rr >= 0 && rr < 8 && cc >= 0 && cc < 8 && s.b[rr * 8 + cc] == (byWhite ? KNIGHT : -KNIGHT)) return true;
+    }
+    for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+        if (dr == 0 && dc == 0) continue;
+        int rr = r + dr, cc = c + dc;
+        if (rr >= 0 && rr < 8 && cc >= 0 && cc < 8 && s.b[rr * 8 + cc] == (byWhite ? KING : -KING)) return true;
+    }
+    const int dg[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}};
+    for (int d = 0; d < 4; d++) {
+        int rr = r, cc = c;
+        while (true) {
+            rr += dg[d][0]; cc += dg[d][1];
+            if (rr < 0 || rr > 7 || cc < 0 || cc > 7) break;
+            int p = s.b[rr * 8 + cc];
+            if (p != 0) {
+                if ((p > 0) == byWhite && (abs(p) == BISHOP || abs(p) == QUEEN)) return true;
+                break;
+            }
+        }
+    }
+    const int st[4][2] = {{-1,0},{1,0},{0,-1},{0,1}};
+    for (int d = 0; d < 4; d++) {
+        int rr = r, cc = c;
+        while (true) {
+            rr += st[d][0]; cc += st[d][1];
+            if (rr < 0 || rr > 7 || cc < 0 || cc > 7) break;
+            int p = s.b[rr * 8 + cc];
+            if (p != 0) {
+                if ((p > 0) == byWhite && (abs(p) == ROOK || abs(p) == QUEEN)) return true;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+bool InCheck(const GameState& s, bool white) {
+    int k = FindKing(s, white);
+    return k >= 0 && IsAttacked(s, k, !white);
+}
+
+void Apply(GameState& s, const Move& m) {
+    int piece = s.b[m.from];
+    bool white = piece > 0;
+    int captured = s.b[m.to];
+    if (m.isEP) {
+        int capSq = white ? m.to + 8 : m.to - 8;
+        captured = s.b[capSq];
+        s.b[capSq] = 0;
+    }
+    s.half = (abs(piece) == PAWN || captured != 0) ? 0 : s.half + 1;
+    s.b[m.to] = piece;
+    s.b[m.from] = 0;
+    if (m.promo != 0) s.b[m.to] = white ? m.promo : -m.promo;
+    if (m.isCastleK) { int base = white ? 56 : 0; s.b[base + 5] = s.b[base + 7]; s.b[base + 7] = 0; }
+    if (m.isCastleQ) { int base = white ? 56 : 0; s.b[base + 3] = s.b[base + 0]; s.b[base + 0] = 0; }
+    if (piece == KING) s.castling &= ~3;
+    if (piece == -KING) s.castling &= ~12;
+    if (m.from == 63 || m.to == 63) s.castling &= ~1;
+    if (m.from == 56 || m.to == 56) s.castling &= ~2;
+    if (m.from == 7 || m.to == 7) s.castling &= ~4;
+    if (m.from == 0 || m.to == 0) s.castling &= ~8;
+    s.ep = -1;
+    if (abs(piece) == PAWN && abs(m.to - m.from) == 16)
+        s.ep = white ? m.from - 8 : m.from + 8;
+    s.wt = !s.wt;
+}
+
+void GenPseudo(const GameState& s, bool white, vector<Move>& out) {
+    const int kn[8][2] = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}};
+    const int dg[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}};
+    const int st[4][2] = {{-1,0},{1,0},{0,-1},{0,1}};
+    for (int sq = 0; sq < 64; sq++) {
+        int p = s.b[sq];
+        if (p == 0 || (p > 0) != white) continue;
+        int r = sq / 8, c = sq % 8, t = abs(p);
+        if (t == PAWN) {
+            int dir = white ? -1 : 1;
+            int startRow = white ? 6 : 1;
+            int promoRow = white ? 0 : 7;
+            int r1 = r + dir;
+            if (r1 >= 0 && r1 < 8 && s.b[r1 * 8 + c] == 0) {
+                if (r1 == promoRow) {
+                    out.push_back(Mk(sq, r1 * 8 + c, QUEEN));
+                    out.push_back(Mk(sq, r1 * 8 + c, ROOK));
+                    out.push_back(Mk(sq, r1 * 8 + c, BISHOP));
+                    out.push_back(Mk(sq, r1 * 8 + c, KNIGHT));
+                } else {
+                    out.push_back(Mk(sq, r1 * 8 + c));
+                    int r2 = r + 2 * dir;
+                    if (r == startRow && s.b[r2 * 8 + c] == 0)
+                        out.push_back(Mk(sq, r2 * 8 + c));
+                }
+            }
+            for (int dc = -1; dc <= 1; dc += 2) {
+                int cc = c + dc;
+                if (cc < 0 || cc > 7 || r1 < 0 || r1 > 7) continue;
+                int tsq = r1 * 8 + cc;
+                int tp = s.b[tsq];
+                if (tp != 0 && (tp > 0) != white) {
+                    if (r1 == promoRow) {
+                        out.push_back(Mk(sq, tsq, QUEEN));
+                        out.push_back(Mk(sq, tsq, ROOK));
+                        out.push_back(Mk(sq, tsq, BISHOP));
+                        out.push_back(Mk(sq, tsq, KNIGHT));
+                    } else out.push_back(Mk(sq, tsq));
+                } else if (tsq == s.ep) {
+                    out.push_back(Mk(sq, tsq, 0, true));
+                }
+            }
+        }
+        else if (t == KNIGHT) {
+            for (int i = 0; i < 8; i++) {
+                int rr = r + kn[i][0], cc = c + kn[i][1];
+                if (rr < 0 || rr > 7 || cc < 0 || cc > 7) continue;
+                int tp = s.b[rr * 8 + cc];
+                if (tp == 0 || (tp > 0) != white) out.push_back(Mk(sq, rr * 8 + cc));
+            }
+        }
+        else if (t == KING) {
+            for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+                if (dr == 0 && dc == 0) continue;
+                int rr = r + dr, cc = c + dc;
+                if (rr < 0 || rr > 7 || cc < 0 || cc > 7) continue;
+                int tp = s.b[rr * 8 + cc];
+                if (tp == 0 || (tp > 0) != white) out.push_back(Mk(sq, rr * 8 + cc));
+            }
+            int base = white ? 56 : 0;
+            int rightsK = white ? 1 : 4, rightsQ = white ? 2 : 8;
+            if (sq == base + 4) {
+                if ((s.castling & rightsK) && s.b[base + 5] == 0 && s.b[base + 6] == 0
+                    && s.b[base + 7] == (white ? ROOK : -ROOK)
+                    && !IsAttacked(s, base + 4, !white) && !IsAttacked(s, base + 5, !white)
+                    && !IsAttacked(s, base + 6, !white))
+                    out.push_back(Mk(sq, base + 6, 0, false, true, false));
+                if ((s.castling & rightsQ) && s.b[base + 3] == 0 && s.b[base + 2] == 0 && s.b[base + 1] == 0
+                    && s.b[base + 0] == (white ? ROOK : -ROOK)
+                    && !IsAttacked(s, base + 4, !white) && !IsAttacked(s, base + 3, !white)
+                    && !IsAttacked(s, base + 2, !white))
+                    out.push_back(Mk(sq, base + 2, 0, false, false, true));
+            }
+        }
+        else {
+            for (int set = 0; set < 2; set++) {
+                if (set == 0 && t == ROOK) continue;
+                if (set == 1 && t == BISHOP) continue;
+                const int (*dirs)[2] = (set == 0) ? dg : st;
+                for (int d = 0; d < 4; d++) {
+                    int rr = r, cc = c;
+                    while (true) {
+                        rr += dirs[d][0]; cc += dirs[d][1];
+                        if (rr < 0 || rr > 7 || cc < 0 || cc > 7) break;
+                        int tp = s.b[rr * 8 + cc];
+                        if (tp == 0) out.push_back(Mk(sq, rr * 8 + cc));
+                        else { if ((tp > 0) != white) out.push_back(Mk(sq, rr * 8 + cc)); break; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+vector<Move> LegalMoves(const GameState& s, bool white) {
+    vector<Move> pseudo, legal;
+    GenPseudo(s, white, pseudo);
+    for (size_t i = 0; i < pseudo.size(); i++) {
+        GameState copy = s;
+        Apply(copy, pseudo[i]);
+        if (!InCheck(copy, white)) legal.push_back(pseudo[i]);
+    }
+    return legal;
+}
+
+bool InsufficientMaterial(const GameState& s) {
+    int minors = 0, bishopColor = -1;
+    bool bishopsOnly = true, sameColor = true;
+    for (int i = 0; i < 64; i++) {
+        int t = abs(s.b[i]);
+        if (t == PAWN || t == ROOK || t == QUEEN) return false;
+        if (t == BISHOP) {
+            minors++;
+            int col = (i / 8 + i % 8) % 2;
+            if (bishopColor == -1) bishopColor = col;
+            else if (bishopColor != col) sameColor = false;
+        }
+        if (t == KNIGHT) { minors++; bishopsOnly = false; }
+    }
+    if (minors <= 1) return true;
+    if (bishopsOnly && sameColor) return true;
+    return false;
+}
+
+// ----------------------------- notation & flow -----------------------------
+string Notation(const GameState& s, const Move& m, const vector<Move>& legal) {
+    if (m.isCastleK) return "O-O";
+    if (m.isCastleQ) return "O-O-O";
+    int piece = abs(s.b[m.from]);
+    bool capture = s.b[m.to] != 0 || m.isEP;
+    string out;
+    if (piece == PAWN) {
+        if (capture) { out += char('a' + (m.from % 8)); out += 'x'; }
+        out += SquareName(m.to);
+        if (m.promo != 0) {
+            out += '=';
+            out += (m.promo == QUEEN ? 'Q' : m.promo == ROOK ? 'R' : m.promo == BISHOP ? 'B' : 'N');
+        }
+        return out;
+    }
+    out += (piece == KNIGHT ? 'N' : piece == BISHOP ? 'B' : piece == ROOK ? 'R' : piece == QUEEN ? 'Q' : 'K');
+    bool need = false, sameFile = false, sameRank = false;
+    for (size_t i = 0; i < legal.size(); i++) {
+        const Move& o = legal[i];
+        if (o.from != m.from && o.to == m.to && abs(s.b[o.from]) == piece) {
+            need = true;
+            if (o.from % 8 == m.from % 8) sameFile = true;
+            if (o.from / 8 == m.from / 8) sameRank = true;
+        }
+    }
+    if (need) {
+        if (!sameFile) out += char('a' + (m.from % 8));
+        else if (!sameRank) out += char('8' - (m.from / 8));
+        else out += SquareName(m.from);
+    }
+    if (capture) out += 'x';
+    out += SquareName(m.to);
+    return out;
+}
+
+void EvaluateEnd() {
+    currentLegal = LegalMoves(state, state.wt);
+    bool inChk = InCheck(state, state.wt);
+    gameOver = false;
+    if (currentLegal.empty()) {
+        gameOver = true;
+        statusText = inChk ? (state.wt ? "Checkmate - Black wins!" : "Checkmate - White wins!")
+                           : "Stalemate - Draw";
+    }
+    else if (state.half >= 100) { gameOver = true; statusText = "Draw - fifty-move rule"; }
+    else if (InsufficientMaterial(state)) { gameOver = true; statusText = "Draw - insufficient material"; }
+    else {
+        string key = PositionKey(state);
+        int count = 0;
+        for (size_t i = 0; i < positionHistory.size(); i++) if (positionHistory[i] == key) count++;
+        if (count >= 3) { gameOver = true; statusText = "Draw - threefold repetition"; }
+        else statusText = string(state.wt ? "White" : "Black") + " to move" + (inChk ? " - Check!" : "");
+    }
+}
+
+void DoMove(const Move& m, bool instant ) {
+    bool moverWhite = state.wt;
+    resignArmed = false;
+    if (drawOfferPending && state.wt != drawOfferByWhite) drawOfferPending = false; // moving declines an offer
+    vector<Move> legal = LegalMoves(state, state.wt);
+    string note = Notation(state, m, legal);
+    bool capture = state.b[m.to] != 0 || m.isEP;
+    undoStack.push_back(state);
+
+    string coord = SquareName(m.from) + SquareName(m.to);
+    if (m.promo != 0) coord += (m.promo == QUEEN ? 'q' : m.promo == ROOK ? 'r' : m.promo == BISHOP ? 'b' : 'n');
+    coordHistory.push_back(coord);
+
+    anim.active = !instant && settings.anim;
+    anim.code = state.b[m.from];
+    anim.from = m.from;
+    anim.to = m.to;
+    anim.capturedCode = 0;
+    anim.capturedSq = -1;
+    if (m.isEP) {
+        anim.capturedSq = (anim.code > 0) ? m.to + 8 : m.to - 8;
+        anim.capturedCode = state.b[anim.capturedSq];
+    } else if (state.b[m.to] != 0) {
+        anim.capturedSq = m.to;
+        anim.capturedCode = state.b[m.to];
+    }
+    anim.castle = m.isCastleK || m.isCastleQ;
+    if (anim.castle) {
+        int base = (anim.code > 0) ? 56 : 0;
+        anim.rookFrom = m.isCastleK ? base + 7 : base + 0;
+        anim.rookTo = m.isCastleK ? base + 5 : base + 3;
+        anim.rookCode = state.b[anim.rookFrom];
+    }
+    int dr = abs(m.to / 8 - m.from / 8), dc = abs(m.to % 8 - m.from % 8);
+    int dist = dr > dc ? dr : dc;
+    anim.dur = 0.22f + 0.05f * dist;
+    if (anim.dur > 0.45f) anim.dur = 0.45f;
+    anim.hop = (abs(anim.code) == KNIGHT) ? 0.55f : (0.12f + 0.05f * dist > 0.30f ? 0.30f : 0.12f + 0.05f * dist);
+    anim.t = 0.0f;
+
+    Apply(state, m);
+    if (anim.active && anim.capturedCode != 0) {
+        capFlight.active = true;
+        capFlight.code = anim.capturedCode;
+        capFlight.sx = anim.capturedSq % 8 - 4 + 0.5f;
+        capFlight.sz = anim.capturedSq / 8 - 4 + 0.5f;
+        capFlight.t = 0.0f;
+        // destination: the slot this piece will occupy in its tray,
+        // replicating the tray layout on the post-capture position
+        const int initC[7] = {0, 8, 2, 2, 2, 1, 1};
+        int cur[7] = {0};
+        for (int i = 0; i < 64; i++) {
+            int p = state.b[i];
+            if ((capFlight.code > 0 && p > 0) || (capFlight.code < 0 && p < 0)) cur[abs(p)]++;
+        }
+        int tc = abs(capFlight.code), total = 0, idx = 0;
+        for (int t = 1; t < 7; t++) total += initC[t] - cur[t];
+        for (int t = QUEEN; t > tc; t--) idx += initC[t] - cur[t];
+        idx += (initC[tc] - cur[tc]) - 1;
+        capFlight.tx = (capFlight.code > 0) ? -4.85f : 4.85f;
+        capFlight.tz = (idx - (total - 1) / 2.0f) * 0.52f;
+    }
+    if (!instant && clocksOn && TC_LIST[activeTc].inc > 0.0f) {
+        if (moverWhite) state.wc += TC_LIST[activeTc].inc;
+        else state.bc += TC_LIST[activeTc].inc;
+    }
+    positionHistory.push_back(PositionKey(state));
+    started = true;
+    lastMoveFrom = m.from;
+    lastMoveTo = m.to;
+    selectedFrom = -1;
+    promoPending = false;
+    hintFrom = hintTo = -1;
+    hintText.clear();
+    EvaluateEnd();
+    if (InCheck(state, state.wt)) note += (currentLegal.empty() ? "#" : "+");
+    moveLog.push_back(note);
+    if (!instant) Snd(gameOver ? 2 : InCheck(state, state.wt) ? 3 : capture ? 1 : 0);
+    if (!instant && aiEnabled && !gameOver && state.wt == aiPlaysWhite) aiAfterAnim = true;
+    glutPostRedisplay();
+}
+
+void Undo() {
+    if (reviewing) { ExitReview(); glutPostRedisplay(); return; }
+    if (undoStack.empty()) return;
+    int n = (aiEnabled && undoStack.size() >= 2) ? 2 : 1;
+    while (n-- > 0 && !undoStack.empty()) {
+        state = undoStack.back(); undoStack.pop_back();
+        if (!positionHistory.empty()) positionHistory.pop_back();
+        if (!moveLog.empty()) moveLog.pop_back();
+        if (!coordHistory.empty()) coordHistory.pop_back();
+    }
+    selectedFrom = -1;
+    promoPending = false;
+    aiPending = false;
+    aiAfterAnim = false;
+    anim.active = false;
+    capFlight.active = false;
+    hintFrom = hintTo = -1;
+    hintText.clear();
+    lastMoveFrom = lastMoveTo = -1;
+    EvaluateEnd();
+    glutPostRedisplay();
+}
+
+void Restart() {
+    activeTc = tcIndex;
+    clocksOn = TC_LIST[tcIndex].base > 0.0f;
+    reviewing = false;
+    reviewPly = -1;
+    resignArmed = false;
+    drawOfferPending = false;
+    lastDrawDeclinePly = -1;
+    state = InitialState();
+    undoStack.clear();
+    moveLog.clear();
+    coordHistory.clear();
+    positionHistory.clear();
+    positionHistory.push_back(PositionKey(state));
+    selectedFrom = -1;
+    promoPending = false;
+    aiPending = false;
+    aiAfterAnim = false;
+    anim.active = false;
+    capFlight.active = false;
+    hintFrom = hintTo = -1;
+    hintText.clear();
+    started = false;
+    lastMoveFrom = lastMoveTo = -1;
+    EvaluateEnd();
+    if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
+    glutPostRedisplay();
+}
+
+// ----------------------------- PGN save / load -----------------------------
+string GameResult() {
+    if (!gameOver) return "*";
+    if (statusText.find("White wins") != string::npos) return "1-0";
+    if (statusText.find("Black wins") != string::npos) return "0-1";
+    return "1/2-1/2";
+}
+
+string BuildPGN() {
+    char dateBuf[16];
+    time_t nowT = time(0);
+    tm* lt = localtime(&nowT);
+    strftime(dateBuf, sizeof(dateBuf), "%Y.%m.%d", lt);
+    string whiteName = (aiEnabled && aiPlaysWhite) ? "Staunton AI" : "Player";
+    string blackName = (aiEnabled && !aiPlaysWhite) ? "Staunton AI" : "Player";
+    string out;
+    out += "[Event \"Casual game\"]\n";
+    out += "[Site \"Staunton\"]\n";
+    out += string("[Date \"") + dateBuf + "\"]\n";
+    out += "[Round \"-\"]\n";
+    out += "[White \"" + whiteName + "\"]\n";
+    out += "[Black \"" + blackName + "\"]\n";
+    out += "[Result \"" + GameResult() + "\"]\n\n";
+    for (size_t i = 0; i < moveLog.size(); i++) {
+        if (i % 2 == 0) out += to_string(i / 2 + 1) + ". ";
+        out += moveLog[i] + " ";
+    }
+    out += GameResult();
+    out += "\n";
+    return out;
+}
+
+void SavePGN() {
+    ofstream out("game.pgn");
+    if (!out) { statusText = "Could not write game.pgn"; return; }
+    out << BuildPGN();
+    out.close();
+    statusText = "Saved to game.pgn";
+    glutPostRedisplay();
+}
+
+bool ParsePGN(const string& text) {
+    // strip tag pairs [ ... ] and { ... } comments, then tokenise
+    string body;
+    bool inTag = false, inBrace = false;
+    for (size_t i = 0; i < text.size(); i++) {
+        char ch = text[i];
+        if (inTag) { if (ch == ']') inTag = false; continue; }
+        if (inBrace) { if (ch == '}') inBrace = false; continue; }
+        if (ch == '[') { inTag = true; continue; }
+        if (ch == '{') { inBrace = true; continue; }
+        if (ch == ';') { while (i < text.size() && text[i] != '\n') i++; continue; }
+        body += ch;
+    }
+    Restart();
+    stringstream ss(body);
+    string tok;
+    int applied = 0;
+    while (ss >> tok) {
+        // skip move numbers like "1." or "3..."
+        bool isNum = true;
+        for (size_t i = 0; i < tok.size(); i++) {
+            char ch = tok[i];
+            if ((ch >= '0' && ch <= '9') || ch == '.') continue;
+            isNum = false; break;
+        }
+        if (isNum) continue;
+        if (tok == "1-0" || tok == "0-1" || tok == "1/2-1/2" || tok == "*") break;
+        if (tok[0] == '$') continue;
+        // normalise: zeros castling, drop ( ) variation marks, + # ! ?
+        string san;
+        for (size_t i = 0; i < tok.size(); i++) {
+            char ch = tok[i];
+            if (ch == '(' || ch == ')' || ch == '+' || ch == '#' || ch == '!' || ch == '?') continue;
+            san += ch;
+        }
+        if (san.rfind("0-0-0", 0) == 0) san = "O-O-O" + san.substr(5);
+        else if (san.rfind("0-0", 0) == 0) san = "O-O" + san.substr(3);
+        if (san.empty()) continue;
+        vector<Move> legal = LegalMoves(state, state.wt);
+        bool found = false;
+        for (size_t i = 0; i < legal.size(); i++) {
+            if (Notation(state, legal[i], legal) == san) {
+                DoMove(legal[i], true);
+                found = true; applied++;
+                break;
+            }
+        }
+        if (!found) {
+            char buf[128];
+            snprintf(buf, sizeof(buf), "PGN load stopped at '%s' after %d moves", san.c_str(), applied);
+            statusText = buf;
+            glutPostRedisplay();
+            return false;
+        }
+    }
+    aiPending = aiEnabled && !gameOver && state.wt == aiPlaysWhite;
+    aiWait = 0.0f;
+    char buf[96];
+    snprintf(buf, sizeof(buf), "Loaded %d moves from PGN - %s", applied,
+             gameOver ? statusText.c_str() : (state.wt ? "White to move" : "Black to move"));
+    if (!gameOver) statusText = buf;
+    else { string s = buf; statusText = s; }
+    glutPostRedisplay();
+    return true;
+}
+
+bool LoadPGN() {
+    ifstream in("game.pgn");
+    if (!in) { statusText = "game.pgn not found next to the game"; glutPostRedisplay(); return false; }
+    stringstream ss;
+    ss << in.rdbuf();
+    return ParsePGN(ss.str());
+}
+
+// ----------------------------- review / step-through -----------------------------
+int SquareFromName(const string& s, size_t off) {
+    int c = s[off] - 'a';
+    int r = 7 - (s[off + 1] - '1');
+    return r * 8 + c;
+}
+
+void ShowPly(int ply) {
+    state = undoStack[ply];
+    if (ply == 0) { lastMoveFrom = lastMoveTo = -1; }
+    else {
+        const string& co = coordHistory[ply - 1];
+        lastMoveFrom = SquareFromName(co, 0);
+        lastMoveTo = SquareFromName(co, 2);
+    }
+    selectedFrom = -1;
+    char buf[128];
+    snprintf(buf, sizeof(buf), "Reviewing move %d of %d - U for live",
+             ply, (int)moveLog.size());
+    statusText = buf;
+}
+
+void EnterReview() {
+    if (reviewing || moveLog.empty() || promoPending || anim.active) return;
+    liveBackup = state;
+    reviewing = true;
+    hintFrom = hintTo = -1;
+    hintText.clear();
+    reviewPly = (int)moveLog.size() - 1;
+    ShowPly(reviewPly);
+    glutPostRedisplay();
+}
+
+void ExitReview() {
+    if (!reviewing) return;
+    state = liveBackup;
+    reviewing = false;
+    reviewPly = -1;
+    selectedFrom = -1;
+    if (!coordHistory.empty()) {
+        const string& co = coordHistory.back();
+        lastMoveFrom = SquareFromName(co, 0);
+        lastMoveTo = SquareFromName(co, 2);
+    } else lastMoveFrom = lastMoveTo = -1;
+    EvaluateEnd();
+}
+
+void ReviewStep(int d) {
+    if (!reviewing) { if (d < 0) EnterReview(); return; }
+    int p = reviewPly + d;
+    if (p >= (int)moveLog.size()) { ExitReview(); glutPostRedisplay(); return; }
+    if (p < 0) p = 0;
+    reviewPly = p;
+    ShowPly(p);
+    glutPostRedisplay();
+}
+
+// ----------------------------- v1.5: resign & draw offers -----------------------------
+void Resign() {
+    if (gameOver || reviewing || promoPending) return;
+    int now = glutGet(GLUT_ELAPSED_TIME);
+    if (!resignArmed || now > resignArmUntilMs) {
+        resignArmed = true;
+        resignArmUntilMs = now + 4000;
+        statusText = string(state.wt ? "White" : "Black") + " - press X again to resign";
+        glutPostRedisplay();
+        return;
+    }
+    resignArmed = false;
+    gameOver = true;
+    aiPending = false;
+    aiAfterAnim = false;
+    statusText = state.wt ? "White resigned - Black wins!" : "Black resigned - White wins!";
+    Snd(2);
+    glutPostRedisplay();
+}
+
+void OfferDraw() {
+    if (gameOver || reviewing || promoPending || anim.active) return;
+    if (aiEnabled) {
+        if (state.wt == aiPlaysWhite) return; // offers only on the human's turn
+        if ((int)moveLog.size() == lastDrawDeclinePly) {
+            statusText = "The AI already declined - play a move first";
+            glutPostRedisplay();
+            return;
+        }
+        int eval = EvalBoard(state);
+        int aiEval = aiPlaysWhite ? eval : -eval;
+        if (aiEval <= 50) {
+            gameOver = true;
+            statusText = "Draw - agreed with the AI";
+            Snd(2);
+        } else {
+            lastDrawDeclinePly = (int)moveLog.size();
+            statusText = "The AI declines the draw";
+        }
+        glutPostRedisplay();
+        return;
+    }
+    // two-player: the other side accepts with D on their turn
+    if (drawOfferPending && drawOfferByWhite != state.wt) {
+        drawOfferPending = false;
+        gameOver = true;
+        statusText = "Draw - agreed";
+        Snd(2);
+    } else if (drawOfferPending) {
+        statusText = "Draw already offered - waiting for the reply";
+    } else {
+        drawOfferPending = true;
+        drawOfferByWhite = state.wt;
+        statusText = string("Draw offered - ") + (state.wt ? "Black" : "White") + ": D accepts, a move declines";
+    }
+    glutPostRedisplay();
+}
+
+void GameOverParts(string& title, string& sub) {
+    bool whiteWins = statusText.find("White wins") != string::npos;
+    if (statusText.rfind("Checkmate", 0) == 0) { title = whiteWins ? "White wins" : "Black wins"; sub = "by checkmate"; }
+    else if (statusText.rfind("Stalemate", 0) == 0) { title = "Draw"; sub = "by stalemate"; }
+    else if (statusText.rfind("Time", 0) == 0) { title = whiteWins ? "White wins" : "Black wins"; sub = "on time"; }
+    else if (statusText.find("resigned") != string::npos) { title = whiteWins ? "White wins" : "Black wins"; sub = "by resignation"; }
+    else if (statusText.rfind("Draw", 0) == 0 && statusText.size() > 7) { title = "Draw"; sub = statusText.substr(7); }
+    else { title = "Game over"; sub = statusText; }
+}
+
+// ----------------------------- evaluation -----------------------------
+// Piece-square tables (from White's side, rank 8 first — matching our rows).
+const int PST_PAWN[64] = {
+    0,  0,  0,  0,  0,  0,  0,  0,
+    50, 50, 50, 50, 50, 50, 50, 50,
+    10, 10, 20, 30, 30, 20, 10, 10,
+    5,  5, 10, 25, 25, 10,  5,  5,
+    0,  0,  0, 20, 20,  0,  0,  0,
+    5, -5,-10,  0,  0,-10, -5,  5,
+    5, 10, 10,-20,-20, 10, 10,  5,
+    0,  0,  0,  0,  0,  0,  0,  0
+};
+const int PST_KNIGHT[64] = {
+    -50,-40,-30,-30,-30,-30,-40,-50,
+    -40,-20,  0,  0,  0,  0,-20,-40,
+    -30,  0, 10, 15, 15, 10,  0,-30,
+    -30,  5, 15, 20, 20, 15,  5,-30,
+    -30,  0, 15, 20, 20, 15,  0,-30,
+    -30,  5, 10, 15, 15, 10,  5,-30,
+    -40,-20,  0,  5,  5,  0,-20,-40,
+    -50,-40,-30,-30,-30,-30,-40,-50
+};
+const int PST_BISHOP[64] = {
+    -20,-10,-10,-10,-10,-10,-10,-20,
+    -10,  0,  0,  0,  0,  0,  0,-10,
+    -10,  0,  5, 10, 10,  5,  0,-10,
+    -10,  5,  5, 10, 10,  5,  5,-10,
+    -10,  0, 10, 10, 10, 10,  0,-10,
+    -10, 10, 10, 10, 10, 10, 10,-10,
+    -10,  5,  0,  0,  0,  0,  5,-10,
+    -20,-10,-10,-10,-10,-10,-10,-20
+};
+const int PST_ROOK[64] = {
+    0,  0,  0,  0,  0,  0,  0,  0,
+    5, 10, 10, 10, 10, 10, 10,  5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    0,  0,  0,  5,  5,  0,  0,  0
+};
+const int PST_QUEEN[64] = {
+    -20,-10,-10, -5, -5,-10,-10,-20,
+    -10,  0,  0,  0,  0,  0,  0,-10,
+    -10,  0,  5,  5,  5,  5,  0,-10,
+    -5,  0,  5,  5,  5,  5,  0, -5,
+    0,  0,  5,  5,  5,  5,  0, -5,
+    -10,  5,  5,  5,  5,  5,  0,-10,
+    -10,  0,  5,  0,  0,  0,  0,-10,
+    -20,-10,-10, -5, -5,-10,-10,-20
+};
+const int PST_KING[64] = {
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -20,-30,-30,-40,-40,-30,-30,-20,
+    -10,-20,-20,-20,-20,-20,-20,-10,
+    20, 20,  0,  0,  0,  0, 20, 20,
+    20, 30, 10,  0,  0, 10, 30, 20
+};
+
+const int* PSTFor(int t) {
+    switch (t) {
+        case PAWN: return PST_PAWN;
+        case KNIGHT: return PST_KNIGHT;
+        case BISHOP: return PST_BISHOP;
+        case ROOK: return PST_ROOK;
+        case QUEEN: return PST_QUEEN;
+        default: return PST_KING;
+    }
+}
+
+int EvalBoard(const GameState& s) {
+    const int val[7] = {0, 100, 320, 330, 500, 900, 0};
+    int score = 0;
+    int bishopsW = 0, bishopsB = 0;
+    for (int i = 0; i < 64; i++) {
+        int p = s.b[i];
+        if (p == 0) continue;
+        int t = abs(p);
+        int idx = (p > 0) ? i : (7 - i / 8) * 8 + (i % 8);
+        int v = val[t] + PSTFor(t)[idx];
+        if (t == BISHOP) { if (p > 0) bishopsW++; else bishopsB++; }
+        score += (p > 0 ? v : -v);
+    }
+    if (bishopsW >= 2) score += 30;
+    if (bishopsB >= 2) score -= 30;
+    return score;
+}
+
+int EvalSide(const GameState& s) {
+    int e = EvalBoard(s);
+    return s.wt ? e : -e;
+}
+
+// ----------------------------- search -----------------------------
+int MoveScore(const GameState& s, const Move& m) {
+    const int val[7] = {0, 100, 320, 330, 500, 900, 0};
+    int sc = 0;
+    int victim = s.b[m.to];
+    if (m.isEP) victim = (s.b[m.from] > 0) ? -PAWN : PAWN;
+    if (victim != 0) sc = 10000 + val[abs(victim)] * 10 - val[abs(s.b[m.from])];
+    if (m.promo != 0) sc += 9000 + val[m.promo];
+    return sc;
+}
+
+void OrderMoves(const GameState& s, vector<Move>& mv) {
+    sort(mv.begin(), mv.end(), [&](const Move& a, const Move& b) {
+        return MoveScore(s, a) > MoveScore(s, b);
+    });
+}
+
+// think-time budget (v1.12.2): iterative deepening under a hard
+// deadline - the search unwinds when the budget is spent and the
+// best move of the last COMPLETED depth is played.
+int searchDeadlineMs = 2000000000;
+bool searchAborted = false;
+long searchNodes = 0;
+inline void SearchTick() {
+    if ((++searchNodes & 1023) == 0 && glutGet(GLUT_ELAPSED_TIME) > searchDeadlineMs)
+        searchAborted = true;
+}
+
+int Quiescence(GameState& s, int alpha, int beta) {
+    if (searchAborted) return 0;
+    SearchTick();
+    bool inChk = InCheck(s, s.wt);
+    int stand = EvalSide(s);
+    if (!inChk) {
+        if (stand >= beta) return beta;
+        if (stand > alpha) alpha = stand;
+    }
+    vector<Move> mv = LegalMoves(s, s.wt);
+    if (mv.empty()) {
+        if (inChk) return -100000;
+        return stand;
+    }
+    OrderMoves(s, mv);
+    for (size_t i = 0; i < mv.size(); i++) {
+        const Move& m = mv[i];
+        if (!inChk && s.b[m.to] == 0 && !m.isEP && m.promo == 0) continue;
+        GameState child = s;
+        Apply(child, m);
+        int sc = -Quiescence(child, -beta, -alpha);
+        if (sc >= beta) return beta;
+        if (sc > alpha) alpha = sc;
+    }
+    return alpha;
+}
+
+int Search(GameState& s, int depth, int alpha, int beta) {
+    if (searchAborted) return 0;
+    SearchTick();
+    if (depth == 0) return Quiescence(s, alpha, beta);
+    vector<Move> mv = LegalMoves(s, s.wt);
+    if (mv.empty()) {
+        if (InCheck(s, s.wt)) return -100000 - depth;
+        return 0;
+    }
+    if (s.half >= 100) return 0;
+    OrderMoves(s, mv);
+    int best = -2000000;
+    for (size_t i = 0; i < mv.size(); i++) {
+        GameState child = s;
+        Apply(child, mv[i]);
+        int sc = -Search(child, depth - 1, -beta, -alpha);
+        if (sc > best) best = sc;
+        if (best > alpha) alpha = best;
+        if (alpha >= beta) break;
+    }
+    return best;
+}
+
+// ----------------------------- opening book -----------------------------
+const char* BOOK_LINES[] = {
+    "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 e8g8",
+    "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d3 a7a6",
+    "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6",
+    "e2e4 e7e6 d2d4 d7d5 b1c3 g8f6 e4e5 f6d7",
+    "e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6",
+    "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c4d5 e6d5 c1g5",
+    "d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8",
+    "e2e4 e7e5 f2f4 e5f4 g1f3 g7g5 f1c4"
+};
+
+bool TryBookMove(Move& out) {
+    string hist;
+    for (size_t i = 0; i < coordHistory.size(); i++) {
+        if (i) hist += ' ';
+        hist += coordHistory[i];
+    }
+    vector<string> nextMoves;
+    int nLines = sizeof(BOOK_LINES) / sizeof(BOOK_LINES[0]);
+    for (int li = 0; li < nLines; li++) {
+        string line = BOOK_LINES[li];
+        if (hist.empty()) {
+            nextMoves.push_back(line.substr(0, 4));
+        } else if (line.compare(0, hist.size(), hist) == 0 && line.size() > hist.size() + 1) {
+            nextMoves.push_back(line.substr(hist.size() + 1, 4));
+        }
+    }
+    if (nextMoves.empty()) return false;
+    string pick = nextMoves[rand() % nextMoves.size()];
+    int from = (pick[1] - '1' >= 0) ? (7 - (pick[1] - '1')) * 8 + (pick[0] - 'a') : -1;
+    int to = (7 - (pick[3] - '1')) * 8 + (pick[2] - 'a');
+    if (from < 0) return false;
+    vector<Move> legal = LegalMoves(state, state.wt);
+    for (size_t i = 0; i < legal.size(); i++) {
+        if (legal[i].from == from && legal[i].to == to && legal[i].promo == 0) {
+            out = legal[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+// ----------------------------- AI & hint -----------------------------
+bool RootIteration(int depth, int tolerance, Move& out, int& outScore) {
+    searchAborted = false;
+    vector<Move> mv = LegalMoves(state, state.wt);
+    if (mv.empty()) return false;
+    OrderMoves(state, mv);
+    int bestScore = -2000000;
+    vector<Move> best;
+    for (size_t i = 0; i < mv.size(); i++) {
+        GameState child = state;
+        Apply(child, mv[i]);
+        int sc = -Search(child, depth - 1, -2000000, 2000000);
+        if (searchAborted) return false; // partial iteration - discard it whole
+        if (sc > bestScore + tolerance) { bestScore = sc; best.clear(); best.push_back(mv[i]); }
+        else if (sc >= bestScore - tolerance) { if (sc > bestScore) bestScore = sc; best.push_back(mv[i]); }
+    }
+    if (best.empty()) return false;
+    outScore = bestScore;
+    out = best[rand() % best.size()];
+    return true;
+}
+
+void AIMove() {
+    Move bookMove;
+    if (TryBookMove(bookMove)) { DoMove(bookMove); return; }
+    vector<Move> mv = LegalMoves(state, state.wt);
+    if (mv.empty()) return;
+    if (aiLevel == 0 && mv.size() > 1 && rand() % 8 == 0) {
+        DoMove(mv[rand() % mv.size()]);
+        return;
+    }
+    int maxDepth = (aiLevel == 0) ? 2 : (aiLevel == 1) ? 3 : 4;
+    int tolerance = (aiLevel == 0) ? 120 : 15;
+    int budgetMs = (aiLevel == 0) ? 300 : (aiLevel == 1) ? 800 : 1500;
+    searchNodes = 0;
+    searchDeadlineMs = glutGet(GLUT_ELAPSED_TIME) + budgetMs;
+    Move chosen = mv[0];
+    bool have = false;
+    for (int d = 1; d <= maxDepth; d++) {
+        Move cand; int candScore = 0;
+        if (RootIteration(d, tolerance, cand, candScore)) {
+            chosen = cand;
+            have = true;
+            if (candScore > 90000) break; // forced mate - stop thinking
+        }
+        if (searchAborted) break;
+    }
+    searchDeadlineMs = 2000000000;
+    if (have) { DoMove(chosen); return; }
+    OrderMoves(state, mv);
+    DoMove(mv[0]);
+}
+
+void ShowHint() {
+    if (gameOver || anim.active || promoPending) return;
+    if (aiEnabled && state.wt == aiPlaysWhite) return;
+    vector<Move> mv = LegalMoves(state, state.wt);
+    if (mv.empty()) return;
+    OrderMoves(state, mv);
+    int bestScore = -2000000;
+    Move best = mv[0];
+    searchAborted = false;
+    searchNodes = 0;
+    searchDeadlineMs = glutGet(GLUT_ELAPSED_TIME) + 600;
+    for (size_t i = 0; i < mv.size(); i++) {
+        GameState child = state;
+        Apply(child, mv[i]);
+        int sc = -Search(child, 2, -2000000, 2000000);
+        if (searchAborted) break;
+        if (sc > bestScore) { bestScore = sc; best = mv[i]; }
+    }
+    searchDeadlineMs = 2000000000;
+    hintFrom = best.from;
+    hintTo = best.to;
+    hintText = "Hint: " + Notation(state, best, mv);
+    hintUntilMs = glutGet(GLUT_ELAPSED_TIME) + 4000;
+    glutPostRedisplay();
+}
+

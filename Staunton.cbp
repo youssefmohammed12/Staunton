@@ -37,7 +37,14 @@
 			<Add library="opengl32" />
 			<Add library="glu32" />
 		</Linker>
-		<Unit filename="Chess_Full_Game.cpp" />
+		<Unit filename="Staunton.h" />
+		<Unit filename="main.cpp" />
+		<Unit filename="audio.cpp" />
+		<Unit filename="engine.cpp" />
+		<Unit filename="render.cpp" />
+		<Unit filename="rich.cpp" />
+		<Unit filename="scenes.cpp" />
+		<Unit filename="ui.cpp" />
 		<Extensions />
 	</Project>
 </CodeBlocks_project_file>

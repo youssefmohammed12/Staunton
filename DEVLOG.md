@@ -691,3 +691,41 @@ authored as flat material tints in the old pipeline (the
 rug, scene walls) shift saturation under the linear path;
 a colour pass follows only if the direction is approved.
 This build is the photoreal direction's verdict gate.
+
+## v1.23 - File split and the stylised Study
+
+Two structural changes, no engine or rules changes.
+
+The single-file source (Chess_Full_Game.cpp, 5,131 lines) is split
+into a shared header and seven modules: Staunton.h carries the
+platform block, all types, extern globals and prototypes; main.cpp
+holds settings, fullscreen, OnDisplay and startup; engine.cpp the
+rules, notation, PGN, evaluation, search and AI; audio.cpp the
+waveOut engine; render.cpp textures, the board, model loading and
+projected shadows; rich.cpp the shader renderer; scenes.cpp the
+room models and the three scenes; ui.cpp the HUD, menus and input.
+A handful of helpers that were file-static in the single file
+(ScanFloat/ScanInt, the Rich default textures, pActiveTexture,
+PlayWav) are shared through the header. Staunton.cbp lists the new
+units. Verification: both the Linux build and the Windows
+cross-compile are clean, and a fixed test position renders
+identically before and after the split (mean pixel difference at
+the level of the lamp's sway animation).
+
+The Study is rebuilt as a composed room from the Kenney furniture
+kit (CC0): the models carry flat material colours and no textures,
+so nothing in the room can smear or ghost. The walls move in from
++-34 to +-24. The board rests on four kit tables in a 2x2 grid
+whose tops meet at the previous table height. Two lounge armchairs
+sit on the playing sides; two bookcases on the back wall are filled
+with the kit's book rows, with the radio on top of one; flat-colour
+panels serve as wall art. A sofa and coffee table line the right
+wall, a desk with an office chair and laptop occupies the back-left
+corner, and a reading chair with a floor lamp and side table the
+front-left. The kit's ceiling lamp hangs at the live light point
+with the bulb inside its shade, as the light discipline requires.
+Room models are now placed by their floor centre (PlaceRoomModel
+centres on the model's XZ centroid), which keeps layout numbers
+readable. The Poly Haven furniture is no longer placed in the
+Study; its models and the Rich renderer remain in place, and the
+Rich path renders the new room without artifacts.

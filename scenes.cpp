@@ -1,0 +1,913 @@
+// Staunton - scenes.cpp (split from the single-file build in v1.23)
+#include "Staunton.h"
+
+// -------------------- room models (v1.19) --------------------
+// Poly Haven furniture (CC0) ships as multi-material OBJ: every
+// usemtl group owns a diffuse BMP named in the sibling .mtl, so a
+// model is a set of display lists, one per material, each with its
+// own texture. The piece loader above stays single-material.
+
+static bool ParseMtl(const string& path, map<string, RoomGroup>& mats) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    vector<char> buf((size_t)sz + 1);
+    if (sz > 0 && fread(buf.data(), 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return false; }
+    fclose(f); buf[(size_t)sz] = '\0';
+    string cur;
+    const char* p = buf.data(); const char* end = p + sz;
+    while (p < end) {
+        const char* nl = p; while (nl < end && *nl != '\n') nl++;
+        string line(p, nl);
+        if (line.rfind("newmtl ", 0) == 0) {
+            cur = line.substr(7);
+            while (!cur.empty() && (cur.back() == '\r' || cur.back() == ' ')) cur.pop_back();
+            RoomGroup g; g.list = 0; g.tex = 0; g.texNor = 0; g.texArm = 0; g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
+            mats[cur] = g;
+        } else if (!cur.empty() && line.rfind("map_Kd ", 0) == 0) {
+            string tp = line.substr(7);
+            while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
+            mats[cur].tex = LoadBmpTexture(tp.c_str());
+        } else if (!cur.empty() && line.rfind("map_nor ", 0) == 0) {
+            string tp = line.substr(8);
+            while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
+            mats[cur].texNor = LoadBmpTexture(tp.c_str());
+        } else if (!cur.empty() && line.rfind("map_arm ", 0) == 0) {
+            string tp = line.substr(8);
+            while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
+            mats[cur].texArm = LoadBmpTexture(tp.c_str());
+        } else if (!cur.empty() && line.rfind("Kd ", 0) == 0) {
+            float r = 1, g = 1, b = 1;
+            if (sscanf(line.c_str(), "Kd %f %f %f", &r, &g, &b) == 3) {
+                mats[cur].kd[0] = r; mats[cur].kd[1] = g; mats[cur].kd[2] = b;
+            }
+        }
+        p = (nl < end) ? nl + 1 : end;
+    }
+    return true;
+}
+
+static bool LoadRoomModel(const char* objPath, RoomModel& out) {
+    out.ok = false;
+    string mtlPath(objPath);
+    if (mtlPath.size() > 4) mtlPath.replace(mtlPath.size() - 4, 4, ".mtl");
+    map<string, RoomGroup> mats;
+    ParseMtl(mtlPath, mats);
+    FILE* f = fopen(objPath, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    vector<char> buf((size_t)sz + 1);
+    if (sz > 0 && fread(buf.data(), 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return false; }
+    fclose(f); buf[(size_t)sz] = '\0';
+    vector<array<float, 3> > vs, ns;
+    vector<array<float, 2> > ts;
+    struct Idx { int v, t, n; };
+    map<string, vector<array<Idx, 3> > > groupTris;
+    string curMat;
+    vs.reserve(60000); ns.reserve(60000);
+    const char* p = buf.data(); const char* end = p + sz;
+    while (p < end) {
+        if (p[0] == 'v' && p + 1 < end && p[1] == ' ') {
+            array<float, 3> a; p += 2;
+            p = ScanFloat(p, a[0]); p = ScanFloat(p, a[1]); p = ScanFloat(p, a[2]);
+            vs.push_back(a);
+        } else if (p[0] == 'v' && p + 2 < end && p[1] == 't' && p[2] == ' ') {
+            array<float, 2> a; p += 3;
+            p = ScanFloat(p, a[0]); p = ScanFloat(p, a[1]);
+            ts.push_back(a);
+        } else if (p[0] == 'v' && p + 2 < end && p[1] == 'n' && p[2] == ' ') {
+            array<float, 3> a; p += 3;
+            p = ScanFloat(p, a[0]); p = ScanFloat(p, a[1]); p = ScanFloat(p, a[2]);
+            ns.push_back(a);
+        } else if (p[0] == 'u' && p + 6 < end && strncmp(p, "usemtl ", 7) == 0) {
+            p += 7;
+            const char* s = p;
+            while (p < end && *p != '\n' && *p != '\r' && *p != ' ') p++;
+            curMat = string(s, p);
+        } else if (p[0] == 'f' && p + 1 < end && p[1] == ' ') {
+            p += 2;
+            Idx cs[16]; int nc = 0;
+            while (p < end && *p != '\n' && nc < 16) {
+                while (p < end && (*p == ' ' || *p == '\t')) p++;
+                if (p >= end || *p == '\n' || *p == '\r') break;
+                Idx c; c.t = -1; c.n = -1;
+                p = ScanInt(p, c.v); c.v--;
+                if (p < end && *p == '/') {
+                    p++;
+                    if (p < end && *p != '/') { p = ScanInt(p, c.t); c.t--; }
+                    if (p < end && *p == '/') { p++; p = ScanInt(p, c.n); c.n--; }
+                }
+                cs[nc++] = c;
+            }
+            for (int i = 1; i + 1 < nc; i++) {
+                array<Idx, 3> tri = {cs[0], cs[i], cs[i + 1]};
+                groupTris[curMat].push_back(tri);
+            }
+        }
+        while (p < end && *p != '\n') p++;
+        if (p < end) p++;
+    }
+    if (vs.empty() || groupTris.empty()) return false;
+    float maxY = 0.001f, minY = 1e9f;
+    float minX = 1e9f, maxX = -1e9f, minZ = 1e9f, maxZ = -1e9f;
+    for (size_t i = 0; i < vs.size(); i++) {
+        if (vs[i][1] > maxY) maxY = vs[i][1];
+        if (vs[i][1] < minY) minY = vs[i][1];
+        if (vs[i][0] < minX) minX = vs[i][0];
+        if (vs[i][0] > maxX) maxX = vs[i][0];
+        if (vs[i][2] < minZ) minZ = vs[i][2];
+        if (vs[i][2] > maxZ) maxZ = vs[i][2];
+    }
+    out.h = maxY - minY;
+    out.minY = minY;
+    out.cx = (minX + maxX) * 0.5f;
+    out.cz = (minZ + maxZ) * 0.5f;
+    for (map<string, vector<array<Idx, 3> > >::iterator it = groupTris.begin(); it != groupTris.end(); ++it) {
+        RoomGroup g; g.list = 0; g.tex = 0; g.texNor = 0; g.texArm = 0; g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
+        map<string, RoomGroup>::iterator mi = mats.find(it->first);
+        if (mi != mats.end()) g = mi->second;
+        GLuint list = glGenLists(1);
+        glNewList(list, GL_COMPILE);
+        glBegin(GL_TRIANGLES);
+        const vector<array<Idx, 3> >& tris = it->second;
+        for (size_t i = 0; i < tris.size(); i++) {
+            for (int k = 0; k < 3; k++) {
+                const Idx& c = tris[i][k];
+                if (c.v < 0 || c.v >= (int)vs.size()) continue;
+                float px = vs[c.v][0], py = vs[c.v][1], pz = vs[c.v][2];
+                float nx = 0, ny = 1, nz = 0;
+                if (c.n >= 0 && c.n < (int)ns.size()) { nx = ns[c.n][0]; ny = ns[c.n][1]; nz = ns[c.n][2]; }
+                float tu = 0, tv = 0;
+                if (c.t >= 0 && c.t < (int)ts.size()) { tu = ts[c.t][0]; tv = ts[c.t][1]; }
+                else { tu = (atan2f(pz, px) / 6.28318f + 0.5f) * 3.0f; tv = (py / maxY) * 1.5f; }
+                glNormal3f(nx, ny, nz);
+                glTexCoord2f(tu, tv);
+                glVertex3f(px, py, pz);
+            }
+        }
+        glEnd();
+        glEndList();
+        g.list = list;
+        out.groups.push_back(g);
+    }
+    out.ok = !out.groups.empty();
+    return out.ok;
+}
+
+RoomModel rmTable, rmArmchair, rmShelf, rmLamp, rmBooks, rmFrame, rmClock, rmSideTable, rmVase;
+RoomModel rmChairMid, rmChairCn, rmChairMod, rmLampMod, rmShelf01; // Phase 0 candidates (v1.21)
+RoomModel rmKLounge, rmKChair, rmKShelf, rmKTable, rmKLamp; // Kenney stylised kit (v1.23 proof)
+RoomModel rmKBooks, rmKCeiling, rmKSideTable, rmKPlant, rmKSofa, rmKDesk, rmKDeskChair, rmKLaptop, rmKRadio, rmKTrash, rmKCoffee, rmKRug; // the rest of the stylised Study (v1.23)
+bool roomLoaded = false;
+
+void LoadRoomModels() {
+    if (roomLoaded) return;
+    roomLoaded = true;
+    LoadRoomModel("models-room/diningtable.obj", rmTable);
+    LoadRoomModel("models-room/armchair.obj", rmArmchair);
+    LoadRoomModel("models-room/bookshelf.obj", rmShelf);
+    LoadRoomModel("models-room/lamp.obj", rmLamp);
+    LoadRoomModel("models-room/books.obj", rmBooks);
+    LoadRoomModel("models-room/frame.obj", rmFrame);
+    LoadRoomModel("models-room/clock.obj", rmClock);
+    LoadRoomModel("models-room/sidetable.obj", rmSideTable);
+    LoadRoomModel("models-room/vase.obj", rmVase);
+    LoadRoomModel("models-room/chairmid.obj", rmChairMid);
+    LoadRoomModel("models-room/chaircn.obj", rmChairCn);
+    LoadRoomModel("models-room/chairmod.obj", rmChairMod);
+    LoadRoomModel("models-room/lampmod.obj", rmLampMod);
+    LoadRoomModel("models-room/shelf01.obj", rmShelf01);
+    LoadRoomModel("models-room/klounge.obj", rmKLounge);
+    LoadRoomModel("models-room/kchair.obj", rmKChair);
+    LoadRoomModel("models-room/kshelf.obj", rmKShelf);
+    LoadRoomModel("models-room/ktable.obj", rmKTable);
+    LoadRoomModel("models-room/klamp.obj", rmKLamp);
+    LoadRoomModel("models-room/kbooks.obj", rmKBooks);
+    LoadRoomModel("models-room/kceiling.obj", rmKCeiling);
+    LoadRoomModel("models-room/ksidetable.obj", rmKSideTable);
+    LoadRoomModel("models-room/kplant.obj", rmKPlant);
+    LoadRoomModel("models-room/ksofa.obj", rmKSofa);
+    LoadRoomModel("models-room/kdesk.obj", rmKDesk);
+    LoadRoomModel("models-room/kdeskchair.obj", rmKDeskChair);
+    LoadRoomModel("models-room/klaptop.obj", rmKLaptop);
+    LoadRoomModel("models-room/kradio.obj", rmKRadio);
+    LoadRoomModel("models-room/ktrash.obj", rmKTrash);
+    LoadRoomModel("models-room/kcoffee.obj", rmKCoffee);
+    LoadRoomModel("models-room/krug.obj", rmKRug);
+}
+
+// draws a room model with its per-material textures; the caller sets
+// the transform (translate/rotate/scale) before calling
+void DrawRoomModel(const RoomModel& m) {
+    if (!m.ok) return;
+    bool rich = RichActive();
+    for (size_t i = 0; i < m.groups.size(); i++) {
+        const RoomGroup& g = m.groups[i];
+        if (rich) {
+            // unit 0 diffuse (white when the group has none), unit 1
+            // normal map, unit 2 ARM - defaults stand in for any map
+            // the material does not ship
+            pActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, g.texNor != 0 ? g.texNor : richFlatNorTex);
+            pActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, g.texArm != 0 ? g.texArm : richDefArmTex);
+            pActiveTexture(GL_TEXTURE0);
+            if (g.tex != 0) {
+                glEnable(GL_TEXTURE_2D);
+                glBindTexture(GL_TEXTURE_2D, g.tex);
+                glColor3f(1.0f, 1.0f, 1.0f);
+            } else {
+                glBindTexture(GL_TEXTURE_2D, richWhiteTex);
+                glColor3f(g.kd[0], g.kd[1], g.kd[2]);
+            }
+            glCallList(g.list);
+            continue;
+        }
+        if (g.tex != 0) {
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, g.tex);
+            glColor3f(1.0f, 1.0f, 1.0f);
+        } else {
+            glDisable(GL_TEXTURE_2D);
+            glColor3f(g.kd[0], g.kd[1], g.kd[2]);
+        }
+        glCallList(g.list);
+    }
+    glDisable(GL_TEXTURE_2D);
+}
+
+bool baseLoaded = false, hiLoaded = false, loLoaded = false;
+
+void LoadTierBase() {
+    const char* paths[7] = {"", "models/pawn.obj", "models/knight.obj", "models/bishop.obj",
+                            "models/rook.obj", "models/queen.obj", "models/king.obj"};
+    for (int t = 1; t <= 6; t++) {
+        GLuint list = glGenLists(1);
+        if (LoadObjAsList(paths[t], list)) pieceLists[t] = list;
+    }
+    baseLoaded = true;
+}
+
+void LoadTierHi() {
+    const char* pathsHi[7] = {"", "models-hi/pawn.obj", "models-hi/knight.obj", "models-hi/bishop.obj",
+                              "models-hi/rook.obj", "models-hi/queen.obj", "models-hi/king.obj"};
+    for (int t = 1; t <= 6; t++) {
+        GLuint list = glGenLists(1);
+        if (LoadObjAsList(pathsHi[t], list)) pieceListsHi[t] = list;
+    }
+    hiLoaded = true;
+}
+
+void LoadTierLo() {
+    const char* pathsLo[7] = {"", "models-lo/pawn.obj", "models-lo/knight.obj", "models-lo/bishop.obj",
+                              "models-lo/rook.obj", "models-lo/queen.obj", "models-lo/king.obj"};
+    for (int t = 1; t <= 6; t++) {
+        GLuint list = glGenLists(1);
+        if (LoadObjAsList(pathsLo[t], list)) pieceListsLo[t] = list;
+    }
+    loLoaded = true;
+}
+
+// v1.12.2: only load the tiers the current settings can actually
+// use; EnsureTiersForSettings tops up on demand when the player
+// raises quality or shadow detail mid-session.
+void EnsureTiersForSettings() {
+    if (settings.quality == 2 && !hiLoaded) LoadTierHi();
+    if ((settings.quality >= 1 || settings.shadows == 2) && !loLoaded) LoadTierLo();
+}
+
+void LoadModels() {
+    LoadTierBase();
+    EnsureTiersForSettings();
+}
+
+GLuint ActivePieceList(int t) {
+    if (settings.quality == 2 && pieceListsHi[t] != 0) return pieceListsHi[t];
+    if (settings.quality == 1 && pieceListsLo[t] != 0) return pieceListsLo[t];
+    return pieceLists[t];
+}
+
+bool UsingNewSet(int t) {
+    GLuint a = ActivePieceList(t);
+    return a != 0 && (a == pieceListsHi[t] || a == pieceListsLo[t]);
+}
+
+void DrawShapeOnly(int code) {
+    SetPieceMaterial(code);
+    int t = abs(code);
+    GLuint lst = ActivePieceList(t);
+    if (settings.quality >= 1 && lst != 0) {
+        glEnable(GL_TEXTURE_2D);
+        GLuint realTex = code > 0 ? pieceTexLight[t] : pieceTexDark[t];
+        if (UsingNewSet(t) && realTex != 0) {
+            glBindTexture(GL_TEXTURE_2D, realTex); // the new set's own wood finish
+            glColor3f(1.0f, 1.0f, 1.0f);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, code > 0 ? woodLightTex : woodDarkTex);
+            if (code > 0) glColor3f(1.0f, 0.98f, 0.94f);
+            else glColor3f(0.62f, 0.58f, 0.55f);
+        }
+    }
+    if (lst != 0) {
+        // models are baked facing +Z (Black's direction); White turns around
+        glRotatef(MODEL_ROT[t] + (code > 0 ? 180.0f : 0.0f), 0, 1, 0);
+        glCallList(lst);
+        return;
+    }
+    switch (t) {
+        case PAWN:   PawnShape();           break;
+        case ROOK:   RookShape();           break;
+        case KNIGHT: KnightShape(code > 0); break;
+        case BISHOP: BishopShape(code > 0); break;
+        case QUEEN:  QueenShape();          break;
+        case KING:   KingShape();           break;
+    }
+}
+
+void DrawPieceWorld(int code, float wx, float wz, float scale, float yOff) {
+    glPushMatrix();
+        glTranslatef(wx, 0, wz);
+        if (settings.shadows == 1) { // Low: the classic blob (High draws real shadows in OnDisplay)
+            glDisable(GL_LIGHTING);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            ShaderFlat();
+            int st = abs(code);
+            float sr = 0.36f;
+            if (settings.quality == 2 && pieceListsHi[st] != 0) sr = MODEL_SHADOW_R_HI[st];
+            else if (settings.quality == 1 && pieceListsLo[st] != 0) sr = MODEL_SHADOW_R_LO[st];
+            else if (pieceLists[st] != 0) sr = MODEL_SHADOW_R[st];
+            float soff = 0.33f * sr * scale;
+            glPushMatrix();
+                glTranslatef(-soff, 0.02f, -soff);
+                glScalef(scale, 0.02f, scale);
+                glColor4f(0.0f, 0.0f, 0.0f, 0.35f);
+                glutSolidSphere(sr, 20, 12);
+            glPopMatrix();
+            ShaderLit();
+            glDisable(GL_BLEND);
+            glEnable(GL_LIGHTING);
+        }
+        glPushMatrix();
+            glTranslatef(0, yOff, 0);
+            glScalef(scale, scale, scale);
+            DrawShapeOnly(code);
+        glPopMatrix();
+    glPopMatrix();
+}
+
+void DrawPieceAt(int code, int row, int col) {
+    DrawPieceWorld(code, col - 4 + 0.5f, row - 4 + 0.5f, 1.0f, 0.0f);
+}
+
+// ----------------------------- scenes (v1.8) -----------------------------
+// The board sits in a place now. Each scene brings its own light,
+// air (fog) and set dressing; Classic is the original empty white.
+const SceneDef SCENES[4] = {
+    {"Classic",   {1.00f, 1.00f, 1.00f}, {5.0f, 10.0f, 5.0f},  {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {1.00f, 1.00f, 1.00f}, 0.0f,   0},
+    {"The Study", {0.10f, 0.07f, 0.05f}, {3.5f, 6.5f, 2.5f},   {1.00f, 0.85f, 0.62f}, {0.22f, 0.16f, 0.10f}, {0.10f, 0.07f, 0.05f}, 0.016f, 1},
+    {"The Garden",{0.62f, 0.78f, 0.92f}, {8.0f, 14.0f, 4.0f},  {1.00f, 1.00f, 0.97f}, {0.32f, 0.36f, 0.38f}, {0.62f, 0.78f, 0.92f}, 0.010f, 2},
+    {"Midnight",  {0.03f, 0.04f, 0.08f}, {-6.0f, 9.0f, -3.0f}, {0.65f, 0.75f, 1.00f}, {0.10f, 0.12f, 0.20f}, {0.03f, 0.04f, 0.08f}, 0.020f, 3},
+};
+const int SCENE_COUNT = 4;
+
+void SceneBox(float cx, float cy, float cz, float sx, float sy, float sz, float r, float g, float b) {
+    RichBindWhite();
+    glColor3f(r, g, b);
+    glPushMatrix();
+        glTranslatef(cx, cy, cz);
+        glScalef(sx, sy, sz);
+        glutSolidCube(1.0);
+    glPopMatrix();
+}
+
+void SceneBall(float x, float y, float z, float rad, float r, float g, float b) {
+    RichBindWhite();
+    glColor3f(r, g, b);
+    glPushMatrix();
+        glTranslatef(x, y, z);
+        glutSolidSphere(rad, 14, 10);
+    glPopMatrix();
+}
+
+void SceneRect(float x0, float z0, float x1, float z1, float y, float r, float g, float b) {
+    glColor3f(r, g, b);
+    glBegin(GL_QUADS);
+        glNormal3f(0, 1, 0);
+        glVertex3f(x0, y, z0); glVertex3f(x0, y, z1);
+        glVertex3f(x1, y, z1); glVertex3f(x1, y, z0);
+    glEnd();
+}
+
+void SceneFloor(float y, float half, float r, float g, float b) {
+    glColor3f(r, g, b);
+    glBegin(GL_QUADS);
+        glNormal3f(0, 1, 0);
+        glVertex3f(-half, y, -half); glVertex3f(-half, y, half);
+        glVertex3f(half, y, half); glVertex3f(half, y, -half);
+    glEnd();
+}
+
+void SceneWall(float cx, float cz, float rotDeg, float w, float h, float r, float g, float b) {
+    glColor3f(r, g, b);
+    glPushMatrix();
+        glTranslatef(cx, -0.87f, cz);
+        glRotatef(rotDeg, 0, 1, 0);
+        glBegin(GL_QUADS);
+            glNormal3f(0, 0, 1);
+            glVertex3f(-w / 2, 0, 0); glVertex3f(w / 2, 0, 0);
+            glVertex3f(w / 2, h, 0); glVertex3f(-w / 2, h, 0);
+        glEnd();
+    glPopMatrix();
+}
+
+// a wall whose base sits at a given height (the Study floor dropped
+// in v1.19; the other scenes keep SceneWall's original base)
+void SceneWallAt(float cx, float cz, float rotDeg, float w, float h, float baseY, float r, float g, float b) {
+    glColor3f(r, g, b);
+    glPushMatrix();
+        glTranslatef(cx, baseY, cz);
+        glRotatef(rotDeg, 0, 1, 0);
+        glBegin(GL_QUADS);
+            glNormal3f(0, 0, 1);
+            glVertex3f(-w / 2, 0, 0); glVertex3f(w / 2, 0, 0);
+            glVertex3f(w / 2, h, 0); glVertex3f(-w / 2, h, 0);
+        glEnd();
+    glPopMatrix();
+}
+
+// a soft contact shadow on a horizontal surface, stretched away from
+// the light so the furniture agrees with the piece shadows (v1.19)
+void ContactShadow(float x, float z, float y, float sx, float sz, float lx, float lz, float strength) {
+    float dx = x - lx, dz = z - lz;
+    float dl = sqrtf(dx * dx + dz * dz);
+    if (dl > 0.001f) { dx /= dl; dz /= dl; }
+    float ox = dx * 0.55f, oz = dz * 0.55f;
+    glDisable(GL_LIGHTING);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    ShaderFlat();
+    glColor4f(0.0f, 0.0f, 0.0f, strength);
+    glBegin(GL_QUADS);
+        glVertex3f(x - sx / 2 + ox, y, z - sz / 2 + oz); glVertex3f(x - sx / 2 + ox, y, z + sz / 2 + oz);
+        glVertex3f(x + sx / 2 + ox, y, z + sz / 2 + oz); glVertex3f(x + sx / 2 + ox, y, z - sz / 2 + oz);
+    glEnd();
+    ShaderLit();
+    glDisable(GL_BLEND);
+    glEnable(GL_LIGHTING);
+}
+
+// place a room model: position at its floor point, yaw, per-axis scale
+void PlaceRoomModel(const RoomModel& m, float x, float y, float z, float yawDeg, float sx, float sy, float sz) {
+    if (!m.ok) return;
+    glPushMatrix();
+        glTranslatef(x, y, z);
+        glRotatef(yawDeg, 0, 1, 0);
+        glScalef(sx, sy, sz);
+        glTranslatef(-m.cx, 0, -m.cz);
+        DrawRoomModel(m);
+    glPopMatrix();
+}
+
+// place a room model by its floor CENTRE (the model's own XZ centroid
+// lands on x/z) - the layout numbers in DrawScene are written in those
+// terms, so a piece's stated position is where its middle sits
+void PlaceRoomModelC(const RoomModel& m, float x, float y, float z, float yawDeg, float s) {
+    PlaceRoomModel(m, x, y, z, yawDeg, s, s, s);
+}
+
+// book rows for the Study shelves (v1.19): the Poly Haven shelf
+// unit ships empty, so its shelves are filled with simple spines -
+// at reading distance they carry the library read, and the muted
+// palette stays inside the room's colours. Drawn in the shelf
+// unit's local units (the caller matches the unit's placement).
+void ShelfBookRows(float x, float y, float z, float yawDeg, unsigned seed) {
+    static const float floors[5] = {0.09f, 0.50f, 0.91f, 1.32f, 1.73f};
+    static const float pal[8][3] = {
+        {0.45f, 0.16f, 0.14f}, {0.16f, 0.28f, 0.20f}, {0.18f, 0.22f, 0.40f}, {0.55f, 0.42f, 0.25f},
+        {0.40f, 0.26f, 0.16f}, {0.25f, 0.30f, 0.33f}, {0.58f, 0.50f, 0.38f}, {0.14f, 0.24f, 0.28f}};
+    unsigned st = seed ? seed : 1;
+    glPushMatrix();
+        glTranslatef(x, y, z);
+        glRotatef(yawDeg, 0, 1, 0);
+        glScalef(4.2f, 4.2f, 4.2f);
+        for (int s = 0; s < 5; s++) {
+            float cx = -0.52f;
+            int n = 0;
+            while (cx < 0.48f && n < 40) {
+                st = st * 1103515245u + 12345u;
+                float r1 = ((st >> 16) & 0x7fff) / 32767.0f;
+                st = st * 1103515245u + 12345u;
+                float r2 = ((st >> 16) & 0x7fff) / 32767.0f;
+                if (r1 < 0.10f) { cx += 0.06f; continue; } // a gap on the shelf
+                float t = 0.028f + 0.022f * r1;
+                float h = 0.24f + 0.08f * r2;
+                const float* c = pal[(int)((st >> 8) % 8)];
+                float b = 0.85f + 0.30f * r2;
+                SceneBox(cx + t / 2, floors[s] + h / 2, 0.03f, t, h, 0.17f, c[0] * b, c[1] * b, c[2] * b);
+                cx += t + 0.002f;
+                n++;
+            }
+        }
+    glPopMatrix();
+}
+
+extern float liveLightPos[3]; // defined with the scene lighting below
+
+// a box with real UVs on every face (v1.13) - glutSolidCube only
+// knows 0..1 per face, which stretches textures on long parts
+void TexBox(float cx, float cy, float cz, float sx, float sy, float sz, float urep, float vrep) {
+    float x0 = cx - sx / 2, x1 = cx + sx / 2, y0 = cy - sy / 2, y1 = cy + sy / 2, z0 = cz - sz / 2, z1 = cz + sz / 2;
+    glBegin(GL_QUADS);
+        glNormal3f(0, 1, 0);
+        glTexCoord2f(0, 0); glVertex3f(x0, y1, z0);
+        glTexCoord2f(urep, 0); glVertex3f(x1, y1, z0);
+        glTexCoord2f(urep, vrep); glVertex3f(x1, y1, z1);
+        glTexCoord2f(0, vrep); glVertex3f(x0, y1, z1);
+        glNormal3f(0, -1, 0);
+        glTexCoord2f(0, 0); glVertex3f(x0, y0, z1);
+        glTexCoord2f(urep, 0); glVertex3f(x1, y0, z1);
+        glTexCoord2f(urep, vrep); glVertex3f(x1, y0, z0);
+        glTexCoord2f(0, vrep); glVertex3f(x0, y0, z0);
+        glNormal3f(0, 0, 1);
+        glTexCoord2f(0, 0); glVertex3f(x0, y0, z1);
+        glTexCoord2f(urep, 0); glVertex3f(x1, y0, z1);
+        glTexCoord2f(urep, vrep); glVertex3f(x1, y1, z1);
+        glTexCoord2f(0, vrep); glVertex3f(x0, y1, z1);
+        glNormal3f(0, 0, -1);
+        glTexCoord2f(0, 0); glVertex3f(x1, y0, z0);
+        glTexCoord2f(urep, 0); glVertex3f(x0, y0, z0);
+        glTexCoord2f(urep, vrep); glVertex3f(x0, y1, z0);
+        glTexCoord2f(0, vrep); glVertex3f(x1, y1, z0);
+        glNormal3f(1, 0, 0);
+        glTexCoord2f(0, 0); glVertex3f(x1, y0, z1);
+        glTexCoord2f(urep, 0); glVertex3f(x1, y0, z0);
+        glTexCoord2f(urep, vrep); glVertex3f(x1, y1, z0);
+        glTexCoord2f(0, vrep); glVertex3f(x1, y1, z1);
+        glNormal3f(-1, 0, 0);
+        glTexCoord2f(0, 0); glVertex3f(x0, y0, z0);
+        glTexCoord2f(urep, 0); glVertex3f(x0, y0, z1);
+        glTexCoord2f(urep, vrep); glVertex3f(x0, y1, z1);
+        glTexCoord2f(0, vrep); glVertex3f(x0, y1, z0);
+    glEnd();
+}
+
+// a textured ground plane; rep = world units per texture tile
+void SceneFloorTex(float x0, float z0, float x1, float z1, float y, GLuint tex, float rep, float r, float g, float b) {
+    if (tex == 0) { SceneRect(x0, z0, x1, z1, y, r, g, b); return; }
+    glColor3f(r, g, b);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glBegin(GL_QUADS);
+        glNormal3f(0, 1, 0);
+        float u = (x1 - x0) / rep, v = (z1 - z0) / rep;
+        glTexCoord2f(0, 0); glVertex3f(x0, y, z0);
+        glTexCoord2f(0, v); glVertex3f(x0, y, z1);
+        glTexCoord2f(u, v); glVertex3f(x1, y, z1);
+        glTexCoord2f(u, 0); glVertex3f(x1, y, z0);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+}
+
+// ---------------- solo stage (Phase 0 judging, v1.21) ----------------
+// STAUNTON_SOLO=<n> shows one room model alone under the Study's
+// light in Rich, at a fixed framing, so a piece of furniture is
+// approved from this engine's own render before it enters a room.
+int soloIdx = -1;
+
+void DrawSoloStage() {
+    float lx = liveLightPos[0], lz = liveLightPos[2];
+    GLuint floorTex = (boardTex != 0) ? boardTex : woodDarkTex;
+    SceneFloorTex(-30, -30, 30, 30, 0.0f, floorTex, 6.0f, 0.50f, 0.42f, 0.36f);
+    SceneWallAt(0, -9, 0, 40, 14, 0.0f, 0.16f, 0.11f, 0.07f);
+    const RoomModel* m = 0;
+    float targetH = 4.47f;
+    bool lamp = false;
+    float yaw = 38.0f;
+    switch (soloIdx) {
+        case 0: m = &rmArmchair; break;
+        case 1: m = &rmChairMid; break;
+        case 2: m = &rmChairCn; break;
+        case 3: m = &rmChairMod; break;
+        case 4: m = &rmLamp; lamp = true; targetH = 2.6f; break;
+        case 5: m = &rmLampMod; lamp = true; targetH = 2.6f; break;
+        case 6: m = &rmShelf; targetH = 8.8f; break;
+        case 7: m = &rmShelf01; targetH = 8.8f; break;
+        case 8: m = &rmKLounge; yaw = 218.0f; targetH = 2.9f; break; // Kenney chairs face -Z; the lounge is wide and low, so it is sized by width
+        case 9: m = &rmKChair; yaw = 218.0f; break;
+        case 10: m = &rmKShelf; targetH = 8.8f; break;
+        case 11: m = &rmKTable; targetH = 3.2f; break;
+        case 12: m = &rmKLamp; targetH = 5.2f; break;
+        case 13: m = &rmKSofa; yaw = 218.0f; targetH = 4.4f; break;
+        case 14: m = &rmKDesk; yaw = 218.0f; targetH = 3.8f; break;
+        case 15: m = &rmKDeskChair; yaw = 218.0f; targetH = 3.8f; break;
+        case 16: m = &rmKCeiling; lamp = true; targetH = 2.6f; break; // hanging branch, like the other lamps
+    }
+    if (!m || !m->ok || m->h <= 0.0f) return;
+    float s = targetH / m->h;
+    if (lamp) {
+        float topY = 2.8f;
+        float y = topY - (m->minY + m->h) * s;
+        PlaceRoomModel(*m, 0, y, 0, 0, s, s, s);
+        glDisable(GL_LIGHTING);
+        ShaderFlat();
+        glColor3f(1.0f, 0.92f, 0.70f);
+        glPushMatrix();
+            glTranslatef(0, y + m->minY * s + 0.10f * s, 0);
+            glutSolidSphere(0.16f * s, 12, 10);
+        glPopMatrix();
+        ShaderLit();
+        glEnable(GL_LIGHTING);
+    } else {
+        glColor3f(0.40f, 0.10f, 0.12f);
+        TexBox(0, 0.013f, 0, 7.5f, 0.026f, 6.0f, 1, 1);
+        PlaceRoomModel(*m, 0, -m->minY * s, 0, yaw, s, s, s); // PlaceRoomModel centres the model on x/z itself
+        ContactShadow(0, 0, 0.045f, targetH * 0.95f, targetH * 0.8f, lx, lz, 0.35f);
+    }
+}
+
+void DrawScene() {
+    const SceneDef& sc = SCENES[settings.scene];
+    if (sc.kind == 0) return;
+    if (sc.kind == 1) { // The Study (v1.23): a real room dressed from the Kenney stylised kit - flat colours, no textures to smear
+        if (soloIdx >= 0) { DrawSoloStage(); return; }
+        const float FY = -4.2f;          // the room floor
+        const float TT = -0.516f;        // the table top the board rests on
+        float lx = liveLightPos[0], ly = liveLightPos[1], lz = liveLightPos[2];
+        GLuint floorTex = (boardTex != 0) ? boardTex : woodDarkTex;
+        SceneFloorTex(-50, -50, 50, 50, FY, floorTex, 6.0f, 0.60f, 0.52f, 0.45f);
+        // the rug under the table (kit model, flat colours)
+        PlaceRoomModelC(rmKRug, 0, FY + 0.02f, 0, 0, 15.0f);
+        // walls pulled in to +-24 (v1.19's +-34 was a cavern) + wainscot
+        SceneWallAt(0, -24, 0, 50, 18, FY, 0.16f, 0.11f, 0.07f);
+        SceneWallAt(0, 24, 180, 50, 18, FY, 0.13f, 0.09f, 0.06f);
+        SceneWallAt(-24, 0, 90, 50, 18, FY, 0.15f, 0.10f, 0.065f);
+        SceneWallAt(24, 0, -90, 50, 18, FY, 0.15f, 0.10f, 0.065f);
+        glColor3f(0.28f, 0.18f, 0.10f);
+        TexBox(0, FY + 1.1f, -23.85f, 48, 2.2f, 0.3f, 8, 1);
+        TexBox(0, FY + 1.1f, 23.85f, 48, 2.2f, 0.3f, 8, 1);
+        TexBox(-23.85f, FY + 1.1f, 0, 0.3f, 2.2f, 48, 8, 1);
+        TexBox(23.85f, FY + 1.1f, 0, 0.3f, 2.2f, 48, 8, 1);
+        // the board's table: four kit tables in a 2x2 grid, their tops
+        // meeting exactly at TT so the frame sits on a single surface
+        {
+            const float tsy = (TT - FY) / 0.33f;
+            PlaceRoomModel(rmKTable, -2.94f, FY, -2.95f, 0, 7.0f, tsy, 13.1f);
+            PlaceRoomModel(rmKTable,  2.94f, FY, -2.95f, 0, 7.0f, tsy, 13.1f);
+            PlaceRoomModel(rmKTable, -2.94f, FY,  2.95f, 0, 7.0f, tsy, 13.1f);
+            PlaceRoomModel(rmKTable,  2.94f, FY,  2.95f, 0, 7.0f, tsy, 13.1f);
+        }
+        ContactShadow(0, 0, FY + 0.045f, 12.8f, 12.8f, lx, lz, 0.30f);
+        // the players' armchairs on the two playing sides, slightly angled
+        PlaceRoomModelC(rmKLounge, -1.2f, FY, 9.6f, -10.0f, 8.75f);
+        PlaceRoomModelC(rmKLounge, 1.2f, FY, -9.6f, 170.0f, 8.75f);
+        ContactShadow(-1.2f, 9.6f, FY + 0.045f, 6.8f, 6.4f, lx, lz, 0.35f);
+        ContactShadow(1.2f, -9.6f, FY + 0.045f, 6.8f, 6.4f, lx, lz, 0.35f);
+        // two bookcases on the back wall, filled with the kit's book rows
+        PlaceRoomModelC(rmKShelf, -7.0f, FY, -22.2f, 180.0f, 10.8f);
+        PlaceRoomModelC(rmKShelf, 2.6f, FY, -22.2f, 180.0f, 10.8f);
+        {
+            const float levels[3] = {0.13f, 0.37f, 0.61f};
+            const float units[2] = {-7.0f, 2.6f};
+            for (int u = 0; u < 2; u++)
+                for (int l = 0; l < 3; l++)
+                    for (int sg = 0; sg < 4; sg++) {
+                        if ((l + sg + u) % 5 == 4) continue; // a lived-in gap
+                        float dx = -0.27f + sg * 0.18f;
+                        float jit = (float)((l * 7 + sg * 3 + u * 5) % 9) - 4.0f;
+                        PlaceRoomModelC(rmKBooks, units[u] - dx * 10.8f, FY + levels[l] * 10.8f, -21.25f, 180.0f + jit, 10.8f);
+                    }
+        }
+        PlaceRoomModelC(rmKRadio, -7.0f, FY + 9.5f, -22.2f, 165.0f, 4.2f); // the radio lives on top of the left bookcase
+        ContactShadow(-2.2f, -22.2f, FY + 0.045f, 17.6f, 4.4f, lx, lz, 0.30f);
+        // flat-colour wall art flanking the bookcases
+        SceneBox(-16.5f, 3.4f, -23.8f, 4.6f, 3.4f, 0.18f, 0.23f, 0.14f, 0.07f);
+        SceneBox(-16.5f, 3.4f, -23.68f, 3.9f, 2.7f, 0.18f, 0.20f, 0.38f, 0.36f);
+        SceneBox(13.5f, 3.4f, -23.8f, 4.6f, 3.4f, 0.18f, 0.23f, 0.14f, 0.07f);
+        SceneBox(13.5f, 3.4f, -23.68f, 3.9f, 2.7f, 0.18f, 0.55f, 0.38f, 0.16f);
+        // a sofa and coffee table along the right wall
+        PlaceRoomModelC(rmKSofa, 21.6f, FY, 0.5f, 90.0f, 9.57f);
+        PlaceRoomModelC(rmKCoffee, 16.9f, FY, 0.5f, 90.0f, 8.0f);
+        PlaceRoomModelC(rmKPlant, 16.9f, FY + 1.84f, 2.2f, 0, 7.0f);
+        ContactShadow(21.6f, 0.5f, FY + 0.045f, 4.4f, 9.8f, lx, lz, 0.32f);
+        ContactShadow(16.9f, 0.5f, FY + 0.045f, 3.6f, 5.6f, lx, lz, 0.30f);
+        // a work desk in the left-back corner: desk, office chair, laptop
+        PlaceRoomModelC(rmKDesk, -21.3f, FY, -8.0f, 270.0f, 10.0f);
+        PlaceRoomModelC(rmKDeskChair, -17.9f, FY, -8.0f, 90.0f, 6.2f);
+        PlaceRoomModelC(rmKLaptop, -21.2f, FY + 3.8f, -8.0f, 270.0f, 5.5f);
+        PlaceRoomModelC(rmKTrash, -22.6f, FY, -3.2f, 0, 3.6f);
+        ContactShadow(-21.3f, -8.0f, FY + 0.045f, 4.4f, 7.8f, lx, lz, 0.30f);
+        // a reading corner in the left-front: chair, floor lamp, side table
+        PlaceRoomModelC(rmKChair, -18.8f, FY, 17.8f, 222.0f, 8.7f);
+        PlaceRoomModelC(rmKLamp, -21.5f, FY, 20.8f, 0, 10.0f);
+        PlaceRoomModelC(rmKSideTable, -16.4f, FY, 20.9f, 0, 5.5f);
+        PlaceRoomModelC(rmKPlant, -16.4f, FY + 2.1f, 20.9f, 40.0f, 6.0f);
+        ContactShadow(-18.8f, 17.8f, FY + 0.045f, 2.4f, 2.4f, lx, lz, 0.32f);
+        // a book row on the table beside the board, as before
+        PlaceRoomModelC(rmKBooks, -6.6f, TT, -3.4f, 15.0f, 10.8f);
+        // THE light source: the kit's ceiling lamp hangs so the bulb
+        // sphere sits inside its shade at liveLightPos - the same point
+        // the lighting and the projected piece shadows are computed
+        // from - and sways with it
+        glColor3f(0.10f, 0.10f, 0.10f);
+        TexBox(lx, (ly + 2.1f + 13.8f) / 2, lz, 0.05f, 13.8f - (ly + 2.1f), 0.05f, 1, 1);
+        PlaceRoomModelC(rmKCeiling, lx, ly - 0.2f, lz, 0, 10.0f);
+        glDisable(GL_LIGHTING);
+        ShaderFlat();
+        glColor3f(1.0f, 0.92f, 0.70f);
+        glPushMatrix();
+            glTranslatef(lx, ly, lz);
+            glutSolidSphere(0.30, 14, 10);
+        glPopMatrix();
+        ShaderLit();
+        glEnable(GL_LIGHTING);
+    
+    } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
+        SceneFloorTex(-70, -70, 70, 70, -0.51f, grassTex, 5.0f, 1.0f, 1.0f, 1.0f);
+        if (grainTex != 0) {
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, grainTex);
+            SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.66f, 0.66f, 0.63f);
+            glDisable(GL_TEXTURE_2D);
+        } else {
+            SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.62f, 0.62f, 0.60f);
+        }
+        SceneBox(0, -0.06f, -11.8f, 27, 0.9f, 0.8f, 0.14f, 0.29f, 0.12f);
+        SceneBox(0, -0.06f, 11.8f, 27, 0.9f, 0.8f, 0.15f, 0.30f, 0.13f);
+        SceneBox(-13.9f, -0.06f, 0, 0.8f, 0.9f, 22.8f, 0.14f, 0.29f, 0.12f);
+        SceneBox(13.9f, -0.06f, 0, 0.8f, 0.9f, 22.8f, 0.15f, 0.30f, 0.13f);
+        SceneBall(-8.5f, -0.05f, -6.5f, 1.3f, 0.16f, 0.32f, 0.14f);
+        SceneBall(-7.5f, 0.30f, -6.1f, 0.85f, 0.20f, 0.38f, 0.17f);
+        SceneBall(8.5f, -0.12f, -6.0f, 1.15f, 0.18f, 0.35f, 0.15f);
+        SceneBall(9.4f, 0.22f, -5.6f, 0.8f, 0.21f, 0.39f, 0.18f);
+        SceneBall(-8.0f, -0.08f, 6.5f, 1.25f, 0.15f, 0.30f, 0.13f);
+        SceneBall(-7.1f, 0.26f, 6.9f, 0.82f, 0.19f, 0.36f, 0.16f);
+        SceneBall(9.0f, -0.02f, 6.5f, 1.4f, 0.17f, 0.33f, 0.14f);
+        SceneBall(10.0f, 0.34f, 6.9f, 0.9f, 0.20f, 0.38f, 0.17f);
+        SceneBox(-10.5f, 0.99f, -8.5f, 0.6f, 3.0f, 0.6f, 0.35f, 0.22f, 0.12f);
+        SceneBall(-10.5f, 3.4f, -8.5f, 2.4f, 0.13f, 0.28f, 0.12f);
+        SceneBall(-9.3f, 2.7f, -8.1f, 1.6f, 0.16f, 0.32f, 0.14f);
+        SceneBall(-11.7f, 2.8f, -8.9f, 1.5f, 0.15f, 0.30f, 0.13f);
+        SceneBox(10.5f, 0.99f, -8.5f, 0.6f, 3.0f, 0.6f, 0.35f, 0.22f, 0.12f);
+        SceneBall(10.5f, 3.4f, -8.5f, 2.5f, 0.14f, 0.29f, 0.12f);
+        SceneBall(11.8f, 2.7f, -8.1f, 1.7f, 0.17f, 0.33f, 0.15f);
+        SceneBall(9.3f, 2.9f, -9.0f, 1.5f, 0.15f, 0.31f, 0.13f);
+        SceneBox(-11, 0.99f, 11, 0.6f, 3.0f, 0.6f, 0.35f, 0.22f, 0.12f);
+        SceneBall(-11, 3.4f, 11, 2.1f, 0.13f, 0.28f, 0.12f);
+        SceneBall(-9.9f, 2.8f, 11.4f, 1.4f, 0.16f, 0.32f, 0.14f);
+        SceneBall(-12.1f, 2.9f, 10.6f, 1.3f, 0.15f, 0.30f, 0.13f);
+        const float fc[4][3] = {{0.92f, 0.35f, 0.38f}, {0.96f, 0.80f, 0.30f}, {0.85f, 0.55f, 0.85f}, {0.95f, 0.95f, 0.95f}};
+        for (int i = 0; i < 70; i++) {
+            float a = i * 2.39996f;
+            float rad = 7.5f + (i % 13) * 0.55f;
+            float fx = cosf(a) * rad * 1.25f, fz = sinf(a) * rad * 0.95f;
+            if (fabsf(fx) < 7.2f && fabsf(fz) < 5.9f) continue;
+            if (fabsf(fx) > 13.2f || fabsf(fz) > 11.2f) continue;
+            SceneBall(fx, -0.40f, fz, 0.09f, fc[i % 4][0], fc[i % 4][1], fc[i % 4][2]);
+        }
+    } else if (sc.kind == 3) { // Midnight: plank floor in the dark, cypresses, stars and the moon itself
+        GLuint floorTex = (boardTex != 0) ? boardTex : woodDarkTex;
+        SceneFloorTex(-70, -70, 70, 70, -0.51f, floorTex, 6.0f, 0.15f, 0.16f, 0.21f);
+        if (grainTex != 0) {
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, grainTex);
+            SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.36f, 0.39f, 0.46f);
+            glDisable(GL_TEXTURE_2D);
+        } else {
+            SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.10f, 0.11f, 0.14f);
+        }
+        const float cp[5][3] = {{-11, -9, 5.2f}, {12, -8, 6.0f}, {-13, 7, 4.4f}, {10, 10, 5.4f}, {0, -14, 4.8f}};
+        for (int i = 0; i < 5; i++) {
+            glColor3f(0.035f, 0.06f, 0.05f);
+            glPushMatrix();
+                glTranslatef(cp[i][0], -0.51f, cp[i][1]);
+                glRotatef(-90.0f, 1, 0, 0);
+                glutSolidCone(0.85, cp[i][2], 12, 4);
+            glPopMatrix();
+        }
+        glDisable(GL_LIGHTING);
+        glColor3f(0.90f, 0.93f, 1.0f);
+        glPointSize(1.6f);
+        glBegin(GL_POINTS);
+            for (int i = 0; i < 160; i++) {
+                float a = (i * 137.5f) * 0.0174533f;
+                float e = 0.15f + 0.75f * ((i * 61) % 100) / 100.0f;
+                float r = 55.0f;
+                glVertex3f(r * cosf(e) * cosf(a), r * sinf(e), r * cosf(e) * sinf(a));
+            }
+        glEnd();
+        float ml = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]);
+        glColor3f(0.90f, 0.94f, 1.0f);
+        glPushMatrix();
+            glTranslatef(liveLightPos[0] / ml * 52, liveLightPos[1] / ml * 52, liveLightPos[2] / ml * 52);
+            glutSolidSphere(2.3, 20, 14);
+        glPopMatrix();
+        glEnable(GL_LIGHTING);
+    }
+}
+
+void DrawFrame() {
+    RichBindWhite();
+    const Theme& th = THEMES[themeIndex];
+    bool tex = (settings.quality >= 1);
+    GLuint wood = (boardTex != 0) ? boardTex : woodDarkTex;
+    // the board's body: an inset plinth, darker than the top
+    if (tex) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, wood); glColor3f(0.52f, 0.50f, 0.48f); }
+    else glColor3f(th.frame[0] * 0.7f, th.frame[1] * 0.7f, th.frame[2] * 0.7f);
+    TexBox(0, -0.285f, 0, 10.3f, 0.45f, 8.9f, 4, 1);
+    // rails: the apron the trays and coordinates live on (top at -0.01)
+    if (tex) glColor3f(0.92f, 0.90f, 0.88f);
+    else glColor3f(th.frame[0], th.frame[1], th.frame[2]);
+    TexBox(-4.68f, -0.035f, 0, 1.24f, 0.05f, 9.2f, 4, 1);
+    TexBox(4.68f, -0.035f, 0, 1.24f, 0.05f, 9.2f, 4, 1);
+    TexBox(0, -0.035f, -4.3f, 8.12f, 0.05f, 0.6f, 4, 1);
+    TexBox(0, -0.035f, 4.3f, 8.12f, 0.05f, 0.6f, 4, 1);
+    // a maple inlay line between the squares and the rails
+    if (tex) { glBindTexture(GL_TEXTURE_2D, woodLightTex); glColor3f(1.0f, 0.97f, 0.90f); }
+    else glColor3f(th.frame[0] * 1.5f, th.frame[1] * 1.5f, th.frame[2] * 1.5f);
+    TexBox(-4.045f, -0.031f, 0, 0.07f, 0.058f, 8.16f, 3, 1);
+    TexBox(4.045f, -0.031f, 0, 0.07f, 0.058f, 8.16f, 3, 1);
+    TexBox(0, -0.031f, -4.045f, 8.16f, 0.058f, 0.07f, 3, 1);
+    TexBox(0, -0.031f, 4.045f, 8.16f, 0.058f, 0.07f, 3, 1);
+    // a raised lip around the outer edge
+    if (tex) { glBindTexture(GL_TEXTURE_2D, wood); glColor3f(1.0f, 0.98f, 0.95f); }
+    else glColor3f(th.frame[0] * 1.2f, th.frame[1] * 1.2f, th.frame[2] * 1.2f);
+    TexBox(-5.24f, -0.017f, 0, 0.12f, 0.048f, 9.2f, 4, 1);
+    TexBox(5.24f, -0.017f, 0, 0.12f, 0.048f, 9.2f, 4, 1);
+    TexBox(0, -0.017f, -4.54f, 10.36f, 0.048f, 0.12f, 4, 1);
+    TexBox(0, -0.017f, 4.54f, 10.36f, 0.048f, 0.12f, 4, 1);
+    if (tex) glDisable(GL_TEXTURE_2D);
+}
+
+// flat board overlays (v1.14): translucent markers lying on the
+// tiles themselves, the way modern chess UIs draw them
+void MarkerQuad(float cx, float cz, float half, float y, float r, float g, float b, float a) {
+    glColor4f(r, g, b, a);
+    glBegin(GL_QUADS);
+        glVertex3f(cx - half, y, cz - half);
+        glVertex3f(cx + half, y, cz - half);
+        glVertex3f(cx + half, y, cz + half);
+        glVertex3f(cx - half, y, cz + half);
+    glEnd();
+}
+
+void MarkerDisc(float cx, float cz, float rad, float y, float r, float g, float b, float a) {
+    glColor4f(r, g, b, a);
+    glBegin(GL_TRIANGLE_FAN);
+        glVertex3f(cx, y, cz);
+        for (int i = 0; i <= 20; i++) {
+            float t = i * 0.3141593f;
+            glVertex3f(cx + rad * cosf(t), y, cz + rad * sinf(t));
+        }
+    glEnd();
+}
+
+void MarkerRing(float cx, float cz, float rIn, float rOut, float y, float r, float g, float b, float a) {
+    glColor4f(r, g, b, a);
+    glBegin(GL_TRIANGLE_STRIP);
+        for (int i = 0; i <= 28; i++) {
+            float t = i * 0.2243995f;
+            float c = cosf(t), s = sinf(t);
+            glVertex3f(cx + rIn * c, y, cz + rIn * s);
+            glVertex3f(cx + rOut * c, y, cz + rOut * s);
+        }
+    glEnd();
+}
+
+// soft radial glow (v1.17, Chess Ultra language): concentric discs,
+// faint at the rim and hot in the centre, so a marker reads as light
+// pooled on the board instead of a shape pasted onto it
+void GlowDisc(float cx, float cz, float rad, float y, float r, float g, float b, float a) {
+    static const float LAYERS[5][2] = {
+        {1.00f, 0.16f}, {0.80f, 0.30f}, {0.60f, 0.48f}, {0.42f, 0.70f}, {0.26f, 0.95f}
+    };
+    for (int i = 0; i < 5; i++)
+        MarkerDisc(cx, cz, rad * LAYERS[i][0], y, r, g, b, a * LAYERS[i][1]);
+}
+
+// a ring of light with feathered edges (capture targets)
+void GlowRing(float cx, float cz, float y, float r, float g, float b, float a) {
+    MarkerRing(cx, cz, 0.34f, 0.54f, y, r, g, b, a * 0.30f);
+    MarkerRing(cx, cz, 0.38f, 0.50f, y, r, g, b, a * 0.55f);
+    MarkerRing(cx, cz, 0.41f, 0.47f, y, r, g, b, a * 0.80f);
+}
+
+// a square wash with feathered edges (last move): nested quads whose
+// alphas stack toward the middle
+void GlowSquare(float cx, float cz, float y, float r, float g, float b, float a) {
+    MarkerQuad(cx, cz, 0.50f, y, r, g, b, a * 0.38f);
+    MarkerQuad(cx, cz, 0.42f, y, r, g, b, a * 0.34f);
+    MarkerQuad(cx, cz, 0.34f, y, r, g, b, a * 0.30f);
+}
+
+void MarkerBorder(float cx, float cz, float y, float r, float g, float b, float a) {
+    glColor4f(r, g, b, a);
+    float o = 0.462f, w = 0.05f;
+    glBegin(GL_QUADS);
+        glVertex3f(cx - o, y, cz - o); glVertex3f(cx + o, y, cz - o); glVertex3f(cx + o, y, cz - o + w); glVertex3f(cx - o, y, cz - o + w);
+        glVertex3f(cx - o, y, cz + o - w); glVertex3f(cx + o, y, cz + o - w); glVertex3f(cx + o, y, cz + o); glVertex3f(cx - o, y, cz + o);
+        glVertex3f(cx - o, y, cz - o + w); glVertex3f(cx - o + w, y, cz - o + w); glVertex3f(cx - o + w, y, cz + o - w); glVertex3f(cx - o, y, cz + o - w);
+        glVertex3f(cx + o - w, y, cz - o + w); glVertex3f(cx + o, y, cz - o + w); glVertex3f(cx + o, y, cz + o - w); glVertex3f(cx + o - w, y, cz + o - w);
+    glEnd();
+}
+

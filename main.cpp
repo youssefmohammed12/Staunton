@@ -1,0 +1,609 @@
+#include "Staunton.h"
+
+// =====================================================================
+//  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.17 "Light, not paint": the board markers change language
+//  from flat web overlays to the way a 3D game (Chess Ultra)
+//  draws them - warm gold light pooled on the squares. The
+//  selection is a feathered radial glow, quiet moves are small
+//  soft discs of light, captures are a feathered ring of light
+//  around the enemy piece's base, the last move is a faint
+//  feathered wash, hover merely lifts the light on a square,
+//  and check keeps its red glow. The HUD strips back to two
+//  slim corner plates (name + clock; the AI's level rides in
+//  its plate), one side plate carrying eval, material and the
+//  last moves, and a single bottom-centre status line that
+//  appears only when there is news. The eval bar, the footer
+//  strip and the scattered corner chips are gone.
+//  v1.18 "Phase 2 - the camera option": a cinematic camera
+//  in the Chess Ultra mood - low (24 degrees), close (10.2),
+//  near table level - as an option only, never the default:
+//  a Graphics-tab row or the V key eases the camera to the
+//  preset, orbiting stays capped low while it is on, and the
+//  choice persists (cine=). The scene work from the original
+//  phase-2 sketch is deferred to a later full scene rebuild
+//  with ready-made assets.
+//  v1.19 "The new Study": that rebuild, first room. The Study
+//  is furnished with real models (Poly Haven, CC0) through a
+//  new multi-material OBJ loader: the board rests on a dining
+//  table whose top meets the board base, two armchairs, a
+//  side table and vase, bookshelves, a grandfather clock, a
+//  framed picture, and a stack of encyclopedias on the table.
+//  The room floor drops to real furniture depth. One visible
+//  light source: an industrial pendant whose bulb sits exactly
+//  at the scene light point, so the shading, the projected
+//  piece shadows and the soft contact shadows under the
+//  furniture all agree on where the light is. The other
+//  scenes are untouched.
+//  v1.20 "Rich renderer, phase 1": an opt-in shader path for
+//  the 3D world (Graphics tab: Renderer Classic / Rich, rich=).
+//  Per-pixel lighting replaces per-vertex: the room models
+//  finally use the normal and ARM (occlusion / roughness /
+//  metalness) maps they ship with, lit by a Blinn-Phong core
+//  with a small analytic environment for reflections. Geometry
+//  and draw order are unchanged; unlit overlays (glow markers,
+//  shadow quads, contact shadows) pass through flat. Classic
+//  remains the default, and any shader failure falls back to
+//  it silently. Phase 2 will tune the board and pieces.
+//  v1.22 "Rich renderer, phase 2 - real light": the analytic
+//  environment is replaced by a real one - a CC0 HDRI of a
+//  wood-panelled interior (Poly Haven, cayley_interior),
+//  stored as two equirect BMPs in textures/ (env_map for
+//  reflections, mipmapped so roughness blurs it; env_irr,
+//  pre-blurred, for ambient irradiance). The lit path now
+//  works in linear colour: textures decode from sRGB, fog
+//  blends in linear, and the frame ends with ACES filmic
+//  tone mapping and gamma. The flat overlay path is
+//  unchanged. If the env files are missing, the shader
+//  falls back to the v1.20 analytic environment.
+//  v1.17.1: the side plate collapses with Tab to its minimal
+//  lines (eval, material) and expands back; expanded, it is
+//  only as tall as its rows. The choice persists (panel=).
+//  v1.16 "Copied from the best": the markers now use
+//  Chessground's own published values (Lichess's board) -
+//  move dots rgba(20,85,30,0.5) at 21% with the dark rim,
+//  capture rings from 80% out, selected rgba(20,85,30,0.5),
+//  last move rgba(155,199,0,0.41), check as their radial red
+//  gradient in four layers, hover as their destination fill.
+//  Hue carries these on light and dark squares alike; greys
+//  and whites did not. The HUD text is light everywhere now -
+//  it all sits on dark chips (status pill, corner panels), so
+//  it reads on every scene including the Garden. And a
+//  captured piece no longer vanishes: it holds for the
+//  impact, then arcs to its tray slot, shrinking to tray
+//  size, landing exactly where the tray will draw it.
+//  v1.15 "Usability pass": coordinates shrink to print size;
+//  the board markers adopt the proportions the big chess sites
+//  converged on (Chessground measurements) - move dots at 32%
+//  of the square in neutral dark layers, capture rings at 94%
+//  under the piece, check as a layered red glow, yellow-green
+//  last move - plus a hover frame on movable pieces and legal
+//  targets. The HUD gains clock panels (gold edge on the side
+//  to move, red under 30 s), a status pill and a single quiet
+//  footer line; the eval bar gets a border and a centre tick.
+//  Fullscreen arrives: F11 anywhere, a Graphics-tab row, and
+//  the choice persists in settings.txt.
+//  v1.14 "Printed coordinates + pro markers": coordinates are
+//  stroke glyphs printed flat on all four rails, one set per
+//  player, each reading from its own side (the old bitmap text
+//  billboarded above the surface and only served White). The
+//  selection / last-move / check / hint markers are now flat
+//  translucent overlays on the tiles - a bordered gold selection,
+//  soft discs for moves, clean rings for captures - and the
+//  Settings screen gains a Board theme row, so the board can be
+//  changed mid-game from the pause menu.
+//  v1.13 "Board + scenes rework": the squares carry a neutral
+//  wood grain under every theme (lacquer sheen on High) and the
+//  frame is built up like a real board - inset plinth, plank
+//  rails, a maple inlay line, a raised outer lip. The scenes
+//  grew up too: Study gets a plank floor, a bordered rug,
+//  wainscot walls, books and a hanging lamp that sways with the
+//  light; the Garden gets a mottled lawn, stone slab, hedges,
+//  fuller trees and flowers; Midnight gets a plank floor,
+//  cypress silhouettes and a visible moon riding the light path.
+//  v1.12.2 "Startup + think budget": models load through a fast
+//  parser with a binary cache (king.obj.bin beside each .obj -
+//  later launches skip the text parse), only the tiers the
+//  current settings use are loaded (others top up on demand),
+//  and the AI thinks under a hard budget (0.3/0.8/1.5 s by level)
+//  via iterative deepening, so Hard can never stall on a position.
+//  v1.12.1 "Lean shadows": shadow casters project the LOW-POLY
+//  lists (silhouette-identical, ~13x cheaper) and skip material
+//  and texture state - on High, shadows were two of the three
+//  full-detail draws every frame.
+//  v1.12 "New pieces + board rework": the Polyy.AI CC0 Staunton
+//  set (full detail ~55k tris/piece on High, its low-poly twins
+//  on Medium, the original Grab3D set stays as Low), baked to
+//  game scale with measured base radii; the pack's own textures
+//  were rejected (AI-generated blotches baked in) - the set runs
+//  on the game's procedural maple/walnut instead. The board
+//  frame wears Poly Haven's CC0 dark planks (textures/planks.bmp).
+//  The king finally has his cross.
+//  v1.11.2 "Smooth camera": input moves a camera TARGET and the
+//  camera eases to it every frame, so dragging the camera glides
+//  instead of stepping with bursty mouse events.
+//  v1.11.1 "Performance": a measurement overlay (Graphics tab) -
+//  FPS, worst frame gap, AI think time - plus a cheaper soft-
+//  shadow fringe pass. Pairs with the project file now building
+//  the Debug target with -O2 (an unoptimized build was the main
+//  source of the game's lag on the developer's laptop).
+//  v1.11 "Graphics": a Graphics tab (Shadows, Piece animation,
+//  Quality) split out of Settings. Quality Low = the game as it
+//  was; Medium adds anti-aliasing and generated wood grain on the
+//  pieces and frame; High adds bevelled inlaid board tiles, a
+//  polished lacquer specular and soft-edged projected shadows.
+//  v1.10 "Moving light": the light lives - the Garden's sun arcs
+//  across the sky in 180 s (warming as it lowers, sky tinting
+//  with it), Midnight's moon circles in 240 s, the Study's lamp
+//  sways gently. Shadows trace the same live light every frame.
+//  v1.9 "Real shadows": Shadows = High now draws true projected
+//  shadows - each piece's silhouette cast from the scene's light
+//  onto the board (stencil-buffered, darkened once, stretching
+//  as a piece hops). Low keeps the classic blobs. The main menu
+//  also gains the Scene row next to Theme.
+//  v1.8 "Scenes": the board sits in a place - Classic (the
+//  original white void), The Study (warm dark room, wooden table,
+//  lamplight), The Garden (lawn, stone slab, trees, daylight) and
+//  Midnight (dark floor, slate, stars, moonlight). Each scene sets
+//  its own light and fog. Chosen in Settings, cycled in game with
+//  B, remembered between runs.
+//  v1.7.2 fixes: only the on-screen arrows (or just around them)
+//  change a setting now, and the arrows move - a gentle breathing
+//  on the selected row and a pop when pressed. A Windows SetTimer
+//  heartbeat restarts the game loop if it ever stalls in the
+//  background (the Alt-Tab freeze, attacked at the OS level).
+//  v1.7.1 fixes: the AI no longer waits for an animation that
+//  never runs when animation is off; the timer chain revives from
+//  any window event (the Alt-Tab freeze); clicks on the on-screen
+//  < > arrows in menus/settings now go back/forward by side.
+//  v1.7 "Settings": a settings screen (from the menu and from
+//  pause) - music volume and effects volume separately, shadow
+//  quality Off/Low/High, piece animation on/off, camera speed -
+//  saved to settings.txt and reloaded at startup. Effects now
+//  play through waveOut too, so their volume is real.
+//  v1.6.1: music playback rebuilt on the waveOut API (see below).
+//  v1.6 "The Menu": the game opens on a start menu (the board
+//  slowly orbiting behind it) - choose Play vs AI / Two Players /
+//  Load PGN and set difficulty, your colour, time control and theme
+//  right there. A Controls screen presents every key properly, Esc
+//  pauses with its own menu, and quiet composed music loops from
+//  sounds/music.wav (M toggles it).
+//  v1.5 "Finish the match": resign (X, press twice), draw offers
+//  (D - the AI judges by the evaluation, a second player accepts
+//  with D), a game-over result panel with N for a new game, real
+//  sound effects from the sounds/ folder (MessageBeep fallback),
+//  and a fix for the window freezing after Alt-Tab away and back.
+//  v1.4 "Real app": save/load games as PGN (P / L), step through the
+//  game move by move with the Left/Right arrow keys, four board
+//  themes (T), and time controls with increment (K): 10+0, 5+0,
+//  3+2, 5+3, 15+10 or no clock.
+//  v1.3 "Real pieces": the pieces are now true 3D models (Staunton
+//  set by Grab3D, CC0 1.0 public domain) loaded from the models/
+//  folder beside the game. If a model file is missing, the game
+//  falls back to the built-in lathe pieces, so it always runs.
+//  v1.2 "Brain": a stronger engine (piece-square tables, move-ordered
+//  alpha-beta with quiescence, an opening book), three difficulty
+//  levels, the AI can play either colour, a hint key (H) and a live
+//  evaluation bar. The knight is now a true extruded horse-head
+//  profile and the bishop is slimmer, per Youssef's eye.
+//  v1.1 "Feel": gliding pieces, clickable promotion picker, captured
+//  pieces on 3D trays, Staunton profiles, glossy materials.
+//  Full rules: legal moves, check, checkmate, stalemate, castling,
+//  en passant, promotion (your choice), chess clocks, draws by the
+//  fifty-move rule, threefold repetition and insufficient material.
+//  Board: row 0 = rank 8 (black side), row 7 = rank 1 (white side).
+//  Piece codes: 1 pawn, 2 knight, 3 bishop, 4 rook, 5 queen, 6 king.
+//  Positive = white, negative = black, 0 = empty.
+
+// ----------------------------- settings (v1.7) -----------------------------
+// Player-tweakable, saved to settings.txt beside the game and
+// reloaded at startup: music/effects volume, shadow quality,
+// piece animation, camera speed.
+// performance measurement state (v1.11.1; functions near DisplayAll)
+int perfFrames = 0, perfWindowStart = 0, perfLastFrameMs = 0;
+int perfWorstMs = 0, perfWorstShown = 0;
+float perfFps = 0.0f;
+int aiThinkMs = -1;
+
+Settings settings;
+
+void SaveSettings() {
+    FILE* f = fopen("settings.txt", "w");
+    if (!f) return;
+    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\n",
+            settings.musicVol, settings.sfxVol, settings.shadows,
+            settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
+            settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
+            settings.cine ? 1 : 0, settings.rich ? 1 : 0);
+    fclose(f);
+}
+
+void LoadSettings() {
+    FILE* f = fopen("settings.txt", "r");
+    if (!f) return;
+    char line[64];
+    while (fgets(line, sizeof(line), f)) {
+        int v;
+        if (sscanf(line, "music=%d", &v) == 1) settings.musicVol = max(0, min(100, v));
+        else if (sscanf(line, "sfx=%d", &v) == 1) settings.sfxVol = max(0, min(100, v));
+        else if (sscanf(line, "shadows=%d", &v) == 1) settings.shadows = max(0, min(2, v));
+        else if (sscanf(line, "anim=%d", &v) == 1) settings.anim = (v != 0);
+        else if (sscanf(line, "cam=%d", &v) == 1) settings.camSpeed = max(0, min(2, v));
+        else if (sscanf(line, "scene=%d", &v) == 1) settings.scene = max(0, min(3, v));
+        else if (sscanf(line, "quality=%d", &v) == 1) settings.quality = max(0, min(2, v));
+        else if (sscanf(line, "perf=%d", &v) == 1) settings.perf = (v != 0);
+        else if (sscanf(line, "fullscreen=%d", &v) == 1) settings.fullscreen = (v != 0);
+        else if (sscanf(line, "panel=%d", &v) == 1) settings.panel = (v != 0);
+        else if (sscanf(line, "cine=%d", &v) == 1) settings.cine = (v != 0);
+        else if (sscanf(line, "rich=%d", &v) == 1) settings.rich = (v != 0);
+    }
+    fclose(f);
+}
+
+float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 2 ? 1.7f : 1.0f; }
+
+// ----------------------------- fullscreen (v1.15) -----------------------------
+bool fullscreenOn = false;
+int savedWinX = 80, savedWinY = 80, savedWinW = 700, savedWinH = 700;
+
+void ToggleFullscreen() {
+    if (!fullscreenOn) {
+        savedWinX = glutGet(GLUT_WINDOW_X);
+        savedWinY = glutGet(GLUT_WINDOW_Y);
+        savedWinW = glutGet(GLUT_WINDOW_WIDTH);
+        savedWinH = glutGet(GLUT_WINDOW_HEIGHT);
+        fullscreenOn = true;
+        glutFullScreen();
+    } else {
+        fullscreenOn = false;
+        glutReshapeWindow(savedWinW, savedWinH);
+        glutPositionWindow(savedWinX, savedWinY);
+    }
+    settings.fullscreen = fullscreenOn;
+    SaveSettings();
+    glutPostRedisplay();
+}
+
+// Sound kinds: 0 move, 1 capture, 2 game end, 3 check.
+#ifdef _WIN32
+typedef BOOL (WINAPI *PlaySoundFn)(const char*, void*, unsigned long);
+static PlaySoundFn g_PlaySound = nullptr;
+static bool g_SoundTried = false;
+bool PlayWav(const char* file) {
+    if (!g_SoundTried) {
+        g_SoundTried = true;
+        HMODULE h = LoadLibraryA("winmm.dll");
+        if (h) g_PlaySound = (PlaySoundFn)GetProcAddress(h, "PlaySoundA");
+    }
+    if (!g_PlaySound) return false;
+    if (GetFileAttributesA(file) == INVALID_FILE_ATTRIBUTES) return false;
+    return g_PlaySound(file, nullptr, 0x00020000 | 0x0001) != 0; // SND_FILENAME | SND_ASYNC
+}
+#endif
+
+
+void OnDisplay() {
+    KickTimer();
+    glDisable(GL_TEXTURE_2D);
+    if (settings.quality >= 1) glEnable(GL_MULTISAMPLE); else glDisable(GL_MULTISAMPLE);
+    const SceneDef& sc = SCENES[settings.scene];
+    LiveScene LS;
+    ComputeLiveScene(LS);
+    glClearColor(LS.bg[0], LS.bg[1], LS.bg[2], 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    SetTransformations();
+
+    float lightPos[4] = {LS.lightPos[0], LS.lightPos[1], LS.lightPos[2], 1.0f};
+    glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
+    float lightCol[4] = {LS.lightCol[0], LS.lightCol[1], LS.lightCol[2], 1.0f};
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, lightCol);
+    float lightAmb[4] = {LS.amb[0], LS.amb[1], LS.amb[2], 1.0f};
+    glLightfv(GL_LIGHT0, GL_AMBIENT, lightAmb);
+    if (sc.fogDensity > 0.0f) {
+        float fogCol[4] = {LS.fogCol[0], LS.fogCol[1], LS.fogCol[2], 1.0f};
+        glEnable(GL_FOG);
+        glFogi(GL_FOG_MODE, GL_EXP2);
+        glFogfv(GL_FOG_COLOR, fogCol);
+        glFogf(GL_FOG_DENSITY, sc.fogDensity);
+    } else {
+        glDisable(GL_FOG);
+    }
+
+    RichBegin(sc.fogDensity > 0.0f, LS.lightPos[0], LS.lightPos[1], LS.lightPos[2]);
+    DrawScene();
+    if (soloIdx >= 0) { RichEnd(); return; } // solo stage: no board, no pieces
+    float defSpec[4] = {0.4f, 0.4f, 0.4f, 1.0f};
+    glMaterialfv(GL_FRONT, GL_SPECULAR, defSpec);
+    glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
+
+    DrawFrame();
+    DrawBoard();
+    if (settings.shadows == 2) DrawProjectedShadows();
+
+    for (int sq = 0; sq < 64; sq++) {
+        if (state.b[sq] == 0) continue;
+        if (anim.active && sq == anim.to) continue;
+        if (anim.active && anim.castle && sq == anim.rookTo) continue;
+        DrawPieceAt(state.b[sq], sq / 8, sq % 8);
+    }
+    if (anim.active) {
+        float t = anim.t > 1.0f ? 1.0f : anim.t;
+        float e = t * t * (3.0f - 2.0f * t);
+        float fx = anim.from % 8 - 4 + 0.5f, fz = anim.from / 8 - 4 + 0.5f;
+        float tx = anim.to % 8 - 4 + 0.5f, tz = anim.to / 8 - 4 + 0.5f;
+        float y = sin(3.14159f * t) * anim.hop;
+        DrawPieceWorld(anim.code, fx + (tx - fx) * e, fz + (tz - fz) * e, 1.0f, y);
+        if (anim.castle) {
+            float rfx = anim.rookFrom % 8 - 4 + 0.5f, rz = anim.rookFrom / 8 - 4 + 0.5f;
+            float rtx = anim.rookTo % 8 - 4 + 0.5f;
+            DrawPieceWorld(anim.rookCode, rfx + (rtx - rfx) * e, rz, 1.0f, sin(3.14159f * t) * 0.15f);
+        }
+    }
+
+    if (capFlight.active) {
+        float ft = capFlight.t > 1.0f ? 1.0f : capFlight.t;
+        float fe = ft < 0.18f ? 0.0f : (ft - 0.18f) / 0.82f;
+        fe = fe * fe * (3.0f - 2.0f * fe);
+        float fy = sinf(fe * 3.14159f) * 0.85f;
+        float fs = 1.0f - 0.4f * fe;
+        DrawPieceWorld(capFlight.code, capFlight.sx + (capFlight.tx - capFlight.sx) * fe,
+                       capFlight.sz + (capFlight.tz - capFlight.sz) * fe, fs, fy);
+    }
+
+    DrawCapturedTrays();
+    RichEnd();
+    glDisable(GL_TEXTURE_2D);
+    DrawCoordinates();
+}
+
+
+// -------------------- performance measurement (v1.11.1) --------------------
+void PerfFrameTick() {
+    int nowMs = glutGet(GLUT_ELAPSED_TIME);
+    if (perfLastFrameMs != 0 && perfWindowStart != 0) {
+        int gap = nowMs - perfLastFrameMs;
+        if (gap > perfWorstMs) perfWorstMs = gap;
+    }
+    perfLastFrameMs = nowMs;
+    if (perfWindowStart == 0) { perfWindowStart = nowMs; perfFrames = 0; return; }
+    perfFrames++;
+    if (nowMs - perfWindowStart >= 500) {
+        perfFps = perfFrames * 1000.0f / (nowMs - perfWindowStart);
+        perfWorstShown = perfWorstMs;
+        perfFrames = 0;
+        perfWindowStart = nowMs;
+        perfWorstMs = 0;
+    }
+}
+
+void DisplayAll() {
+    PerfFrameTick();
+    OnDisplay();
+    if (ui == UI_MENU) DrawMenu();
+    else if (ui == UI_CONTROLS) DrawControls();
+    else if (ui == UI_SETTINGS) DrawSettings();
+    else if (ui == UI_GRAPHICS) DrawGraphics();
+    else {
+        DrawHUD();
+        DrawPromoPicker();
+        if (paused) DrawPause();
+    }
+    glutSwapBuffers();
+}
+
+#ifdef _WIN32
+// Windows SetTimer heartbeat (v1.7.2): the OS delivers this through
+// the message queue GLUT pumps, independent of GLUT's own fragile
+// timer delivery - if the game loop's heartbeat ever stalls (the
+// Alt-Tab freeze), this restarts it within a tenth of a second.
+static void CALLBACK HeartbeatProc(HWND, UINT, UINT_PTR, DWORD) { KickTimer(); }
+#endif
+
+void InitGraphics(int argc, char** argv) {
+    glutInit(&argc, argv);
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
+    glutInitWindowSize(700, 700);
+    glutInitWindowPosition(100, 100);
+    glutCreateWindow("Chess - Staunton v1.18");
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+    glEnable(GL_COLOR_MATERIAL);
+    glEnable(GL_NORMALIZE);
+
+    gQuad = gluNewQuadric();
+    gluQuadricNormals(gQuad, GLU_SMOOTH);
+    LoadModels();
+    MakeWoodTexture(woodLightTex, 0.98f, 0.93f, 0.82f, 0.90f, 0.80f, 0.62f);
+    MakeWoodTexture(woodDarkTex, 0.30f, 0.20f, 0.12f, 0.11f, 0.07f, 0.04f);
+    {
+        const char* pn[7] = {"", "pawn", "knight", "bishop", "rook", "queen", "king"};
+        for (int t = 1; t <= 6; t++) {
+            char pathBuf[64];
+            snprintf(pathBuf, sizeof(pathBuf), "textures/light_%s.bmp", pn[t]);
+            pieceTexLight[t] = LoadBmpTexture(pathBuf);
+            snprintf(pathBuf, sizeof(pathBuf), "textures/dark_%s.bmp", pn[t]);
+            pieceTexDark[t] = LoadBmpTexture(pathBuf);
+        }
+    }
+    boardTex = LoadBmpTexture("textures/planks.bmp");
+    LoadRoomModels();
+    InitRichRenderer();
+    MakeWoodTexture(grainTex, 0.96f, 0.96f, 0.96f, 0.83f, 0.83f, 0.83f);
+    MakeGrassTexture();
+
+    float ambient[4] = {0.25f, 0.25f, 0.25f, 1.0f};
+    glLightfv(GL_LIGHT0, GL_AMBIENT, ambient);
+    float specular[4] = {0.4f, 0.4f, 0.4f, 1.0f};
+    glMaterialfv(GL_FRONT, GL_SPECULAR, specular);
+    glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
+
+    LoadSettings();
+    if (settings.fullscreen) { fullscreenOn = true; glutFullScreen(); }
+    Restart();
+    MusicStart();
+#ifdef TESTPROMO
+    for (int i = 0; i < 64; i++) state.b[i] = 0;
+    state.b[60] = KING; state.b[4] = -KING;
+    state.b[8] = PAWN;
+    state.b[27] = -QUEEN; state.b[28] = -PAWN; state.b[35] = PAWN; state.b[36] = KNIGHT;
+    state.b[20] = -ROOK; state.b[50] = BISHOP; state.b[45] = -BISHOP; state.b[52] = -KNIGHT;
+    state.wt = true; state.castling = 0; state.ep = -1;
+    EvaluateEnd();
+    promoPending = true; promoFrom = 8; promoTo = 0;
+#endif
+#ifdef TESTV14
+    ui = UI_GAME;
+    {
+        const char* mv[7] = {"e2e4","e7e5","f1c4","b8c6","d1h5","g8f6","h5f7"};
+        for (int i = 0; i < 7; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        SavePGN();
+        themeIndex = 2;
+        tcIndex = 3; activeTc = 3;
+        EnterReview();
+        ReviewStep(-1);
+        ReviewStep(-1);
+    }
+#endif
+#ifdef TESTV15
+    ui = UI_GAME;
+    {
+        const char* mv[7] = {"e2e4","e7e5","f1c4","b8c6","d1h5","g8f6","h5f7"};
+        for (int i = 0; i < 7; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+    }
+#endif
+#ifdef TESTV16
+    ui = UI_CONTROLS;
+    controlsReturn = 0;
+#endif
+#ifdef TESTV17
+    ui = UI_SETTINGS;
+    settingsReturn = 0;
+#endif
+#ifdef TESTV18
+    settings.scene = TESTV18;
+    ui = UI_GAME;
+#endif
+#ifdef TESTV19
+    settings.shadows = 2;
+    ui = UI_GAME;
+#endif
+#ifdef TESTV19L
+    settings.shadows = 1;
+    ui = UI_GAME;
+#endif
+#ifdef TESTV111
+    settings.quality = TESTV111;
+    settings.shadows = 2;
+    ui = UI_GAME;
+#endif
+#ifdef TESTV117
+    settings.scene = TESTV117;
+    ui = UI_GAME;
+    {
+        const char* mv[6] = {"e2e4","e7e5","g1f3","b8c6","f1b5","a7a6"};
+        for (int i = 0; i < 6; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        selectedFrom = 51; // the d2 pawn, held selected: glow + move discs
+        currentLegal = LegalMoves(state, state.wt);
+        camPhi = 52.0f; camDist = 11.5f;
+    }
+#endif
+#ifdef TESTV118
+    settings.scene = TESTV118;
+    ui = UI_GAME;
+    {
+        const char* mv[6] = {"e2e4","e7e5","g1f3","b8c6","f1b5","a7a6"};
+        for (int i = 0; i < 6; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        selectedFrom = 51;
+        currentLegal = LegalMoves(state, state.wt);
+        // no camera lines: the framing under test is the game's own
+    }
+#endif
+    {
+        const char* soloEnv = getenv("STAUNTON_SOLO");
+        if (soloEnv) {
+            soloIdx = atoi(soloEnv);
+            settings.scene = 1; settings.rich = true; ui = UI_GAME;
+            if (getenv("STAUNTON_CLASSIC")) settings.rich = false;
+            camTheta = 38.0f; camPhi = 46.0f; camDist = 11.5f;
+            if (soloIdx == 6 || soloIdx == 7 || soloIdx == 10) { camDist = 17.5f; camPhi = 48.0f; }
+            if (soloIdx == 11) { camDist = 16.0f; camPhi = 50.0f; }
+            if (soloIdx == 4 || soloIdx == 5) { camDist = 6.0f; camPhi = 58.0f; }
+        }
+    }
+#ifdef TESTRICH
+    settings.scene = 1; // The Study under the Rich renderer
+    settings.rich = true;
+    ui = UI_GAME;
+    camTheta = -64.0f; camPhi = 35.0f; camDist = 15.0f; // just past the near armchair, looking in
+#endif
+#ifdef TESTV119
+    settings.scene = 1; // The Study, rebuilt
+    ui = UI_GAME;
+    {
+        const char* mv[6] = {"e2e4","e7e5","g1f3","b8c6","f1b5","a7a6"};
+        for (int i = 0; i < 6; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        selectedFrom = 51;
+        currentLegal = LegalMoves(state, state.wt);
+        camPhi = 46.0f; camDist = 15.5f; // wide enough to judge the room
+    }
+#endif
+    if (settings.cine) { camPhi = 24.0f; camDist = 10.2f; } // cinematic start framing (v1.18)
+    camThetaT = camTheta; camPhiT = camPhi; camDistT = camDist; // test hooks set the camera directly
+    glutDisplayFunc(DisplayAll);
+    glutMouseFunc(OnMouse);
+    glutMotionFunc(OnMotion);
+    glutPassiveMotionFunc(OnPassiveMotion);
+    glutKeyboardFunc(OnKeyboard);
+    glutSpecialFunc(OnSpecial);
+    glutWindowStatusFunc(OnWindowStatus);
+    glutEntryFunc(OnEntry);
+    glutIdleFunc(OnIdle);
+    glutReshapeFunc(OnReshape);
+    glutTimerFunc(16, OnTimer, 0);
+#ifdef _WIN32
+    SetTimer(nullptr, 1, 100, (TIMERPROC)HeartbeatProc);
+#endif
+    glutMainLoop();
+}
+
+int main(int argc, char** argv) {
+    srand((unsigned)time(0));
+    InitGraphics(argc, argv);
+    return 0;
+}

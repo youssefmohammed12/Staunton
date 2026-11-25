@@ -1,0 +1,480 @@
+// Staunton - shared header: platform, types, globals, prototypes.
+// Split from the single-file build in v1.23; see DEVLOG.
+#pragma once
+
+// =====================================================================
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#include <GL/glut.h>
+#ifndef _WIN32
+#include <GL/glx.h> // glXGetProcAddress for the Rich renderer (v1.20)
+#endif
+#ifndef GL_MULTISAMPLE
+#define GL_MULTISAMPLE 0x809D // ARB multisample token; the 1.1-era headers omit it
+#endif
+// GL 2.0 tokens for the Rich renderer (v1.20.1): the same 1.1-era
+// headers omit these too; the values are the spec constants, so
+// defining them when absent is exact on every implementation.
+#ifndef GL_TEXTURE0
+#define GL_TEXTURE0 0x84C0
+#endif
+#ifndef GL_TEXTURE1
+#define GL_TEXTURE1 0x84C1
+#endif
+#ifndef GL_TEXTURE2
+#define GL_TEXTURE2 0x84C2
+#endif
+#ifndef GL_TEXTURE3
+#define GL_TEXTURE3 0x84C3
+#endif
+#ifndef GL_TEXTURE4
+#define GL_TEXTURE4 0x84C4
+#endif
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+#ifndef GL_VERTEX_SHADER
+#define GL_VERTEX_SHADER 0x8B31
+#endif
+#ifndef GL_FRAGMENT_SHADER
+#define GL_FRAGMENT_SHADER 0x8B30
+#endif
+#ifndef GL_COMPILE_STATUS
+#define GL_COMPILE_STATUS 0x8B81
+#endif
+#ifndef GL_LINK_STATUS
+#define GL_LINK_STATUS 0x8B82
+#endif
+
+#include <math.h>
+#include <string>
+#include <map>
+#include <vector>
+#include <array>
+#include <fstream>
+#include <sstream>
+#include <algorithm>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <sys/stat.h>
+using namespace std;
+
+const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
+
+
+// ------------------------------ types ------------------------------
+struct Settings {
+    int musicVol = 35;
+    int sfxVol = 100;
+    int shadows = 1;  // 0 off, 1 low, 2 high
+    bool anim = true;
+    int camSpeed = 1; // 0 slow, 1 normal, 2 fast
+    int scene = 0;    // index into SCENES (rendering section)
+    int quality = 2;  // 0 Low, 1 Medium, 2 High (Graphics tab)
+    bool perf = false; // performance overlay (Graphics tab)
+    bool fullscreen = false; // start fullscreen (Graphics tab / F11)
+    bool panel = true; // info side plate expanded (Tab toggles, v1.17.1)
+    bool cine = false; // cinematic camera (Graphics tab / V, v1.18)
+    bool rich = false; // Rich renderer: per-pixel PBR-ish lighting (Graphics tab, v1.20)
+};
+struct GameState {
+    int b[64];
+    bool wt;
+    int castling;     // bits: 1 WK, 2 WQ, 4 BK, 8 BQ
+    int ep;
+    int half;
+    float wc, bc;
+};
+struct Move {
+    int from, to;
+    int promo;
+    bool isEP;
+    bool isCastleK, isCastleQ;
+};
+struct AnimState {
+    bool active = false;
+    int code = 0;
+    int from = -1, to = -1;
+    int capturedCode = 0;
+    int capturedSq = -1;
+    bool castle = false;
+    int rookFrom = -1, rookTo = -1, rookCode = 0;
+    float t = 0.0f, dur = 0.3f, hop = 0.2f;
+};
+struct CapFlight {
+    bool active = false;
+    int code = 0;
+    float sx = 0, sz = 0, tx = 0, tz = 0;
+    float t = 0.0f, dur = 0.6f;
+};
+struct TimeControl { const char* name; float base; float inc; };
+struct Theme { const char* name; float light[3]; float dark[3]; float frame[3]; float coord[3]; };
+enum UiState { UI_MENU, UI_CONTROLS, UI_GAME, UI_SETTINGS, UI_GRAPHICS };
+typedef GLuint (*PFNCREATESHADER)(GLenum);
+typedef void (*PFNSHADERSOURCE)(GLuint, GLsizei, const char* const*, const GLint*);
+typedef void (*PFNCOMPILESHADER)(GLuint);
+typedef void (*PFNGETSHADERIV)(GLuint, GLenum, GLint*);
+typedef void (*PFNGETSHADERINFOLOG)(GLuint, GLsizei, GLsizei*, char*);
+typedef GLuint (*PFNCREATEPROGRAM)(void);
+typedef void (*PFNATTACHSHADER)(GLuint, GLuint);
+typedef void (*PFNLINKPROGRAM)(GLuint);
+typedef void (*PFNGETPROGRAMIV)(GLuint, GLenum, GLint*);
+typedef void (*PFNUSEPROGRAM)(GLuint);
+typedef GLint (*PFNGETUNIFORMLOC)(GLuint, const char*);
+typedef void (*PFNUNIFORM1I)(GLint, GLint);
+typedef void (*PFNUNIFORM1F)(GLint, GLfloat);
+typedef void (*PFNUNIFORM3F)(GLint, GLfloat, GLfloat, GLfloat);
+typedef void (*PFNACTIVETEX)(GLenum);
+struct ObjCorner { float px, py, pz, nx, ny, nz, tu, tv; };
+struct ObjCacheHdr { char magic[4]; unsigned ver; long long objSize; long long objMtime; unsigned corners; };
+struct RoomGroup { GLuint list; GLuint tex; GLuint texNor; GLuint texArm; float kd[3]; };
+struct RoomModel { vector<RoomGroup> groups; bool ok; float h; float minY; float cx; float cz; };
+struct SceneDef {
+    const char* name;
+    float bg[3];
+    float lightPos[3];
+    float lightCol[3];
+    float amb[3];
+    float fogCol[3];
+    float fogDensity; // 0 = no fog
+    int kind;         // 0 none, 1 study, 2 garden, 3 midnight
+};
+struct LiveScene {
+    float lightPos[3], lightCol[3], amb[3], bg[3], fogCol[3];
+};
+
+// ------------------------------ globals ------------------------------
+extern int perfFrames;
+extern int perfWindowStart;
+extern int perfLastFrameMs;
+extern int perfWorstMs;
+extern int perfWorstShown;
+extern float perfFps;
+extern int aiThinkMs;
+extern Settings settings;
+extern bool fullscreenOn;
+extern int savedWinX;
+extern int savedWinY;
+extern int savedWinW;
+extern int savedWinH;
+extern bool musicOn;
+extern GameState state;
+extern vector<GameState> undoStack;
+extern vector<string> positionHistory;
+extern vector<string> moveLog;
+extern vector<string> coordHistory;
+extern vector<Move> currentLegal;
+extern bool gameOver;
+extern bool started;
+extern string statusText;
+extern int selectedFrom;
+extern int hoverSq;
+extern int lastMoveFrom;
+extern int lastMoveTo;
+extern bool promoPending;
+extern int promoFrom;
+extern int promoTo;
+extern bool aiEnabled;
+extern bool aiPlaysWhite;
+extern int aiLevel;
+extern bool aiPending;
+extern bool aiAfterAnim;
+extern float aiWait;
+extern AnimState anim;
+extern CapFlight capFlight;
+extern float promoSpin;
+extern int lastTickMs;
+extern void OnTimer(int);
+extern void KickTimer();
+extern int hintFrom;
+extern int hintTo;
+extern int hintUntilMs;
+extern string hintText;
+extern const TimeControl TC_LIST[6];
+extern int tcIndex;
+extern int activeTc;
+extern bool clocksOn;
+extern const Theme THEMES[4];
+extern int themeIndex;
+extern bool reviewing;
+extern int reviewPly;
+extern GameState liveBackup;
+extern void ExitReview();
+extern int EvalBoard(const GameState& s);
+extern bool resignArmed;
+extern int resignArmUntilMs;
+extern bool drawOfferPending;
+extern bool drawOfferByWhite;
+extern int lastDrawDeclinePly;
+extern UiState ui;
+extern bool paused;
+extern int menuSel;
+extern int pauseSel;
+extern int controlsReturn;
+extern int settingsSel;
+extern int settingsReturn;
+extern int graphicsSel;
+extern int graphicsReturn;
+extern int arrowPopRow;
+extern int arrowPopDir;
+extern int arrowPopStartMs;
+extern bool playAsBlack;
+extern string menuStatus;
+extern const int PST_PAWN[64];
+extern const int PST_KNIGHT[64];
+extern const int PST_BISHOP[64];
+extern const int PST_ROOK[64];
+extern const int PST_QUEEN[64];
+extern const int PST_KING[64];
+extern int searchDeadlineMs;
+extern bool searchAborted;
+extern long searchNodes;
+extern const char* BOOK_LINES[];
+extern float camTheta;
+extern float camPhi;
+extern float camDist;
+extern float camThetaT;
+extern float camPhiT;
+extern float camDistT;
+extern bool leftDown;
+extern bool dragging;
+extern int pressX;
+extern int pressY;
+extern int lastX;
+extern int lastY;
+extern int winW;
+extern int winH;
+extern GLUquadric* gQuad;
+extern GLuint pieceLists[7];
+extern const float MODEL_ROT[7];
+extern const float MODEL_SHADOW_R[7];
+extern GLuint woodLightTex;
+extern GLuint woodDarkTex;
+extern GLuint grainTex;
+extern GLuint grassTex;
+extern GLuint pieceListsHi[7];
+extern GLuint pieceListsLo[7];
+extern float MODEL_SHADOW_R_HI[7];
+extern float MODEL_SHADOW_R_LO[7];
+extern GLuint pieceTexLight[7];
+extern GLuint pieceTexDark[7];
+extern GLuint boardTex;
+extern RoomModel rmTable;
+extern RoomModel rmArmchair;
+extern RoomModel rmShelf;
+extern RoomModel rmLamp;
+extern RoomModel rmBooks;
+extern RoomModel rmFrame;
+extern RoomModel rmClock;
+extern RoomModel rmSideTable;
+extern RoomModel rmVase;
+extern RoomModel rmChairMid;
+extern RoomModel rmChairCn;
+extern RoomModel rmChairMod;
+extern RoomModel rmLampMod;
+extern RoomModel rmShelf01;
+extern RoomModel rmKLounge;
+extern RoomModel rmKChair;
+extern RoomModel rmKShelf;
+extern RoomModel rmKTable;
+extern RoomModel rmKLamp;
+extern bool roomLoaded;
+extern bool baseLoaded;
+extern bool hiLoaded;
+extern bool loLoaded;
+extern const SceneDef SCENES[4];
+extern const int SCENE_COUNT;
+extern float liveLightPos[3];
+extern int soloIdx;
+extern const int MENU_ROWS;
+extern const int PAUSE_ROWS;
+extern const int SETTINGS_ROWS;
+extern const int GRAPHICS_ROWS;
+
+// ------------------------------ functions ------------------------------
+void SaveSettings();
+void LoadSettings();
+float CamFactor();
+void ToggleFullscreen();
+void MusicStart();
+void MusicToggle();
+void MusicApplyVolume();
+void Snd(int kind);
+Move Mk(int from, int to, int promo = 0, bool ep = false, bool ck = false, bool cq = false);
+string SquareName(int sq);
+GameState InitialState();
+string PositionKey(const GameState& s);
+int FindKing(const GameState& s, bool white);
+bool IsAttacked(const GameState& s, int sq, bool byWhite);
+bool InCheck(const GameState& s, bool white);
+void Apply(GameState& s, const Move& m);
+void GenPseudo(const GameState& s, bool white, vector<Move>& out);
+vector<Move> LegalMoves(const GameState& s, bool white);
+bool InsufficientMaterial(const GameState& s);
+string Notation(const GameState& s, const Move& m, const vector<Move>& legal);
+void EvaluateEnd();
+void DoMove(const Move& m, bool instant = false);
+void Undo();
+void Restart();
+string GameResult();
+string BuildPGN();
+void SavePGN();
+bool ParsePGN(const string& text);
+bool LoadPGN();
+int SquareFromName(const string& s, size_t off);
+void ShowPly(int ply);
+void EnterReview();
+void ExitReview();
+void ReviewStep(int d);
+void Resign();
+void OfferDraw();
+void GameOverParts(string& title, string& sub);
+const int* PSTFor(int t);
+int EvalBoard(const GameState& s);
+int EvalSide(const GameState& s);
+int MoveScore(const GameState& s, const Move& m);
+void OrderMoves(const GameState& s, vector<Move>& mv);
+inline void SearchTick();
+int Quiescence(GameState& s, int alpha, int beta);
+int Search(GameState& s, int depth, int alpha, int beta);
+bool TryBookMove(Move& out);
+bool RootIteration(int depth, int tolerance, Move& out, int& outScore);
+void AIMove();
+void ShowHint();
+void ApplyCinematic();
+void SetTransformations();
+void Lathe(float pts[][2], int n);
+void PieceColor(int code);
+void SetPieceMaterial(int code);
+void PawnShape();
+void RookShape();
+void KnightHead();
+void KnightShape(bool white);
+void BishopShape(bool white);
+void QueenShape();
+void KingShape();
+float WoodHash(float x, float y);
+void MakeWoodTexture(GLuint& tex, float baseR, float baseG, float baseB, float darkR, float darkG, float darkB);
+void MakeGrassTexture();
+GLuint LoadBmpTexture(const char* path);
+void InitRichRenderer();
+bool RichActive();
+void RichBegin(bool fogOn, float lampX, float lampY, float lampZ);
+void RichEnd();
+void ShaderFlat();
+void ShaderLit();
+void RichBindWhite();
+bool ParseObjFast(const char* path, vector<ObjCorner>& out);
+bool LoadObjCache(const char* path, vector<ObjCorner>& out);
+void SaveObjCache(const char* path, const vector<ObjCorner>& corners);
+bool LoadObjAsList(const char* path, GLuint list);
+void LoadRoomModels();
+void DrawRoomModel(const RoomModel& m);
+void LoadTierBase();
+void LoadTierHi();
+void LoadTierLo();
+void EnsureTiersForSettings();
+void LoadModels();
+GLuint ActivePieceList(int t);
+bool UsingNewSet(int t);
+void DrawShapeOnly(int code);
+void DrawPieceWorld(int code, float wx, float wz, float scale, float yOff);
+void DrawPieceAt(int code, int row, int col);
+void SceneBox(float cx, float cy, float cz, float sx, float sy, float sz, float r, float g, float b);
+void SceneBall(float x, float y, float z, float rad, float r, float g, float b);
+void SceneRect(float x0, float z0, float x1, float z1, float y, float r, float g, float b);
+void SceneFloor(float y, float half, float r, float g, float b);
+void SceneWall(float cx, float cz, float rotDeg, float w, float h, float r, float g, float b);
+void SceneWallAt(float cx, float cz, float rotDeg, float w, float h, float baseY, float r, float g, float b);
+void ContactShadow(float x, float z, float y, float sx, float sz, float lx, float lz, float strength);
+void PlaceRoomModel(const RoomModel& m, float x, float y, float z, float yawDeg, float sx, float sy, float sz);
+void ShelfBookRows(float x, float y, float z, float yawDeg, unsigned seed);
+void TexBox(float cx, float cy, float cz, float sx, float sy, float sz, float urep, float vrep);
+void SceneFloorTex(float x0, float z0, float x1, float z1, float y, GLuint tex, float rep, float r, float g, float b);
+void DrawSoloStage();
+void DrawScene();
+void DrawFrame();
+void MarkerQuad(float cx, float cz, float half, float y, float r, float g, float b, float a);
+void MarkerDisc(float cx, float cz, float rad, float y, float r, float g, float b, float a);
+void MarkerRing(float cx, float cz, float rIn, float rOut, float y, float r, float g, float b, float a);
+void GlowDisc(float cx, float cz, float rad, float y, float r, float g, float b, float a);
+void GlowRing(float cx, float cz, float y, float r, float g, float b, float a);
+void GlowSquare(float cx, float cz, float y, float r, float g, float b, float a);
+void MarkerBorder(float cx, float cz, float y, float r, float g, float b, float a);
+void DrawBoard();
+void DrawCapturedTrays();
+void CoordGlyph(char ch, float cx, float cz, bool forBlack, float ox, float oy);
+void DrawCoordinates();
+void ComputeLiveScene(LiveScene& L);
+void BuildShadowMatrix(float m[16], float lx, float ly, float lz);
+void CastOneShadow(const float m[16], int code, float wx, float wz, float scale, float yOff);
+void DrawShadowCasters(const float m[16], bool includeTrays);
+void DrawProjectedShadows();
+void OnDisplay();
+void Text(float x, float y, const string& s, void* font, float r, float g, float b);
+int TextWidth(const string& s, void* font);
+void TextCentered(float cx, float y, const string& s, void* font, float r, float g, float b);
+string ClockText(float seconds);
+int PromoX0();
+void DrawHUD();
+void DrawPromoPicker();
+bool MenuRowIsSetting(int i);
+string MenuRowLabel(int i);
+void MenuAdjust(int dir);
+void StartGame(bool vsAI);
+void MenuActivate();
+string PauseRowLabel(int i);
+void PauseActivate();
+string SettingsRowLabel(int i);
+void SettingsAdjust(int dir);
+void SettingsBack();
+string GraphicsRowLabel(int i);
+void GraphicsBack();
+void GraphicsAdjust(int dir);
+void GraphicsActivate();
+void SettingsActivate();
+float SettingsTopY();
+float MenuTopY();
+float PauseTopY();
+bool RowAt(int mx, int my, float topY, int rows, int& row);
+void BeginOverlay();
+void EndOverlay();
+void Veil(float a);
+void RowBar(float cx, float baselineY);
+void StrokeTextCentered(float cx, float y, const char* s, float scale, float r, float g, float b, float width);
+void SettingArrowCentres(float cx, const string& label, void* font, float& leftCx, float& rightCx);
+void DrawSettingRow(float cx, float y, const string& label, bool selected, int rowIdx, void* font);
+void DrawMenu();
+void DrawControls();
+void DrawSettings();
+void DrawGraphics();
+void DrawPause();
+int SquareAtPixel(int x, int y);
+void PickSquare(int x, int y);
+void OnMouse(int button, int state_, int x, int y);
+void OnPassiveMotion(int x, int y);
+void OnMotion(int x, int y);
+void OnKeyboard(unsigned char key, int, int);
+void OnSpecial(int key, int, int);
+void OnWindowStatus(int status);
+void OnEntry(int state_);
+void KickTimer();
+void OnIdle();
+void OnTimer(int);
+void OnReshape(int w, int h);
+void PerfFrameTick();
+void DisplayAll();
+void InitGraphics(int argc, char** argv);
+int main(int argc, char** argv);
+
+// ---------------- split fixups: helpers shared across modules ----------------
+const char* ScanFloat(const char* p, float& out);
+const char* ScanInt(const char* p, int& out);
+extern PFNACTIVETEX pActiveTexture;
+extern GLuint richWhiteTex;
+extern GLuint richFlatNorTex;
+extern GLuint richDefArmTex;
+bool PlayWav(const char* file);
