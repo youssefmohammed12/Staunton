@@ -1,8 +1,7 @@
 # Development log — Staunton
 
 Every version since the first build, newest last. Started 24 November
-2026 as a one-evening experiment ("show me what you can make"); became a
-real project the same night.
+2026 as a one-evening experiment; became a full project the same night.
 
 ## v1 — First full game · 24 Nov 2026
 
@@ -42,8 +41,8 @@ real project the same night.
 
 ## v1.2 — "Brain" · 24 Nov 2026
 
-Directed by Youssef's verdict on v1.1 ("the knight and bishop don't
-look good; the light under the last move looks wrong"):
+Focus of this round: the knight and bishop models, and the last-move
+highlight.
 
 - Knight rebuilt as an extruded horse-head silhouette with a rounded
   muzzle and eyes; bishop slimmed with a deeper mitre slot and a
@@ -80,7 +79,7 @@ look good; the light under the last move looks wrong"):
 
 ## v1.3.1 — Facing + shadow fixes · 25 Nov 2026
 
-Youssef's catches from his own screen: the knight looked rotated
+Two defects caught in play-testing: the knight looked rotated
 sideways, and the shadows fit neither the pieces nor the board.
 
 - **Knight facing**: measured, not eyeballed — a marker test (red
@@ -97,7 +96,7 @@ sideways, and the shadows fit neither the pieces nor the board.
 
 ## v1.3.2 — Knight centring fix · 25 Nov 2026
 
-- Youssef's catch again: the knight still did not sit centred on its
+- Play-testing found the knight still did not sit centred on its
   square. Measured, not eyeballed: the knight's base disc centre was at
   z = −0.0375 while every other piece's base sits at exactly (0, 0) —
   a leftover of the v1.3.1 rotation rebake, which centred the piece's
@@ -131,15 +130,15 @@ sideways, and the shadows fit neither the pieces nor the board.
 
 ## v1.3.3 — Knight facing fix · 25 Nov 2026
 
-- Youssef clarified his "not centred" report: he meant where the knight
-  LOOKS, not where it stands. He was right again — measured numerically
-  this time (no renders): the head's long axis (PCA over the mesh
-  vertices) sat at yaw +20.0 degrees in every height band, neck to
-  ears, and the muzzle tip at +27.8 degrees. The v1.3.1 rebake had
-  rotated the piece exactly +90 degrees, but the source knight's facing
-  was never exactly on-axis, leaving a 20-degree turn — the knight was
-  glancing to its left. The earlier "verified facing" was a judgement
-  call on a render; this one is arithmetic.
+- The centring report turned out to concern where the knight LOOKS,
+  not where it stands. Measured numerically this time (no renders):
+  the head's long axis (PCA over the mesh vertices) sat at yaw
+  +20.0 degrees in every height band, neck to ears, and the muzzle
+  tip at +27.8 degrees. The v1.3.1 rebake had rotated the piece
+  exactly +90 degrees, but the source knight's facing was never
+  exactly on-axis, leaving a 20-degree turn — the knight was glancing
+  to its left. The earlier "verified facing" was a judgement call on
+  a render; this one is arithmetic.
 - Fix: rotated knight.obj by -20 degrees about the base axis (vertices
   and normals). Re-measured: long-axis yaw 0.00 degrees in every band,
   base disc centre still exactly (0, 0), and a dead-ahead camera test
@@ -162,13 +161,14 @@ sideways, and the shadows fit neither the pieces nor the board.
   `sounds/` folder beside the game, played through winmm loaded at
   runtime (no extra linker library needed); MessageBeep remains the
   fallback when the files are absent. The WAVs are binary, so they
-  reach the repo through Youssef's GitHub Desktop, not the connector.
+  are committed through GitHub Desktop (the connector channel is
+  text-only).
 - **Alt-Tab freeze fix:** the game now forces a redraw when the window
   is shown/retained again or the pointer re-enters it, and an idle
   watchdog restarts the 16 ms timer chain if it ever stalls (a
-  healthy chain ticks every ~16 ms and never trips it). The real test
-  is Youssef's Windows laptop; the stall cannot be reproduced on the
-  Linux build VM.
+  healthy chain ticks every ~16 ms and never trips it). The stall
+  cannot be reproduced on the Linux build VM; final validation is
+  on the target Windows machine.
 - Tests: full v1.4 suite still green, plus resign, draw accept/decline
   against the AI, hot-seat draw accept/decline, game-over text and
   the watchdog.
@@ -178,7 +178,7 @@ sideways, and the shadows fit neither the pieces nor the board.
 - **Start menu:** the game now opens on a menu over the live board,
   which slowly orbits behind a dark veil. STAUNTON title in stroke
   lettering; rows: Play vs AI, Two Players, Load PGN, then settings
-  you change right on the menu — Difficulty, Play as (White/Black),
+  changed right on the menu — Difficulty, Play as (White/Black),
   Time control, Theme — then Controls and Quit. Mouse hover/click
   and arrow keys + Enter both work.
 - **Controls screen:** every binding in two clean columns (gold keys,
@@ -189,29 +189,29 @@ sideways, and the shadows fit neither the pieces nor the board.
 - **Music:** a quiet 64-second composed loop (A-minor pads with
   sparse plucked notes, seamless) in sounds/music.wav, played on its
   own MCI channel so move sounds never cut it. M toggles it. Like
-  the other WAVs it reaches the repo through Youssef's Desktop.
+  the other WAVs, it is committed through GitHub Desktop.
 - The in-game keys all still work exactly as before; the menu is an
   addition, not a replacement. Full v1.5 test suite still green.
 
 ## v1.6.1 — Music fix · 25 Nov 2026
 
-- The v1.6 music used the legacy MCI channel: on Youssef's Windows
-  it opened silently and never played (the file itself was fine —
-  it played in a media player, and the sound effects worked).
-  Playback rebuilt on the waveOut API: the WAV is parsed and loaded
-  into memory, then looped as one buffer on its own audio stream at
-  ~35% volume; M pauses/resumes it. Verified by cross-compiling the
-  full game for Windows (MinGW), not just the Linux build.
+- The v1.6 music used the legacy MCI channel: on Windows it opened
+  silently and never played (the file itself was fine — it played in
+  a media player, and the sound effects worked). Playback rebuilt on
+  the waveOut API: the WAV is parsed and loaded into memory, then
+  looped as one buffer on its own audio stream at ~35% volume;
+  M pauses/resumes it. Verified by cross-compiling the full game for
+  Windows (MinGW), not just the Linux build.
 
 ## v1.7 — Settings · 25 Nov 2026
 
-- **Settings screen** (Youssef pulled this forward from v1.9 —
-  reachable from the main menu and from pause): Music volume and
-  Effects volume as separate 0–100% controls, Shadows Off/Low/High
-  (High = a softer two-layer shadow), Piece animation on/off,
-  Camera speed Slow/Normal/Fast. Changed with Left/Right, the
-  mouse, or Enter; saved to settings.txt automatically and
-  reloaded at startup, so the game remembers him.
+- **Settings screen** (moved forward from the v1.9 plan; reachable
+  from the main menu and from pause): Music volume and Effects
+  volume as separate 0–100% controls, Shadows Off/Low/High (High =
+  a softer two-layer shadow), Piece animation on/off, Camera speed
+  Slow/Normal/Fast. Changed with Left/Right, the mouse, or Enter;
+  saved to settings.txt automatically and reloaded at startup, so
+  settings persist between runs.
 - Effects moved onto the waveOut engine too (a pool of voices,
   samples scaled by the effects volume) so their volume is real;
   PlaySound remains the fallback when a WAV is missing. Music
@@ -223,7 +223,7 @@ sideways, and the shadows fit neither the pieces nor the board.
 
 ## v1.7.1 — Fixes · 25 Nov 2026
 
-Three fixes from Youssef's testing:
+Three fixes from play-testing:
 - **AI froze with piece animation off:** the AI was chained to the
   animation finishing; with animation off no animation ever ran,
   so the handover never fired. The timer now hands over whenever
@@ -233,7 +233,7 @@ Three fixes from Youssef's testing:
   regaining focus — checks the timer chain and restarts it if it
   died while the game was in the background.
 - **On-screen arrows:** clicking a setting cycled it forward
-  wherever you clicked. Now the click side decides, in Settings
+  wherever the click landed. Now the click side decides, in Settings
   and in the main menu alike: left of centre = back (<), right of
   centre = forward (>), middle = just select. Keyboard arrows
   unchanged.
@@ -249,9 +249,9 @@ Three fixes from Youssef's testing:
   heartbeat was GLUT's one-shot timer chain, which can lose an
   event while the window is backgrounded. A Windows SetTimer now
   pokes the game 10x per second through the message queue and
-  restarts the chain if it ever stalls - on top of the v1.7.1
-  event-driven revivals. (Still Youssef's stress test that
-  decides; he saw it freeze once on v1.7.1.)
+  restarts the chain if it ever stalls — on top of the v1.7.1
+  event-driven revivals. (One freeze was still observed on v1.7.1
+  under Alt-Tab stress, which is what prompted this round.)
 
 ## v1.8 — Scenes · 25 Nov 2026
 
@@ -273,8 +273,8 @@ Next on the presentation track: v1.9 dynamic shadows.
 
 ## v1.9 — Real shadows · 25 Nov 2026
 
-- **Scene row in the main menu** now, next to Theme (it was only
-  in Settings in v1.8 — Youssef's catch).
+- **Scene row in the main menu** now, next to Theme (in v1.8 it
+  was only in Settings).
 - **Shadows = High is real now:** each piece's actual silhouette
   is projected from the scene's light onto the board through the
   stencil buffer and darkened exactly once. Shadows lean away
@@ -283,12 +283,12 @@ Next on the presentation track: v1.9 dynamic shadows.
   (Verification caught the first pass speckling — the depth test
   was punching holes in the stencil footprint; the footprint
   pass now runs depth-free.)
-- Noted for later, at Youssef's word: a full visual overhaul of
-  the scenes and surfaces — v1.9 is the first step of it.
+- Noted for later: a full visual overhaul of the scenes and
+  surfaces — v1.9 is the first step of it.
 
 ## v1.10 — Moving light · 25 Nov 2026
 
-At Youssef's ask ("shadows that move by tracing the sun"): the
+Goal of this round: shadows that move by tracing the sun. The
 scene light is alive, and because lighting and shadow projection
 read the same live position every frame, the shadows trace it
 exactly.
@@ -305,8 +305,8 @@ exactly.
 
 ## v1.11 — Graphics tab + quality tiers · 25 Nov 2026
 
-Youssef's design: a Graphics tab of its own, and quality tiers
-with today's rendering as Low.
+Design: a dedicated Graphics tab, and quality tiers with the
+existing rendering as Low.
 - **Graphics tab** (main menu + pause): Shadows first, Piece
   animation, Quality, Back — same arrows/navigation as Settings.
   Settings keeps Music, Effects, Camera speed, Scene.
@@ -324,38 +324,38 @@ with today's rendering as Low.
 
 ## v1.11.1 — Performance pass · 25 Nov 2026
 
-Youssef reported the game feels laggy on his laptop. Root cause
-found in the repo's own project file: the Code::Blocks Debug
-target (what F9 builds) had -g and NO optimization, so he has
-been running an unoptimized build all along — the AI search
-suffers most. Fix shipped in the repo: Staunton.cbp's Debug
-target now also carries -O2 (Release already had it), so the
-usual Pull -> F9 habit produces an optimized build.
+Performance investigation: the game felt laggy on the target
+laptop. Root cause found in the repo's own project file: the
+Code::Blocks Debug target (what F9 builds) had -g and NO
+optimization, so every F9 build to that point was unoptimized —
+the AI search suffers most. Fix shipped in the repo: Staunton.cbp's
+Debug target now also carries -O2 (Release already had it), so
+the usual Pull → F9 workflow produces an optimized build.
 In-game: a Performance overlay row in the Graphics tab shows
 FPS, worst frame gap and AI think time (measured around the
-search), so lag can be diagnosed from his screen instead of
+search), so lag can be diagnosed from the overlay instead of
 guessed. Soft-shadow fringe pass no longer re-projects the
-captured trays. (Checker note: the VM's software renderer does
-14 FPS at High — not representative of his Quadro.)
+captured trays. (Note: the build VM's software renderer manages
+14 FPS at High — not representative of the target hardware.)
 
 ## v1.11.2 — Smooth camera · 25 Nov 2026
 
-Youssef located the lag: camera dragging. Input now moves a
+The remaining lag was isolated to camera dragging. Input now moves a
 camera TARGET (drag, wheel, flip, menu orbit) and the camera
 eases toward it every frame (1 - exp(-16 dt)), so mouse events
 arriving in bursts read as a glide instead of steps.
 
 ## v1.12 — New pieces + board rework · 25 Nov 2026
 
-Pieces: the Polyy.AI CC0 Staunton set (itch.io, downloaded via
-Youssef's Chrome after itch.io's API refused scripted access).
+Pieces: the Polyy.AI CC0 Staunton set (itch.io; downloaded through
+the browser after itch.io's API refused scripted access).
 High = full detail (~55k tris/piece), Medium = the pack's own
 low-poly twins (~4.3k), Low = the original Grab3D set. Baked to
 game scale (king 1.30, tournament ratios), base radii measured
-per piece; the knight measured yaw 0.0 deg - it faces +Z as
+per piece; the knight measured yaw 0.0 deg — it faces +Z as
 documented, no correction needed. The king has a proper cross
 at last. The pack's own textures were REJECTED: AI-generated,
-with dark blotches baked in that speckled the light pieces -
+with dark blotches baked in that speckled the light pieces —
 the set runs on the game's procedural maple/walnut (cylindrical
 UVs) and looks cleaner for it. Board: the frame now wears Poly
 Haven's CC0 dark wooden planks (textures/planks.bmp, real
@@ -365,24 +365,26 @@ until they are extracted.
 
 ## v1.12.1 — Lean shadows · 25 Nov 2026
 
-Youssef: pieces look great, game at ~1 FPS on High. First fix:
+Problem: ~1 FPS on High with the new piece set. First fix:
 the shadow casters were drawing the FULL-detail lists twice
 more per frame (core + fringe stencil passes) with full
 material/texture setup. Casters now project the low-poly lists
-(same silhouettes) with no material/texture state. Still to
-diagnose with him: whether Windows is running the game on the
-Quadro at all - the overlay numbers on High vs Low will say.
+(same silhouettes) with no material/texture state. Open at the
+time: whether Windows was running the game on the discrete GPU
+at all. Resolved the same day: it was not — the exe had been
+assigned to the integrated GPU, and forcing High performance
+for it in Windows Graphics settings restored 62 FPS.
 
 ## v1.12.2 — Startup + think budget · 25 Nov 2026
 
 Startup: the OBJ loader is now a fast pointer parser (was
-istringstream per line) with a binary cache - each .obj gets a
+istringstream per line) with a binary cache — each .obj gets a
 .obj.bin twin (gitignored); later launches read floats, not
 text. Only the tiers the settings can use are loaded (High
 loads all; Medium skips the 29 MB full-detail parse; Low skips
 both new sets); raising quality/shadows mid-session tops up on
-demand. AI: iterative deepening under a hard budget - 0.3 s
-Easy, 0.8 s Medium, 1.5 s Hard - verified in a sharp middlegame
+demand. AI: iterative deepening under a hard budget — 0.3 s
+Easy, 0.8 s Medium, 1.5 s Hard — verified in a sharp middlegame
 where the uncapped search ground far past the cap: the AI
 answered in 1503 ms with the best move of the last completed
 depth. Hint capped at 0.6 s the same way.
@@ -390,9 +392,9 @@ depth. Hint capped at 0.6 s the same way.
 ## v1.13 — Board + scenes rework · 25 Nov 2026
 
 Board: squares carry a neutral wood grain under every theme
-(Medium+; lacquer specular on High). The frame is built up -
+(Medium+; lacquer specular on High). The frame is built up —
 inset darker plinth, plank rails with real UVs (new TexBox
-helper), a maple inlay line, a raised outer lip - same outer
+helper), a maple inlay line, a raised outer lip — same outer
 dimensions and heights, so coordinates, trays and the shadow
 footprint are untouched. Scenes: Study gets a plank floor, a
 bordered rug, a plank table, wainscot walls, books and a
@@ -405,9 +407,9 @@ by a placement probe). All four scenes render-verified.
 
 ## v1.14 — Printed coordinates + pro markers · 25 Nov 2026
 
-Youssef: the coordinates floated (bitmap billboards at y=0.02,
-White's two rails only). They are now stroke glyphs printed
-flat on all four rails - carved two-tone print (dark underlay
+Problem: the coordinates floated (bitmap billboards at y=0.02,
+on White's two rails only). They are now stroke glyphs printed
+flat on all four rails — carved two-tone print (dark underlay
 offset in the reader's frame + theme ivory on top; Classic's
 coord colour changed from dark brown to warm ivory to match).
 Markers reworked to flat translucent overlays: last move is a
@@ -415,6 +417,6 @@ soft warm wash on both squares, check a soft red wash, the
 selection is a gold wash with a crisp inset border, legal
 moves are flat green discs and captures clean flat rings
 (the 3D blobs and torus are gone); the hint matches in cyan.
-Settings screen gained a Board theme row (pause -> Settings),
+Settings screen gained a Board theme row (pause → Settings),
 so the board changes mid-game without the main menu.
 Render-verified with a forced 1.e4 e5 + Ng1-selected state.
