@@ -453,3 +453,39 @@ clean; the cross-link step is unavailable in the build VM
 (its MinGW import library was lost with a VM replacement —
 the Code::Blocks build links against the local freeglut
 install as before).
+
+## v1.16 — Copied from the best · 25 Nov 2026
+
+Field report from fullscreen play on the Garden scene: the
+status line was invisible (dark text on the new dark pill —
+the text colours still assumed a bare background), the corner
+lines washed out on green, and some markers disappeared on
+dark squares while others vanished on light ones.
+Markers: the palette is now copied from Chessground's
+published stylesheet (the board Lichess runs) instead of
+approximated — move dots rgba(20,85,30,0.5) at 21% of the
+square with the dark rim from their gradient, capture rings
+from 80% of the square outward, selection a flat
+rgba(20,85,30,0.5) fill, last move rgba(155,199,0,0.41)
+exactly, check as their radial red gradient approximated in
+four layers, hover as their destination fill. A saturated
+hue at partial alpha reads on both square colours; the greys
+and whites it replaces could not. Two adaptations for 3D:
+the capture ring's alpha is raised (0.3 in the stylesheet,
+over flat colours) and the ring sits under the piece.
+HUD: every text element now sits on a dark chip with light
+ink — status pill, clock panels, move log, game info, AI
+line, material and eval labels, plus a backing strip under
+the footer — so the interface reads identically on all four
+scenes.
+Captures: a captured piece no longer vanishes. It holds on
+its square for the impact (the first fifth of the flight),
+then arcs to the exact slot it will occupy in its tray —
+the destination replicates the tray layout on the
+post-capture position — shrinking to tray size on the way;
+the tray begins drawing it the frame it lands. En passant
+flies from the pawn's own square. With piece animation off,
+captures go straight to the tray as before.
+Verified: Linux build, Windows cross-compile, renders for
+the markers, the Garden HUD, and the flight (frozen
+mid-arc; the landed frame shows the pawn in its slot).

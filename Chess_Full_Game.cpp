@@ -1,5 +1,18 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.16 "Copied from the best": the markers now use
+//  Chessground's own published values (Lichess's board) -
+//  move dots rgba(20,85,30,0.5) at 21% with the dark rim,
+//  capture rings from 80% out, selected rgba(20,85,30,0.5),
+//  last move rgba(155,199,0,0.41), check as their radial red
+//  gradient in four layers, hover as their destination fill.
+//  Hue carries these on light and dark squares alike; greys
+//  and whites did not. The HUD text is light everywhere now -
+//  it all sits on dark chips (status pill, corner panels), so
+//  it reads on every scene including the Garden. And a
+//  captured piece no longer vanishes: it holds for the
+//  impact, then arcs to its tray slot, shrinking to tray
+//  size, landing exactly where the tray will draw it.
 //  v1.15 "Usability pass": coordinates shrink to print size;
 //  the board markers adopt the proportions the big chess sites
 //  converged on (Chessground measurements) - move dots at 32%
@@ -500,6 +513,16 @@ bool aiPending = false;
 bool aiAfterAnim = false;
 float aiWait = 0.0f;
 AnimState anim;
+// a captured piece's flight to its tray slot (v1.16): it holds on
+// its square for the impact, then arcs to the tray, shrinking to
+// tray size, and the tray starts drawing it the frame it lands
+struct CapFlight {
+    bool active = false;
+    int code = 0;
+    float sx = 0, sz = 0, tx = 0, tz = 0;
+    float t = 0.0f, dur = 0.6f;
+};
+CapFlight capFlight;
 float promoSpin = 0.0f;
 int lastTickMs = 0;
 void OnTimer(int);
@@ -894,6 +917,27 @@ void DoMove(const Move& m, bool instant = false) {
     anim.t = 0.0f;
 
     Apply(state, m);
+    if (anim.active && anim.capturedCode != 0) {
+        capFlight.active = true;
+        capFlight.code = anim.capturedCode;
+        capFlight.sx = anim.capturedSq % 8 - 4 + 0.5f;
+        capFlight.sz = anim.capturedSq / 8 - 4 + 0.5f;
+        capFlight.t = 0.0f;
+        // destination: the slot this piece will occupy in its tray,
+        // replicating the tray layout on the post-capture position
+        const int initC[7] = {0, 8, 2, 2, 2, 1, 1};
+        int cur[7] = {0};
+        for (int i = 0; i < 64; i++) {
+            int p = state.b[i];
+            if ((capFlight.code > 0 && p > 0) || (capFlight.code < 0 && p < 0)) cur[abs(p)]++;
+        }
+        int tc = abs(capFlight.code), total = 0, idx = 0;
+        for (int t = 1; t < 7; t++) total += initC[t] - cur[t];
+        for (int t = QUEEN; t > tc; t--) idx += initC[t] - cur[t];
+        idx += (initC[tc] - cur[tc]) - 1;
+        capFlight.tx = (capFlight.code > 0) ? -4.85f : 4.85f;
+        capFlight.tz = (idx - (total - 1) / 2.0f) * 0.52f;
+    }
     if (!instant && clocksOn && TC_LIST[activeTc].inc > 0.0f) {
         if (moverWhite) state.wc += TC_LIST[activeTc].inc;
         else state.bc += TC_LIST[activeTc].inc;
@@ -929,6 +973,7 @@ void Undo() {
     aiPending = false;
     aiAfterAnim = false;
     anim.active = false;
+    capFlight.active = false;
     hintFrom = hintTo = -1;
     hintText.clear();
     lastMoveFrom = lastMoveTo = -1;
@@ -955,6 +1000,7 @@ void Restart() {
     aiPending = false;
     aiAfterAnim = false;
     anim.active = false;
+    capFlight.active = false;
     hintFrom = hintTo = -1;
     hintText.clear();
     started = false;
@@ -2521,28 +2567,28 @@ void DrawBoard() {
     glDepthMask(GL_FALSE);
     float my = (settings.quality == 2) ? 0.016f : 0.004f;
     if (lastMoveFrom >= 0) {
-        MarkerQuad(lastMoveFrom % 8 - 4 + 0.5f, lastMoveFrom / 8 - 4 + 0.5f, 0.5f, my, 0.70f, 0.82f, 0.22f, 0.36f);
-        MarkerQuad(lastMoveTo % 8 - 4 + 0.5f, lastMoveTo / 8 - 4 + 0.5f, 0.5f, my, 0.70f, 0.82f, 0.22f, 0.36f);
+        MarkerQuad(lastMoveFrom % 8 - 4 + 0.5f, lastMoveFrom / 8 - 4 + 0.5f, 0.5f, my, 0.61f, 0.78f, 0.0f, 0.41f);
+        MarkerQuad(lastMoveTo % 8 - 4 + 0.5f, lastMoveTo / 8 - 4 + 0.5f, 0.5f, my, 0.61f, 0.78f, 0.0f, 0.41f);
     }
     if (checkSq >= 0) { // a soft red glow under the king, not a painted square
         float kx = checkSq % 8 - 4 + 0.5f, kz = checkSq / 8 - 4 + 0.5f;
-        MarkerDisc(kx, kz, 0.50f, my, 0.90f, 0.18f, 0.12f, 0.16f);
-        MarkerDisc(kx, kz, 0.37f, my, 0.90f, 0.18f, 0.12f, 0.22f);
-        MarkerDisc(kx, kz, 0.26f, my, 0.90f, 0.18f, 0.12f, 0.30f);
+        MarkerDisc(kx, kz, 0.54f, my, 0.66f, 0.0f, 0.0f, 0.18f);
+        MarkerDisc(kx, kz, 0.45f, my, 0.78f, 0.0f, 0.0f, 0.40f);
+        MarkerDisc(kx, kz, 0.33f, my, 0.91f, 0.0f, 0.0f, 0.70f);
+        MarkerDisc(kx, kz, 0.20f, my, 1.0f, 0.0f, 0.0f, 0.95f);
     }
     if (selectedFrom >= 0) {
         float sx = selectedFrom % 8 - 4 + 0.5f, sz = selectedFrom / 8 - 4 + 0.5f;
-        MarkerQuad(sx, sz, 0.5f, my, 1.0f, 0.78f, 0.22f, 0.38f);
-        MarkerBorder(sx, sz, my + 0.001f, 1.0f, 0.72f, 0.15f, 0.95f);
+        MarkerQuad(sx, sz, 0.5f, my, 0.08f, 0.33f, 0.12f, 0.50f);
     }
     if (hoverSq >= 0 && ui == UI_GAME && !paused && !gameOver && !anim.active && !(aiEnabled && state.wt == aiPlaysWhite)) {
         float hx = hoverSq % 8 - 4 + 0.5f, hz = hoverSq / 8 - 4 + 0.5f;
         if (selectedFrom >= 0) {
             for (size_t i = 0; i < currentLegal.size(); i++)
-                if (currentLegal[i].from == selectedFrom && currentLegal[i].to == hoverSq) { MarkerBorder(hx, hz, my + 0.001f, 1.0f, 1.0f, 1.0f, 0.75f); break; }
+                if (currentLegal[i].from == selectedFrom && currentLegal[i].to == hoverSq) { MarkerQuad(hx, hz, 0.5f, my + 0.001f, 0.08f, 0.33f, 0.12f, 0.30f); break; }
         } else if (state.b[hoverSq] != 0 && (state.b[hoverSq] > 0) == state.wt) {
             for (size_t i = 0; i < currentLegal.size(); i++)
-                if (currentLegal[i].from == hoverSq) { MarkerBorder(hx, hz, my + 0.001f, 1.0f, 1.0f, 1.0f, 0.45f); break; }
+                if (currentLegal[i].from == hoverSq) { MarkerQuad(hx, hz, 0.5f, my + 0.001f, 0.08f, 0.33f, 0.12f, 0.22f); break; }
         }
     }
     if (selectedFrom >= 0 && !gameOver && !anim.active) {
@@ -2551,16 +2597,16 @@ void DrawBoard() {
             if (m.from != selectedFrom) continue;
             float cx = m.to % 8 - 4 + 0.5f, cz = m.to / 8 - 4 + 0.5f;
             bool capture = state.b[m.to] != 0 || m.isEP;
-            if (capture) MarkerRing(cx, cz, 0.355f, 0.465f, my, 0.40f, 0.42f, 0.38f, 0.65f);
+            if (capture) MarkerRing(cx, cz, 0.38f, 0.50f, my, 0.08f, 0.33f, 0.0f, 0.50f);
             else {
-                MarkerDisc(cx, cz, 0.16f, my, 0.40f, 0.42f, 0.38f, 0.50f);
-                MarkerDisc(cx, cz, 0.105f, my, 0.28f, 0.30f, 0.26f, 0.55f);
+                MarkerDisc(cx, cz, 0.21f, my, 0.08f, 0.33f, 0.12f, 0.50f);
+                MarkerRing(cx, cz, 0.21f, 0.245f, my, 0.0f, 0.0f, 0.0f, 0.30f);
             }
         }
     }
     if (hintActive) {
         float hx = hintTo % 8 - 4 + 0.5f, hz = hintTo / 8 - 4 + 0.5f;
-        MarkerRing(hx, hz, 0.355f, 0.465f, my, 0.10f, 0.62f, 0.68f, 0.85f);
+        MarkerRing(hx, hz, 0.38f, 0.50f, my, 0.10f, 0.62f, 0.68f, 0.85f);
         float fx = hintFrom % 8 - 4 + 0.5f, fz = hintFrom / 8 - 4 + 0.5f;
         MarkerDisc(fx, fz, 0.13f, my, 0.10f, 0.62f, 0.68f, 0.60f);
     }
@@ -2578,9 +2624,9 @@ void DrawCapturedTrays() {
     }
     int missW[7], missB[7];
     for (int t = 1; t < 7; t++) { missW[t] = initCount[t] - curW[t]; missB[t] = initCount[t] - curB[t]; }
-    if (anim.active && anim.capturedCode != 0) {
-        if (anim.capturedCode > 0) { if (missW[anim.capturedCode] > 0) missW[anim.capturedCode]--; }
-        else { int tc = -anim.capturedCode; if (missB[tc] > 0) missB[tc]--; }
+    if (capFlight.active) {
+        if (capFlight.code > 0) { if (missW[capFlight.code] > 0) missW[capFlight.code]--; }
+        else { int tc = -capFlight.code; if (missB[tc] > 0) missB[tc]--; }
     }
     int totalB = 0, totalW = 0;
     for (int t = 1; t <= 5; t++) { totalB += missB[t]; totalW += missW[t]; }
@@ -2877,8 +2923,6 @@ void OnDisplay() {
     if (anim.active) {
         float t = anim.t > 1.0f ? 1.0f : anim.t;
         float e = t * t * (3.0f - 2.0f * t);
-        if (anim.capturedCode != 0 && anim.capturedSq != anim.to && t < 0.8f)
-            DrawPieceAt(anim.capturedCode, anim.capturedSq / 8, anim.capturedSq % 8);
         float fx = anim.from % 8 - 4 + 0.5f, fz = anim.from / 8 - 4 + 0.5f;
         float tx = anim.to % 8 - 4 + 0.5f, tz = anim.to / 8 - 4 + 0.5f;
         float y = sin(3.14159f * t) * anim.hop;
@@ -2888,6 +2932,16 @@ void OnDisplay() {
             float rtx = anim.rookTo % 8 - 4 + 0.5f;
             DrawPieceWorld(anim.rookCode, rfx + (rtx - rfx) * e, rz, 1.0f, sin(3.14159f * t) * 0.15f);
         }
+    }
+
+    if (capFlight.active) {
+        float ft = capFlight.t > 1.0f ? 1.0f : capFlight.t;
+        float fe = ft < 0.18f ? 0.0f : (ft - 0.18f) / 0.82f;
+        fe = fe * fe * (3.0f - 2.0f * fe);
+        float fy = sinf(fe * 3.14159f) * 0.85f;
+        float fs = 1.0f - 0.4f * fe;
+        DrawPieceWorld(capFlight.code, capFlight.sx + (capFlight.tx - capFlight.sx) * fe,
+                       capFlight.sz + (capFlight.tz - capFlight.sz) * fe, fs, fy);
     }
 
     DrawCapturedTrays();
@@ -2962,7 +3016,18 @@ void DrawHUD() {
     snprintf(evalBuf, sizeof(evalBuf), "%+.1f", eval / 100.0);
     bool darkScene = (SCENES[settings.scene].kind == 1 || SCENES[settings.scene].kind == 3);
     float inkDim = darkScene ? 0.72f : 0.25f;
-    Text(18, 24, string("Eval ") + evalBuf, small, inkDim, inkDim, inkDim);
+    {
+        string es = string("Eval ") + evalBuf;
+        float ew = (float)TextWidth(es, small);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.05f, 0.06f, 0.05f, 0.55f);
+        glBegin(GL_QUADS);
+            glVertex2f(16, 16); glVertex2f(28 + ew, 16); glVertex2f(28 + ew, 38); glVertex2f(16, 38);
+        glEnd();
+        glDisable(GL_BLEND);
+        Text(22, 24, es, small, 0.88f, 0.88f, 0.84f);
+    }
 
     // clock panels (v1.15): a dark chip behind each clock, a gold edge
     // on the side to move, red figures under 30 seconds
@@ -3009,7 +3074,7 @@ void DrawHUD() {
         glEnd();
     }
     if (promoPending) {
-        TextCentered(winW / 2.0f, winH - 28, "Choose your promotion piece", big, 0.65f, 0.10f, 0.10f);
+        TextCentered(winW / 2.0f, winH - 28, "Choose your promotion piece", big, 0.98f, 0.50f, 0.44f);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glColor4f(0.10f, 0.12f, 0.10f, 0.88f);
@@ -3020,17 +3085,23 @@ void DrawHUD() {
         glEnd();
         glDisable(GL_BLEND);
     } else if (!hintText.empty() && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs) {
-        TextCentered(winW / 2.0f, winH - 28, hintText, big, 0.05f, 0.45f, 0.50f);
+        TextCentered(winW / 2.0f, winH - 28, hintText, big, 0.45f, 0.85f, 0.88f);
     } else {
-        if (darkScene) TextCentered(winW / 2.0f, winH - 28, statusText, big, 0.93f, 0.91f, 0.86f);
-        else TextCentered(winW / 2.0f, winH - 28, statusText, big, 0.10f, 0.10f, 0.10f);
+        TextCentered(winW / 2.0f, winH - 28, statusText, big, 0.95f, 0.93f, 0.88f);
     }
 
     if (aiEnabled) {
         const char* lvl = (aiLevel == 0) ? "Easy" : (aiLevel == 1) ? "Medium" : "Hard";
         string aiLine = string("AI: ") + (aiPlaysWhite ? "White" : "Black") + " - " + lvl;
-        float aiInk = darkScene ? 0.68f : 0.35f;
-        Text(winW - 12 - TextWidth(aiLine, small), winH - 58, aiLine, small, aiInk, aiInk, aiInk);
+        float aw = (float)TextWidth(aiLine, small);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.05f, 0.06f, 0.05f, 0.55f);
+        glBegin(GL_QUADS);
+            glVertex2f(winW - 24 - aw, winH - 68); glVertex2f(winW - 2, winH - 68); glVertex2f(winW - 2, winH - 48); glVertex2f(winW - 24 - aw, winH - 48);
+        glEnd();
+        glDisable(GL_BLEND);
+        Text(winW - 12 - TextWidth(aiLine, small), winH - 58, aiLine, small, 0.88f, 0.88f, 0.84f);
     }
 
     const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
@@ -3047,24 +3118,39 @@ void DrawHUD() {
         char buf[32];
         snprintf(buf, sizeof(buf), "%+.1f", matDiff / 100.0);
         string ms = string("Material: ") + (matDiff > 0 ? "White " : "Black ") + buf;
-        Text(winW - 12 - TextWidth(ms, small), 24, ms, small, inkDim, inkDim, inkDim);
-    }
-
-    if (!moveLog.empty() && !promoPending) {
-        string line;
-        size_t start = moveLog.size() > 12 ? moveLog.size() - 12 : 0;
-        for (size_t i = start; i < moveLog.size(); i++) {
-            if (i % 2 == 0) line += to_string(i / 2 + 1) + ". ";
-            line += moveLog[i] + "  ";
-        }
-        float mvInk = darkScene ? 0.75f : 0.30f;
-        Text(12, winH - 56, line, small, mvInk, mvInk, mvInk);
+        float mw = (float)TextWidth(ms, small);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.05f, 0.06f, 0.05f, 0.55f);
+        glBegin(GL_QUADS);
+            glVertex2f(winW - 24 - mw, 16); glVertex2f(winW - 2, 16); glVertex2f(winW - 2, 38); glVertex2f(winW - 24 - mw, 38);
+        glEnd();
+        glDisable(GL_BLEND);
+        Text(winW - 12 - TextWidth(ms, small), 24, ms, small, 0.88f, 0.88f, 0.84f);
     }
 
     if (!promoPending) {
+        string line;
+        if (!moveLog.empty()) {
+            size_t start = moveLog.size() > 12 ? moveLog.size() - 12 : 0;
+            for (size_t i = start; i < moveLog.size(); i++) {
+                if (i % 2 == 0) line += to_string(i / 2 + 1) + ". ";
+                line += moveLog[i] + "  ";
+            }
+        }
         string info = string("Clock: ") + TC_LIST[activeTc].name + "   Theme: " + THEMES[themeIndex].name;
-        float infoInk = darkScene ? 0.78f : 0.40f;
-        Text(12, winH - 74, info, small, infoInk, infoInk, infoInk);
+        float cw = (float)TextWidth(line, small), iw = (float)TextWidth(info, small);
+        float chipW = (cw > iw ? cw : iw) + 24;
+        float chipTop = winH - 50, chipBot = line.empty() ? winH - 64 : winH - 82;
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.05f, 0.06f, 0.05f, 0.55f);
+        glBegin(GL_QUADS);
+            glVertex2f(4, chipBot); glVertex2f(4 + chipW, chipBot); glVertex2f(4 + chipW, chipTop); glVertex2f(4, chipTop);
+        glEnd();
+        glDisable(GL_BLEND);
+        if (!line.empty()) Text(16, winH - 56, line, small, 0.88f, 0.88f, 0.84f);
+        Text(16, line.empty() ? winH - 56 : winH - 74, info, small, 0.78f, 0.78f, 0.74f);
     }
 
     if (settings.perf && !reviewing) {
@@ -3091,8 +3177,15 @@ void DrawHUD() {
         TextCentered(winW / 2.0f, winH / 2.0f - 34, "N: new game   -   arrows: review   -   P: save PGN", small, 0.65f, 0.70f, 0.65f);
     }
 
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(0.05f, 0.06f, 0.05f, 0.45f);
+    glBegin(GL_QUADS);
+        glVertex2f(12, 0); glVertex2f(winW, 0); glVertex2f(winW, 20); glVertex2f(12, 20);
+    glEnd();
+    glDisable(GL_BLEND);
     TextCentered(winW / 2.0f, 10, "Click piece + square to move  |  Drag: orbit  |  Wheel: zoom  |  H hint  |  U undo  |  F flip  |  Esc menu  |  F11 fullscreen",
-                 GLUT_BITMAP_HELVETICA_10, 0.42f, 0.42f, 0.42f);
+                 GLUT_BITMAP_HELVETICA_10, 0.78f, 0.78f, 0.74f);
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
@@ -3419,7 +3512,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.15", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.16", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -3904,6 +3997,11 @@ void OnTimer(int) {
     // to the AI directly, or it would wait forever (v1.7.1 fix).
     if (!anim.active && aiAfterAnim) { aiAfterAnim = false; aiPending = true; aiWait = 0.0f; }
     if (ui == UI_MENU) camThetaT += dt * 5.0f;
+    if (capFlight.active) {
+        capFlight.t += dt / capFlight.dur;
+        if (capFlight.t >= 1.0f) capFlight.active = false;
+        glutPostRedisplay();
+    }
     promoSpin += dt * 50.0f;
     if (promoSpin > 360.0f) promoSpin -= 360.0f;
 
@@ -3977,7 +4075,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.15");
+    glutCreateWindow("Chess - Staunton v1.16");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);

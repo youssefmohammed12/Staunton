@@ -13,7 +13,7 @@ Personal project by Youssef Mohamed. Private for now.
 - **Real 3D Staunton pieces** — loaded from the `models/` folder; if the
   folder is missing, the game falls back to built-in lathe-turned pieces.
 - **Feel** — pieces glide (knights hop), a clickable spinning 3D promotion
-  picker, captured pieces collected as mini 3D pieces on side trays,
+  picker, captured pieces arc through the air to mini 3D trays at the sides,
   orbit camera with zoom, legal-move dots and capture rings, last-move and
   check highlights.
 - **Brain** — alpha-beta search with quiescence and move ordering,
