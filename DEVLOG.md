@@ -344,3 +344,21 @@ Youssef located the lag: camera dragging. Input now moves a
 camera TARGET (drag, wheel, flip, menu orbit) and the camera
 eases toward it every frame (1 - exp(-16 dt)), so mouse events
 arriving in bursts read as a glide instead of steps.
+
+## v1.12 — New pieces + board rework · 25 Nov 2026
+
+Pieces: the Polyy.AI CC0 Staunton set (itch.io, downloaded via
+Youssef's Chrome after itch.io's API refused scripted access).
+High = full detail (~55k tris/piece), Medium = the pack's own
+low-poly twins (~4.3k), Low = the original Grab3D set. Baked to
+game scale (king 1.30, tournament ratios), base radii measured
+per piece; the knight measured yaw 0.0 deg - it faces +Z as
+documented, no correction needed. The king has a proper cross
+at last. The pack's own textures were REJECTED: AI-generated,
+with dark blotches baked in that speckled the light pieces -
+the set runs on the game's procedural maple/walnut (cylindrical
+UVs) and looks cleaner for it. Board: the frame now wears Poly
+Haven's CC0 dark wooden planks (textures/planks.bmp, real
+photographed wood) on Medium/High. Assets ship as a zip (they
+are large/binary); the game falls back to the old set gracefully
+until they are extracted.

@@ -87,3 +87,10 @@ king carries a ball finial instead of a cross, as modelled by its author.
 
 Development history lives in [DEVLOG.md](DEVLOG.md); the plan forward is
 in [ROADMAP.md](ROADMAP.md).
+
+## Asset credits
+
+- Current piece set (High/Medium): "3D Chess Pieces Pack" by
+  Polyy.AI, CC0 1.0 - see PolyyAI-LICENSE.txt in the assets zip.
+- Original piece set (Low): Grab3D "Chess Pieces", CC0.
+- Board frame texture: Poly Haven "Dark Wooden Planks", CC0.

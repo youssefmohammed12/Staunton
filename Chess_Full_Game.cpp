@@ -1,5 +1,13 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.12 "New pieces + board rework": the Polyy.AI CC0 Staunton
+//  set (full detail ~55k tris/piece on High, its low-poly twins
+//  on Medium, the original Grab3D set stays as Low), baked to
+//  game scale with measured base radii; the pack's own textures
+//  were rejected (AI-generated blotches baked in) - the set runs
+//  on the game's procedural maple/walnut instead. The board
+//  frame wears Poly Haven's CC0 dark planks (textures/planks.bmp).
+//  The king finally has his cross.
 //  v1.11.2 "Smooth camera": input moves a camera TARGET and the
 //  camera eases to it every frame, so dragging the camera glides
 //  instead of stepping with bursty mouse events.
@@ -1675,11 +1683,60 @@ void MakeWoodTexture(GLuint& tex, float baseR, float baseG, float baseB, float d
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, S, S, 0, GL_RGB, GL_UNSIGNED_BYTE, img);
 }
 
+// minimal 24-bit BMP reader (textures ship as .bmp - no decoder needed)
+GLuint LoadBmpTexture(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    unsigned char hdr[54];
+    if (fread(hdr, 1, 54, f) != 54) { fclose(f); return 0; }
+    int dataOff = *(int*)(hdr + 10);
+    int w = *(int*)(hdr + 18);
+    int h = *(int*)(hdr + 22);
+    short bpp = *(short*)(hdr + 28);
+    if (bpp != 24 || w <= 0 || h == 0) { fclose(f); return 0; }
+    bool flip = h > 0;
+    if (h < 0) h = -h;
+    int rowSize = ((w * 3 + 3) / 4) * 4;
+    vector<unsigned char> data((size_t)rowSize * h);
+    fseek(f, dataOff, SEEK_SET);
+    if (fread(data.data(), 1, data.size(), f) != data.size()) { fclose(f); return 0; }
+    fclose(f);
+    vector<unsigned char> rgb((size_t)w * h * 3);
+    for (int y = 0; y < h; y++) {
+        int sy = flip ? (h - 1 - y) : y;
+        for (int x = 0; x < w; x++) {
+            const unsigned char* px = &data[(size_t)sy * rowSize + x * 3];
+            unsigned char* dst = &rgb[((size_t)y * w + x) * 3];
+            dst[0] = px[2]; dst[1] = px[1]; dst[2] = px[0];
+        }
+    }
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+    return tex;
+}
+
+// quality-tier model sets (v1.12): Hi = full-detail set, Lo = its
+// low-poly twins; the original models/ set stays as the Low tier.
+GLuint pieceListsHi[7] = {0, 0, 0, 0, 0, 0, 0};
+GLuint pieceListsLo[7] = {0, 0, 0, 0, 0, 0, 0};
+float MODEL_SHADOW_R_HI[7] = {0, 0.227f, 0.249f, 0.206f, 0.269f, 0.264f, 0.273f}; // Polyy.AI bake, 25 Nov 2026
+float MODEL_SHADOW_R_LO[7] = {0, 0.227f, 0.248f, 0.206f, 0.269f, 0.264f, 0.273f}; // Polyy.AI low-poly bake
+GLuint pieceTexLight[7] = {0, 0, 0, 0, 0, 0, 0};
+GLuint pieceTexDark[7] = {0, 0, 0, 0, 0, 0, 0};
+GLuint boardTex = 0;
+
 bool LoadObjAsList(const char* path, GLuint list) {
     ifstream in(path);
     if (!in) return false;
     vector<array<float, 3> > vs, ns;
-    struct Corner { int v, n; };
+    vector<array<float, 2> > ts;
+    struct Corner { int v, t, n; };
     vector<array<Corner, 3> > tris;
     string line;
     while (getline(in, line)) {
@@ -1688,6 +1745,11 @@ bool LoadObjAsList(const char* path, GLuint list) {
             array<float, 3> a = {0, 0, 0};
             ss >> a[0] >> a[1] >> a[2];
             vs.push_back(a);
+        } else if (line.rfind("vt ", 0) == 0) {
+            istringstream ss(line.substr(3));
+            array<float, 2> a = {0, 0};
+            ss >> a[0] >> a[1];
+            ts.push_back(a);
         } else if (line.rfind("vn ", 0) == 0) {
             istringstream ss(line.substr(3));
             array<float, 3> a = {0, 0, 0};
@@ -1699,12 +1761,17 @@ bool LoadObjAsList(const char* path, GLuint list) {
             vector<Corner> cs;
             while (ss >> tok) {
                 Corner c;
+                c.t = -1; c.n = -1;
                 size_t p1 = tok.find('/');
                 c.v = atoi(tok.substr(0, p1).c_str()) - 1;
-                c.n = -1;
                 if (p1 != string::npos) {
                     size_t p2 = tok.find('/', p1 + 1);
-                    if (p2 != string::npos) c.n = atoi(tok.substr(p2 + 1).c_str()) - 1;
+                    if (p2 != string::npos) {
+                        if (p2 > p1 + 1) c.t = atoi(tok.substr(p1 + 1, p2 - p1 - 1).c_str()) - 1;
+                        c.n = atoi(tok.substr(p2 + 1).c_str()) - 1;
+                    } else {
+                        c.t = atoi(tok.substr(p1 + 1).c_str()) - 1;
+                    }
                 }
                 cs.push_back(c);
             }
@@ -1726,7 +1793,10 @@ bool LoadObjAsList(const char* path, GLuint list) {
                 glNormal3f(ns[c.n][0], ns[c.n][1], ns[c.n][2]);
             if (c.v >= 0 && c.v < (int)vs.size()) {
                 float vx = vs[c.v][0], vy = vs[c.v][1], vz = vs[c.v][2];
-                glTexCoord2f((atan2f(vz, vx) / 6.28318f + 0.5f) * 3.0f, (vy / maxY) * 1.5f);
+                if (c.t >= 0 && c.t < (int)ts.size())
+                    glTexCoord2f(ts[c.t][0], ts[c.t][1]); // the model's own UVs (v1.12 sets)
+                else
+                    glTexCoord2f((atan2f(vz, vx) / 6.28318f + 0.5f) * 3.0f, (vy / maxY) * 1.5f);
                 glVertex3f(vx, vy, vz);
             }
         }
@@ -1739,25 +1809,51 @@ bool LoadObjAsList(const char* path, GLuint list) {
 void LoadModels() {
     const char* paths[7] = {"", "models/pawn.obj", "models/knight.obj", "models/bishop.obj",
                             "models/rook.obj", "models/queen.obj", "models/king.obj"};
+    const char* pathsHi[7] = {"", "models-hi/pawn.obj", "models-hi/knight.obj", "models-hi/bishop.obj",
+                              "models-hi/rook.obj", "models-hi/queen.obj", "models-hi/king.obj"};
+    const char* pathsLo[7] = {"", "models-lo/pawn.obj", "models-lo/knight.obj", "models-lo/bishop.obj",
+                              "models-lo/rook.obj", "models-lo/queen.obj", "models-lo/king.obj"};
     for (int t = 1; t <= 6; t++) {
         GLuint list = glGenLists(1);
         if (LoadObjAsList(paths[t], list)) pieceLists[t] = list;
+        GLuint listHi = glGenLists(1);
+        if (LoadObjAsList(pathsHi[t], listHi)) pieceListsHi[t] = listHi;
+        GLuint listLo = glGenLists(1);
+        if (LoadObjAsList(pathsLo[t], listLo)) pieceListsLo[t] = listLo;
     }
+}
+
+GLuint ActivePieceList(int t) {
+    if (settings.quality == 2 && pieceListsHi[t] != 0) return pieceListsHi[t];
+    if (settings.quality == 1 && pieceListsLo[t] != 0) return pieceListsLo[t];
+    return pieceLists[t];
+}
+
+bool UsingNewSet(int t) {
+    GLuint a = ActivePieceList(t);
+    return a != 0 && (a == pieceListsHi[t] || a == pieceListsLo[t]);
 }
 
 void DrawShapeOnly(int code) {
     SetPieceMaterial(code);
     int t = abs(code);
-    if (settings.quality >= 1 && pieceLists[t] != 0) {
+    GLuint lst = ActivePieceList(t);
+    if (settings.quality >= 1 && lst != 0) {
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, code > 0 ? woodLightTex : woodDarkTex);
-        if (code > 0) glColor3f(1.0f, 0.98f, 0.94f);
-        else glColor3f(0.62f, 0.58f, 0.55f);
+        GLuint realTex = code > 0 ? pieceTexLight[t] : pieceTexDark[t];
+        if (UsingNewSet(t) && realTex != 0) {
+            glBindTexture(GL_TEXTURE_2D, realTex); // the new set's own wood finish
+            glColor3f(1.0f, 1.0f, 1.0f);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, code > 0 ? woodLightTex : woodDarkTex);
+            if (code > 0) glColor3f(1.0f, 0.98f, 0.94f);
+            else glColor3f(0.62f, 0.58f, 0.55f);
+        }
     }
-    if (pieceLists[t] != 0) {
+    if (lst != 0) {
         // models are baked facing +Z (Black's direction); White turns around
         glRotatef(MODEL_ROT[t] + (code > 0 ? 180.0f : 0.0f), 0, 1, 0);
-        glCallList(pieceLists[t]);
+        glCallList(lst);
         return;
     }
     switch (t) {
@@ -1778,7 +1874,10 @@ void DrawPieceWorld(int code, float wx, float wz, float scale, float yOff) {
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             int st = abs(code);
-            float sr = (pieceLists[st] != 0) ? MODEL_SHADOW_R[st] : 0.36f;
+            float sr = 0.36f;
+            if (settings.quality == 2 && pieceListsHi[st] != 0) sr = MODEL_SHADOW_R_HI[st];
+            else if (settings.quality == 1 && pieceListsLo[st] != 0) sr = MODEL_SHADOW_R_LO[st];
+            else if (pieceLists[st] != 0) sr = MODEL_SHADOW_R[st];
             float soff = 0.33f * sr * scale;
             glPushMatrix();
                 glTranslatef(-soff, 0.02f, -soff);
@@ -1920,8 +2019,13 @@ void DrawFrame() {
     bool tex = (settings.quality >= 1);
     if (tex) {
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, woodDarkTex);
-        glColor3f(1.02f, 0.97f, 0.90f);
+        if (boardTex != 0) { // Poly Haven planks (CC0) - real photographed wood
+            glBindTexture(GL_TEXTURE_2D, boardTex);
+            glColor3f(0.92f, 0.90f, 0.88f);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, woodDarkTex);
+            glColor3f(1.02f, 0.97f, 0.90f);
+        }
     } else {
         glColor3f(th.frame[0], th.frame[1], th.frame[2]);
     }
@@ -2793,7 +2897,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.11.2", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.12", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -3339,7 +3443,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.11.2");
+    glutCreateWindow("Chess - Staunton v1.12");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -3351,6 +3455,17 @@ void InitGraphics(int argc, char** argv) {
     LoadModels();
     MakeWoodTexture(woodLightTex, 0.98f, 0.93f, 0.82f, 0.90f, 0.80f, 0.62f);
     MakeWoodTexture(woodDarkTex, 0.30f, 0.20f, 0.12f, 0.11f, 0.07f, 0.04f);
+    {
+        const char* pn[7] = {"", "pawn", "knight", "bishop", "rook", "queen", "king"};
+        for (int t = 1; t <= 6; t++) {
+            char pathBuf[64];
+            snprintf(pathBuf, sizeof(pathBuf), "textures/light_%s.bmp", pn[t]);
+            pieceTexLight[t] = LoadBmpTexture(pathBuf);
+            snprintf(pathBuf, sizeof(pathBuf), "textures/dark_%s.bmp", pn[t]);
+            pieceTexDark[t] = LoadBmpTexture(pathBuf);
+        }
+    }
+    boardTex = LoadBmpTexture("textures/planks.bmp");
 
     float ambient[4] = {0.25f, 0.25f, 0.25f, 1.0f};
     glLightfv(GL_LIGHT0, GL_AMBIENT, ambient);
