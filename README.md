@@ -64,6 +64,7 @@ On Shadows = High the pieces cast real projected shadows from the scene's light 
 | M | Music on / off |
 | Esc | Pause menu (in menus: back) |
 | F11 | Fullscreen on / off (also a row in the Graphics tab) |
+| Tab | Collapse / expand the info panel (eval, material, moves) |
 
 ## Build (Windows, Code::Blocks)
 

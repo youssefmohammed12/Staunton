@@ -527,3 +527,17 @@ for the target display at fullscreen.
 Verified: Linux build clean; Windows cross-compile clean;
 renders confirm marker placement (d2 selected, d3/d4
 targets, a6 last-move wash) and the plate layout.
+
+## v1.17.1 — Collapsible info panel · 25 Nov 2026
+
+The v1.17 side plate was a full-height slab even in a short
+game. Tab now collapses it to its minimal lines (evaluation,
+material when nonzero) under the corner plate, and expands
+it back to the full record; expanded, the plate's height
+fits its rows instead of running the screen's edge. The
+state persists in settings.txt (panel=). The Controls
+screen and the README key table list the new key.
+
+Verified: Linux build clean; Windows cross-compile clean;
+renders of both states (expanded in the Garden, collapsed
+in the Study).

@@ -13,6 +13,9 @@
 //  last moves, and a single bottom-centre status line that
 //  appears only when there is news. The eval bar, the footer
 //  strip and the scattered corner chips are gone.
+//  v1.17.1: the side plate collapses with Tab to its minimal
+//  lines (eval, material) and expands back; expanded, it is
+//  only as tall as its rows. The choice persists (panel=).
 //  v1.16 "Copied from the best": the markers now use
 //  Chessground's own published values (Lichess's board) -
 //  move dots rgba(20,85,30,0.5) at 21% with the dark rim,
@@ -193,16 +196,17 @@ struct Settings {
     int quality = 2;  // 0 Low, 1 Medium, 2 High (Graphics tab)
     bool perf = false; // performance overlay (Graphics tab)
     bool fullscreen = false; // start fullscreen (Graphics tab / F11)
+    bool panel = true; // info side plate expanded (Tab toggles, v1.17.1)
 };
 Settings settings;
 
 void SaveSettings() {
     FILE* f = fopen("settings.txt", "w");
     if (!f) return;
-    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\n",
+    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
-            settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0);
+            settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0);
     fclose(f);
 }
 
@@ -221,6 +225,7 @@ void LoadSettings() {
         else if (sscanf(line, "quality=%d", &v) == 1) settings.quality = max(0, min(2, v));
         else if (sscanf(line, "perf=%d", &v) == 1) settings.perf = (v != 0);
         else if (sscanf(line, "fullscreen=%d", &v) == 1) settings.fullscreen = (v != 0);
+        else if (sscanf(line, "panel=%d", &v) == 1) settings.panel = (v != 0);
     }
     fclose(f);
 }
@@ -3102,7 +3107,9 @@ void DrawHUD() {
 
     // one side plate on the right edge carries the record of the game —
     // eval, material, clock/theme, and the last moves — as a single
-    // designed object instead of loose chips in the corners (v1.17)
+    // designed object instead of loose chips in the corners (v1.17).
+    // Tab collapses it to the minimal lines (eval + material) and back;
+    // expanded, the plate is only as tall as its rows (v1.17.1)
     {
         const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
         const int val[7] = {0, 100, 320, 330, 500, 900, 0};
@@ -3114,29 +3121,50 @@ void DrawHUD() {
         int matDiff = 0;
         for (int t = PAWN; t <= QUEEN; t++)
             matDiff += ((initCount[t] - curB[t]) - (initCount[t] - curW[t])) * val[t];
-        float px1 = winW - 10, px0 = px1 - 236;
-        float py1 = winH - 62, py0 = 64;
-        plateRect(px0, py0, px1, py1, false);
-        float tx = px0 + 14;
-        float ty = py1 - 24;
         char eb[40];
         snprintf(eb, sizeof(eb), "Eval  %+.1f", eval / 100.0);
-        Text(tx, ty, eb, small, 0.88f, 0.88f, 0.84f); ty -= 18;
+        string matLine;
         if (matDiff != 0) {
             char mb[48];
             snprintf(mb, sizeof(mb), "Material  %s %+.1f", matDiff > 0 ? "White" : "Black", matDiff / 100.0);
-            Text(tx, ty, mb, small, 0.78f, 0.78f, 0.74f); ty -= 18;
+            matLine = mb;
         }
-        Text(tx, ty, string("Clock  ") + TC_LIST[activeTc].name + "    Theme  " + THEMES[themeIndex].name, small, 0.78f, 0.78f, 0.74f); ty -= 26;
-        size_t total = moveLog.size();
-        size_t full = (total + 1) / 2;
-        size_t firstFull = full > 8 ? full - 8 : 0; // the last 8 full moves
-        for (size_t f = firstFull; f * 2 < total; f++) {
-            string row = to_string(f + 1) + ".  " + moveLog[f * 2];
-            if (f * 2 + 1 < total) row += "    " + moveLog[f * 2 + 1];
-            Text(tx, ty, row, small, 0.88f, 0.88f, 0.84f);
-            ty -= 17;
-            if (ty < py0 + 14) break;
+        float px1 = winW - 10, px0 = px1 - 236;
+        float py1 = winH - 62;
+        float tx = px0 + 14;
+        if (!settings.panel) { // collapsed: the minimal lines only
+            float ph = matLine.empty() ? 34 : 52;
+            plateRect(px0, py1 - ph, px1, py1, false);
+            Text(tx, py1 - 22, eb, small, 0.88f, 0.88f, 0.84f);
+            Text(px1 - 14 - TextWidth("Tab", small), py1 - 22, "Tab", small, 0.55f, 0.57f, 0.52f);
+            if (!matLine.empty()) Text(tx, py1 - 40, matLine, small, 0.78f, 0.78f, 0.74f);
+        } else { // expanded: full record, height fitted to the rows
+            vector<string> rows;
+            rows.push_back(eb);
+            if (!matLine.empty()) rows.push_back(matLine);
+            rows.push_back(string("Clock  ") + TC_LIST[activeTc].name + "    Theme  " + THEMES[themeIndex].name);
+            size_t total = moveLog.size();
+            size_t full = (total + 1) / 2;
+            size_t firstFull = full > 8 ? full - 8 : 0; // the last 8 full moves
+            int moveRows = 0;
+            for (size_t f = firstFull; f * 2 < total; f++) {
+                string row = to_string(f + 1) + ".  " + moveLog[f * 2];
+                if (f * 2 + 1 < total) row += "    " + moveLog[f * 2 + 1];
+                rows.push_back(row);
+                moveRows++;
+            }
+            float ph = 16 + (float)rows.size() * 18 + (moveRows > 0 ? 8 : 0) + 20;
+            float py0 = py1 - ph; if (py0 < 8) py0 = 8;
+            plateRect(px0, py0, px1, py1, false);
+            float ty = py1 - 24;
+            for (size_t i = 0; i < rows.size(); i++) {
+                bool dim = rows[i].rfind("Clock", 0) == 0 || rows[i].rfind("Material", 0) == 0;
+                if (dim) Text(tx, ty, rows[i], small, 0.78f, 0.78f, 0.74f);
+                else Text(tx, ty, rows[i], small, 0.88f, 0.88f, 0.84f);
+                ty -= 18;
+                if (rows[i].rfind("Clock", 0) == 0) ty -= 8; // gap before the moves
+            }
+            Text(tx, py0 + 8, "Tab - collapse", small, 0.55f, 0.57f, 0.52f);
         }
     }
 
@@ -3489,18 +3517,18 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.17", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.17.1", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
 void DrawControls() {
     void* small = GLUT_BITMAP_HELVETICA_12;
     struct Row { const char* key; const char* act; };
-    const Row left[8] = {
+    const Row left[9] = {
         {"Click", "Select a piece / move it"}, {"Drag", "Orbit the camera"},
         {"Wheel", "Zoom"}, {"Left / Right", "Review the game"},
         {"U", "Undo (in review: back to live)"}, {"F", "Flip the board"},
-        {"H", "Hint"}, {"Esc", "Pause / back"}
+        {"H", "Hint"}, {"Tab", "Info panel on / off"}, {"Esc", "Pause / back"}
     };
     const Row right[12] = {
         {"A", "AI on / off"}, {"C", "AI plays the other colour"},
@@ -3515,7 +3543,7 @@ void DrawControls() {
     float y0 = winH * 0.70f;
     for (int c = 0; c < 2; c++) {
         const Row* rows = (c == 0) ? left : right;
-        int n = (c == 0) ? 8 : 12;
+        int n = (c == 0) ? 9 : 12;
         float kx = winW / 2.0f + (c == 0 ? -320 : 15);
         for (int i = 0; i < n; i++) {
             float y = y0 - i * 27;
@@ -3819,6 +3847,7 @@ void OnKeyboard(unsigned char key, int, int) {
         return;
     }
     if (tolower(key) == 'm') { MusicToggle(); return; }
+    if (key == '\t') { settings.panel = !settings.panel; SaveSettings(); glutPostRedisplay(); return; }
     if (promoPending) {
         int promo = 0;
         char k = tolower(key);
@@ -4052,7 +4081,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.17");
+    glutCreateWindow("Chess - Staunton v1.17.1");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
