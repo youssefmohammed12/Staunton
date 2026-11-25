@@ -128,3 +128,19 @@ sideways, and the shadows fit neither the pieces nor the board.
   ends; mid-game it sets up the next game.
 - Engine untouched: perft 20 / 400 / 8902 still exact, plus new tests
   for PGN round-trips, review, promotion SAN and the increment.
+
+## v1.3.3 — Knight facing fix · 25 Nov 2026
+
+- Youssef clarified his "not centred" report: he meant where the knight
+  LOOKS, not where it stands. He was right again — measured numerically
+  this time (no renders): the head's long axis (PCA over the mesh
+  vertices) sat at yaw +20.0 degrees in every height band, neck to
+  ears, and the muzzle tip at +27.8 degrees. The v1.3.1 rebake had
+  rotated the piece exactly +90 degrees, but the source knight's facing
+  was never exactly on-axis, leaving a 20-degree turn — the knight was
+  glancing to its left. The earlier "verified facing" was a judgement
+  call on a render; this one is arithmetic.
+- Fix: rotated knight.obj by -20 degrees about the base axis (vertices
+  and normals). Re-measured: long-axis yaw 0.00 degrees in every band,
+  base disc centre still exactly (0, 0), and a dead-ahead camera test
+  shows the face straight-on toward +Z. No code change.
