@@ -402,3 +402,19 @@ three-sphere canopies, two-tone bushes and 70 deterministic
 flowers; Midnight gets a dark plank floor, cypress cones and
 a visible moon on the light's orbit path (draw path verified
 by a placement probe). All four scenes render-verified.
+
+## v1.14 — Printed coordinates + pro markers · 25 Nov 2026
+
+Youssef: the coordinates floated (bitmap billboards at y=0.02,
+White's two rails only). They are now stroke glyphs printed
+flat on all four rails - carved two-tone print (dark underlay
+offset in the reader's frame + theme ivory on top; Classic's
+coord colour changed from dark brown to warm ivory to match).
+Markers reworked to flat translucent overlays: last move is a
+soft warm wash on both squares, check a soft red wash, the
+selection is a gold wash with a crisp inset border, legal
+moves are flat green discs and captures clean flat rings
+(the 3D blobs and torus are gone); the hint matches in cyan.
+Settings screen gained a Board theme row (pause -> Settings),
+so the board changes mid-game without the main menu.
+Render-verified with a forced 1.e4 e5 + Ng1-selected state.

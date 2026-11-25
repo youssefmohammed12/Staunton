@@ -1,5 +1,14 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.14 "Printed coordinates + pro markers": coordinates are
+//  stroke glyphs printed flat on all four rails, one set per
+//  player, each reading from its own side (the old bitmap text
+//  billboarded above the surface and only served White). The
+//  selection / last-move / check / hint markers are now flat
+//  translucent overlays on the tiles - a bordered gold selection,
+//  soft discs for moves, clean rings for captures - and the
+//  Settings screen gains a Board theme row, so the board can be
+//  changed mid-game from the pause menu.
 //  v1.13 "Board + scenes rework": the squares carry a neutral
 //  wood grain under every theme (lacquer sheen on High) and the
 //  frame is built up like a real board - inset plinth, plank
@@ -475,7 +484,7 @@ bool clocksOn = true;
 
 struct Theme { const char* name; float light[3]; float dark[3]; float frame[3]; float coord[3]; };
 const Theme THEMES[4] = {
-    {"Classic",    {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {0.45f, 0.30f, 0.16f}, {0.30f, 0.20f, 0.10f}},
+    {"Classic",    {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {0.45f, 0.30f, 0.16f}, {0.87f, 0.79f, 0.63f}},
     {"Walnut",     {0.93f, 0.85f, 0.71f}, {0.52f, 0.35f, 0.19f}, {0.30f, 0.19f, 0.10f}, {0.85f, 0.75f, 0.58f}},
     {"Tournament", {0.95f, 0.93f, 0.82f}, {0.24f, 0.44f, 0.29f}, {0.16f, 0.26f, 0.18f}, {0.80f, 0.85f, 0.75f}},
     {"Slate",      {0.78f, 0.83f, 0.88f}, {0.33f, 0.40f, 0.51f}, {0.20f, 0.22f, 0.26f}, {0.75f, 0.79f, 0.84f}}
@@ -2382,6 +2391,52 @@ void DrawFrame() {
     if (tex) glDisable(GL_TEXTURE_2D);
 }
 
+// flat board overlays (v1.14): translucent markers lying on the
+// tiles themselves, the way modern chess UIs draw them
+void MarkerQuad(float cx, float cz, float half, float y, float r, float g, float b, float a) {
+    glColor4f(r, g, b, a);
+    glBegin(GL_QUADS);
+        glVertex3f(cx - half, y, cz - half);
+        glVertex3f(cx + half, y, cz - half);
+        glVertex3f(cx + half, y, cz + half);
+        glVertex3f(cx - half, y, cz + half);
+    glEnd();
+}
+
+void MarkerDisc(float cx, float cz, float rad, float y, float r, float g, float b, float a) {
+    glColor4f(r, g, b, a);
+    glBegin(GL_TRIANGLE_FAN);
+        glVertex3f(cx, y, cz);
+        for (int i = 0; i <= 20; i++) {
+            float t = i * 0.3141593f;
+            glVertex3f(cx + rad * cosf(t), y, cz + rad * sinf(t));
+        }
+    glEnd();
+}
+
+void MarkerRing(float cx, float cz, float rIn, float rOut, float y, float r, float g, float b, float a) {
+    glColor4f(r, g, b, a);
+    glBegin(GL_TRIANGLE_STRIP);
+        for (int i = 0; i <= 28; i++) {
+            float t = i * 0.2243995f;
+            float c = cosf(t), s = sinf(t);
+            glVertex3f(cx + rIn * c, y, cz + rIn * s);
+            glVertex3f(cx + rOut * c, y, cz + rOut * s);
+        }
+    glEnd();
+}
+
+void MarkerBorder(float cx, float cz, float y, float r, float g, float b, float a) {
+    glColor4f(r, g, b, a);
+    float o = 0.462f, w = 0.05f;
+    glBegin(GL_QUADS);
+        glVertex3f(cx - o, y, cz - o); glVertex3f(cx + o, y, cz - o); glVertex3f(cx + o, y, cz - o + w); glVertex3f(cx - o, y, cz - o + w);
+        glVertex3f(cx - o, y, cz + o - w); glVertex3f(cx + o, y, cz + o - w); glVertex3f(cx + o, y, cz + o); glVertex3f(cx - o, y, cz + o);
+        glVertex3f(cx - o, y, cz - o + w); glVertex3f(cx - o + w, y, cz - o + w); glVertex3f(cx - o + w, y, cz + o - w); glVertex3f(cx - o, y, cz + o - w);
+        glVertex3f(cx + o - w, y, cz - o + w); glVertex3f(cx + o, y, cz - o + w); glVertex3f(cx + o, y, cz + o - w); glVertex3f(cx + o - w, y, cz + o - w);
+    glEnd();
+}
+
 void DrawBoard() {
     int checkSq = -1;
     if (InCheck(state, state.wt)) checkSq = FindKing(state, state.wt);
@@ -2396,15 +2451,8 @@ void DrawBoard() {
     glNormal3f(0.0f, 1.0f, 0.0f);
     for (int row = 0; row < 8; row++) {
         for (int col = 0; col < 8; col++) {
-            int sq = row * 8 + col;
             bool lightSq = ((row + col) % 2 == 0);
-            if (sq == selectedFrom) glColor3f(1.0, 0.75, 0.20);
-            else if (sq == checkSq) glColor3f(0.95, 0.45, 0.40);
-            else if (sq == lastMoveFrom || sq == lastMoveTo) {
-                if (lightSq) glColor3f(1.0, 0.96, 0.78);
-                else         glColor3f(0.32, 0.29, 0.13);
-            }
-            else if (lightSq) { const Theme& th = THEMES[themeIndex]; glColor3f(th.light[0], th.light[1], th.light[2]); }
+            if (lightSq) { const Theme& th = THEMES[themeIndex]; glColor3f(th.light[0], th.light[1], th.light[2]); }
             else { const Theme& th = THEMES[themeIndex]; glColor3f(th.dark[0], th.dark[1], th.dark[2]); }
             float x = col - 4.0f;
             float z = row - 4.0f;
@@ -2430,41 +2478,42 @@ void DrawBoard() {
         glMaterialfv(GL_FRONT, GL_SPECULAR, spec0);
         glMaterialf(GL_FRONT, GL_SHININESS, 0.0f);
     }
+    // ---- flat overlays: last move, check, selection, move hints ----
+    glDisable(GL_LIGHTING);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    float my = (settings.quality == 2) ? 0.016f : 0.004f;
+    if (lastMoveFrom >= 0) {
+        MarkerQuad(lastMoveFrom % 8 - 4 + 0.5f, lastMoveFrom / 8 - 4 + 0.5f, 0.5f, my, 1.0f, 0.84f, 0.30f, 0.34f);
+        MarkerQuad(lastMoveTo % 8 - 4 + 0.5f, lastMoveTo / 8 - 4 + 0.5f, 0.5f, my, 1.0f, 0.84f, 0.30f, 0.34f);
+    }
+    if (checkSq >= 0)
+        MarkerQuad(checkSq % 8 - 4 + 0.5f, checkSq / 8 - 4 + 0.5f, 0.5f, my, 0.92f, 0.25f, 0.20f, 0.48f);
+    if (selectedFrom >= 0) {
+        float sx = selectedFrom % 8 - 4 + 0.5f, sz = selectedFrom / 8 - 4 + 0.5f;
+        MarkerQuad(sx, sz, 0.5f, my, 1.0f, 0.78f, 0.22f, 0.42f);
+        MarkerBorder(sx, sz, my + 0.001f, 1.0f, 0.72f, 0.15f, 0.95f);
+    }
     if (selectedFrom >= 0 && !gameOver && !anim.active) {
         for (size_t i = 0; i < currentLegal.size(); i++) {
             const Move& m = currentLegal[i];
             if (m.from != selectedFrom) continue;
-            int r = m.to / 8, c = m.to % 8;
-            float cx = c - 4 + 0.5f, cz = r - 4 + 0.5f;
+            float cx = m.to % 8 - 4 + 0.5f, cz = m.to / 8 - 4 + 0.5f;
             bool capture = state.b[m.to] != 0 || m.isEP;
-            glColor3f(0.15, 0.65, 0.25);
-            glPushMatrix();
-                glTranslatef(cx, settings.quality == 2 ? 0.045f : 0.03f, cz);
-                if (capture) {
-                    glRotatef(90.0f, 1, 0, 0);
-                    glutSolidTorus(0.05, 0.38, 8, 24);
-                } else {
-                    glScalef(1.0f, 0.25f, 1.0f);
-                    glutSolidSphere(0.13, 16, 10);
-                }
-            glPopMatrix();
+            if (capture) MarkerRing(cx, cz, 0.345f, 0.445f, my, 0.13f, 0.45f, 0.22f, 0.80f);
+            else MarkerDisc(cx, cz, 0.115f, my, 0.13f, 0.45f, 0.22f, 0.55f);
         }
     }
     if (hintActive) {
         float hx = hintTo % 8 - 4 + 0.5f, hz = hintTo / 8 - 4 + 0.5f;
-        glColor3f(0.10, 0.70, 0.75);
-        glPushMatrix();
-            glTranslatef(hx, 0.03f, hz);
-            glRotatef(90.0f, 1, 0, 0);
-            glutSolidTorus(0.05, 0.38, 8, 24);
-        glPopMatrix();
+        MarkerRing(hx, hz, 0.345f, 0.445f, my, 0.10f, 0.62f, 0.68f, 0.85f);
         float fx = hintFrom % 8 - 4 + 0.5f, fz = hintFrom / 8 - 4 + 0.5f;
-        glPushMatrix();
-            glTranslatef(fx, 0.03f, fz);
-            glScalef(1.0f, 0.25f, 1.0f);
-            glutSolidSphere(0.13, 16, 10);
-        glPopMatrix();
+        MarkerDisc(fx, fz, 0.115f, my, 0.10f, 0.62f, 0.68f, 0.60f);
     }
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glEnable(GL_LIGHTING);
 }
 
 void DrawCapturedTrays() {
@@ -2500,18 +2549,44 @@ void DrawCapturedTrays() {
     }
 }
 
+// coordinates are PRINTED on the rails (v1.14): stroke glyphs
+// lying flat on the wood, one set per player, each reading
+// correctly from its own side - not billboard text floating
+// above the surface the way bitmap characters did.
+void CoordGlyph(char ch, float cx, float cz, bool forBlack, float ox, float oy) {
+    float scale = 0.30f / 119.05f;
+    float w = glutStrokeWidth(GLUT_STROKE_ROMAN, ch) * scale;
+    glPushMatrix();
+        glTranslatef(cx, -0.006f, cz);
+        if (forBlack) glRotatef(180.0f, 0, 1, 0);
+        glRotatef(-90.0f, 1, 0, 0);
+        glTranslatef(-w / 2 + ox, -0.15f + oy, 0);
+        glScalef(scale, scale, scale);
+        glutStrokeCharacter(GLUT_STROKE_ROMAN, ch);
+    glPopMatrix();
+}
+
 void DrawCoordinates() {
     glDisable(GL_LIGHTING);
     const Theme& th = THEMES[themeIndex];
-    glColor3f(th.coord[0], th.coord[1], th.coord[2]);
-    for (int c = 0; c < 8; c++) {
-        glRasterPos3f(c - 4 + 0.44f, 0.02f, 4.38f);
-        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_12, 'a' + c);
+    glLineWidth(1.6f);
+    // two passes: a dark underlay offset a hair down-right (in each
+    // reader's own frame) carves the edge, the theme colour prints on top
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 0) glColor3f(0.08f, 0.05f, 0.03f);
+        else glColor3f(th.coord[0], th.coord[1], th.coord[2]);
+        float ox = (pass == 0) ? 0.012f : 0.0f;
+        float oy = (pass == 0) ? -0.012f : 0.0f;
+        for (int c = 0; c < 8; c++) {
+            CoordGlyph('a' + c, c - 4 + 0.5f, 4.3f, false, ox, oy);
+            CoordGlyph('a' + c, c - 4 + 0.5f, -4.3f, true, ox, oy);
+        }
+        for (int r = 0; r < 8; r++) {
+            CoordGlyph('8' - r, -4.68f, r - 4 + 0.5f, false, ox, oy);
+            CoordGlyph('8' - r, 4.68f, r - 4 + 0.5f, true, ox, oy);
+        }
     }
-    for (int r = 0; r < 8; r++) {
-        glRasterPos3f(-4.35f, 0.02f, r - 4 + 0.44f);
-        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_12, '8' - r);
-    }
+    glLineWidth(1.0f);
     glEnable(GL_LIGHTING);
 }
 
@@ -3044,7 +3119,7 @@ void PauseActivate() {
     glutPostRedisplay();
 }
 
-const int SETTINGS_ROWS = 5;
+const int SETTINGS_ROWS = 6;
 
 string SettingsRowLabel(int i) {
     char buf[64];
@@ -3053,7 +3128,8 @@ string SettingsRowLabel(int i) {
         case 1: snprintf(buf, sizeof(buf), "Effects volume: %d%%", settings.sfxVol); return buf;
         case 2: return string("Camera speed: ") + (settings.camSpeed == 0 ? "Slow" : settings.camSpeed == 1 ? "Normal" : "Fast");
         case 3: return string("Scene: ") + SCENES[settings.scene].name;
-        case 4: return "Back";
+        case 4: return string("Board theme: ") + THEMES[themeIndex].name;
+        case 5: return "Back";
     }
     return "";
 }
@@ -3065,6 +3141,7 @@ void SettingsAdjust(int dir) {
         case 1: settings.sfxVol = max(0, min(100, settings.sfxVol + dir * 5)); break;
         case 2: settings.camSpeed = (settings.camSpeed + dir + 3) % 3; break;
         case 3: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; break;
+        case 4: themeIndex = (themeIndex + dir + 4) % 4; break;
     }
     SaveSettings();
     glutPostRedisplay();
@@ -3243,7 +3320,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.13", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.14", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -3789,7 +3866,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.13");
+    glutCreateWindow("Chess - Staunton v1.14");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
