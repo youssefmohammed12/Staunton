@@ -158,6 +158,7 @@ RoomModel rmTable, rmArmchair, rmShelf, rmLamp, rmBooks, rmFrame, rmClock, rmSid
 RoomModel rmChairMid, rmChairCn, rmChairMod, rmLampMod, rmShelf01; // Phase 0 candidates (v1.21)
 RoomModel rmKLounge, rmKChair, rmKShelf, rmKTable, rmKLamp; // Kenney stylised kit (v1.23 proof)
 RoomModel rmKBooks, rmKCeiling, rmKSideTable, rmKPlant, rmKSofa, rmKDesk, rmKDeskChair, rmKLaptop, rmKRadio, rmKTrash, rmKCoffee, rmKRug; // the rest of the stylised Study (v1.23)
+RoomModel rmGTree, rmGTree2, rmGBush, rmGBushLg, rmGFlower, rmGFlower2, rmGFlower3, rmGGrass, rmGRock, rmGFence; // the Garden remake candidates (Kenney Nature Kit, CC0)
 bool roomLoaded = false;
 
 void LoadRoomModels() {
@@ -194,6 +195,16 @@ void LoadRoomModels() {
     LoadRoomModel("models-room/ktrash.obj", rmKTrash);
     LoadRoomModel("models-room/kcoffee.obj", rmKCoffee);
     LoadRoomModel("models-room/krug.obj", rmKRug);
+    LoadRoomModel("models-room/gtree.obj", rmGTree);
+    LoadRoomModel("models-room/gtree2.obj", rmGTree2);
+    LoadRoomModel("models-room/gbush.obj", rmGBush);
+    LoadRoomModel("models-room/gbushlg.obj", rmGBushLg);
+    LoadRoomModel("models-room/gflower.obj", rmGFlower);
+    LoadRoomModel("models-room/gflower2.obj", rmGFlower2);
+    LoadRoomModel("models-room/gflower3.obj", rmGFlower3);
+    LoadRoomModel("models-room/ggrass.obj", rmGGrass);
+    LoadRoomModel("models-room/grock.obj", rmGRock);
+    LoadRoomModel("models-room/gfence.obj", rmGFence);
 }
 
 // when set, DrawRoomModel renders silhouettes only (display lists,
@@ -379,7 +390,7 @@ void DrawPieceAt(int code, int row, int col) {
 const SceneDef SCENES[4] = {
     {"Classic",   {1.00f, 1.00f, 1.00f}, {5.0f, 10.0f, 5.0f},  {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {1.00f, 1.00f, 1.00f}, 0.0f,   0},
     {"The Study", {0.10f, 0.07f, 0.05f}, {3.5f, 6.5f, 2.5f},   {1.00f, 0.85f, 0.62f}, {0.22f, 0.16f, 0.10f}, {0.10f, 0.07f, 0.05f}, 0.016f, 1},
-    {"The Garden",{0.62f, 0.78f, 0.92f}, {8.0f, 14.0f, 4.0f},  {1.00f, 1.00f, 0.97f}, {0.32f, 0.36f, 0.38f}, {0.62f, 0.78f, 0.92f}, 0.010f, 2},
+    {"The Garden",{0.62f, 0.78f, 0.92f}, {8.0f, 14.0f, 4.0f},  {1.00f, 1.00f, 0.97f}, {0.36f, 0.36f, 0.33f}, {0.62f, 0.78f, 0.92f}, 0.007f, 2},
     {"Midnight",  {0.03f, 0.04f, 0.08f}, {-6.0f, 9.0f, -3.0f}, {0.65f, 0.75f, 1.00f}, {0.10f, 0.12f, 0.20f}, {0.03f, 0.04f, 0.08f}, 0.020f, 3},
 };
 const int SCENE_COUNT = 4;
@@ -615,6 +626,13 @@ void DrawSoloStage() {
         case 14: m = &rmKDesk; yaw = 218.0f; targetH = 3.8f; break;
         case 15: m = &rmKDeskChair; yaw = 218.0f; targetH = 3.8f; break;
         case 16: m = &rmKCeiling; lamp = true; targetH = 2.6f; break; // hanging branch, like the other lamps
+        case 17: m = &rmGTree; targetH = 5.6f; break;
+        case 18: m = &rmGTree2; targetH = 6.4f; break;
+        case 19: m = &rmGBush; targetH = 2.4f; break;
+        case 20: m = &rmGFlower; targetH = 1.7f; break;
+        case 21: m = &rmGRock; targetH = 1.6f; break;
+        case 22: m = &rmGFence; targetH = 2.2f; break;
+        case 23: m = &rmGBushLg; targetH = 2.2f; break;
     }
     if (!m || !m->ok || m->h <= 0.0f) return;
     float s = targetH / m->h;
@@ -724,11 +742,92 @@ void DrawStudyFurniture(bool shadows) {
 // shadow lands only on floor/rug the camera can actually see (never
 // on the furniture itself or through the table). The stencil marks
 // are cleared afterwards so the piece pass starts clean.
-void DrawFurnitureShadows() {
-    if (settings.scene != 1 || soloIdx >= 0 || settings.quality != 2) return; // the Study, High tier only
-    const float FY = -4.2f;
+// the Garden's dressing (v1.27): Kenney Nature Kit models on the
+// lawn - one list for the render and the ground shadow pass, the
+// same pattern as the Study furniture
+void DrawGardenDressing(bool shadows) {
+    const float G = -0.51f; // the lawn
+    float lx = liveLightPos[0], lz = liveLightPos[2];
+    const bool dressing = settings.quality >= 1;
+    const bool props = settings.quality == 2;
+    const float ca = settings.quality == 2 ? 1.0f : 1.8f;
+    // hedges: overlapping large bushes along the four borders
+    for (int side = 0; side < 4; side++) {
+        bool alongX = side < 2;
+        float fixed = (side == 0) ? -11.8f : (side == 1) ? 11.8f : (side == 2) ? -13.9f : 13.9f;
+        int n = alongX ? 14 : 12;
+        for (int i = 0; i < n; i++) {
+            float t = -12.0f + i * (24.0f / (n - 1)) + ((i * 37 + side * 11) % 5 - 2) * 0.14f;
+            float sc = 4.6f + ((i * 53 + side * 7) % 10) * 0.07f;
+            float x = alongX ? t : fixed, z = alongX ? fixed : t * 0.92f;
+            PlaceRoomModelC(rmGBushLg, x, G, z, (float)((i * 71 + side * 31) % 180), sc);
+        }
+    }
+    if (!shadows) ContactShadow(0, -11.8f, G + 0.03f, 27.0f, 2.6f, lx, lz, 0.16f * ca);
+    if (!shadows) ContactShadow(0, 11.8f, G + 0.03f, 27.0f, 2.6f, lx, lz, 0.16f * ca);
+    if (!shadows) ContactShadow(-13.9f, 0, G + 0.03f, 2.6f, 24.0f, lx, lz, 0.16f * ca);
+    if (!shadows) ContactShadow(13.9f, 0, G + 0.03f, 2.6f, 24.0f, lx, lz, 0.16f * ca);
+    // five trees: oaks and defaults mixed, at the old tree spots and the back corners
+    PlaceRoomModelC(rmGTree, -10.5f, G, -8.5f, 20.0f, 5.2f);
+    PlaceRoomModelC(rmGTree, 10.5f, G, -8.5f, 140.0f, 4.7f);
+    PlaceRoomModelC(rmGTree2, -11.0f, G, 11.0f, 75.0f, 3.9f);
+    PlaceRoomModelC(rmGTree, 11.5f, G, 10.8f, 260.0f, 4.9f);
+    PlaceRoomModelC(rmGTree2, 0.0f, G, -10.3f, 310.0f, 3.1f);
+    if (!shadows) ContactShadow(-10.5f, -8.5f, G + 0.03f, 4.6f, 4.6f, lx, lz, 0.20f * ca);
+    if (!shadows) ContactShadow(10.5f, -8.5f, G + 0.03f, 4.2f, 4.2f, lx, lz, 0.20f * ca);
+    if (!shadows) ContactShadow(-11.0f, 11.0f, G + 0.03f, 3.6f, 3.6f, lx, lz, 0.20f * ca);
+    if (!shadows) ContactShadow(11.5f, 10.8f, G + 0.03f, 4.4f, 4.4f, lx, lz, 0.20f * ca);
+    if (!shadows) ContactShadow(0.0f, -10.3f, G + 0.03f, 3.0f, 3.0f, lx, lz, 0.20f * ca);
+    if (dressing) {
+        // spiky accent bushes at the slab corners
+        PlaceRoomModelC(rmGBush, -7.6f, G, -6.4f, 15.0f, 3.4f);
+        PlaceRoomModelC(rmGBush, 7.6f, G, -6.4f, 130.0f, 3.4f);
+        PlaceRoomModelC(rmGBush, -7.6f, G, 6.4f, 240.0f, 3.4f);
+        PlaceRoomModelC(rmGBush, 7.6f, G, 6.4f, 315.0f, 3.4f);
+        // a low fence run inside the front hedge
+        for (int i = 0; i < 6; i++)
+            PlaceRoomModelC(rmGFence, -7.5f + i * 3.0f, G, 10.5f, 0.0f, 3.0f);
+        // flower beds along the inside of the back and side hedges
+        const RoomModel* fl[3] = {&rmGFlower, &rmGFlower2, &rmGFlower3};
+        int nf = settings.quality == 2 ? 26 : 13;
+        for (int i = 0; i < nf; i++) {
+            float fx, fz;
+            if (i % 3 == 0) { fx = -11.5f + fmodf(i * 1.37f, 23.0f); fz = -10.4f + ((i * 29) % 10) * 0.08f; }
+            else if (i % 3 == 1) { fx = -12.6f + ((i * 17) % 10) * 0.08f; fz = -9.0f + fmodf(i * 1.53f, 18.0f); }
+            else { fx = 12.6f - ((i * 23) % 10) * 0.08f; fz = -9.0f + fmodf(i * 1.71f, 18.0f); }
+            PlaceRoomModelC(*fl[i % 3], fx, G, fz, (float)((i * 47) % 360), 2.6f);
+        }
+        // grass tufts over the lawn, kept off the slab
+        int nt = settings.quality == 2 ? 18 : 9;
+        for (int i = 0; i < nt; i++) {
+            float a = i * 2.39996f;
+            float rad = 8.0f + (i % 7) * 0.9f;
+            float tx = cosf(a) * rad * 1.3f, tz = sinf(a) * rad;
+            if (fabsf(tx) < 7.6f && fabsf(tz) < 6.2f) continue;
+            if (fabsf(tx) > 13.0f || fabsf(tz) > 11.0f) continue;
+            PlaceRoomModelC(rmGGrass, tx, G, tz, (float)((i * 31) % 180), 3.0f);
+        }
+    }
+    if (props) {
+        PlaceRoomModelC(rmGRock, -9.0f, G, -4.6f, 40.0f, 3.2f);
+        PlaceRoomModelC(rmGRock, 12.2f, G, 5.6f, 190.0f, 2.7f);
+        PlaceRoomModelC(rmGRock, -13.0f, G, 1.8f, 95.0f, 3.6f);
+    }
+}
+
+static void CastStudy() { DrawStudyFurniture(true); }
+static void CastGarden() { DrawGardenDressing(true); }
+
+// real projected shadows for the scene's dressing (v1.24, generalised
+// v1.27): the piece-shadow stencil technique with the shadow matrix
+// built for the ground plane and depth testing left ON, so a shadow
+// lands only on ground the camera can actually see. The stencil
+// marks are cleared afterwards so the piece pass starts clean.
+static void GroundShadowPass(float planeY, void (*casters)(),
+                             float q1x, float q1z, float q1y,
+                             float q2x, float q2z, float q2y) {
     float m[16];
-    BuildShadowMatrixY(m, liveLightPos[0], liveLightPos[1], liveLightPos[2], FY);
+    BuildShadowMatrixY(m, liveLightPos[0], liveLightPos[1], liveLightPos[2], planeY);
     glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_STENCIL_BUFFER_BIT);
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
     glDepthMask(GL_FALSE);
@@ -740,7 +839,7 @@ void DrawFurnitureShadows() {
     g_roomShadowPass = true;
     glPushMatrix();
         glMultMatrixf(m);
-        DrawStudyFurniture(true);
+        casters();
     glPopMatrix();
     g_roomShadowPass = false;
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -750,19 +849,30 @@ void DrawFurnitureShadows() {
     glStencilFunc(GL_EQUAL, 1, 0xff);
     ShaderFlat();
     glColor4f(0.0f, 0.0f, 0.0f, 0.32f);
-    glBegin(GL_QUADS); // the whole floor
+    glBegin(GL_QUADS); // the ground itself
         glNormal3f(0, 1, 0);
-        glVertex3f(-24.0f, FY + 0.02f, -24.0f); glVertex3f(-24.0f, FY + 0.02f, 24.0f);
-        glVertex3f(24.0f, FY + 0.02f, 24.0f); glVertex3f(24.0f, FY + 0.02f, -24.0f);
+        glVertex3f(-q1x, q1y, -q1z); glVertex3f(-q1x, q1y, q1z);
+        glVertex3f(q1x, q1y, q1z); glVertex3f(q1x, q1y, -q1z);
     glEnd();
-    glBegin(GL_QUADS); // the rug's top surface (the rug model stands 0.15 proud of the floor)
+    glBegin(GL_QUADS); // the raised surface the board stands on (rug / slab)
         glNormal3f(0, 1, 0);
-        glVertex3f(-11.8f, FY + 0.185f, -6.9f); glVertex3f(-11.8f, FY + 0.185f, 6.9f);
-        glVertex3f(11.8f, FY + 0.185f, 6.9f); glVertex3f(11.8f, FY + 0.185f, -6.9f);
+        glVertex3f(-q2x, q2y, -q2z); glVertex3f(-q2x, q2y, q2z);
+        glVertex3f(q2x, q2y, q2z); glVertex3f(q2x, q2y, -q2z);
     glEnd();
     ShaderLit();
     glPopAttrib();
     glClear(GL_STENCIL_BUFFER_BIT);
+}
+
+void DrawSceneShadows() {
+    if (soloIdx >= 0 || settings.quality != 2) return; // High tier only
+    if (settings.scene == 1) { // the Study: floor plane, rug on top
+        const float FY = -4.2f;
+        GroundShadowPass(FY, CastStudy, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f);
+    } else if (settings.scene == 2) { // the Garden: lawn plane, stone slab on top
+        const float G = -0.51f;
+        GroundShadowPass(G, CastGarden, 30.0f, 30.0f, G + 0.02f, 6.5f, 5.25f, -0.47f);
+    }
 }
 
 void DrawScene() {
@@ -816,39 +926,7 @@ void DrawScene() {
         } else {
             SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.62f, 0.62f, 0.60f);
         }
-        SceneBox(0, -0.06f, -11.8f, 27, 0.9f, 0.8f, 0.14f, 0.29f, 0.12f);
-        SceneBox(0, -0.06f, 11.8f, 27, 0.9f, 0.8f, 0.15f, 0.30f, 0.13f);
-        SceneBox(-13.9f, -0.06f, 0, 0.8f, 0.9f, 22.8f, 0.14f, 0.29f, 0.12f);
-        SceneBox(13.9f, -0.06f, 0, 0.8f, 0.9f, 22.8f, 0.15f, 0.30f, 0.13f);
-        SceneBall(-8.5f, -0.05f, -6.5f, 1.3f, 0.16f, 0.32f, 0.14f);
-        SceneBall(-7.5f, 0.30f, -6.1f, 0.85f, 0.20f, 0.38f, 0.17f);
-        SceneBall(8.5f, -0.12f, -6.0f, 1.15f, 0.18f, 0.35f, 0.15f);
-        SceneBall(9.4f, 0.22f, -5.6f, 0.8f, 0.21f, 0.39f, 0.18f);
-        SceneBall(-8.0f, -0.08f, 6.5f, 1.25f, 0.15f, 0.30f, 0.13f);
-        SceneBall(-7.1f, 0.26f, 6.9f, 0.82f, 0.19f, 0.36f, 0.16f);
-        SceneBall(9.0f, -0.02f, 6.5f, 1.4f, 0.17f, 0.33f, 0.14f);
-        SceneBall(10.0f, 0.34f, 6.9f, 0.9f, 0.20f, 0.38f, 0.17f);
-        SceneBox(-10.5f, 0.99f, -8.5f, 0.6f, 3.0f, 0.6f, 0.35f, 0.22f, 0.12f);
-        SceneBall(-10.5f, 3.4f, -8.5f, 2.4f, 0.13f, 0.28f, 0.12f);
-        SceneBall(-9.3f, 2.7f, -8.1f, 1.6f, 0.16f, 0.32f, 0.14f);
-        SceneBall(-11.7f, 2.8f, -8.9f, 1.5f, 0.15f, 0.30f, 0.13f);
-        SceneBox(10.5f, 0.99f, -8.5f, 0.6f, 3.0f, 0.6f, 0.35f, 0.22f, 0.12f);
-        SceneBall(10.5f, 3.4f, -8.5f, 2.5f, 0.14f, 0.29f, 0.12f);
-        SceneBall(11.8f, 2.7f, -8.1f, 1.7f, 0.17f, 0.33f, 0.15f);
-        SceneBall(9.3f, 2.9f, -9.0f, 1.5f, 0.15f, 0.31f, 0.13f);
-        SceneBox(-11, 0.99f, 11, 0.6f, 3.0f, 0.6f, 0.35f, 0.22f, 0.12f);
-        SceneBall(-11, 3.4f, 11, 2.1f, 0.13f, 0.28f, 0.12f);
-        SceneBall(-9.9f, 2.8f, 11.4f, 1.4f, 0.16f, 0.32f, 0.14f);
-        SceneBall(-12.1f, 2.9f, 10.6f, 1.3f, 0.15f, 0.30f, 0.13f);
-        const float fc[4][3] = {{0.92f, 0.35f, 0.38f}, {0.96f, 0.80f, 0.30f}, {0.85f, 0.55f, 0.85f}, {0.95f, 0.95f, 0.95f}};
-        for (int i = 0; i < 70; i++) {
-            float a = i * 2.39996f;
-            float rad = 7.5f + (i % 13) * 0.55f;
-            float fx = cosf(a) * rad * 1.25f, fz = sinf(a) * rad * 0.95f;
-            if (fabsf(fx) < 7.2f && fabsf(fz) < 5.9f) continue;
-            if (fabsf(fx) > 13.2f || fabsf(fz) > 11.2f) continue;
-            SceneBall(fx, -0.40f, fz, 0.09f, fc[i % 4][0], fc[i % 4][1], fc[i % 4][2]);
-        }
+        DrawGardenDressing(false);
     } else if (sc.kind == 3) { // Midnight: plank floor in the dark, cypresses, stars and the moon itself
         GLuint floorTex = (boardTex != 0) ? boardTex : woodDarkTex;
         SceneFloorTex(-70, -70, 70, 70, -0.51f, floorTex, 6.0f, 0.15f, 0.16f, 0.21f);

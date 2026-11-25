@@ -315,9 +315,9 @@ void MakeGrassTexture() {
             float mottle = 0.55f * WoodHash(u * 10, v * 10) + 0.45f * WoodHash(u * 40, v * 40);
             float blade = 0.90f + 0.10f * WoodHash(u * 160, v * 160);
             int idx = (y * S + x) * 3;
-            img[idx + 0] = (unsigned char)(255 * (0.30f + 0.15f * mottle) * blade);
-            img[idx + 1] = (unsigned char)(255 * (0.52f + 0.03f * mottle) * blade);
-            img[idx + 2] = (unsigned char)(255 * (0.26f + 0.02f * mottle) * blade);
+            img[idx + 0] = (unsigned char)(255 * (0.25f + 0.13f * mottle) * blade);
+            img[idx + 1] = (unsigned char)(255 * (0.55f + 0.06f * mottle) * blade);
+            img[idx + 2] = (unsigned char)(255 * (0.23f + 0.02f * mottle) * blade);
         }
     }
     glGenTextures(1, &grassTex);

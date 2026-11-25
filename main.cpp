@@ -312,7 +312,7 @@ void OnDisplay() {
     RichBegin(sc.fogDensity > 0.0f, LS.lightPos[0], LS.lightPos[1], LS.lightPos[2]);
     DrawScene();
     if (soloIdx >= 0) { RichEnd(); return; } // solo stage: no board, no pieces
-    if (settings.shadows == 2) DrawFurnitureShadows(); // the Study's furniture casts on the floor (v1.24)
+    if (settings.shadows == 2) DrawSceneShadows(); // the scene dressing casts on the ground (v1.24/v1.27)
     float defSpec[4] = {0.4f, 0.4f, 0.4f, 1.0f};
     glMaterialfv(GL_FRONT, GL_SPECULAR, defSpec);
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
@@ -558,6 +558,11 @@ void InitGraphics(int argc, char** argv) {
             if (soloIdx == 6 || soloIdx == 7 || soloIdx == 10) { camDist = 17.5f; camPhi = 48.0f; }
             if (soloIdx == 11) { camDist = 16.0f; camPhi = 50.0f; }
             if (soloIdx == 4 || soloIdx == 5) { camDist = 6.0f; camPhi = 58.0f; }
+            if (soloIdx == 17 || soloIdx == 18) { camDist = 19.0f; camPhi = 50.0f; }
+            if (soloIdx == 19 || soloIdx == 23) { camDist = 8.5f; camPhi = 50.0f; }
+            if (soloIdx == 20) { camDist = 6.5f; camPhi = 52.0f; }
+            if (soloIdx == 21) { camDist = 8.0f; camPhi = 50.0f; }
+            if (soloIdx == 22) { camDist = 9.5f; camPhi = 50.0f; }
         }
     }
 #ifdef TESTRICH
