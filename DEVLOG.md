@@ -270,3 +270,18 @@ verifying: the garden/midnight slab tops were exactly coplanar
 with the lawn/floor, which striped at grazing angles — the slabs
 now stand 0.02 proud.
 Next on the presentation track: v1.9 dynamic shadows.
+
+## v1.9 — Real shadows · 25 Nov 2026
+
+- **Scene row in the main menu** now, next to Theme (it was only
+  in Settings in v1.8 — Youssef's catch).
+- **Shadows = High is real now:** each piece's actual silhouette
+  is projected from the scene's light onto the board through the
+  stencil buffer and darkened exactly once. Shadows lean away
+  from each scene's light, keep the piece's shape, and stretch
+  while a piece hops. Low keeps the classic blobs; Off is off.
+  (Verification caught the first pass speckling — the depth test
+  was punching holes in the stencil footprint; the footprint
+  pass now runs depth-free.)
+- Noted for later, at Youssef's word: a full visual overhaul of
+  the scenes and surfaces — v1.9 is the first step of it.
