@@ -1,5 +1,10 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.5 "Finish the match": resign (X, press twice), draw offers
+//  (D - the AI judges by the evaluation, a second player accepts
+//  with D), a game-over result panel with N for a new game, real
+//  sound effects from the sounds/ folder (MessageBeep fallback),
+//  and a fix for the window freezing after Alt-Tab away and back.
 //  v1.4 "Real app": save/load games as PGN (P / L), step through the
 //  game move by move with the Left/Right arrow keys, four board
 //  themes (T), and time controls with increment (K): 10+0, 5+0,
@@ -39,8 +44,26 @@ using namespace std;
 
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
+// Sound kinds: 0 move, 1 capture, 2 game end, 3 check.
+#ifdef _WIN32
+typedef BOOL (WINAPI *PlaySoundFn)(const char*, void*, unsigned long);
+static PlaySoundFn g_PlaySound = nullptr;
+static bool g_SoundTried = false;
+static bool PlayWav(const char* file) {
+    if (!g_SoundTried) {
+        g_SoundTried = true;
+        HMODULE h = LoadLibraryA("winmm.dll");
+        if (h) g_PlaySound = (PlaySoundFn)GetProcAddress(h, "PlaySoundA");
+    }
+    if (!g_PlaySound) return false;
+    if (GetFileAttributesA(file) == INVALID_FILE_ATTRIBUTES) return false;
+    return g_PlaySound(file, nullptr, 0x00020000 | 0x0001) != 0; // SND_FILENAME | SND_ASYNC
+}
+#endif
 void Snd(int kind) {
 #ifdef _WIN32
+    const char* files[4] = {"sounds/move.wav", "sounds/capture.wav", "sounds/end.wav", "sounds/check.wav"};
+    if (kind >= 0 && kind < 4 && PlayWav(files[kind])) return;
     if (kind == 2) MessageBeep(MB_ICONEXCLAMATION);
     else if (kind == 1) MessageBeep(MB_ICONASTERISK);
     else MessageBeep(MB_OK);
@@ -132,6 +155,14 @@ bool reviewing = false;
 int reviewPly = -1;
 GameState liveBackup;
 void ExitReview();
+int EvalBoard(const GameState& s);
+
+// v1.5: resign + draw-offer state
+bool resignArmed = false;
+int resignArmUntilMs = 0;
+bool drawOfferPending = false;
+bool drawOfferByWhite = false;
+int lastDrawDeclinePly = -1;
 
 string SquareName(int sq) {
     string s;
@@ -433,6 +464,8 @@ void EvaluateEnd() {
 
 void DoMove(const Move& m, bool instant = false) {
     bool moverWhite = state.wt;
+    resignArmed = false;
+    if (drawOfferPending && state.wt != drawOfferByWhite) drawOfferPending = false; // moving declines an offer
     vector<Move> legal = LegalMoves(state, state.wt);
     string note = Notation(state, m, legal);
     bool capture = state.b[m.to] != 0 || m.isEP;
@@ -485,7 +518,7 @@ void DoMove(const Move& m, bool instant = false) {
     EvaluateEnd();
     if (InCheck(state, state.wt)) note += (currentLegal.empty() ? "#" : "+");
     moveLog.push_back(note);
-    if (!instant) Snd(gameOver ? 2 : capture ? 1 : 0);
+    if (!instant) Snd(gameOver ? 2 : InCheck(state, state.wt) ? 3 : capture ? 1 : 0);
     if (!instant && aiEnabled && !gameOver && state.wt == aiPlaysWhite) aiAfterAnim = true;
     glutPostRedisplay();
 }
@@ -517,6 +550,9 @@ void Restart() {
     clocksOn = TC_LIST[tcIndex].base > 0.0f;
     reviewing = false;
     reviewPly = -1;
+    resignArmed = false;
+    drawOfferPending = false;
+    lastDrawDeclinePly = -1;
     state = InitialState();
     undoStack.clear();
     moveLog.clear();
@@ -707,6 +743,74 @@ void ReviewStep(int d) {
     reviewPly = p;
     ShowPly(p);
     glutPostRedisplay();
+}
+
+// ----------------------------- v1.5: resign & draw offers -----------------------------
+void Resign() {
+    if (gameOver || reviewing || promoPending) return;
+    int now = glutGet(GLUT_ELAPSED_TIME);
+    if (!resignArmed || now > resignArmUntilMs) {
+        resignArmed = true;
+        resignArmUntilMs = now + 4000;
+        statusText = string(state.wt ? "White" : "Black") + " - press X again to resign";
+        glutPostRedisplay();
+        return;
+    }
+    resignArmed = false;
+    gameOver = true;
+    aiPending = false;
+    aiAfterAnim = false;
+    statusText = state.wt ? "White resigned - Black wins!" : "Black resigned - White wins!";
+    Snd(2);
+    glutPostRedisplay();
+}
+
+void OfferDraw() {
+    if (gameOver || reviewing || promoPending || anim.active) return;
+    if (aiEnabled) {
+        if (state.wt == aiPlaysWhite) return; // offers only on the human's turn
+        if ((int)moveLog.size() == lastDrawDeclinePly) {
+            statusText = "The AI already declined - play a move first";
+            glutPostRedisplay();
+            return;
+        }
+        int eval = EvalBoard(state);
+        int aiEval = aiPlaysWhite ? eval : -eval;
+        if (aiEval <= 50) {
+            gameOver = true;
+            statusText = "Draw - agreed with the AI";
+            Snd(2);
+        } else {
+            lastDrawDeclinePly = (int)moveLog.size();
+            statusText = "The AI declines the draw";
+        }
+        glutPostRedisplay();
+        return;
+    }
+    // two-player: the other side accepts with D on their turn
+    if (drawOfferPending && drawOfferByWhite != state.wt) {
+        drawOfferPending = false;
+        gameOver = true;
+        statusText = "Draw - agreed";
+        Snd(2);
+    } else if (drawOfferPending) {
+        statusText = "Draw already offered - waiting for the reply";
+    } else {
+        drawOfferPending = true;
+        drawOfferByWhite = state.wt;
+        statusText = string("Draw offered - ") + (state.wt ? "Black" : "White") + ": D accepts, a move declines";
+    }
+    glutPostRedisplay();
+}
+
+void GameOverParts(string& title, string& sub) {
+    bool whiteWins = statusText.find("White wins") != string::npos;
+    if (statusText.rfind("Checkmate", 0) == 0) { title = whiteWins ? "White wins" : "Black wins"; sub = "by checkmate"; }
+    else if (statusText.rfind("Stalemate", 0) == 0) { title = "Draw"; sub = "by stalemate"; }
+    else if (statusText.rfind("Time", 0) == 0) { title = whiteWins ? "White wins" : "Black wins"; sub = "on time"; }
+    else if (statusText.find("resigned") != string::npos) { title = whiteWins ? "White wins" : "Black wins"; sub = "by resignation"; }
+    else if (statusText.rfind("Draw", 0) == 0 && statusText.size() > 7) { title = "Draw"; sub = statusText.substr(7); }
+    else { title = "Game over"; sub = statusText; }
 }
 
 // ----------------------------- evaluation -----------------------------
@@ -1600,11 +1704,29 @@ void DrawHUD() {
     }
 
     if (!promoPending) {
-        string info = string("Clock: ") + TC_LIST[activeTc].name + "   Theme: " + THEMES[themeIndex].name
-                    + "   AI: A on/off - C side - 1/2/3 level";
+        string info = string("Clock: ") + TC_LIST[activeTc].name + "   Theme: " + THEMES[themeIndex].name;
         Text(12, winH - 68, info, small, 0.40f, 0.40f, 0.40f);
     }
 
+    if (gameOver && !reviewing) {
+        string title, sub;
+        GameOverParts(title, sub);
+        float x0 = winW / 2.0f - 230, x1 = winW / 2.0f + 230;
+        float y0 = winH / 2.0f - 64, y1 = winH / 2.0f + 64;
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.08f, 0.10f, 0.08f, 0.90f);
+        glBegin(GL_QUADS);
+            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
+        glEnd();
+        glDisable(GL_BLEND);
+        TextCentered(winW / 2.0f, winH / 2.0f + 24, title, big, 0.98f, 0.95f, 0.85f);
+        TextCentered(winW / 2.0f, winH / 2.0f - 4, sub, small, 0.85f, 0.85f, 0.80f);
+        TextCentered(winW / 2.0f, winH / 2.0f - 34, "N: new game   -   arrows: review   -   P: save PGN", small, 0.65f, 0.70f, 0.65f);
+    }
+
+    TextCentered(winW / 2.0f, 22, "A AI - C AI side - 1/2/3 level - D draw - X resign - N new game",
+                 GLUT_BITMAP_HELVETICA_10, 0.45f, 0.45f, 0.45f);
     TextCentered(winW / 2.0f, 8, "Click select/move - Drag orbit - Wheel zoom - U undo - F flip - H hint - K clock - T theme - P save - L load - Arrows review - R restart",
                  GLUT_BITMAP_HELVETICA_10, 0.45f, 0.45f, 0.45f);
 
@@ -1768,13 +1890,18 @@ void OnKeyboard(unsigned char key, int, int) {
         return;
     }
     char k = tolower(key);
+    if (k != 'x') resignArmed = false;
     if (reviewing) {
         if (k == 'u') Undo();
         else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
         else if (k == 'f') { camTheta += 180.0f; glutPostRedisplay(); }
+        else if (k == 'n' && gameOver) Restart();
         return;
     }
     if (k == 'u') Undo();
+    else if (k == 'x') Resign();
+    else if (k == 'd') OfferDraw();
+    else if (k == 'n') { if (gameOver) Restart(); }
     else if (k == 'r') Restart();
     else if (k == 'f') { camTheta += 180.0f; glutPostRedisplay(); }
     else if (k == 'h') ShowHint();
@@ -1809,6 +1936,23 @@ void OnKeyboard(unsigned char key, int, int) {
 void OnSpecial(int key, int, int) {
     if (key == GLUT_KEY_LEFT) ReviewStep(-1);
     else if (key == GLUT_KEY_RIGHT) ReviewStep(1);
+}
+
+void OnTimer(int);
+void OnWindowStatus(int status) {
+    if (status == GLUT_FULLY_RETAINED || status == GLUT_PARTIALLY_RETAINED)
+        glutPostRedisplay();
+}
+
+void OnEntry(int state_) {
+    if (state_ == GLUT_ENTERED) glutPostRedisplay();
+}
+
+void OnIdle() {
+    // Watchdog: if the timer chain ever stalls (the Alt-Tab freeze),
+    // restart it. A healthy chain ticks every ~16 ms and never trips this.
+    int now = glutGet(GLUT_ELAPSED_TIME);
+    if (lastTickMs != 0 && now - lastTickMs > 150) OnTimer(0);
 }
 
 void OnTimer(int) {
@@ -1857,7 +2001,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.4");
+    glutCreateWindow("Chess - Staunton v1.5");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -1904,11 +2048,27 @@ void InitGraphics(int argc, char** argv) {
         ReviewStep(-1);
     }
 #endif
+#ifdef TESTV15
+    {
+        const char* mv[7] = {"e2e4","e7e5","f1c4","b8c6","d1h5","g8f6","h5f7"};
+        for (int i = 0; i < 7; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+    }
+#endif
     glutDisplayFunc(DisplayAll);
     glutMouseFunc(OnMouse);
     glutMotionFunc(OnMotion);
     glutKeyboardFunc(OnKeyboard);
     glutSpecialFunc(OnSpecial);
+    glutWindowStatusFunc(OnWindowStatus);
+    glutEntryFunc(OnEntry);
+    glutIdleFunc(OnIdle);
     glutReshapeFunc(OnReshape);
     glutTimerFunc(16, OnTimer, 0);
     glutMainLoop();

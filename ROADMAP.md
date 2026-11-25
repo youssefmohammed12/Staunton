@@ -61,6 +61,15 @@ develop games and wants to build this into a real game together.
   four board themes (T: Classic, Walnut, Tournament, Slate), time
   controls with Fischer increment (K: 10+0, 5+0, 3+2, 5+3, 15+10, no
   clock; increment verified to the second).
+- **v1.5 — finish the match (done 25 Nov 2026)** — resign with a
+  two-press confirm (X), draw offers the AI judges by the evaluation
+  (D; in two-player the opponent accepts with D or declines by moving),
+  a game-over result panel (N for a new game), real sound effects from
+  a sounds/ folder with the beeps as fallback, and the Alt-Tab freeze
+  fix (redraw on window restore + a timer watchdog).
+- **More updates to come** — Youssef (25 Nov 2026): v1.5 is not the
+  last feature update; the game is still far from what he wants. The
+  .exe release stays LAST, after the feature work is done.
 - **v2.0 — the .exe release** — Release build, custom icon and name,
   freeglut.dll bundled beside the exe, zipped so it runs on any Windows PC
   with no Code::Blocks installed.

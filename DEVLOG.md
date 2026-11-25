@@ -144,3 +144,31 @@ sideways, and the shadows fit neither the pieces nor the board.
   and normals). Re-measured: long-axis yaw 0.00 degrees in every band,
   base disc centre still exactly (0, 0), and a dead-ahead camera test
   shows the face straight-on toward +Z. No code change.
+
+## v1.5 — Finish the match · 25 Nov 2026
+
+- **Resign (X):** press once to arm ("press X again to resign", 4 s
+  window), again to confirm. The side to move resigns; any other key
+  or click disarms it.
+- **Draw offers (D):** against the AI it decides from the evaluation —
+  accepts when it is not better than half a pawn, declines when
+  winning, and will not hear a second offer until a move is played.
+  Two-player: D offers, the opponent's D accepts, any move declines.
+- **Game-over panel:** a centred result banner (winner + how: mate,
+  time, resignation, stalemate, fifty-move, threefold, agreement)
+  with N for a new game, arrows to review, P to save the PGN. Hidden
+  while reviewing so the board stays visible.
+- **Real sounds:** move / capture / check / game-end WAVs in a
+  `sounds/` folder beside the game, played through winmm loaded at
+  runtime (no extra linker library needed); MessageBeep remains the
+  fallback when the files are absent. The WAVs are binary, so they
+  reach the repo through Youssef's GitHub Desktop, not the connector.
+- **Alt-Tab freeze fix:** the game now forces a redraw when the window
+  is shown/retained again or the pointer re-enters it, and an idle
+  watchdog restarts the 16 ms timer chain if it ever stalls (a
+  healthy chain ticks every ~16 ms and never trips it). The real test
+  is Youssef's Windows laptop; the stall cannot be reproduced on the
+  Linux build VM.
+- Tests: full v1.4 suite still green, plus resign, draw accept/decline
+  against the AI, hot-seat draw accept/decline, game-over text and
+  the watchdog.

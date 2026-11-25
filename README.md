@@ -25,6 +25,9 @@ Personal project by Youssef Mohamed. Private for now.
   game), step through a game move by move with the arrow keys, four
   board themes, and time controls with increment (10+0, 5+0, 3+2, 5+3,
   15+10, or no clock).
+- **Finish the match (v1.5)** — resign, draw offers judged by the AI,
+  a game-over result panel, and real sound effects (WAV files in a
+  `sounds/` folder beside the game; Windows beeps if they are missing).
 
 ## Controls
 
@@ -45,6 +48,9 @@ Personal project by Youssef Mohamed. Private for now.
 | P | Save the game to game.pgn |
 | L | Load game.pgn |
 | Left / Right arrows | Step through the game (review mode); U returns to live |
+| D | Offer a draw (vs the AI it decides by the evaluation; in two-player the opponent presses D to accept) |
+| X | Resign — press twice to confirm |
+| N | New game (after the game has ended) |
 
 ## Build (Windows, Code::Blocks)
 
