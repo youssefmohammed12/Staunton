@@ -788,7 +788,7 @@ static void PlantShadow(float x, float z, float r, float h, float strength) {
 // the Garden's dressing (v1.27): Kenney Nature Kit models on the
 // lawn - one list for the render and the ground shadow pass, the
 // same pattern as the Study furniture
-void DrawGardenDressing() {
+static void DrawGardenModels() {
     const float G = -0.51f; // the lawn
     const bool dressing = settings.quality >= 1;
     const bool props = settings.quality == 2;
@@ -804,39 +804,21 @@ void DrawGardenDressing() {
             PlaceRoomModelC(rmGBushLg, x, G, z, (float)((i * 71 + side * 31) % 180), sc);
         }
     }
-    { // one soft strip per hedge side, slipped away from the sun like everything else
-        float ly = liveLightPos[1] - G;
-        float ox = -liveLightPos[0] / ly * 0.55f, oz = -liveLightPos[2] / ly * 0.55f;
-        SoftShadow(ox, -11.8f + oz, G + 0.03f, 13.6f, 1.6f, 0.0f, 0.34f);
-        SoftShadow(ox, 11.8f + oz, G + 0.03f, 13.6f, 1.6f, 0.0f, 0.34f);
-        SoftShadow(-13.9f + ox, oz, G + 0.03f, 12.4f, 1.6f, 90.0f, 0.34f);
-        SoftShadow(13.9f + ox, oz, G + 0.03f, 12.4f, 1.6f, 90.0f, 0.34f);
-    }
     // five trees: oaks and defaults mixed, at the old tree spots and the back corners
     PlaceRoomModelC(rmGTree, -10.5f, G, -8.5f, 20.0f, 5.2f);
     PlaceRoomModelC(rmGTree, 10.5f, G, -8.5f, 140.0f, 4.7f);
     PlaceRoomModelC(rmGTree2, -11.0f, G, 11.0f, 75.0f, 3.9f);
     PlaceRoomModelC(rmGTree, 11.5f, G, 10.8f, 260.0f, 4.9f);
     PlaceRoomModelC(rmGTree2, 0.0f, G, -10.3f, 310.0f, 3.1f);
-    PlantShadow(-10.5f, -8.5f, 1.66f, 4.42f, 0.50f);
-    PlantShadow(10.5f, -8.5f, 1.50f, 4.00f, 0.50f);
-    PlantShadow(-11.0f, 11.0f, 1.48f, 4.10f, 0.50f);
-    PlantShadow(11.5f, 10.8f, 1.57f, 4.16f, 0.50f);
-    PlantShadow(0.0f, -10.3f, 1.18f, 3.26f, 0.50f);
     if (dressing) {
         // spiky accent bushes at the slab corners
         PlaceRoomModelC(rmGBush, -7.6f, G, -6.4f, 15.0f, 3.4f);
         PlaceRoomModelC(rmGBush, 7.6f, G, -6.4f, 130.0f, 3.4f);
         PlaceRoomModelC(rmGBush, -7.6f, G, 6.4f, 240.0f, 3.4f);
         PlaceRoomModelC(rmGBush, 7.6f, G, 6.4f, 315.0f, 3.4f);
-        PlantShadow(-7.6f, -6.4f, 1.02f, 0.68f, 0.42f);
-        PlantShadow(7.6f, -6.4f, 1.02f, 0.68f, 0.42f);
-        PlantShadow(-7.6f, 6.4f, 1.02f, 0.68f, 0.42f);
-        PlantShadow(7.6f, 6.4f, 1.02f, 0.68f, 0.42f);
         // a low fence run inside the front hedge
         for (int i = 0; i < 6; i++)
             PlaceRoomModelC(rmGFence, -7.5f + i * 3.0f, G, 10.5f, 0.0f, 3.0f);
-        SoftShadow(-0.2f, 10.4f, G + 0.03f, 9.2f, 0.55f, 0.0f, 0.30f);
         // flower beds along the inside of the back and side hedges
         const RoomModel* fl[3] = {&rmGFlower, &rmGFlower2, &rmGFlower3};
         int nf = settings.quality == 2 ? 26 : 13;
@@ -862,10 +844,266 @@ void DrawGardenDressing() {
         PlaceRoomModelC(rmGRock, -9.0f, G, -4.6f, 40.0f, 3.2f);
         PlaceRoomModelC(rmGRock, 12.2f, G, 5.6f, 190.0f, 2.7f);
         PlaceRoomModelC(rmGRock, -13.0f, G, 1.8f, 95.0f, 3.6f);
+    }
+}
+
+// the v1.28 soft shadows, kept as the fallback for when shadow
+// mapping is unavailable (v1.29)
+static void DrawGardenSoftShadows() {
+    const float G = -0.51f;
+    const bool dressing = settings.quality >= 1;
+    const bool props = settings.quality == 2;
+    { // one soft strip per hedge side, slipped away from the sun like everything else
+        float ly = liveLightPos[1] - G;
+        float ox = -liveLightPos[0] / ly * 0.55f, oz = -liveLightPos[2] / ly * 0.55f;
+        SoftShadow(ox, -11.8f + oz, G + 0.03f, 13.6f, 1.6f, 0.0f, 0.34f);
+        SoftShadow(ox, 11.8f + oz, G + 0.03f, 13.6f, 1.6f, 0.0f, 0.34f);
+        SoftShadow(-13.9f + ox, oz, G + 0.03f, 12.4f, 1.6f, 90.0f, 0.34f);
+        SoftShadow(13.9f + ox, oz, G + 0.03f, 12.4f, 1.6f, 90.0f, 0.34f);
+    }
+    PlantShadow(-10.5f, -8.5f, 1.66f, 4.42f, 0.50f);
+    PlantShadow(10.5f, -8.5f, 1.50f, 4.00f, 0.50f);
+    PlantShadow(-11.0f, 11.0f, 1.48f, 4.10f, 0.50f);
+    PlantShadow(11.5f, 10.8f, 1.57f, 4.16f, 0.50f);
+    PlantShadow(0.0f, -10.3f, 1.18f, 3.26f, 0.50f);
+    if (dressing) {
+        PlantShadow(-7.6f, -6.4f, 1.02f, 0.68f, 0.42f);
+        PlantShadow(7.6f, -6.4f, 1.02f, 0.68f, 0.42f);
+        PlantShadow(-7.6f, 6.4f, 1.02f, 0.68f, 0.42f);
+        PlantShadow(7.6f, 6.4f, 1.02f, 0.68f, 0.42f);
+        SoftShadow(-0.2f, 10.4f, G + 0.03f, 9.2f, 0.55f, 0.0f, 0.30f);
+    }
+    if (props) {
         PlantShadow(-9.0f, -4.6f, 1.44f, 0.42f, 0.40f);
         PlantShadow(12.2f, 5.6f, 1.22f, 0.35f, 0.40f);
         PlantShadow(-13.0f, 1.8f, 1.62f, 0.47f, 0.40f);
     }
+}
+
+void DrawGardenDressing(bool soft) {
+    DrawGardenModels();
+    if (soft) DrawGardenSoftShadows();
+}
+
+// -------------------- true shadow mapping (v1.29, the Garden) --------------------
+// The scene's depth is rendered from the sun into a depth texture
+// on an FBO; the Garden's draws then sample it on texture unit 1
+// with hardware comparison, so shade lands on every surface it
+// should - lawn, slab, the plants themselves - with filtered
+// edges. Any failure in setup falls back to the soft shadows.
+#ifndef GL_CLAMP_TO_BORDER
+#define GL_CLAMP_TO_BORDER 0x812D
+#endif
+#ifndef GL_TEXTURE_COMPARE_MODE
+#define GL_TEXTURE_COMPARE_MODE 0x884C
+#endif
+#ifndef GL_COMPARE_R_TO_TEXTURE
+#define GL_COMPARE_R_TO_TEXTURE 0x884E
+#endif
+#ifndef GL_DEPTH_TEXTURE_MODE
+#define GL_DEPTH_TEXTURE_MODE 0x884B
+#endif
+#ifndef GL_FRAMEBUFFER_SM
+#define GL_FRAMEBUFFER_SM 0x8D40
+#endif
+#ifndef GL_DEPTH_ATTACHMENT
+#define GL_DEPTH_ATTACHMENT 0x8D00
+#endif
+#ifndef GL_FRAMEBUFFER_COMPLETE
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#endif
+#ifndef GL_COMBINE
+#define GL_COMBINE 0x8570
+#endif
+#ifndef GL_INTERPOLATE
+#define GL_INTERPOLATE 0x8575
+#endif
+#ifndef GL_PREVIOUS
+#define GL_PREVIOUS 0x8578
+#endif
+#ifndef GL_SOURCE0_RGB
+#define GL_SOURCE0_RGB 0x8580
+#endif
+#ifndef GL_SOURCE1_RGB
+#define GL_SOURCE1_RGB 0x8581
+#endif
+#ifndef GL_SOURCE2_RGB
+#define GL_SOURCE2_RGB 0x8582
+#endif
+
+typedef void (*PFNGENFBO)(GLsizei, GLuint*);
+typedef void (*PFNBINDFBO)(GLenum, GLuint);
+typedef void (*PFNFBOTEX)(GLenum, GLenum, GLenum, GLuint, GLint);
+typedef GLenum (*PFNCHECKFBO)(GLenum);
+static PFNGENFBO pGenFramebuffers = 0;
+static PFNBINDFBO pBindFramebuffer = 0;
+static PFNFBOTEX pFramebufferTexture2D = 0;
+static PFNCHECKFBO pCheckFramebufferStatus = 0;
+static void* SMGetProc(const char* name) {
+#ifdef _WIN32
+    return (void*)wglGetProcAddress(name);
+#else
+    return (void*)glXGetProcAddress((const GLubyte*)name);
+#endif
+}
+
+static const int SM_SIZE = 1024;
+static GLuint smTex = 0, smFbo = 0;
+static bool smTried = false, smOK = false;
+static float smPlanes[4][4];
+
+static bool InitShadowMap() {
+    if (smTried) return smOK;
+    smTried = true;
+    pGenFramebuffers = (PFNGENFBO)SMGetProc("glGenFramebuffers");
+    pBindFramebuffer = (PFNBINDFBO)SMGetProc("glBindFramebuffer");
+    pFramebufferTexture2D = (PFNFBOTEX)SMGetProc("glFramebufferTexture2D");
+    pCheckFramebufferStatus = (PFNCHECKFBO)SMGetProc("glCheckFramebufferStatus");
+    if (!pGenFramebuffers || !pBindFramebuffer || !pFramebufferTexture2D || !pCheckFramebufferStatus || !pActiveTexture) return false;
+    glGenTextures(1, &smTex);
+    glBindTexture(GL_TEXTURE_2D, smTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+    float border[4] = {1.0f, 1.0f, 1.0f, 1.0f}; // outside the map reads as fully lit
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
+    glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, SM_SIZE, SM_SIZE, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, 0);
+    pGenFramebuffers(1, &smFbo);
+    pBindFramebuffer(GL_FRAMEBUFFER_SM, smFbo);
+    pFramebufferTexture2D(GL_FRAMEBUFFER_SM, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, smTex, 0);
+    glDrawBuffer(GL_NONE);
+    glReadBuffer(GL_NONE);
+    smOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
+    pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return smOK;
+}
+
+static void MatMul4(float out[16], const float a[16], const float b[16]) {
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < 4; i++) {
+            float v = 0.0f;
+            for (int k = 0; k < 4; k++) v += a[i + 4 * k] * b[k + 4 * j];
+            out[i + 4 * j] = v;
+        }
+}
+
+static void RenderShadowMap() {
+    float lx = liveLightPos[0] * 2.0f, ly = liveLightPos[1] * 2.0f, lz = liveLightPos[2] * 2.0f;
+    GLint vp[4];
+    glGetIntegerv(GL_VIEWPORT, vp);
+    pBindFramebuffer(GL_FRAMEBUFFER_SM, smFbo);
+    glViewport(0, 0, SM_SIZE, SM_SIZE);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(-20.0, 20.0, -20.0, 20.0, 10.0, 56.0);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    gluLookAt(lx, ly, lz, 0, 0, 0, 0, 1, 0);
+    float P[16], V[16], PV[16], M[16];
+    glGetFloatv(GL_PROJECTION_MATRIX, P);
+    glGetFloatv(GL_MODELVIEW_MATRIX, V);
+    MatMul4(PV, P, V);
+    const float bias[16] = {0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 0.5f, 0, 0.5f, 0.5f, 0.5f, 1.0f};
+    MatMul4(M, bias, PV);
+    for (int r = 0; r < 4; r++) {
+        smPlanes[r][0] = M[r];
+        smPlanes[r][1] = M[r + 4];
+        smPlanes[r][2] = M[r + 8];
+        smPlanes[r][3] = M[r + 12];
+    }
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_TEXTURE_2D);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(2.0f, 4.0f);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    g_roomShadowPass = true;
+    DrawGardenModels();
+    g_roomShadowPass = false;
+    glPopAttrib();
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+}
+
+static void ShadowMapUnitOff() {
+    pActiveTexture(GL_TEXTURE1);
+    glDisable(GL_TEXTURE_GEN_S);
+    glDisable(GL_TEXTURE_GEN_T);
+    glDisable(GL_TEXTURE_GEN_R);
+    glDisable(GL_TEXTURE_GEN_Q);
+    glDisable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    pActiveTexture(GL_TEXTURE0);
+}
+
+// the receivers (lawn and slab top) are redrawn with the compare
+// result as a greyscale and a multiply blend, so the shade darkens
+// what is already drawn by exactly the shadow strength - the
+// texture chain alone cannot multiply by a remapped compare value
+static void ApplyShadowMap(float strength) {
+    pActiveTexture(GL_TEXTURE1);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, smTex);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
+    glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_INTERPOLATE);
+    glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_TEXTURE);
+    glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_RGB, GL_CONSTANT);
+    glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE2_RGB, GL_CONSTANT);
+    glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_REPLACE);
+    glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA, GL_PREVIOUS);
+    float ec[4] = {1.0f, 1.0f, 1.0f, strength};
+    glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, ec);
+    glEnable(GL_TEXTURE_GEN_S);
+    glEnable(GL_TEXTURE_GEN_T);
+    glEnable(GL_TEXTURE_GEN_R);
+    glEnable(GL_TEXTURE_GEN_Q);
+    glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGeni(GL_T, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGeni(GL_R, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGeni(GL_Q, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR);
+    glTexGenfv(GL_S, GL_OBJECT_PLANE, smPlanes[0]);
+    glTexGenfv(GL_T, GL_OBJECT_PLANE, smPlanes[1]);
+    glTexGenfv(GL_R, GL_OBJECT_PLANE, smPlanes[2]);
+    glTexGenfv(GL_Q, GL_OBJECT_PLANE, smPlanes[3]);
+    pActiveTexture(GL_TEXTURE0);
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_TEXTURE_2D);
+    ShaderFlat();
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ZERO, GL_SRC_COLOR); // framebuffer x shadow value
+    glDepthMask(GL_FALSE);
+    glDepthFunc(GL_LEQUAL);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-2.0f, -2.0f);
+    glBegin(GL_QUADS); // the lawn
+        glNormal3f(0, 1, 0);
+        glVertex3f(-70.0f, -0.51f, -70.0f); glVertex3f(-70.0f, -0.51f, 70.0f);
+        glVertex3f(70.0f, -0.51f, 70.0f); glVertex3f(70.0f, -0.51f, -70.0f);
+    glEnd();
+    glBegin(GL_QUADS); // the slab's top
+        glNormal3f(0, 1, 0);
+        glVertex3f(-6.5f, -0.49f, -5.25f); glVertex3f(-6.5f, -0.49f, 5.25f);
+        glVertex3f(6.5f, -0.49f, 5.25f); glVertex3f(6.5f, -0.49f, -5.25f);
+    glEnd();
+    glPopAttrib();
+    ShadowMapUnitOff();
+    ShaderLit();
+    glEnable(GL_LIGHTING);
 }
 
 static void CastStudy() { DrawStudyFurniture(true); }
@@ -976,6 +1214,8 @@ void DrawScene() {
         glEnable(GL_LIGHTING);
     
     } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
+        bool useMap = settings.shadows > 0 && !RichActive() && InitShadowMap();
+        if (useMap) RenderShadowMap();
         SceneFloorTex(-70, -70, 70, 70, -0.51f, grassTex, 5.0f, 1.0f, 1.0f, 1.0f);
         if (grainTex != 0) {
             glEnable(GL_TEXTURE_2D);
@@ -985,7 +1225,8 @@ void DrawScene() {
         } else {
             SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.62f, 0.62f, 0.60f);
         }
-        DrawGardenDressing();
+        DrawGardenDressing(!useMap && settings.shadows > 0);
+        if (useMap) ApplyShadowMap(0.52f);
     } else if (sc.kind == 3) { // Midnight: plank floor in the dark, cypresses, stars and the moon itself
         GLuint floorTex = (boardTex != 0) ? boardTex : woodDarkTex;
         SceneFloorTex(-70, -70, 70, 70, -0.51f, floorTex, 6.0f, 0.15f, 0.16f, 0.21f);
