@@ -386,3 +386,19 @@ Easy, 0.8 s Medium, 1.5 s Hard - verified in a sharp middlegame
 where the uncapped search ground far past the cap: the AI
 answered in 1503 ms with the best move of the last completed
 depth. Hint capped at 0.6 s the same way.
+
+## v1.13 — Board + scenes rework · 25 Nov 2026
+
+Board: squares carry a neutral wood grain under every theme
+(Medium+; lacquer specular on High). The frame is built up -
+inset darker plinth, plank rails with real UVs (new TexBox
+helper), a maple inlay line, a raised outer lip - same outer
+dimensions and heights, so coordinates, trays and the shadow
+footprint are untouched. Scenes: Study gets a plank floor, a
+bordered rug, a plank table, wainscot walls, books and a
+hanging lamp whose shade and bulb ride the swaying light;
+Garden gets a mottled grass lawn, a grain-stone slab, hedges,
+three-sphere canopies, two-tone bushes and 70 deterministic
+flowers; Midnight gets a dark plank floor, cypress cones and
+a visible moon on the light's orbit path (draw path verified
+by a placement probe). All four scenes render-verified.

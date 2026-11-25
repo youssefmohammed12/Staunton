@@ -1,5 +1,14 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.13 "Board + scenes rework": the squares carry a neutral
+//  wood grain under every theme (lacquer sheen on High) and the
+//  frame is built up like a real board - inset plinth, plank
+//  rails, a maple inlay line, a raised outer lip. The scenes
+//  grew up too: Study gets a plank floor, a bordered rug,
+//  wainscot walls, books and a hanging lamp that sways with the
+//  light; the Garden gets a mottled lawn, stone slab, hedges,
+//  fuller trees and flowers; Midnight gets a plank floor,
+//  cypress silhouettes and a visible moon riding the light path.
 //  v1.12.2 "Startup + think budget": models load through a fast
 //  parser with a binary cache (king.obj.bin beside each .obj -
 //  later launches skip the text parse), only the tiers the
@@ -1711,6 +1720,7 @@ const float MODEL_SHADOW_R[7] = {0, 0.21f, 0.27f, 0.24f, 0.24f, 0.26f, 0.27f};
 // streaks like lathe-turned wood. Maple for White, walnut for Black
 // (and the board frame).
 GLuint woodLightTex = 0, woodDarkTex = 0;
+GLuint grainTex = 0, grassTex = 0; // v1.13: neutral grain for squares/stone, mottled grass
 
 float WoodHash(float x, float y) {
     float v = sinf(x * 12.9898f + y * 78.233f) * 43758.5453f;
@@ -1743,6 +1753,29 @@ void MakeWoodTexture(GLuint& tex, float baseR, float baseG, float baseB, float d
 }
 
 // minimal 24-bit BMP reader (textures ship as .bmp - no decoder needed)
+void MakeGrassTexture() {
+    const int S = 256;
+    static unsigned char img[256 * 256 * 3];
+    for (int y = 0; y < S; y++) {
+        for (int x = 0; x < S; x++) {
+            float u = x / (float)S, v = y / (float)S;
+            float mottle = 0.55f * WoodHash(u * 10, v * 10) + 0.45f * WoodHash(u * 40, v * 40);
+            float blade = 0.90f + 0.10f * WoodHash(u * 160, v * 160);
+            int idx = (y * S + x) * 3;
+            img[idx + 0] = (unsigned char)(255 * (0.30f + 0.15f * mottle) * blade);
+            img[idx + 1] = (unsigned char)(255 * (0.52f + 0.03f * mottle) * blade);
+            img[idx + 2] = (unsigned char)(255 * (0.26f + 0.02f * mottle) * blade);
+        }
+    }
+    glGenTextures(1, &grassTex);
+    glBindTexture(GL_TEXTURE_2D, grassTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, S, S, 0, GL_RGB, GL_UNSIGNED_BYTE, img);
+}
+
 GLuint LoadBmpTexture(const char* path) {
     FILE* f = fopen(path, "rb");
     if (!f) return 0;
@@ -2121,36 +2154,181 @@ void SceneWall(float cx, float cz, float rotDeg, float w, float h, float r, floa
     glPopMatrix();
 }
 
+extern float liveLightPos[3]; // defined with the scene lighting below
+
+// a box with real UVs on every face (v1.13) - glutSolidCube only
+// knows 0..1 per face, which stretches textures on long parts
+void TexBox(float cx, float cy, float cz, float sx, float sy, float sz, float urep, float vrep) {
+    float x0 = cx - sx / 2, x1 = cx + sx / 2, y0 = cy - sy / 2, y1 = cy + sy / 2, z0 = cz - sz / 2, z1 = cz + sz / 2;
+    glBegin(GL_QUADS);
+        glNormal3f(0, 1, 0);
+        glTexCoord2f(0, 0); glVertex3f(x0, y1, z0);
+        glTexCoord2f(urep, 0); glVertex3f(x1, y1, z0);
+        glTexCoord2f(urep, vrep); glVertex3f(x1, y1, z1);
+        glTexCoord2f(0, vrep); glVertex3f(x0, y1, z1);
+        glNormal3f(0, -1, 0);
+        glTexCoord2f(0, 0); glVertex3f(x0, y0, z1);
+        glTexCoord2f(urep, 0); glVertex3f(x1, y0, z1);
+        glTexCoord2f(urep, vrep); glVertex3f(x1, y0, z0);
+        glTexCoord2f(0, vrep); glVertex3f(x0, y0, z0);
+        glNormal3f(0, 0, 1);
+        glTexCoord2f(0, 0); glVertex3f(x0, y0, z1);
+        glTexCoord2f(urep, 0); glVertex3f(x1, y0, z1);
+        glTexCoord2f(urep, vrep); glVertex3f(x1, y1, z1);
+        glTexCoord2f(0, vrep); glVertex3f(x0, y1, z1);
+        glNormal3f(0, 0, -1);
+        glTexCoord2f(0, 0); glVertex3f(x1, y0, z0);
+        glTexCoord2f(urep, 0); glVertex3f(x0, y0, z0);
+        glTexCoord2f(urep, vrep); glVertex3f(x0, y1, z0);
+        glTexCoord2f(0, vrep); glVertex3f(x1, y1, z0);
+        glNormal3f(1, 0, 0);
+        glTexCoord2f(0, 0); glVertex3f(x1, y0, z1);
+        glTexCoord2f(urep, 0); glVertex3f(x1, y0, z0);
+        glTexCoord2f(urep, vrep); glVertex3f(x1, y1, z0);
+        glTexCoord2f(0, vrep); glVertex3f(x1, y1, z1);
+        glNormal3f(-1, 0, 0);
+        glTexCoord2f(0, 0); glVertex3f(x0, y0, z0);
+        glTexCoord2f(urep, 0); glVertex3f(x0, y0, z1);
+        glTexCoord2f(urep, vrep); glVertex3f(x0, y1, z1);
+        glTexCoord2f(0, vrep); glVertex3f(x0, y1, z0);
+    glEnd();
+}
+
+// a textured ground plane; rep = world units per texture tile
+void SceneFloorTex(float x0, float z0, float x1, float z1, float y, GLuint tex, float rep, float r, float g, float b) {
+    if (tex == 0) { SceneRect(x0, z0, x1, z1, y, r, g, b); return; }
+    glColor3f(r, g, b);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glBegin(GL_QUADS);
+        glNormal3f(0, 1, 0);
+        float u = (x1 - x0) / rep, v = (z1 - z0) / rep;
+        glTexCoord2f(0, 0); glVertex3f(x0, y, z0);
+        glTexCoord2f(0, v); glVertex3f(x0, y, z1);
+        glTexCoord2f(u, v); glVertex3f(x1, y, z1);
+        glTexCoord2f(u, 0); glVertex3f(x1, y, z0);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+}
+
 void DrawScene() {
     const SceneDef& sc = SCENES[settings.scene];
     if (sc.kind == 0) return;
-    if (sc.kind == 1) { // The Study: a warm, dark room and a heavy table
-        SceneFloor(-0.87f, 50, 0.30f, 0.19f, 0.10f);
-        SceneBox(0, -0.69f, 0, 15, 0.36f, 11, 0.23f, 0.14f, 0.07f);
+    if (sc.kind == 1) { // The Study: plank floor, a bordered rug, panelled walls, a hanging lamp
+        GLuint floorTex = (boardTex != 0) ? boardTex : woodDarkTex;
+        SceneFloorTex(-50, -50, 50, 50, -0.87f, floorTex, 6.0f, 0.60f, 0.52f, 0.45f);
+        glColor3f(0.40f, 0.10f, 0.12f);
+        TexBox(0, -0.852f, 0, 21, 0.026f, 16, 1, 1);
+        glColor3f(0.52f, 0.17f, 0.19f);
+        TexBox(0, -0.846f, 0, 19.4f, 0.026f, 14.4f, 1, 1);
+        if (boardTex != 0) {
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, boardTex);
+            glColor3f(0.55f, 0.50f, 0.46f);
+            TexBox(0, -0.69f, 0, 15, 0.36f, 11, 5, 2);
+            glDisable(GL_TEXTURE_2D);
+        } else {
+            SceneBox(0, -0.69f, 0, 15, 0.36f, 11, 0.23f, 0.14f, 0.07f);
+        }
         SceneWall(0, -34, 0, 72, 16, 0.16f, 0.11f, 0.07f);
         SceneWall(0, 34, 180, 72, 16, 0.13f, 0.09f, 0.06f);
         SceneWall(-34, 0, 90, 72, 16, 0.15f, 0.10f, 0.065f);
         SceneWall(34, 0, -90, 72, 16, 0.15f, 0.10f, 0.065f);
-    } else if (sc.kind == 2) { // The Garden: lawn, a stone slab, bushes and trees
-        SceneRect(-70, -70, 70, -26, -0.51f, 0.24f, 0.44f, 0.22f);
-        SceneRect(-70, 26, 70, 70, -0.51f, 0.24f, 0.44f, 0.22f);
-        SceneRect(-70, -26, -26, 26, -0.51f, 0.24f, 0.44f, 0.22f);
-        SceneRect(26, -26, 70, 26, -0.51f, 0.24f, 0.44f, 0.22f);
-        SceneFloor(-0.51f, 26, 0.32f, 0.55f, 0.28f);
-        SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.62f, 0.62f, 0.60f);
+        glColor3f(0.28f, 0.18f, 0.10f); // wainscot panelling along the walls
+        TexBox(0, 0.23f, -33.85f, 68, 2.2f, 0.3f, 8, 1);
+        TexBox(0, 0.23f, 33.85f, 68, 2.2f, 0.3f, 8, 1);
+        TexBox(-33.85f, 0.23f, 0, 0.3f, 2.2f, 68, 8, 1);
+        TexBox(33.85f, 0.23f, 0, 0.3f, 2.2f, 68, 8, 1);
+        // books on the table, left of the board, and one left open on the right
+        glColor3f(0.45f, 0.16f, 0.14f); TexBox(-6.3f, -0.42f, -3.6f, 1.5f, 0.18f, 1.05f, 1, 1);
+        glColor3f(0.16f, 0.28f, 0.20f); TexBox(-6.25f, -0.24f, -3.55f, 1.3f, 0.16f, 0.95f, 1, 1);
+        glColor3f(0.18f, 0.22f, 0.40f); TexBox(-6.35f, -0.075f, -3.65f, 1.1f, 0.15f, 0.85f, 1, 1);
+        glPushMatrix();
+            glTranslatef(6.4f, -0.475f, 3.3f);
+            glRotatef(20.0f, 0, 1, 0);
+            glColor3f(0.85f, 0.82f, 0.74f);
+            TexBox(0, 0, 0, 1.5f, 0.07f, 1.05f, 1, 1);
+        glPopMatrix();
+        // the lamp hangs from the ceiling and sways WITH the light
+        float lx = liveLightPos[0], ly = liveLightPos[1], lz = liveLightPos[2];
+        glColor3f(0.10f, 0.10f, 0.10f);
+        TexBox(lx, (ly + 1.0f + 12.0f) / 2, lz, 0.05f, 12.0f - (ly + 1.0f), 0.05f, 1, 1);
+        glColor3f(0.13f, 0.25f, 0.18f);
+        glPushMatrix();
+            glTranslatef(lx, ly + 0.25f, lz);
+            glRotatef(-90.0f, 1, 0, 0);
+            glutSolidCone(0.95, 0.75, 20, 3);
+        glPopMatrix();
+        glDisable(GL_LIGHTING);
+        glColor3f(1.0f, 0.92f, 0.70f);
+        glPushMatrix();
+            glTranslatef(lx, ly + 0.28f, lz);
+            glutSolidSphere(0.21, 14, 10);
+        glPopMatrix();
+        glEnable(GL_LIGHTING);
+    } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
+        SceneFloorTex(-70, -70, 70, 70, -0.51f, grassTex, 5.0f, 1.0f, 1.0f, 1.0f);
+        if (grainTex != 0) {
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, grainTex);
+            SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.66f, 0.66f, 0.63f);
+            glDisable(GL_TEXTURE_2D);
+        } else {
+            SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.62f, 0.62f, 0.60f);
+        }
+        SceneBox(0, -0.06f, -11.8f, 27, 0.9f, 0.8f, 0.14f, 0.29f, 0.12f);
+        SceneBox(0, -0.06f, 11.8f, 27, 0.9f, 0.8f, 0.15f, 0.30f, 0.13f);
+        SceneBox(-13.9f, -0.06f, 0, 0.8f, 0.9f, 22.8f, 0.14f, 0.29f, 0.12f);
+        SceneBox(13.9f, -0.06f, 0, 0.8f, 0.9f, 22.8f, 0.15f, 0.30f, 0.13f);
         SceneBall(-8.5f, -0.05f, -6.5f, 1.3f, 0.16f, 0.32f, 0.14f);
+        SceneBall(-7.5f, 0.30f, -6.1f, 0.85f, 0.20f, 0.38f, 0.17f);
         SceneBall(8.5f, -0.12f, -6.0f, 1.15f, 0.18f, 0.35f, 0.15f);
+        SceneBall(9.4f, 0.22f, -5.6f, 0.8f, 0.21f, 0.39f, 0.18f);
         SceneBall(-8.0f, -0.08f, 6.5f, 1.25f, 0.15f, 0.30f, 0.13f);
+        SceneBall(-7.1f, 0.26f, 6.9f, 0.82f, 0.19f, 0.36f, 0.16f);
         SceneBall(9.0f, -0.02f, 6.5f, 1.4f, 0.17f, 0.33f, 0.14f);
+        SceneBall(10.0f, 0.34f, 6.9f, 0.9f, 0.20f, 0.38f, 0.17f);
         SceneBox(-10.5f, 0.99f, -8.5f, 0.6f, 3.0f, 0.6f, 0.35f, 0.22f, 0.12f);
         SceneBall(-10.5f, 3.4f, -8.5f, 2.4f, 0.13f, 0.28f, 0.12f);
+        SceneBall(-9.3f, 2.7f, -8.1f, 1.6f, 0.16f, 0.32f, 0.14f);
+        SceneBall(-11.7f, 2.8f, -8.9f, 1.5f, 0.15f, 0.30f, 0.13f);
         SceneBox(10.5f, 0.99f, -8.5f, 0.6f, 3.0f, 0.6f, 0.35f, 0.22f, 0.12f);
         SceneBall(10.5f, 3.4f, -8.5f, 2.5f, 0.14f, 0.29f, 0.12f);
+        SceneBall(11.8f, 2.7f, -8.1f, 1.7f, 0.17f, 0.33f, 0.15f);
+        SceneBall(9.3f, 2.9f, -9.0f, 1.5f, 0.15f, 0.31f, 0.13f);
         SceneBox(-11, 0.99f, 11, 0.6f, 3.0f, 0.6f, 0.35f, 0.22f, 0.12f);
         SceneBall(-11, 3.4f, 11, 2.1f, 0.13f, 0.28f, 0.12f);
-    } else if (sc.kind == 3) { // Midnight: a dark floor, a slate slab, stars
-        SceneFloor(-0.51f, 70, 0.05f, 0.06f, 0.10f);
-        SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.10f, 0.11f, 0.14f);
+        SceneBall(-9.9f, 2.8f, 11.4f, 1.4f, 0.16f, 0.32f, 0.14f);
+        SceneBall(-12.1f, 2.9f, 10.6f, 1.3f, 0.15f, 0.30f, 0.13f);
+        const float fc[4][3] = {{0.92f, 0.35f, 0.38f}, {0.96f, 0.80f, 0.30f}, {0.85f, 0.55f, 0.85f}, {0.95f, 0.95f, 0.95f}};
+        for (int i = 0; i < 70; i++) {
+            float a = i * 2.39996f;
+            float rad = 7.5f + (i % 13) * 0.55f;
+            float fx = cosf(a) * rad * 1.25f, fz = sinf(a) * rad * 0.95f;
+            if (fabsf(fx) < 7.2f && fabsf(fz) < 5.9f) continue;
+            if (fabsf(fx) > 13.2f || fabsf(fz) > 11.2f) continue;
+            SceneBall(fx, -0.40f, fz, 0.09f, fc[i % 4][0], fc[i % 4][1], fc[i % 4][2]);
+        }
+    } else if (sc.kind == 3) { // Midnight: plank floor in the dark, cypresses, stars and the moon itself
+        GLuint floorTex = (boardTex != 0) ? boardTex : woodDarkTex;
+        SceneFloorTex(-70, -70, 70, 70, -0.51f, floorTex, 6.0f, 0.15f, 0.16f, 0.21f);
+        if (grainTex != 0) {
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, grainTex);
+            SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.36f, 0.39f, 0.46f);
+            glDisable(GL_TEXTURE_2D);
+        } else {
+            SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.10f, 0.11f, 0.14f);
+        }
+        const float cp[5][3] = {{-11, -9, 5.2f}, {12, -8, 6.0f}, {-13, 7, 4.4f}, {10, 10, 5.4f}, {0, -14, 4.8f}};
+        for (int i = 0; i < 5; i++) {
+            glColor3f(0.035f, 0.06f, 0.05f);
+            glPushMatrix();
+                glTranslatef(cp[i][0], -0.51f, cp[i][1]);
+                glRotatef(-90.0f, 1, 0, 0);
+                glutSolidCone(0.85, cp[i][2], 12, 4);
+            glPopMatrix();
+        }
         glDisable(GL_LIGHTING);
         glColor3f(0.90f, 0.93f, 1.0f);
         glPointSize(1.6f);
@@ -2162,6 +2340,12 @@ void DrawScene() {
                 glVertex3f(r * cosf(e) * cosf(a), r * sinf(e), r * cosf(e) * sinf(a));
             }
         glEnd();
+        float ml = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]);
+        glColor3f(0.90f, 0.94f, 1.0f);
+        glPushMatrix();
+            glTranslatef(liveLightPos[0] / ml * 52, liveLightPos[1] / ml * 52, liveLightPos[2] / ml * 52);
+            glutSolidSphere(2.3, 20, 14);
+        glPopMatrix();
         glEnable(GL_LIGHTING);
     }
 }
@@ -2169,53 +2353,46 @@ void DrawScene() {
 void DrawFrame() {
     const Theme& th = THEMES[themeIndex];
     bool tex = (settings.quality >= 1);
-    if (tex) {
-        glEnable(GL_TEXTURE_2D);
-        if (boardTex != 0) { // Poly Haven planks (CC0) - real photographed wood
-            glBindTexture(GL_TEXTURE_2D, boardTex);
-            glColor3f(0.92f, 0.90f, 0.88f);
-        } else {
-            glBindTexture(GL_TEXTURE_2D, woodDarkTex);
-            glColor3f(1.02f, 0.97f, 0.90f);
-        }
-    } else {
-        glColor3f(th.frame[0], th.frame[1], th.frame[2]);
-    }
-    glPushMatrix();
-        glTranslatef(0, -0.26, 0);
-        glScalef(10.6, 0.5, 9.2);
-        glutSolidCube(1.0);
-    glPopMatrix();
-    if (tex) {
-        glNormal3f(0, 1, 0);
-        glBegin(GL_QUADS);
-            // left and right aprons (u runs along z)
-            glTexCoord2f(0, 0); glVertex3f(-5.3f, -0.004f, -4.6f);
-            glTexCoord2f(0, 1); glVertex3f(-4.0f, -0.004f, -4.6f);
-            glTexCoord2f(4, 1); glVertex3f(-4.0f, -0.004f, 4.6f);
-            glTexCoord2f(4, 0); glVertex3f(-5.3f, -0.004f, 4.6f);
-            glTexCoord2f(0, 0); glVertex3f(4.0f, -0.004f, -4.6f);
-            glTexCoord2f(0, 1); glVertex3f(5.3f, -0.004f, -4.6f);
-            glTexCoord2f(4, 1); glVertex3f(5.3f, -0.004f, 4.6f);
-            glTexCoord2f(4, 0); glVertex3f(4.0f, -0.004f, 4.6f);
-            // back and front aprons (u runs along x)
-            glTexCoord2f(0, 0); glVertex3f(-4.0f, -0.004f, -4.6f);
-            glTexCoord2f(4, 0); glVertex3f(4.0f, -0.004f, -4.6f);
-            glTexCoord2f(4, 1); glVertex3f(4.0f, -0.004f, -4.0f);
-            glTexCoord2f(0, 1); glVertex3f(-4.0f, -0.004f, -4.0f);
-            glTexCoord2f(0, 0); glVertex3f(-4.0f, -0.004f, 4.0f);
-            glTexCoord2f(4, 0); glVertex3f(4.0f, -0.004f, 4.0f);
-            glTexCoord2f(4, 1); glVertex3f(4.0f, -0.004f, 4.6f);
-            glTexCoord2f(0, 1); glVertex3f(-4.0f, -0.004f, 4.6f);
-        glEnd();
-        glDisable(GL_TEXTURE_2D);
-    }
+    GLuint wood = (boardTex != 0) ? boardTex : woodDarkTex;
+    // the board's body: an inset plinth, darker than the top
+    if (tex) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, wood); glColor3f(0.52f, 0.50f, 0.48f); }
+    else glColor3f(th.frame[0] * 0.7f, th.frame[1] * 0.7f, th.frame[2] * 0.7f);
+    TexBox(0, -0.285f, 0, 10.3f, 0.45f, 8.9f, 4, 1);
+    // rails: the apron the trays and coordinates live on (top at -0.01)
+    if (tex) glColor3f(0.92f, 0.90f, 0.88f);
+    else glColor3f(th.frame[0], th.frame[1], th.frame[2]);
+    TexBox(-4.68f, -0.035f, 0, 1.24f, 0.05f, 9.2f, 4, 1);
+    TexBox(4.68f, -0.035f, 0, 1.24f, 0.05f, 9.2f, 4, 1);
+    TexBox(0, -0.035f, -4.3f, 8.12f, 0.05f, 0.6f, 4, 1);
+    TexBox(0, -0.035f, 4.3f, 8.12f, 0.05f, 0.6f, 4, 1);
+    // a maple inlay line between the squares and the rails
+    if (tex) { glBindTexture(GL_TEXTURE_2D, woodLightTex); glColor3f(1.0f, 0.97f, 0.90f); }
+    else glColor3f(th.frame[0] * 1.5f, th.frame[1] * 1.5f, th.frame[2] * 1.5f);
+    TexBox(-4.045f, -0.031f, 0, 0.07f, 0.058f, 8.16f, 3, 1);
+    TexBox(4.045f, -0.031f, 0, 0.07f, 0.058f, 8.16f, 3, 1);
+    TexBox(0, -0.031f, -4.045f, 8.16f, 0.058f, 0.07f, 3, 1);
+    TexBox(0, -0.031f, 4.045f, 8.16f, 0.058f, 0.07f, 3, 1);
+    // a raised lip around the outer edge
+    if (tex) { glBindTexture(GL_TEXTURE_2D, wood); glColor3f(1.0f, 0.98f, 0.95f); }
+    else glColor3f(th.frame[0] * 1.2f, th.frame[1] * 1.2f, th.frame[2] * 1.2f);
+    TexBox(-5.24f, -0.017f, 0, 0.12f, 0.048f, 9.2f, 4, 1);
+    TexBox(5.24f, -0.017f, 0, 0.12f, 0.048f, 9.2f, 4, 1);
+    TexBox(0, -0.017f, -4.54f, 10.36f, 0.048f, 0.12f, 4, 1);
+    TexBox(0, -0.017f, 4.54f, 10.36f, 0.048f, 0.12f, 4, 1);
+    if (tex) glDisable(GL_TEXTURE_2D);
 }
 
 void DrawBoard() {
     int checkSq = -1;
     if (InCheck(state, state.wt)) checkSq = FindKing(state, state.wt);
     bool hintActive = (hintTo >= 0 && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs);
+    bool grain = (settings.quality >= 1 && grainTex != 0);
+    if (grain) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, grainTex); }
+    if (settings.quality == 2) { // lacquered tiles catch the light
+        float spec[4] = {0.35f, 0.35f, 0.35f, 1.0f};
+        glMaterialfv(GL_FRONT, GL_SPECULAR, spec);
+        glMaterialf(GL_FRONT, GL_SHININESS, 42.0f);
+    }
     glNormal3f(0.0f, 1.0f, 0.0f);
     for (int row = 0; row < 8; row++) {
         for (int col = 0; col < 8; col++) {
@@ -2239,13 +2416,19 @@ void DrawBoard() {
                 glPopMatrix();
             } else {
                 glBegin(GL_QUADS);
-                    glVertex3f(x,     0, z);
-                    glVertex3f(x + 1, 0, z);
-                    glVertex3f(x + 1, 0, z + 1);
-                    glVertex3f(x,     0, z + 1);
+                    glTexCoord2f(0, 0); glVertex3f(x,     0, z);
+                    glTexCoord2f(1, 0); glVertex3f(x + 1, 0, z);
+                    glTexCoord2f(1, 1); glVertex3f(x + 1, 0, z + 1);
+                    glTexCoord2f(0, 1); glVertex3f(x,     0, z + 1);
                 glEnd();
             }
         }
+    }
+    if (grain) glDisable(GL_TEXTURE_2D);
+    if (settings.quality == 2) {
+        float spec0[4] = {0, 0, 0, 1};
+        glMaterialfv(GL_FRONT, GL_SPECULAR, spec0);
+        glMaterialf(GL_FRONT, GL_SHININESS, 0.0f);
     }
     if (selectedFrom >= 0 && !gameOver && !anim.active) {
         for (size_t i = 0; i < currentLegal.size(); i++) {
@@ -3060,7 +3243,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.12.2", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.13", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -3606,7 +3789,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.12.2");
+    glutCreateWindow("Chess - Staunton v1.13");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -3629,6 +3812,8 @@ void InitGraphics(int argc, char** argv) {
         }
     }
     boardTex = LoadBmpTexture("textures/planks.bmp");
+    MakeWoodTexture(grainTex, 0.96f, 0.96f, 0.96f, 0.83f, 0.83f, 0.83f);
+    MakeGrassTexture();
 
     float ambient[4] = {0.25f, 0.25f, 0.25f, 1.0f};
     glLightfv(GL_LIGHT0, GL_AMBIENT, ambient);
