@@ -33,6 +33,16 @@
 //  piece shadows and the soft contact shadows under the
 //  furniture all agree on where the light is. The other
 //  scenes are untouched.
+//  v1.20 "Rich renderer, phase 1": an opt-in shader path for
+//  the 3D world (Graphics tab: Renderer Classic / Rich, rich=).
+//  Per-pixel lighting replaces per-vertex: the room models
+//  finally use the normal and ARM (occlusion / roughness /
+//  metalness) maps they ship with, lit by a Blinn-Phong core
+//  with a small analytic environment for reflections. Geometry
+//  and draw order are unchanged; unlit overlays (glow markers,
+//  shadow quads, contact shadows) pass through flat. Classic
+//  remains the default, and any shader failure falls back to
+//  it silently. Phase 2 will tune the board and pieces.
 //  v1.17.1: the side plate collapses with Tab to its minimal
 //  lines (eval, material) and expands back; expanded, it is
 //  only as tall as its rows. The choice persists (panel=).
@@ -176,6 +186,9 @@
 #include <windows.h>
 #endif
 #include <GL/glut.h>
+#ifndef _WIN32
+#include <GL/glx.h> // glXGetProcAddress for the Rich renderer (v1.20)
+#endif
 #ifndef GL_MULTISAMPLE
 #define GL_MULTISAMPLE 0x809D // ARB multisample token; the 1.1-era headers omit it
 #endif
@@ -219,17 +232,18 @@ struct Settings {
     bool fullscreen = false; // start fullscreen (Graphics tab / F11)
     bool panel = true; // info side plate expanded (Tab toggles, v1.17.1)
     bool cine = false; // cinematic camera (Graphics tab / V, v1.18)
+    bool rich = false; // Rich renderer: per-pixel PBR-ish lighting (Graphics tab, v1.20)
 };
 Settings settings;
 
 void SaveSettings() {
     FILE* f = fopen("settings.txt", "w");
     if (!f) return;
-    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\n",
+    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
-            settings.cine ? 1 : 0);
+            settings.cine ? 1 : 0, settings.rich ? 1 : 0);
     fclose(f);
 }
 
@@ -250,6 +264,7 @@ void LoadSettings() {
         else if (sscanf(line, "fullscreen=%d", &v) == 1) settings.fullscreen = (v != 0);
         else if (sscanf(line, "panel=%d", &v) == 1) settings.panel = (v != 0);
         else if (sscanf(line, "cine=%d", &v) == 1) settings.cine = (v != 0);
+        else if (sscanf(line, "rich=%d", &v) == 1) settings.rich = (v != 0);
     }
     fclose(f);
 }
@@ -1954,6 +1969,249 @@ GLuint LoadBmpTexture(const char* path) {
     return tex;
 }
 
+// -------------------- Rich renderer (v1.20) --------------------
+// An opt-in GLSL path for the 3D world: per-pixel lighting, normal
+// mapping (derivative cotangent frame - no tangents needed), and
+// AO / roughness / metalness from the ARM maps Poly Haven ships.
+// Geometry, display lists and draw order are untouched; the shader
+// only changes how light is computed. Classic stays the default and
+// the fallback: if the program fails to build, Rich silently does
+// nothing. Colour semantics mirror the fixed pipeline (glColor is
+// the material colour, COLOR_MATERIAL style; texture modulates).
+typedef GLuint (*PFNCREATESHADER)(GLenum);
+typedef void (*PFNSHADERSOURCE)(GLuint, GLsizei, const GLchar* const*, const GLint*);
+typedef void (*PFNCOMPILESHADER)(GLuint);
+typedef void (*PFNGETSHADERIV)(GLuint, GLenum, GLint*);
+typedef void (*PFNGETSHADERINFOLOG)(GLuint, GLsizei, GLsizei*, GLchar*);
+typedef GLuint (*PFNCREATEPROGRAM)(void);
+typedef void (*PFNATTACHSHADER)(GLuint, GLuint);
+typedef void (*PFNLINKPROGRAM)(GLuint);
+typedef void (*PFNGETPROGRAMIV)(GLuint, GLenum, GLint*);
+typedef void (*PFNUSEPROGRAM)(GLuint);
+typedef GLint (*PFNGETUNIFORMLOC)(GLuint, const GLchar*);
+typedef void (*PFNUNIFORM1I)(GLint, GLint);
+typedef void (*PFNUNIFORM1F)(GLint, GLfloat);
+typedef void (*PFNUNIFORM3F)(GLint, GLfloat, GLfloat, GLfloat);
+typedef void (*PFNACTIVETEX)(GLenum);
+static PFNCREATESHADER pCreateShader = 0;
+static PFNSHADERSOURCE pShaderSource = 0;
+static PFNCOMPILESHADER pCompileShader = 0;
+static PFNGETSHADERIV pGetShaderiv = 0;
+static PFNGETSHADERINFOLOG pGetShaderInfoLog = 0;
+static PFNCREATEPROGRAM pCreateProgram = 0;
+static PFNATTACHSHADER pAttachShader = 0;
+static PFNLINKPROGRAM pLinkProgram = 0;
+static PFNGETPROGRAMIV pGetProgramiv = 0;
+static PFNUSEPROGRAM pUseProgram = 0;
+static PFNGETUNIFORMLOC pGetUniformLocation = 0;
+static PFNUNIFORM1I pUniform1i = 0;
+static PFNUNIFORM1F pUniform1f = 0;
+static PFNUNIFORM3F pUniform3f = 0;
+static PFNACTIVETEX pActiveTexture = 0;
+
+static GLuint richProg = 0;
+static bool richOK = false;
+static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
+             uLocFog = -1, uLocUp = -1, uLocLampDir = -1, uLocNorStr = -1;
+static GLuint richWhiteTex = 0, richFlatNorTex = 0, richDefArmTex = 0;
+
+static const char* RICH_VS =
+    "varying vec3 vN; varying vec3 vEyePos; varying vec2 vUv;\n"
+    "varying vec4 vColor; varying float vFogDepth;\n"
+    "void main() {\n"
+    "    vec4 mv = gl_ModelViewMatrix * gl_Vertex;\n"
+    "    vEyePos = mv.xyz; vFogDepth = -mv.z;\n"
+    "    vN = gl_NormalMatrix * gl_Normal;\n"
+    "    vUv = gl_MultiTexCoord0.xy;\n"
+    "    vColor = gl_Color;\n"
+    "    gl_Position = gl_ProjectionMatrix * mv;\n"
+    "}\n";
+
+static const char* RICH_FS =
+    "uniform sampler2D uTex; uniform sampler2D uNor; uniform sampler2D uArm;\n"
+    "uniform float uFlat; uniform float uFogOn; uniform float uNorStrength;\n"
+    "uniform vec3 uUpEye; uniform vec3 uLampDirEye;\n"
+    "varying vec3 vN; varying vec3 vEyePos; varying vec2 vUv;\n"
+    "varying vec4 vColor; varying float vFogDepth;\n"
+    "vec3 PerturbNormal(vec3 N, vec3 p, vec2 uv, vec3 mapN) {\n"
+    "    vec3 q0 = dFdx(p); vec3 q1 = dFdy(p);\n"
+    "    vec2 st0 = dFdx(uv); vec2 st1 = dFdy(uv);\n"
+    "    if (dot(st0, st0) + dot(st1, st1) < 1e-10) return N;\n"
+    "    vec3 S = normalize(q0 * st1.t - q1 * st0.t);\n"
+    "    vec3 T = normalize(-q0 * st1.s + q1 * st0.s);\n"
+    "    return normalize(mat3(S, T, N) * mapN);\n"
+    "}\n"
+    "vec3 EnvColor(vec3 R) {\n"
+    "    float up = dot(R, uUpEye) * 0.5 + 0.5;\n"
+    "    vec3 c = mix(vec3(0.10, 0.075, 0.055), vec3(0.40, 0.35, 0.28), pow(clamp(up, 0.0, 1.0), 1.4));\n"
+    "    float lobe = pow(max(dot(R, uLampDirEye), 0.0), 18.0);\n"
+    "    return c + vec3(1.0, 0.85, 0.60) * lobe * 0.9;\n"
+    "}\n"
+    "void main() {\n"
+    "    vec4 outCol;\n"
+    "    if (uFlat > 0.5) {\n"
+    "        outCol = vColor;\n"
+    "    } else {\n"
+    "        vec3 N = normalize(vN);\n"
+    "        vec3 mapN = texture2D(uNor, vUv).rgb * 2.0 - 1.0;\n"
+    "        mapN.xy *= uNorStrength;\n"
+    "        if (dot(mapN, mapN) > 0.001) N = PerturbNormal(N, vEyePos, vUv, normalize(mapN));\n"
+    "        vec4 arm = texture2D(uArm, vUv);\n"
+    "        float ao = mix(0.35, 1.0, arm.r);\n"
+    "        float rough = clamp(arm.g, 0.05, 1.0);\n"
+    "        float metal = arm.b;\n"
+    "        vec3 alb = texture2D(uTex, vUv).rgb * vColor.rgb;\n"
+    "        vec3 V = normalize(-vEyePos);\n"
+    "        vec3 Lp = gl_LightSource[0].position.xyz;\n"
+    "        vec3 L = normalize(Lp - vEyePos);\n"
+    "        vec3 H = normalize(L + V);\n"
+    "        float ndl = max(dot(N, L), 0.0);\n"
+    "        vec3 ambCol = gl_LightSource[0].ambient.rgb + gl_LightModel.ambient.rgb;\n"
+    "        vec3 hemi = mix(vec3(0.55), vec3(1.05), N.y * 0.5 + 0.5);\n"
+    "        vec3 col = alb * ambCol * hemi * ao;\n"
+    "        col += alb * gl_LightSource[0].diffuse.rgb * ndl * (0.45 + 0.55 * ao);\n"
+    "        float shin = mix(120.0, 8.0, rough);\n"
+    "        float spec = pow(max(dot(N, H), 0.0), shin) * step(0.0, ndl);\n"
+    "        vec3 specCol = mix(vec3(1.0), alb, metal) * mix(0.30, 1.0, metal);\n"
+    "        col += gl_LightSource[0].diffuse.rgb * spec * specCol * (1.0 - rough * 0.55);\n"
+    "        vec3 R = reflect(-V, N);\n"
+    "        float fres = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);\n"
+    "        col += EnvColor(R) * mix(fres, 1.0, metal) * mix(vec3(1.0), alb, metal)\n"
+    "             * (1.0 - rough * rough) * ao;\n"
+    "        outCol = vec4(col, vColor.a);\n"
+    "    }\n"
+    "    if (uFogOn > 0.5) {\n"
+    "        float f = 1.0 - exp(-gl_Fog.density * gl_Fog.density * vFogDepth * vFogDepth);\n"
+    "        outCol.rgb = mix(outCol.rgb, gl_Fog.color.rgb, clamp(f, 0.0, 1.0));\n"
+    "    }\n"
+    "    gl_FragColor = outCol;\n"
+    "}\n";
+
+static GLuint RichSolidTex(unsigned char r, unsigned char g, unsigned char b) {
+    unsigned char px[3] = {r, g, b};
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 1, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, px);
+    return t;
+}
+
+static GLuint RichCompile(GLenum type, const char* src) {
+    GLuint sh = pCreateShader(type);
+    pShaderSource(sh, 1, &src, 0);
+    pCompileShader(sh);
+    GLint ok = 0;
+    pGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        pGetShaderInfoLog(sh, sizeof(log), 0, log);
+        fprintf(stderr, "Rich shader compile failed: %s\n", log);
+        return 0;
+    }
+    return sh;
+}
+
+static void* RichGetProc(const char* name) {
+#ifdef _WIN32
+    return (void*)wglGetProcAddress(name);
+#else
+    return (void*)glXGetProcAddress((const GLubyte*)name);
+#endif
+}
+
+void InitRichRenderer() {
+    if (richOK) return;
+    pCreateShader = (PFNCREATESHADER)RichGetProc("glCreateShader");
+    pShaderSource = (PFNSHADERSOURCE)RichGetProc("glShaderSource");
+    pCompileShader = (PFNCOMPILESHADER)RichGetProc("glCompileShader");
+    pGetShaderiv = (PFNGETSHADERIV)RichGetProc("glGetShaderiv");
+    pGetShaderInfoLog = (PFNGETSHADERINFOLOG)RichGetProc("glGetShaderInfoLog");
+    pCreateProgram = (PFNCREATEPROGRAM)RichGetProc("glCreateProgram");
+    pAttachShader = (PFNATTACHSHADER)RichGetProc("glAttachShader");
+    pLinkProgram = (PFNLINKPROGRAM)RichGetProc("glLinkProgram");
+    pGetProgramiv = (PFNGETPROGRAMIV)RichGetProc("glGetProgramiv");
+    pUseProgram = (PFNUSEPROGRAM)RichGetProc("glUseProgram");
+    pGetUniformLocation = (PFNGETUNIFORMLOC)RichGetProc("glGetUniformLocation");
+    pUniform1i = (PFNUNIFORM1I)RichGetProc("glUniform1i");
+    pUniform1f = (PFNUNIFORM1F)RichGetProc("glUniform1f");
+    pUniform3f = (PFNUNIFORM3F)RichGetProc("glUniform3f");
+    pActiveTexture = (PFNACTIVETEX)RichGetProc("glActiveTexture");
+    if (!pCreateShader || !pUseProgram || !pActiveTexture) return;
+    GLuint vs = RichCompile(GL_VERTEX_SHADER, RICH_VS);
+    GLuint fs = RichCompile(GL_FRAGMENT_SHADER, RICH_FS);
+    if (!vs || !fs) return;
+    richProg = pCreateProgram();
+    pAttachShader(richProg, vs);
+    pAttachShader(richProg, fs);
+    pLinkProgram(richProg);
+    GLint ok = 0;
+    pGetProgramiv(richProg, GL_LINK_STATUS, &ok);
+    if (!ok) { richProg = 0; return; }
+    uLocTex = pGetUniformLocation(richProg, "uTex");
+    uLocNor = pGetUniformLocation(richProg, "uNor");
+    uLocArm = pGetUniformLocation(richProg, "uArm");
+    uLocFlat = pGetUniformLocation(richProg, "uFlat");
+    uLocFog = pGetUniformLocation(richProg, "uFogOn");
+    uLocUp = pGetUniformLocation(richProg, "uUpEye");
+    uLocLampDir = pGetUniformLocation(richProg, "uLampDirEye");
+    uLocNorStr = pGetUniformLocation(richProg, "uNorStrength");
+    richWhiteTex = RichSolidTex(255, 255, 255);
+    richFlatNorTex = RichSolidTex(128, 128, 255);
+    richDefArmTex = RichSolidTex(255, 128, 0); // AO 1, roughness 0.5, no metal
+    richOK = true;
+}
+
+bool RichActive() { return settings.rich && richOK; }
+
+// binds the three default maps; textured draws rebind unit 0 (and
+// the room models units 1/2) with their own maps as they go
+void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
+    if (!RichActive()) return;
+    pUseProgram(richProg);
+    pUniform1i(uLocTex, 0);
+    pUniform1i(uLocNor, 1);
+    pUniform1i(uLocArm, 2);
+    pUniform1f(uLocFlat, 0.0f);
+    pUniform1f(uLocFog, fogOn ? 1.0f : 0.0f);
+    pUniform1f(uLocNorStr, 1.0f);
+    float mv[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+    // world up and the lamp direction, carried into eye space
+    float ux = mv[1], uy = mv[5], uz = mv[9];
+    float ul = sqrtf(ux * ux + uy * uy + uz * uz);
+    if (ul > 0.001f) pUniform3f(uLocUp, ux / ul, uy / ul, uz / ul);
+    float ex = mv[0] * lampX + mv[4] * lampY + mv[8] * lampZ + mv[12];
+    float ey = mv[1] * lampX + mv[5] * lampY + mv[9] * lampZ + mv[13];
+    float ez = mv[2] * lampX + mv[6] * lampY + mv[10] * lampZ + mv[14];
+    float el = sqrtf(ex * ex + ey * ey + ez * ez);
+    if (el > 0.001f) pUniform3f(uLocLampDir, ex / el, ey / el, ez / el);
+    pActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, richDefArmTex);
+    pActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, richFlatNorTex);
+    pActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, richWhiteTex);
+}
+
+void RichEnd() {
+    if (!RichActive()) return;
+    pUseProgram(0);
+    pActiveTexture(GL_TEXTURE0);
+}
+
+// flat-colour mode for the unlit overlay draws inside the 3D pass
+// (glow markers, shadow quads, contact shadows, the bulb): the
+// shader outputs glColor untouched, exactly like the fixed path
+void ShaderFlat() { if (RichActive()) pUniform1f(uLocFlat, 1.0f); }
+void ShaderLit() { if (RichActive()) pUniform1f(uLocFlat, 0.0f); }
+
+// unit-0 white: for draws that are plain colour in the fixed path
+void RichBindWhite() {
+    if (RichActive()) glBindTexture(GL_TEXTURE_2D, richWhiteTex);
+}
+
 // quality-tier model sets (v1.12): Hi = full-detail set, Lo = its
 // low-poly twins; the original models/ set stays as the Low tier.
 GLuint pieceListsHi[7] = {0, 0, 0, 0, 0, 0, 0};
@@ -2109,7 +2367,7 @@ bool LoadObjAsList(const char* path, GLuint list) {
 // usemtl group owns a diffuse BMP named in the sibling .mtl, so a
 // model is a set of display lists, one per material, each with its
 // own texture. The piece loader above stays single-material.
-struct RoomGroup { GLuint list; GLuint tex; float kd[3]; };
+struct RoomGroup { GLuint list; GLuint tex; GLuint texNor; GLuint texArm; float kd[3]; };
 struct RoomModel { vector<RoomGroup> groups; bool ok; };
 
 static bool ParseMtl(const string& path, map<string, RoomGroup>& mats) {
@@ -2127,12 +2385,20 @@ static bool ParseMtl(const string& path, map<string, RoomGroup>& mats) {
         if (line.rfind("newmtl ", 0) == 0) {
             cur = line.substr(7);
             while (!cur.empty() && (cur.back() == '\r' || cur.back() == ' ')) cur.pop_back();
-            RoomGroup g; g.list = 0; g.tex = 0; g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
+            RoomGroup g; g.list = 0; g.tex = 0; g.texNor = 0; g.texArm = 0; g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
             mats[cur] = g;
         } else if (!cur.empty() && line.rfind("map_Kd ", 0) == 0) {
             string tp = line.substr(7);
             while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
             mats[cur].tex = LoadBmpTexture(tp.c_str());
+        } else if (!cur.empty() && line.rfind("map_nor ", 0) == 0) {
+            string tp = line.substr(8);
+            while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
+            mats[cur].texNor = LoadBmpTexture(tp.c_str());
+        } else if (!cur.empty() && line.rfind("map_arm ", 0) == 0) {
+            string tp = line.substr(8);
+            while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
+            mats[cur].texArm = LoadBmpTexture(tp.c_str());
         } else if (!cur.empty() && line.rfind("Kd ", 0) == 0) {
             float r = 1, g = 1, b = 1;
             if (sscanf(line.c_str(), "Kd %f %f %f", &r, &g, &b) == 3) {
@@ -2208,7 +2474,7 @@ static bool LoadRoomModel(const char* objPath, RoomModel& out) {
     float maxY = 0.001f;
     for (size_t i = 0; i < vs.size(); i++) if (vs[i][1] > maxY) maxY = vs[i][1];
     for (map<string, vector<array<Idx, 3> > >::iterator it = groupTris.begin(); it != groupTris.end(); ++it) {
-        RoomGroup g; g.list = 0; g.tex = 0; g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
+        RoomGroup g; g.list = 0; g.tex = 0; g.texNor = 0; g.texArm = 0; g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
         map<string, RoomGroup>::iterator mi = mats.find(it->first);
         if (mi != mats.end()) g = mi->second;
         GLuint list = glGenLists(1);
@@ -2260,8 +2526,29 @@ void LoadRoomModels() {
 // the transform (translate/rotate/scale) before calling
 void DrawRoomModel(const RoomModel& m) {
     if (!m.ok) return;
+    bool rich = RichActive();
     for (size_t i = 0; i < m.groups.size(); i++) {
         const RoomGroup& g = m.groups[i];
+        if (rich) {
+            // unit 0 diffuse (white when the group has none), unit 1
+            // normal map, unit 2 ARM - defaults stand in for any map
+            // the material does not ship
+            pActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, g.texNor != 0 ? g.texNor : richFlatNorTex);
+            pActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, g.texArm != 0 ? g.texArm : richDefArmTex);
+            pActiveTexture(GL_TEXTURE0);
+            if (g.tex != 0) {
+                glEnable(GL_TEXTURE_2D);
+                glBindTexture(GL_TEXTURE_2D, g.tex);
+                glColor3f(1.0f, 1.0f, 1.0f);
+            } else {
+                glBindTexture(GL_TEXTURE_2D, richWhiteTex);
+                glColor3f(g.kd[0], g.kd[1], g.kd[2]);
+            }
+            glCallList(g.list);
+            continue;
+        }
         if (g.tex != 0) {
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, g.tex);
@@ -2370,6 +2657,7 @@ void DrawPieceWorld(int code, float wx, float wz, float scale, float yOff) {
             glDisable(GL_LIGHTING);
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            ShaderFlat();
             int st = abs(code);
             float sr = 0.36f;
             if (settings.quality == 2 && pieceListsHi[st] != 0) sr = MODEL_SHADOW_R_HI[st];
@@ -2382,6 +2670,7 @@ void DrawPieceWorld(int code, float wx, float wz, float scale, float yOff) {
                 glColor4f(0.0f, 0.0f, 0.0f, 0.35f);
                 glutSolidSphere(sr, 20, 12);
             glPopMatrix();
+            ShaderLit();
             glDisable(GL_BLEND);
             glEnable(GL_LIGHTING);
         }
@@ -2419,6 +2708,7 @@ const SceneDef SCENES[4] = {
 const int SCENE_COUNT = 4;
 
 void SceneBox(float cx, float cy, float cz, float sx, float sy, float sz, float r, float g, float b) {
+    RichBindWhite();
     glColor3f(r, g, b);
     glPushMatrix();
         glTranslatef(cx, cy, cz);
@@ -2428,6 +2718,7 @@ void SceneBox(float cx, float cy, float cz, float sx, float sy, float sz, float 
 }
 
 void SceneBall(float x, float y, float z, float rad, float r, float g, float b) {
+    RichBindWhite();
     glColor3f(r, g, b);
     glPushMatrix();
         glTranslatef(x, y, z);
@@ -2491,11 +2782,13 @@ void ContactShadow(float x, float z, float y, float sx, float sz, float lx, floa
     glDisable(GL_LIGHTING);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    ShaderFlat();
     glColor4f(0.0f, 0.0f, 0.0f, strength);
     glBegin(GL_QUADS);
         glVertex3f(x - sx / 2 + ox, y, z - sz / 2 + oz); glVertex3f(x - sx / 2 + ox, y, z + sz / 2 + oz);
         glVertex3f(x + sx / 2 + ox, y, z + sz / 2 + oz); glVertex3f(x + sx / 2 + ox, y, z - sz / 2 + oz);
     glEnd();
+    ShaderLit();
     glDisable(GL_BLEND);
     glEnable(GL_LIGHTING);
 }
@@ -2674,11 +2967,13 @@ void DrawScene() {
             glPopMatrix();
         }
         glDisable(GL_LIGHTING);
+        ShaderFlat();
         glColor3f(1.0f, 0.92f, 0.70f);
         glPushMatrix();
             glTranslatef(lx, ly, lz);
             glutSolidSphere(0.30, 14, 10);
         glPopMatrix();
+        ShaderLit();
         glEnable(GL_LIGHTING);
     } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
         SceneFloorTex(-70, -70, 70, 70, -0.51f, grassTex, 5.0f, 1.0f, 1.0f, 1.0f);
@@ -2765,6 +3060,7 @@ void DrawScene() {
 }
 
 void DrawFrame() {
+    RichBindWhite();
     const Theme& th = THEMES[themeIndex];
     bool tex = (settings.quality >= 1);
     GLuint wood = (boardTex != 0) ? boardTex : woodDarkTex;
@@ -2874,6 +3170,7 @@ void DrawBoard() {
     bool hintActive = (hintTo >= 0 && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs);
     bool grain = (settings.quality >= 1 && grainTex != 0);
     if (grain) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, grainTex); }
+    else RichBindWhite();
     if (settings.quality == 2) { // lacquered tiles catch the light
         float spec[4] = {0.35f, 0.35f, 0.35f, 1.0f};
         glMaterialfv(GL_FRONT, GL_SPECULAR, spec);
@@ -2913,6 +3210,7 @@ void DrawBoard() {
     glDisable(GL_LIGHTING);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    ShaderFlat();
     glDepthMask(GL_FALSE);
     float my = (settings.quality == 2) ? 0.016f : 0.004f;
     // v1.17: every marker is light, not paint — warm gold glows pooled
@@ -2955,6 +3253,7 @@ void DrawBoard() {
         float fx = hintFrom % 8 - 4 + 0.5f, fz = hintFrom / 8 - 4 + 0.5f;
         GlowDisc(fx, fz, 0.26f, my, 0.62f, 0.85f, 0.90f, 0.55f);
     }
+    ShaderLit();
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glEnable(GL_LIGHTING);
@@ -3205,6 +3504,7 @@ void DrawProjectedShadows() {
     float shY = (settings.quality == 2) ? 0.016f : 0.004f; // ride on top of the bevelled tiles
     glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
     glStencilFunc(GL_EQUAL, 1, 0xff);
+    ShaderFlat();
     glColor4f(0.0f, 0.0f, 0.0f, 0.34f);
     glBegin(GL_QUADS);
         glNormal3f(0, 1, 0);
@@ -3220,6 +3520,7 @@ void DrawProjectedShadows() {
             glVertex3f(5.3f, shY, 4.6f); glVertex3f(5.3f, shY, -4.6f);
         glEnd();
     }
+    ShaderLit();
     glPopAttrib();
 }
 
@@ -3250,6 +3551,7 @@ void OnDisplay() {
         glDisable(GL_FOG);
     }
 
+    RichBegin(sc.fogDensity > 0.0f, LS.lightPos[0], LS.lightPos[1], LS.lightPos[2]);
     DrawScene();
     float defSpec[4] = {0.4f, 0.4f, 0.4f, 1.0f};
     glMaterialfv(GL_FRONT, GL_SPECULAR, defSpec);
@@ -3290,6 +3592,7 @@ void OnDisplay() {
     }
 
     DrawCapturedTrays();
+    RichEnd();
     glDisable(GL_TEXTURE_2D);
     DrawCoordinates();
 }
@@ -3653,7 +3956,7 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 7;
+const int GRAPHICS_ROWS = 8;
 
 string GraphicsRowLabel(int i) {
     switch (i) {
@@ -3663,7 +3966,8 @@ string GraphicsRowLabel(int i) {
         case 3: return string("Performance overlay: ") + (settings.perf ? "On" : "Off");
         case 4: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
         case 5: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
-        case 6: return "Back";
+        case 6: return string("Renderer: ") + (settings.rich ? "Rich" : "Classic");
+        case 7: return "Back";
     }
     return "";
 }
@@ -3682,6 +3986,7 @@ void GraphicsAdjust(int dir) {
         case 3: if (dir != 0) settings.perf = !settings.perf; break;
         case 4: if (dir != 0) ToggleFullscreen(); break;
         case 5: if (dir != 0) { settings.cine = !settings.cine; ApplyCinematic(); } break;
+        case 6: if (dir != 0) settings.rich = !settings.rich; break;
     }
     SaveSettings();
     EnsureTiersForSettings();
@@ -4415,6 +4720,7 @@ void InitGraphics(int argc, char** argv) {
     }
     boardTex = LoadBmpTexture("textures/planks.bmp");
     LoadRoomModels();
+    InitRichRenderer();
     MakeWoodTexture(grainTex, 0.96f, 0.96f, 0.96f, 0.83f, 0.83f, 0.83f);
     MakeGrassTexture();
 
@@ -4532,6 +4838,12 @@ void InitGraphics(int argc, char** argv) {
         currentLegal = LegalMoves(state, state.wt);
         // no camera lines: the framing under test is the game's own
     }
+#endif
+#ifdef TESTRICH
+    settings.scene = 1; // The Study under the Rich renderer
+    settings.rich = true;
+    ui = UI_GAME;
+    camTheta = -64.0f; camPhi = 35.0f; camDist = 15.0f; // just past the near armchair, looking in
 #endif
 #ifdef TESTV119
     settings.scene = 1; // The Study, rebuilt

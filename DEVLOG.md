@@ -599,3 +599,39 @@ Verified: Linux build clean; Windows cross-compile clean;
 renders in the normal and cinematic framings and from
 behind the board confirm the table contact, the lamp/light
 coincidence and the filled shelves.
+## v1.20 — Rich renderer, phase 1 · 25 Nov 2026
+
+Problem: the room models carry PBR surface data (normal,
+occlusion, roughness, metalness) that the fixed-function
+pipeline cannot express; only the diffuse map was used, so
+carved and woven surfaces rendered flat.
+
+Change: an opt-in GLSL path for the 3D world (Graphics
+tab: Renderer Classic / Rich, persisted as rich=). The
+fragment shader computes per-pixel Blinn-Phong lighting
+with derivative-based normal mapping (no tangents are
+added to any geometry), samples the ARM maps the models
+ship with, and adds a small analytic environment term for
+reflections. The room loader binds diffuse / normal / ARM
+on texture units 0 / 1 / 2 per material, with flat defaults
+standing in where a map is absent. Unlit overlays inside
+the 3D pass (glow markers, projected-shadow quads, contact
+shadows, blob shadows, the lamp bulb) route through a flat
+mode that outputs the current colour untouched. Fog is
+recomputed in-shader with the same EXP2 law. Entry points
+are loaded at runtime (wgl/glXGetProcAddress); geometry,
+display lists and draw order are unchanged.
+
+Method notes: normals are used exactly as the fixed
+pipeline used them (no front-face flip — the hand-built
+board tiles wind against their normals and rely on it),
+and normal perturbation is skipped when a surface carries
+no UV gradient (GLUT solids), where the derivative frame
+would degenerate.
+
+Verified: Linux build clean; Windows cross-compile clean;
+renders of the Study in Rich at chair close-up and wide
+framings (fabric relief and board sheen visible, markers
+and HUD unchanged); Classic renders identically to v1.19.
+Phase 2 (board and piece material tuning) is separate.
+
