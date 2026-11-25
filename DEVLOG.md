@@ -420,3 +420,36 @@ moves are flat green discs and captures clean flat rings
 Settings screen gained a Board theme row (pause → Settings),
 so the board changes mid-game without the main menu.
 Render-verified with a forced 1.e4 e5 + Ng1-selected state.
+
+## v1.15 — Usability pass · 25 Nov 2026
+
+Coordinates: the printed glyphs shrink from 0.30 to 0.21 of a
+square — print size, not signage. Markers rebuilt to the
+proportions the major chess sites converged on (Chessground's
+published measurements): move dots at 32% of the square, drawn
+as two layered discs; capture rings at 94% of the square,
+under the piece. Both use a mid-grey that stays visible on
+light and dark squares alike — the first pass used near-black,
+which disappeared on this board's black squares, and a green
+that clashed with the Tournament theme. Last move is a
+yellow-green wash on both squares; check is a layered red
+glow under the king instead of a painted square; the selection
+keeps its gold wash and inset border. A hover frame now tracks
+the mouse: a soft frame over a movable piece, a brighter one
+over a legal target. Picking was factored into one shared
+SquareAtPixel used by both clicks and hover.
+HUD: each clock sits in a dark panel with a gold edge on the
+side to move and red figures under 30 seconds; the status line
+gets the same panel treatment; the eval bar gains a border
+and a gold centre tick; the two footer lines collapse into one
+quiet line of essentials.
+Fullscreen: F11 toggles it anywhere, a Fullscreen row joins
+the Graphics tab, the previous window geometry is restored on
+exit, and the choice persists in settings.txt. The Controls
+screen lists the new key.
+Verified: Linux build and renders (selection, capture ring,
+hover frame, check glow, panels), Windows cross-compile
+clean; the cross-link step is unavailable in the build VM
+(its MinGW import library was lost with a VM replacement —
+the Code::Blocks build links against the local freeglut
+install as before).

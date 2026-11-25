@@ -1,5 +1,16 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.15 "Usability pass": coordinates shrink to print size;
+//  the board markers adopt the proportions the big chess sites
+//  converged on (Chessground measurements) - move dots at 32%
+//  of the square in neutral dark layers, capture rings at 94%
+//  under the piece, check as a layered red glow, yellow-green
+//  last move - plus a hover frame on movable pieces and legal
+//  targets. The HUD gains clock panels (gold edge on the side
+//  to move, red under 30 s), a status pill and a single quiet
+//  footer line; the eval bar gets a border and a centre tick.
+//  Fullscreen arrives: F11 anywhere, a Graphics-tab row, and
+//  the choice persists in settings.txt.
 //  v1.14 "Printed coordinates + pro markers": coordinates are
 //  stroke glyphs printed flat on all four rails, one set per
 //  player, each reading from its own side (the old bitmap text
@@ -155,16 +166,17 @@ struct Settings {
     int scene = 0;    // index into SCENES (rendering section)
     int quality = 2;  // 0 Low, 1 Medium, 2 High (Graphics tab)
     bool perf = false; // performance overlay (Graphics tab)
+    bool fullscreen = false; // start fullscreen (Graphics tab / F11)
 };
 Settings settings;
 
 void SaveSettings() {
     FILE* f = fopen("settings.txt", "w");
     if (!f) return;
-    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\n",
+    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
-            settings.perf ? 1 : 0);
+            settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0);
     fclose(f);
 }
 
@@ -182,11 +194,34 @@ void LoadSettings() {
         else if (sscanf(line, "scene=%d", &v) == 1) settings.scene = max(0, min(3, v));
         else if (sscanf(line, "quality=%d", &v) == 1) settings.quality = max(0, min(2, v));
         else if (sscanf(line, "perf=%d", &v) == 1) settings.perf = (v != 0);
+        else if (sscanf(line, "fullscreen=%d", &v) == 1) settings.fullscreen = (v != 0);
     }
     fclose(f);
 }
 
 float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 2 ? 1.7f : 1.0f; }
+
+// ----------------------------- fullscreen (v1.15) -----------------------------
+bool fullscreenOn = false;
+int savedWinX = 80, savedWinY = 80, savedWinW = 700, savedWinH = 700;
+
+void ToggleFullscreen() {
+    if (!fullscreenOn) {
+        savedWinX = glutGet(GLUT_WINDOW_X);
+        savedWinY = glutGet(GLUT_WINDOW_Y);
+        savedWinW = glutGet(GLUT_WINDOW_WIDTH);
+        savedWinH = glutGet(GLUT_WINDOW_HEIGHT);
+        fullscreenOn = true;
+        glutFullScreen();
+    } else {
+        fullscreenOn = false;
+        glutReshapeWindow(savedWinW, savedWinH);
+        glutPositionWindow(savedWinX, savedWinY);
+    }
+    settings.fullscreen = fullscreenOn;
+    SaveSettings();
+    glutPostRedisplay();
+}
 
 // Sound kinds: 0 move, 1 capture, 2 game end, 3 check.
 #ifdef _WIN32
@@ -454,6 +489,7 @@ bool gameOver = false;
 bool started = false;
 string statusText = "White to move";
 int selectedFrom = -1;
+int hoverSq = -1; // square under the mouse (v1.15 hover frame)
 int lastMoveFrom = -1, lastMoveTo = -1;
 bool promoPending = false;
 int promoFrom = -1, promoTo = -1;
@@ -2485,15 +2521,29 @@ void DrawBoard() {
     glDepthMask(GL_FALSE);
     float my = (settings.quality == 2) ? 0.016f : 0.004f;
     if (lastMoveFrom >= 0) {
-        MarkerQuad(lastMoveFrom % 8 - 4 + 0.5f, lastMoveFrom / 8 - 4 + 0.5f, 0.5f, my, 1.0f, 0.84f, 0.30f, 0.34f);
-        MarkerQuad(lastMoveTo % 8 - 4 + 0.5f, lastMoveTo / 8 - 4 + 0.5f, 0.5f, my, 1.0f, 0.84f, 0.30f, 0.34f);
+        MarkerQuad(lastMoveFrom % 8 - 4 + 0.5f, lastMoveFrom / 8 - 4 + 0.5f, 0.5f, my, 0.70f, 0.82f, 0.22f, 0.36f);
+        MarkerQuad(lastMoveTo % 8 - 4 + 0.5f, lastMoveTo / 8 - 4 + 0.5f, 0.5f, my, 0.70f, 0.82f, 0.22f, 0.36f);
     }
-    if (checkSq >= 0)
-        MarkerQuad(checkSq % 8 - 4 + 0.5f, checkSq / 8 - 4 + 0.5f, 0.5f, my, 0.92f, 0.25f, 0.20f, 0.48f);
+    if (checkSq >= 0) { // a soft red glow under the king, not a painted square
+        float kx = checkSq % 8 - 4 + 0.5f, kz = checkSq / 8 - 4 + 0.5f;
+        MarkerDisc(kx, kz, 0.50f, my, 0.90f, 0.18f, 0.12f, 0.16f);
+        MarkerDisc(kx, kz, 0.37f, my, 0.90f, 0.18f, 0.12f, 0.22f);
+        MarkerDisc(kx, kz, 0.26f, my, 0.90f, 0.18f, 0.12f, 0.30f);
+    }
     if (selectedFrom >= 0) {
         float sx = selectedFrom % 8 - 4 + 0.5f, sz = selectedFrom / 8 - 4 + 0.5f;
-        MarkerQuad(sx, sz, 0.5f, my, 1.0f, 0.78f, 0.22f, 0.42f);
+        MarkerQuad(sx, sz, 0.5f, my, 1.0f, 0.78f, 0.22f, 0.38f);
         MarkerBorder(sx, sz, my + 0.001f, 1.0f, 0.72f, 0.15f, 0.95f);
+    }
+    if (hoverSq >= 0 && ui == UI_GAME && !paused && !gameOver && !anim.active && !(aiEnabled && state.wt == aiPlaysWhite)) {
+        float hx = hoverSq % 8 - 4 + 0.5f, hz = hoverSq / 8 - 4 + 0.5f;
+        if (selectedFrom >= 0) {
+            for (size_t i = 0; i < currentLegal.size(); i++)
+                if (currentLegal[i].from == selectedFrom && currentLegal[i].to == hoverSq) { MarkerBorder(hx, hz, my + 0.001f, 1.0f, 1.0f, 1.0f, 0.75f); break; }
+        } else if (state.b[hoverSq] != 0 && (state.b[hoverSq] > 0) == state.wt) {
+            for (size_t i = 0; i < currentLegal.size(); i++)
+                if (currentLegal[i].from == hoverSq) { MarkerBorder(hx, hz, my + 0.001f, 1.0f, 1.0f, 1.0f, 0.45f); break; }
+        }
     }
     if (selectedFrom >= 0 && !gameOver && !anim.active) {
         for (size_t i = 0; i < currentLegal.size(); i++) {
@@ -2501,15 +2551,18 @@ void DrawBoard() {
             if (m.from != selectedFrom) continue;
             float cx = m.to % 8 - 4 + 0.5f, cz = m.to / 8 - 4 + 0.5f;
             bool capture = state.b[m.to] != 0 || m.isEP;
-            if (capture) MarkerRing(cx, cz, 0.345f, 0.445f, my, 0.13f, 0.45f, 0.22f, 0.80f);
-            else MarkerDisc(cx, cz, 0.115f, my, 0.13f, 0.45f, 0.22f, 0.55f);
+            if (capture) MarkerRing(cx, cz, 0.355f, 0.465f, my, 0.40f, 0.42f, 0.38f, 0.65f);
+            else {
+                MarkerDisc(cx, cz, 0.16f, my, 0.40f, 0.42f, 0.38f, 0.50f);
+                MarkerDisc(cx, cz, 0.105f, my, 0.28f, 0.30f, 0.26f, 0.55f);
+            }
         }
     }
     if (hintActive) {
         float hx = hintTo % 8 - 4 + 0.5f, hz = hintTo / 8 - 4 + 0.5f;
-        MarkerRing(hx, hz, 0.345f, 0.445f, my, 0.10f, 0.62f, 0.68f, 0.85f);
+        MarkerRing(hx, hz, 0.355f, 0.465f, my, 0.10f, 0.62f, 0.68f, 0.85f);
         float fx = hintFrom % 8 - 4 + 0.5f, fz = hintFrom / 8 - 4 + 0.5f;
-        MarkerDisc(fx, fz, 0.115f, my, 0.10f, 0.62f, 0.68f, 0.60f);
+        MarkerDisc(fx, fz, 0.13f, my, 0.10f, 0.62f, 0.68f, 0.60f);
     }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
@@ -2554,13 +2607,13 @@ void DrawCapturedTrays() {
 // correctly from its own side - not billboard text floating
 // above the surface the way bitmap characters did.
 void CoordGlyph(char ch, float cx, float cz, bool forBlack, float ox, float oy) {
-    float scale = 0.30f / 119.05f;
+    float scale = 0.21f / 119.05f;
     float w = glutStrokeWidth(GLUT_STROKE_ROMAN, ch) * scale;
     glPushMatrix();
         glTranslatef(cx, -0.006f, cz);
         if (forBlack) glRotatef(180.0f, 0, 1, 0);
         glRotatef(-90.0f, 1, 0, 0);
-        glTranslatef(-w / 2 + ox, -0.15f + oy, 0);
+        glTranslatef(-w / 2 + ox, -0.105f + oy, 0);
         glScalef(scale, scale, scale);
         glutStrokeCharacter(GLUT_STROKE_ROMAN, ch);
     glPopMatrix();
@@ -2891,24 +2944,70 @@ void DrawHUD() {
     if (frac > 0.98) frac = 0.98;
     glColor3f(0.12f, 0.12f, 0.12f);
     glBegin(GL_QUADS);
-        glVertex2f(0, 0); glVertex2f(10, 0); glVertex2f(10, winH); glVertex2f(0, winH);
+        glVertex2f(0, 0); glVertex2f(12, 0); glVertex2f(12, winH); glVertex2f(0, winH);
     glEnd();
     glColor3f(0.95f, 0.95f, 0.93f);
     glBegin(GL_QUADS);
-        glVertex2f(0, 0); glVertex2f(10, 0); glVertex2f(10, (float)(frac * winH)); glVertex2f(0, (float)(frac * winH));
+        glVertex2f(0, 0); glVertex2f(12, 0); glVertex2f(12, (float)(frac * winH)); glVertex2f(0, (float)(frac * winH));
+    glEnd();
+    glColor3f(1.0f, 0.78f, 0.30f); // centre tick: the equal-position line
+    glBegin(GL_QUADS);
+        glVertex2f(0, winH / 2.0f - 1); glVertex2f(12, winH / 2.0f - 1); glVertex2f(12, winH / 2.0f + 1); glVertex2f(0, winH / 2.0f + 1);
+    glEnd();
+    glColor3f(0.45f, 0.45f, 0.45f);
+    glBegin(GL_LINE_LOOP);
+        glVertex2f(0.5f, 0.5f); glVertex2f(11.5f, 0.5f); glVertex2f(11.5f, winH - 0.5f); glVertex2f(0.5f, winH - 0.5f);
     glEnd();
     char evalBuf[32];
     snprintf(evalBuf, sizeof(evalBuf), "%+.1f", eval / 100.0);
     bool darkScene = (SCENES[settings.scene].kind == 1 || SCENES[settings.scene].kind == 3);
     float inkDim = darkScene ? 0.72f : 0.25f;
-    Text(16, 24, string("Eval ") + evalBuf, small, inkDim, inkDim, inkDim);
+    Text(18, 24, string("Eval ") + evalBuf, small, inkDim, inkDim, inkDim);
 
-    Text(12, winH - 26, "WHITE  " + (clocksOn ? ClockText(state.wc) : string("--:--")), big,
-         state.wt ? 0.55f : (darkScene ? 0.55f : 0.15f), state.wt ? 0.35f : (darkScene ? 0.55f : 0.15f), state.wt ? 0.05f : (darkScene ? 0.52f : 0.15f));
-    string blackClock = "BLACK  " + (clocksOn ? ClockText(state.bc) : string("--:--"));
-    Text(winW - 12 - TextWidth(blackClock, big), winH - 26, blackClock, big,
-         !state.wt ? 0.55f : (darkScene ? 0.55f : 0.15f), !state.wt ? 0.35f : (darkScene ? 0.55f : 0.15f), !state.wt ? 0.05f : (darkScene ? 0.52f : 0.15f));
+    // clock panels (v1.15): a dark chip behind each clock, a gold edge
+    // on the side to move, red figures under 30 seconds
+    auto clockPanel = [&](bool leftSide, bool active, double secs, const string& label) {
+        float tw = (float)TextWidth(label, big);
+        float pw = tw + 30, ph = 36;
+        float x0 = leftSide ? 10 : winW - 10 - pw;
+        float y1 = winH - 12, y0 = y1 - ph;
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.05f, 0.06f, 0.05f, 0.72f);
+        glBegin(GL_QUADS);
+            glVertex2f(x0, y0); glVertex2f(x0 + pw, y0); glVertex2f(x0 + pw, y1); glVertex2f(x0, y1);
+        glEnd();
+        glDisable(GL_BLEND);
+        if (active) glColor3f(1.0f, 0.78f, 0.30f); else glColor3f(0.45f, 0.45f, 0.45f);
+        glBegin(GL_LINE_LOOP);
+            glVertex2f(x0, y0); glVertex2f(x0 + pw, y0); glVertex2f(x0 + pw, y1); glVertex2f(x0, y1);
+        glEnd();
+        bool low = clocksOn && secs < 30.0 && !gameOver;
+        float r = low ? 1.0f : (active ? 0.98f : 0.72f);
+        float g = low ? 0.35f : (active ? 0.95f : 0.72f);
+        float b = low ? 0.30f : (active ? 0.88f : 0.72f);
+        Text(x0 + 15, y0 + 12, label, big, r, g, b);
+    };
+    clockPanel(true, state.wt, state.wc, "WHITE  " + (clocksOn ? ClockText(state.wc) : string("--:--")));
+    clockPanel(false, !state.wt, state.bc, "BLACK  " + (clocksOn ? ClockText(state.bc) : string("--:--")));
 
+    if (!promoPending) { // status pill behind the top-centre line (v1.15)
+        string topLine = (!hintText.empty() && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs) ? hintText : statusText;
+        float tw = (float)TextWidth(topLine, big);
+        float px0 = winW / 2.0f - tw / 2 - 18, px1 = winW / 2.0f + tw / 2 + 18;
+        float py0 = winH - 46, py1 = winH - 14;
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.05f, 0.06f, 0.05f, 0.72f);
+        glBegin(GL_QUADS);
+            glVertex2f(px0, py0); glVertex2f(px1, py0); glVertex2f(px1, py1); glVertex2f(px0, py1);
+        glEnd();
+        glDisable(GL_BLEND);
+        glColor3f(0.45f, 0.45f, 0.45f);
+        glBegin(GL_LINE_LOOP);
+            glVertex2f(px0, py0); glVertex2f(px1, py0); glVertex2f(px1, py1); glVertex2f(px0, py1);
+        glEnd();
+    }
     if (promoPending) {
         TextCentered(winW / 2.0f, winH - 28, "Choose your promotion piece", big, 0.65f, 0.10f, 0.10f);
         glEnable(GL_BLEND);
@@ -2931,7 +3030,7 @@ void DrawHUD() {
         const char* lvl = (aiLevel == 0) ? "Easy" : (aiLevel == 1) ? "Medium" : "Hard";
         string aiLine = string("AI: ") + (aiPlaysWhite ? "White" : "Black") + " - " + lvl;
         float aiInk = darkScene ? 0.68f : 0.35f;
-        Text(winW - 12 - TextWidth(aiLine, small), winH - 46, aiLine, small, aiInk, aiInk, aiInk);
+        Text(winW - 12 - TextWidth(aiLine, small), winH - 58, aiLine, small, aiInk, aiInk, aiInk);
     }
 
     const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
@@ -2959,13 +3058,13 @@ void DrawHUD() {
             line += moveLog[i] + "  ";
         }
         float mvInk = darkScene ? 0.75f : 0.30f;
-        Text(12, winH - 50, line, small, mvInk, mvInk, mvInk);
+        Text(12, winH - 56, line, small, mvInk, mvInk, mvInk);
     }
 
     if (!promoPending) {
         string info = string("Clock: ") + TC_LIST[activeTc].name + "   Theme: " + THEMES[themeIndex].name;
         float infoInk = darkScene ? 0.78f : 0.40f;
-        Text(12, winH - 68, info, small, infoInk, infoInk, infoInk);
+        Text(12, winH - 74, info, small, infoInk, infoInk, infoInk);
     }
 
     if (settings.perf && !reviewing) {
@@ -2992,10 +3091,8 @@ void DrawHUD() {
         TextCentered(winW / 2.0f, winH / 2.0f - 34, "N: new game   -   arrows: review   -   P: save PGN", small, 0.65f, 0.70f, 0.65f);
     }
 
-    TextCentered(winW / 2.0f, 22, "A AI - C AI side - 1/2/3 level - D draw - X resign - N new game",
-                 GLUT_BITMAP_HELVETICA_10, 0.45f, 0.45f, 0.45f);
-    TextCentered(winW / 2.0f, 8, "Click select/move - Drag orbit - Wheel zoom - U undo - F flip - H hint - K clock - T theme - P save - L load - Arrows review - R restart",
-                 GLUT_BITMAP_HELVETICA_10, 0.45f, 0.45f, 0.45f);
+    TextCentered(winW / 2.0f, 10, "Click piece + square to move  |  Drag: orbit  |  Wheel: zoom  |  H hint  |  U undo  |  F flip  |  Esc menu  |  F11 fullscreen",
+                 GLUT_BITMAP_HELVETICA_10, 0.42f, 0.42f, 0.42f);
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
@@ -3153,7 +3250,7 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 5;
+const int GRAPHICS_ROWS = 6;
 
 string GraphicsRowLabel(int i) {
     switch (i) {
@@ -3161,7 +3258,8 @@ string GraphicsRowLabel(int i) {
         case 1: return string("Piece animation: ") + (settings.anim ? "On" : "Off");
         case 2: return string("Quality: ") + (settings.quality == 0 ? "Low" : settings.quality == 1 ? "Medium" : "High");
         case 3: return string("Performance overlay: ") + (settings.perf ? "On" : "Off");
-        case 4: return "Back";
+        case 4: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
+        case 5: return "Back";
     }
     return "";
 }
@@ -3178,6 +3276,7 @@ void GraphicsAdjust(int dir) {
         case 1: if (dir != 0) settings.anim = !settings.anim; break;
         case 2: settings.quality = (settings.quality + dir + 3) % 3; break;
         case 3: if (dir != 0) settings.perf = !settings.perf; break;
+        case 4: if (dir != 0) ToggleFullscreen(); break;
     }
     SaveSettings();
     EnsureTiersForSettings();
@@ -3320,7 +3419,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.14", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.15", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -3333,12 +3432,12 @@ void DrawControls() {
         {"U", "Undo (in review: back to live)"}, {"F", "Flip the board"},
         {"H", "Hint"}, {"Esc", "Pause / back"}
     };
-    const Row right[11] = {
+    const Row right[12] = {
         {"A", "AI on / off"}, {"C", "AI plays the other colour"},
         {"1 / 2 / 3", "Difficulty"}, {"K", "Time control"}, {"T", "Theme"},
         {"D", "Offer a draw"}, {"X", "Resign (press twice)"},
         {"P / L", "Save / load PGN"}, {"M", "Music on / off"}, {"N / R", "New game / restart"},
-        {"B", "Scene"}
+        {"B", "Scene"}, {"F11", "Fullscreen"}
     };
     BeginOverlay();
     Veil(0.72f);
@@ -3346,7 +3445,7 @@ void DrawControls() {
     float y0 = winH * 0.70f;
     for (int c = 0; c < 2; c++) {
         const Row* rows = (c == 0) ? left : right;
-        int n = (c == 0) ? 8 : 11;
+        int n = (c == 0) ? 8 : 12;
         float kx = winW / 2.0f + (c == 0 ? -320 : 15);
         for (int i = 0; i < n; i++) {
             float y = y0 - i * 27;
@@ -3434,11 +3533,8 @@ void DrawPause() {
 }
 
 // ----------------------------- input -----------------------------
-void PickSquare(int x, int y) {
-    if (ui != UI_GAME || paused) return;
-    if (reviewing) return;
-    if (gameOver || promoPending || anim.active) return;
-    if (aiEnabled && state.wt == aiPlaysWhite) return;
+// the board square under a pixel, or -1 (shared by clicks and hover)
+int SquareAtPixel(int x, int y) {
     double modelview[16], projection[16];
     int viewport[4];
     glGetDoublev(GL_MODELVIEW_MATRIX, modelview);
@@ -3448,13 +3544,23 @@ void PickSquare(int x, int y) {
     double x0, y0, z0, x1, y1, z1;
     gluUnProject(x, winY, 0.0, modelview, projection, viewport, &x0, &y0, &z0);
     gluUnProject(x, winY, 1.0, modelview, projection, viewport, &x1, &y1, &z1);
+    if (y1 == y0) return -1;
     double t = -y0 / (y1 - y0);
     double hx = x0 + t * (x1 - x0);
     double hz = z0 + t * (z1 - z0);
     int col = (int)floor(hx + 4.0);
     int row = (int)floor(hz + 4.0);
-    if (row < 0 || row > 7 || col < 0 || col > 7) return;
-    int sq = row * 8 + col;
+    if (row < 0 || row > 7 || col < 0 || col > 7) return -1;
+    return row * 8 + col;
+}
+
+void PickSquare(int x, int y) {
+    if (ui != UI_GAME || paused) return;
+    if (reviewing) return;
+    if (gameOver || promoPending || anim.active) return;
+    if (aiEnabled && state.wt == aiPlaysWhite) return;
+    int sq = SquareAtPixel(x, y);
+    if (sq < 0) return;
 
     if (selectedFrom == -1) {
         if (state.b[sq] != 0 && (state.b[sq] > 0) == state.wt) {
@@ -3591,6 +3697,10 @@ void OnPassiveMotion(int x, int y) {
     } else if (ui == UI_GRAPHICS && RowAt(x, y, SettingsTopY(), GRAPHICS_ROWS, r)) {
         if (r != graphicsSel) { graphicsSel = r; glutPostRedisplay(); }
     }
+    if (ui == UI_GAME && !paused) {
+        int sq = SquareAtPixel(x, y);
+        if (sq != hoverSq) { hoverSq = sq; glutPostRedisplay(); }
+    }
 }
 
 void OnMotion(int x, int y) {
@@ -3705,6 +3815,7 @@ void OnKeyboard(unsigned char key, int, int) {
 
 void OnSpecial(int key, int, int) {
     KickTimer();
+    if (key == GLUT_KEY_F11) { ToggleFullscreen(); return; }
     if (ui == UI_MENU) {
         if (key == GLUT_KEY_UP) menuSel = (menuSel + MENU_ROWS - 1) % MENU_ROWS;
         else if (key == GLUT_KEY_DOWN) menuSel = (menuSel + 1) % MENU_ROWS;
@@ -3866,7 +3977,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.14");
+    glutCreateWindow("Chess - Staunton v1.15");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -3899,6 +4010,7 @@ void InitGraphics(int argc, char** argv) {
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
 
     LoadSettings();
+    if (settings.fullscreen) { fullscreenOn = true; glutFullScreen(); }
     Restart();
     MusicStart();
 #ifdef TESTPROMO
