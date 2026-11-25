@@ -202,3 +202,21 @@ sideways, and the shadows fit neither the pieces nor the board.
   into memory, then looped as one buffer on its own audio stream at
   ~35% volume; M pauses/resumes it. Verified by cross-compiling the
   full game for Windows (MinGW), not just the Linux build.
+
+## v1.7 — Settings · 25 Nov 2026
+
+- **Settings screen** (Youssef pulled this forward from v1.9 —
+  reachable from the main menu and from pause): Music volume and
+  Effects volume as separate 0–100% controls, Shadows Off/Low/High
+  (High = a softer two-layer shadow), Piece animation on/off,
+  Camera speed Slow/Normal/Fast. Changed with Left/Right, the
+  mouse, or Enter; saved to settings.txt automatically and
+  reloaded at startup, so the game remembers him.
+- Effects moved onto the waveOut engine too (a pool of voices,
+  samples scaled by the effects volume) so their volume is real;
+  PlaySound remains the fallback when a WAV is missing. Music
+  volume now comes from the setting (default 35%, the level
+  v1.6.1 shipped with).
+- Verified: full regression suite green, settings persistence
+  round-trip test green, Windows cross-compile clean, menu and
+  settings screens render-checked.

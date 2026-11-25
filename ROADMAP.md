@@ -70,8 +70,12 @@ develop games and wants to build this into a real game together.
 - **v1.6 — the menu (done 25 Nov 2026)** — start menu over the
   orbiting board (mode, difficulty, colour, clock and theme chosen
   on the menu), a proper Controls screen, an Esc pause menu, and
-  quiet looping music (M toggles). Next on the presentation track:
-  v1.7 background scenes, v1.8 dynamic shadows, v1.9 settings.
+  quiet looping music (M toggles).
+- **v1.7 — settings (done 25 Nov 2026, pulled forward at Youssef's
+  call)** — a Settings screen in the menu and pause: music volume,
+  effects volume, shadows Off/Low/High, animation on/off, camera
+  speed; persisted to settings.txt. Next on the presentation
+  track: v1.8 background scenes, v1.9 dynamic shadows.
 - **More updates to come** — Youssef (25 Nov 2026): v1.5 is not the
   last feature update; the game is still far from what he wants. The
   .exe release stays LAST, after the feature work is done.

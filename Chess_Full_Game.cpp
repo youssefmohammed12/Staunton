@@ -1,5 +1,10 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.7 "Settings": a settings screen (from the menu and from
+//  pause) - music volume and effects volume separately, shadow
+//  quality Off/Low/High, piece animation on/off, camera speed -
+//  saved to settings.txt and reloaded at startup. Effects now
+//  play through waveOut too, so their volume is real.
 //  v1.6.1: music playback rebuilt on the waveOut API (see below).
 //  v1.6 "The Menu": the game opens on a start menu (the board
 //  slowly orbiting behind it) - choose Play vs AI / Two Players /
@@ -46,10 +51,51 @@
 #include <sstream>
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
+#include <cstring>
 #include <ctime>
 using namespace std;
 
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
+
+// ----------------------------- settings (v1.7) -----------------------------
+// Player-tweakable, saved to settings.txt beside the game and
+// reloaded at startup: music/effects volume, shadow quality,
+// piece animation, camera speed.
+struct Settings {
+    int musicVol = 35;
+    int sfxVol = 100;
+    int shadows = 1;  // 0 off, 1 low, 2 high
+    bool anim = true;
+    int camSpeed = 1; // 0 slow, 1 normal, 2 fast
+};
+Settings settings;
+
+void SaveSettings() {
+    FILE* f = fopen("settings.txt", "w");
+    if (!f) return;
+    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\n",
+            settings.musicVol, settings.sfxVol, settings.shadows,
+            settings.anim ? 1 : 0, settings.camSpeed);
+    fclose(f);
+}
+
+void LoadSettings() {
+    FILE* f = fopen("settings.txt", "r");
+    if (!f) return;
+    char line[64];
+    while (fgets(line, sizeof(line), f)) {
+        int v;
+        if (sscanf(line, "music=%d", &v) == 1) settings.musicVol = max(0, min(100, v));
+        else if (sscanf(line, "sfx=%d", &v) == 1) settings.sfxVol = max(0, min(100, v));
+        else if (sscanf(line, "shadows=%d", &v) == 1) settings.shadows = max(0, min(2, v));
+        else if (sscanf(line, "anim=%d", &v) == 1) settings.anim = (v != 0);
+        else if (sscanf(line, "cam=%d", &v) == 1) settings.camSpeed = max(0, min(2, v));
+    }
+    fclose(f);
+}
+
+float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 2 ? 1.7f : 1.0f; }
 
 // Sound kinds: 0 move, 1 capture, 2 game end, 3 check.
 #ifdef _WIN32
@@ -67,8 +113,202 @@ static bool PlayWav(const char* file) {
     return g_PlaySound(file, nullptr, 0x00020000 | 0x0001) != 0; // SND_FILENAME | SND_ASYNC
 }
 #endif
+
+// ----------------------------- audio engine (waveOut) -----------------------------
+// Music and effects both play through waveOut on separate streams:
+// the music is one looping buffer, effects are volume-scaled copies
+// played through a small pool of voices. PlaySound above remains as
+// the fallback when a WAV file is missing.
+bool musicOn = true;
+#ifdef _WIN32
+struct MusWfx {
+    unsigned short wFormatTag, nChannels;
+    unsigned long nSamplesPerSec, nAvgBytesPerSec;
+    unsigned short nBlockAlign, wBitsPerSample, cbSize;
+};
+struct MusHdr {
+    char* lpData;
+    unsigned long dwBufferLength, dwBytesRecorded;
+    void* dwUser;
+    unsigned long dwFlags, dwLoops;
+    void* lpNext;
+    void* reserved;
+};
+typedef unsigned int (WINAPI *WoOpenFn)(void**, unsigned int, const MusWfx*, void*, void*, unsigned long);
+typedef unsigned int (WINAPI *WoHdrFn)(void*, MusHdr*, unsigned int);
+typedef unsigned int (WINAPI *WoSimpleFn)(void*);
+typedef unsigned int (WINAPI *WoVolFn)(void*, unsigned long);
+static WoOpenFn g_WoOpen = nullptr;
+static WoHdrFn g_WoPrepare = nullptr, g_WoWrite = nullptr, g_WoUnprepare = nullptr;
+static WoSimpleFn g_WoPause = nullptr, g_WoRestart = nullptr, g_WoReset = nullptr;
+static WoVolFn g_WoSetVol = nullptr;
+static bool g_AudioTried = false, g_AudioOk = false;
+
+static bool AudioInitFns() {
+    if (g_AudioTried) return g_AudioOk;
+    g_AudioTried = true;
+    HMODULE h = LoadLibraryA("winmm.dll");
+    if (!h) return false;
+    g_WoOpen = (WoOpenFn)GetProcAddress(h, "waveOutOpen");
+    g_WoPrepare = (WoHdrFn)GetProcAddress(h, "waveOutPrepareHeader");
+    g_WoWrite = (WoHdrFn)GetProcAddress(h, "waveOutWrite");
+    g_WoUnprepare = (WoHdrFn)GetProcAddress(h, "waveOutUnprepareHeader");
+    g_WoPause = (WoSimpleFn)GetProcAddress(h, "waveOutPause");
+    g_WoRestart = (WoSimpleFn)GetProcAddress(h, "waveOutRestart");
+    g_WoReset = (WoSimpleFn)GetProcAddress(h, "waveOutReset");
+    g_WoSetVol = (WoVolFn)GetProcAddress(h, "waveOutSetVolume");
+    g_AudioOk = (g_WoOpen && g_WoPrepare && g_WoWrite);
+    return g_AudioOk;
+}
+
+static bool ParseWavFile(const char* path, MusWfx& wfx, char*& data, unsigned long& len) {
+    data = nullptr; len = 0;
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size < 44) { fclose(f); return false; }
+    char* raw = new char[size];
+    if (fread(raw, 1, size, f) != (size_t)size) { fclose(f); delete[] raw; return false; }
+    fclose(f);
+    if (memcmp(raw, "RIFF", 4) != 0 || memcmp(raw + 8, "WAVE", 4) != 0) { delete[] raw; return false; }
+    memset(&wfx, 0, sizeof(wfx));
+    char* dataPtr = nullptr;
+    unsigned long dataLen = 0;
+    bool haveFmt = false;
+    long pos = 12;
+    while (pos + 8 <= size) {
+        unsigned long chunkSize = (unsigned long)(unsigned char)raw[pos + 4]
+            | ((unsigned long)(unsigned char)raw[pos + 5] << 8)
+            | ((unsigned long)(unsigned char)raw[pos + 6] << 16)
+            | ((unsigned long)(unsigned char)raw[pos + 7] << 24);
+        if (memcmp(raw + pos, "fmt ", 4) == 0 && chunkSize >= 16) {
+            memcpy(&wfx, raw + pos + 8, 16);
+            wfx.cbSize = 0;
+            haveFmt = true;
+        } else if (memcmp(raw + pos, "data", 4) == 0) {
+            dataPtr = raw + pos + 8;
+            dataLen = chunkSize;
+            if (pos + 8 + (long)dataLen > size) dataLen = (unsigned long)(size - (pos + 8));
+        }
+        pos += 8 + (long)chunkSize + (long)(chunkSize & 1);
+    }
+    if (!haveFmt || !dataPtr || dataLen == 0) { delete[] raw; return false; }
+    data = new char[dataLen];
+    memcpy(data, dataPtr, dataLen);
+    len = dataLen;
+    delete[] raw;
+    return true;
+}
+
+// --- music: one looping buffer ---
+static void* g_WoHandle = nullptr;
+static MusHdr g_WoHdr;
+static char* g_MusData = nullptr;
+static bool g_MusReady = false;
+
+static unsigned long MusicVolPacked() {
+    unsigned long v = (unsigned long)(settings.musicVol * 65535 / 100);
+    return (v << 16) | v;
+}
+
+static bool MusicLoadWin32() {
+    MusWfx wfx;
+    unsigned long len = 0;
+    if (!ParseWavFile("sounds/music.wav", wfx, g_MusData, len)) return false;
+    if (!AudioInitFns()) return false;
+    void* handle = nullptr;
+    if (g_WoOpen(&handle, 0xFFFFFFFFu, &wfx, nullptr, nullptr, 0) != 0) return false;
+    g_WoHandle = handle;
+    if (g_WoSetVol) g_WoSetVol(g_WoHandle, MusicVolPacked());
+    memset(&g_WoHdr, 0, sizeof(g_WoHdr));
+    g_WoHdr.lpData = g_MusData;
+    g_WoHdr.dwBufferLength = len;
+    g_WoHdr.dwFlags = 0x00000004ul | 0x00000008ul; // WHDR_BEGINLOOP | WHDR_ENDLOOP
+    g_WoHdr.dwLoops = 0xFFFFFFFFul;
+    if (g_WoPrepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) return false;
+    if (g_WoWrite(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) return false;
+    g_MusReady = true;
+    return true;
+}
+
+// --- effects: clips + a pool of voices, samples scaled by volume ---
+struct WavClip { MusWfx fmt; char* data = nullptr; unsigned long len = 0; bool ok = false; };
+static WavClip g_Clips[4];
+static bool g_ClipsTried = false;
+struct SfxVoice { void* handle = nullptr; MusHdr hdr; char* buf = nullptr; bool started = false; };
+static SfxVoice g_Voices[6];
+static int g_VoiceNext = 0;
+
+static void SfxLoadClips() {
+    if (g_ClipsTried) return;
+    g_ClipsTried = true;
+    const char* files[4] = {"sounds/move.wav", "sounds/capture.wav", "sounds/end.wav", "sounds/check.wav"};
+    for (int i = 0; i < 4; i++) {
+        g_Clips[i].ok = ParseWavFile(files[i], g_Clips[i].fmt, g_Clips[i].data, g_Clips[i].len)
+                        && g_Clips[i].fmt.wBitsPerSample == 16;
+    }
+}
+
+static bool PlaySfxWaveOut(int kind) {
+    if (kind < 0 || kind > 3) return false;
+    if (!AudioInitFns()) return false;
+    SfxLoadClips();
+    WavClip& c = g_Clips[kind];
+    if (!c.ok) return false;
+    SfxVoice& v = g_Voices[g_VoiceNext];
+    g_VoiceNext = (g_VoiceNext + 1) % 6;
+    if (!v.handle) {
+        if (g_WoOpen(&v.handle, 0xFFFFFFFFu, &c.fmt, nullptr, nullptr, 0) != 0 || !v.handle) return false;
+    } else if (v.started) {
+        if (g_WoReset) g_WoReset(v.handle);
+        if (g_WoUnprepare) g_WoUnprepare(v.handle, &v.hdr, sizeof(v.hdr));
+    }
+    delete[] v.buf;
+    v.buf = new char[c.len];
+    float vol = settings.sfxVol / 100.0f;
+    const short* in = (const short*)c.data;
+    short* out = (short*)v.buf;
+    unsigned long n = c.len / 2;
+    for (unsigned long i = 0; i < n; i++) {
+        int s = (int)(in[i] * vol);
+        if (s > 32767) s = 32767; else if (s < -32768) s = -32768;
+        out[i] = (short)s;
+    }
+    memset(&v.hdr, 0, sizeof(v.hdr));
+    v.hdr.lpData = v.buf;
+    v.hdr.dwBufferLength = c.len;
+    if (g_WoPrepare(v.handle, &v.hdr, sizeof(v.hdr)) != 0) return false;
+    if (g_WoWrite(v.handle, &v.hdr, sizeof(v.hdr)) != 0) return false;
+    v.started = true;
+    return true;
+}
+#endif
+
+void MusicStart() {
+#ifdef _WIN32
+    if (MusicLoadWin32() && !musicOn && g_WoPause) g_WoPause(g_WoHandle);
+#endif
+}
+void MusicToggle() {
+    musicOn = !musicOn;
+#ifdef _WIN32
+    if (g_MusReady) {
+        if (musicOn) { if (g_WoRestart) g_WoRestart(g_WoHandle); }
+        else if (g_WoPause) g_WoPause(g_WoHandle);
+    }
+#endif
+    glutPostRedisplay();
+}
+void MusicApplyVolume() {
+#ifdef _WIN32
+    if (g_MusReady && g_WoSetVol) g_WoSetVol(g_WoHandle, MusicVolPacked());
+#endif
+}
 void Snd(int kind) {
 #ifdef _WIN32
+    if (PlaySfxWaveOut(kind)) return;
     const char* files[4] = {"sounds/move.wav", "sounds/capture.wav", "sounds/end.wav", "sounds/check.wav"};
     if (kind >= 0 && kind < 4 && PlayWav(files[kind])) return;
     if (kind == 2) MessageBeep(MB_ICONEXCLAMATION);
@@ -172,124 +412,16 @@ bool drawOfferByWhite = false;
 int lastDrawDeclinePly = -1;
 
 // v1.6: UI states, menu, music
-enum UiState { UI_MENU, UI_CONTROLS, UI_GAME };
+enum UiState { UI_MENU, UI_CONTROLS, UI_GAME, UI_SETTINGS };
 UiState ui = UI_MENU;
 bool paused = false;
 int menuSel = 0;
 int pauseSel = 0;
 int controlsReturn = 0; // 0 = main menu, 1 = pause
+int settingsSel = 0;
+int settingsReturn = 0; // 0 = main menu, 1 = pause
 bool playAsBlack = false;
 string menuStatus;
-bool musicOn = true;
-
-// v1.6.1: music plays through waveOut directly - the legacy MCI
-// channel stayed silent in the game on Youssef's Windows (the same
-// file played fine in a media player). The WAV is loaded into
-// memory and handed to the audio device as one looping buffer on
-// its own stream, so PlaySound effects never interrupt it.
-#ifdef _WIN32
-struct MusWfx {
-    unsigned short wFormatTag, nChannels;
-    unsigned long nSamplesPerSec, nAvgBytesPerSec;
-    unsigned short nBlockAlign, wBitsPerSample, cbSize;
-};
-struct MusHdr {
-    char* lpData;
-    unsigned long dwBufferLength, dwBytesRecorded;
-    void* dwUser;
-    unsigned long dwFlags, dwLoops;
-    void* lpNext;
-    void* reserved;
-};
-typedef unsigned int (WINAPI *WoOpenFn)(void**, unsigned int, const MusWfx*, void*, void*, unsigned long);
-typedef unsigned int (WINAPI *WoHdrFn)(void*, MusHdr*, unsigned int);
-typedef unsigned int (WINAPI *WoSimpleFn)(void*);
-typedef unsigned int (WINAPI *WoVolFn)(void*, unsigned long);
-static WoOpenFn g_WoOpen = nullptr;
-static WoHdrFn g_WoPrepare = nullptr, g_WoWrite = nullptr;
-static WoSimpleFn g_WoPause = nullptr, g_WoRestart = nullptr;
-static WoVolFn g_WoSetVol = nullptr;
-static void* g_WoHandle = nullptr;
-static MusHdr g_WoHdr;
-static char* g_MusData = nullptr;
-static bool g_MusReady = false;
-
-static bool MusicLoadWin32() {
-    FILE* f = fopen("sounds/music.wav", "rb");
-    if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (size < 44) { fclose(f); return false; }
-    char* raw = new char[size];
-    if (fread(raw, 1, size, f) != (size_t)size) { fclose(f); delete[] raw; return false; }
-    fclose(f);
-    if (memcmp(raw, "RIFF", 4) != 0 || memcmp(raw + 8, "WAVE", 4) != 0) { delete[] raw; return false; }
-    MusWfx wfx;
-    memset(&wfx, 0, sizeof(wfx));
-    char* dataPtr = nullptr;
-    unsigned long dataLen = 0;
-    bool haveFmt = false;
-    long pos = 12;
-    while (pos + 8 <= size) {
-        unsigned long chunkSize = (unsigned long)(unsigned char)raw[pos + 4]
-            | ((unsigned long)(unsigned char)raw[pos + 5] << 8)
-            | ((unsigned long)(unsigned char)raw[pos + 6] << 16)
-            | ((unsigned long)(unsigned char)raw[pos + 7] << 24);
-        if (memcmp(raw + pos, "fmt ", 4) == 0 && chunkSize >= 16) {
-            memcpy(&wfx, raw + pos + 8, 16);
-            wfx.cbSize = 0;
-            haveFmt = true;
-        } else if (memcmp(raw + pos, "data", 4) == 0) {
-            dataPtr = raw + pos + 8;
-            dataLen = chunkSize;
-            if (pos + 8 + (long)dataLen > size) dataLen = (unsigned long)(size - (pos + 8));
-        }
-        pos += 8 + (long)chunkSize + (long)(chunkSize & 1);
-    }
-    if (!haveFmt || !dataPtr || dataLen == 0) { delete[] raw; return false; }
-    g_MusData = new char[dataLen];
-    memcpy(g_MusData, dataPtr, dataLen);
-    delete[] raw;
-    HMODULE h = LoadLibraryA("winmm.dll");
-    if (!h) return false;
-    g_WoOpen = (WoOpenFn)GetProcAddress(h, "waveOutOpen");
-    g_WoPrepare = (WoHdrFn)GetProcAddress(h, "waveOutPrepareHeader");
-    g_WoWrite = (WoHdrFn)GetProcAddress(h, "waveOutWrite");
-    g_WoPause = (WoSimpleFn)GetProcAddress(h, "waveOutPause");
-    g_WoRestart = (WoSimpleFn)GetProcAddress(h, "waveOutRestart");
-    g_WoSetVol = (WoVolFn)GetProcAddress(h, "waveOutSetVolume");
-    if (!g_WoOpen || !g_WoPrepare || !g_WoWrite) return false;
-    void* handle = nullptr;
-    if (g_WoOpen(&handle, 0xFFFFFFFFu, &wfx, nullptr, nullptr, 0) != 0) return false;
-    g_WoHandle = handle;
-    if (g_WoSetVol) g_WoSetVol(g_WoHandle, 0x59FF59FFul);
-    memset(&g_WoHdr, 0, sizeof(g_WoHdr));
-    g_WoHdr.lpData = g_MusData;
-    g_WoHdr.dwBufferLength = dataLen;
-    g_WoHdr.dwFlags = 0x00000004ul | 0x00000008ul;
-    g_WoHdr.dwLoops = 0xFFFFFFFFul;
-    if (g_WoPrepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) return false;
-    if (g_WoWrite(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) return false;
-    g_MusReady = true;
-    return true;
-}
-#endif
-void MusicStart() {
-#ifdef _WIN32
-    if (MusicLoadWin32() && !musicOn && g_WoPause) g_WoPause(g_WoHandle);
-#endif
-}
-void MusicToggle() {
-    musicOn = !musicOn;
-#ifdef _WIN32
-    if (g_MusReady) {
-        if (musicOn) { if (g_WoRestart) g_WoRestart(g_WoHandle); }
-        else if (g_WoPause) g_WoPause(g_WoHandle);
-    }
-#endif
-    glutPostRedisplay();
-}
 
 string SquareName(int sq) {
     string s;
@@ -602,7 +734,7 @@ void DoMove(const Move& m, bool instant = false) {
     if (m.promo != 0) coord += (m.promo == QUEEN ? 'q' : m.promo == ROOK ? 'r' : m.promo == BISHOP ? 'b' : 'n');
     coordHistory.push_back(coord);
 
-    anim.active = !instant;
+    anim.active = !instant && settings.anim;
     anim.code = state.b[m.from];
     anim.from = m.from;
     anim.to = m.to;
@@ -1527,20 +1659,30 @@ void DrawShapeOnly(int code) {
 void DrawPieceWorld(int code, float wx, float wz, float scale, float yOff) {
     glPushMatrix();
         glTranslatef(wx, 0, wz);
-        glDisable(GL_LIGHTING);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glPushMatrix();
+        if (settings.shadows > 0) {
+            glDisable(GL_LIGHTING);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             int st = abs(code);
             float sr = (pieceLists[st] != 0) ? MODEL_SHADOW_R[st] : 0.36f;
             float soff = 0.33f * sr * scale;
-            glTranslatef(-soff, 0.02f, -soff);
-            glScalef(scale, 0.02f, scale);
-            glColor4f(0.0f, 0.0f, 0.0f, 0.35f);
-            glutSolidSphere(sr, 20, 12);
-        glPopMatrix();
-        glDisable(GL_BLEND);
-        glEnable(GL_LIGHTING);
+            if (settings.shadows == 2) {
+                glPushMatrix();
+                    glTranslatef(-soff * 1.3f, 0.015f, -soff * 1.3f);
+                    glScalef(scale, 0.02f, scale);
+                    glColor4f(0.0f, 0.0f, 0.0f, 0.15f);
+                    glutSolidSphere(sr * 1.35f, 20, 12);
+                glPopMatrix();
+            }
+            glPushMatrix();
+                glTranslatef(-soff, 0.02f, -soff);
+                glScalef(scale, 0.02f, scale);
+                glColor4f(0.0f, 0.0f, 0.0f, settings.shadows == 2 ? 0.30f : 0.35f);
+                glutSolidSphere(sr, 20, 12);
+            glPopMatrix();
+            glDisable(GL_BLEND);
+            glEnable(GL_LIGHTING);
+        }
         glPushMatrix();
             glTranslatef(0, yOff, 0);
             glScalef(scale, scale, scale);
@@ -1897,8 +2039,8 @@ void DrawPromoPicker() {
 }
 
 // ----------------------------- v1.6: menu, controls, pause -----------------------------
-const int MENU_ROWS = 9;
-const int PAUSE_ROWS = 5;
+const int MENU_ROWS = 10;
+const int PAUSE_ROWS = 6;
 
 bool MenuRowIsSetting(int i) { return i >= 3 && i <= 6; }
 
@@ -1911,8 +2053,9 @@ string MenuRowLabel(int i) {
         case 4: return string("Play as: ") + (playAsBlack ? "Black" : "White");
         case 5: return string("Time control: ") + TC_LIST[tcIndex].name;
         case 6: return string("Theme: ") + THEMES[themeIndex].name;
-        case 7: return "Controls";
-        case 8: return "Quit";
+        case 7: return "Settings";
+        case 8: return "Controls";
+        case 9: return "Quit";
     }
     return "";
 }
@@ -1947,28 +2090,68 @@ void MenuActivate() {
             else menuStatus = "game.pgn not found next to the game";
             break;
         case 3: case 4: case 5: case 6: MenuAdjust(1); break;
-        case 7: controlsReturn = 0; ui = UI_CONTROLS; break;
-        case 8: exit(0); break;
+        case 7: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; break;
+        case 8: controlsReturn = 0; ui = UI_CONTROLS; break;
+        case 9: exit(0); break;
     }
     glutPostRedisplay();
 }
 
 string PauseRowLabel(int i) {
-    const char* L[PAUSE_ROWS] = {"Resume", "Controls", "Restart game", "Main menu", "Quit"};
+    const char* L[PAUSE_ROWS] = {"Resume", "Settings", "Controls", "Restart game", "Main menu", "Quit"};
     return L[i];
 }
 
 void PauseActivate() {
     switch (pauseSel) {
         case 0: paused = false; break;
-        case 1: controlsReturn = 1; ui = UI_CONTROLS; break;
-        case 2: Restart(); paused = false; break;
-        case 3: paused = false; ui = UI_MENU; break;
-        case 4: exit(0); break;
+        case 1: settingsReturn = 1; settingsSel = 0; ui = UI_SETTINGS; break;
+        case 2: controlsReturn = 1; ui = UI_CONTROLS; break;
+        case 3: Restart(); paused = false; break;
+        case 4: paused = false; ui = UI_MENU; break;
+        case 5: exit(0); break;
     }
     glutPostRedisplay();
 }
 
+const int SETTINGS_ROWS = 6;
+
+string SettingsRowLabel(int i) {
+    char buf[64];
+    switch (i) {
+        case 0: snprintf(buf, sizeof(buf), "Music volume: %d%%", settings.musicVol); return buf;
+        case 1: snprintf(buf, sizeof(buf), "Effects volume: %d%%", settings.sfxVol); return buf;
+        case 2: return string("Shadows: ") + (settings.shadows == 0 ? "Off" : settings.shadows == 1 ? "Low" : "High");
+        case 3: return string("Piece animation: ") + (settings.anim ? "On" : "Off");
+        case 4: return string("Camera speed: ") + (settings.camSpeed == 0 ? "Slow" : settings.camSpeed == 1 ? "Normal" : "Fast");
+        case 5: return "Back";
+    }
+    return "";
+}
+
+void SettingsAdjust(int dir) {
+    switch (settingsSel) {
+        case 0: settings.musicVol = max(0, min(100, settings.musicVol + dir * 5)); MusicApplyVolume(); break;
+        case 1: settings.sfxVol = max(0, min(100, settings.sfxVol + dir * 5)); break;
+        case 2: settings.shadows = (settings.shadows + dir + 3) % 3; break;
+        case 3: if (dir != 0) settings.anim = !settings.anim; break;
+        case 4: settings.camSpeed = (settings.camSpeed + dir + 3) % 3; break;
+    }
+    SaveSettings();
+    glutPostRedisplay();
+}
+
+void SettingsBack() {
+    ui = (settingsReturn == 1) ? UI_GAME : UI_MENU;
+    glutPostRedisplay();
+}
+
+void SettingsActivate() {
+    if (settingsSel == SETTINGS_ROWS - 1) SettingsBack();
+    else SettingsAdjust(1);
+}
+
+float SettingsTopY() { return winH * 0.62f; }
 float MenuTopY() { return winH * 0.56f; }
 float PauseTopY() { return winH / 2.0f + 55; }
 
@@ -2059,7 +2242,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.6.1", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.7", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -2096,6 +2279,29 @@ void DrawControls() {
     EndOverlay();
 }
 
+void DrawSettings() {
+    void* big = GLUT_BITMAP_HELVETICA_18;
+    void* small = GLUT_BITMAP_HELVETICA_12;
+    BeginOverlay();
+    Veil(0.62f);
+    StrokeTextCentered(winW / 2.0f, winH * 0.76f, "SETTINGS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
+    float topY = SettingsTopY();
+    for (int i = 0; i < SETTINGS_ROWS; i++) {
+        float y = topY - i * 34;
+        string label = SettingsRowLabel(i);
+        if (i < SETTINGS_ROWS - 1) label = "<  " + label + "  >";
+        if (i == settingsSel) {
+            RowBar(winW / 2.0f, y);
+            TextCentered(winW / 2.0f, y, label, big, 1.0f, 0.98f, 0.92f);
+        } else {
+            TextCentered(winW / 2.0f, y, label, big, 0.72f, 0.74f, 0.70f);
+        }
+    }
+    TextCentered(winW / 2.0f, 28, "Left / Right to change a setting - saved automatically", small, 0.55f, 0.57f, 0.53f);
+    TextCentered(winW / 2.0f, 10, "Esc to go back", small, 0.40f, 0.42f, 0.38f);
+    EndOverlay();
+}
+
 void DrawPause() {
     void* big = GLUT_BITMAP_HELVETICA_18;
     BeginOverlay();
@@ -2104,7 +2310,7 @@ void DrawPause() {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glColor4f(0.08f, 0.10f, 0.08f, 0.88f);
     float x0 = winW / 2.0f - 210, x1 = winW / 2.0f + 210;
-    float y0 = winH / 2.0f - 118, y1 = winH / 2.0f + 138;
+    float y0 = winH / 2.0f - 152, y1 = winH / 2.0f + 138;
     glBegin(GL_QUADS);
         glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
     glEnd();
@@ -2176,11 +2382,11 @@ void PickSquare(int x, int y) {
 
 void OnMouse(int button, int state_, int x, int y) {
     if (button == 3 && state_ == GLUT_DOWN) {
-        camDist -= 1.0f; if (camDist < 6.0f) camDist = 6.0f;
+        camDist -= 1.0f * CamFactor(); if (camDist < 6.0f) camDist = 6.0f;
         glutPostRedisplay(); return;
     }
     if (button == 4 && state_ == GLUT_DOWN) {
-        camDist += 1.0f; if (camDist > 25.0f) camDist = 25.0f;
+        camDist += 1.0f * CamFactor(); if (camDist > 25.0f) camDist = 25.0f;
         glutPostRedisplay(); return;
     }
     if (button != GLUT_LEFT_BUTTON) return;
@@ -2198,6 +2404,12 @@ void OnMouse(int button, int state_, int x, int y) {
             if (ui == UI_CONTROLS) {
                 ui = (controlsReturn == 1) ? UI_GAME : UI_MENU;
                 glutPostRedisplay();
+                leftDown = false; dragging = false;
+                return;
+            }
+            if (ui == UI_SETTINGS) {
+                int r;
+                if (RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) { settingsSel = r; SettingsActivate(); }
                 leftDown = false; dragging = false;
                 return;
             }
@@ -2236,6 +2448,8 @@ void OnPassiveMotion(int x, int y) {
         if (r != menuSel) { menuSel = r; glutPostRedisplay(); }
     } else if (ui == UI_GAME && paused && RowAt(x, y, PauseTopY(), PAUSE_ROWS, r)) {
         if (r != pauseSel) { pauseSel = r; glutPostRedisplay(); }
+    } else if (ui == UI_SETTINGS && RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
+        if (r != settingsSel) { settingsSel = r; glutPostRedisplay(); }
     }
 }
 
@@ -2243,8 +2457,8 @@ void OnMotion(int x, int y) {
     if (!leftDown) return;
     if (!dragging && (abs(x - pressX) > 5 || abs(y - pressY) > 5)) dragging = true;
     if (dragging) {
-        camTheta -= (x - lastX) * 0.4f;
-        camPhi -= (y - lastY) * 0.4f;
+        camTheta -= (x - lastX) * 0.4f * CamFactor();
+        camPhi -= (y - lastY) * 0.4f * CamFactor();
         if (camPhi < 10.0f) camPhi = 10.0f;
         if (camPhi > 85.0f) camPhi = 85.0f;
         glutPostRedisplay();
@@ -2261,6 +2475,11 @@ void OnKeyboard(unsigned char key, int, int) {
     if (ui == UI_MENU) {
         if (key == 13 || key == ' ') MenuActivate();
         else if (tolower(key) == 'm') MusicToggle();
+        return;
+    }
+    if (ui == UI_SETTINGS) {
+        if (key == 27) SettingsBack();
+        else if (key == 13 || key == ' ') SettingsActivate();
         return;
     }
     if (key == 27) {
@@ -2350,6 +2569,14 @@ void OnSpecial(int key, int, int) {
         glutPostRedisplay();
         return;
     }
+    if (ui == UI_SETTINGS) {
+        if (key == GLUT_KEY_UP) settingsSel = (settingsSel + SETTINGS_ROWS - 1) % SETTINGS_ROWS;
+        else if (key == GLUT_KEY_DOWN) settingsSel = (settingsSel + 1) % SETTINGS_ROWS;
+        else if (key == GLUT_KEY_LEFT) SettingsAdjust(-1);
+        else if (key == GLUT_KEY_RIGHT) SettingsAdjust(1);
+        glutPostRedisplay();
+        return;
+    }
     if (ui != UI_GAME) return;
     if (key == GLUT_KEY_LEFT) ReviewStep(-1);
     else if (key == GLUT_KEY_RIGHT) ReviewStep(1);
@@ -2411,6 +2638,7 @@ void DisplayAll() {
     OnDisplay();
     if (ui == UI_MENU) DrawMenu();
     else if (ui == UI_CONTROLS) DrawControls();
+    else if (ui == UI_SETTINGS) DrawSettings();
     else {
         DrawHUD();
         DrawPromoPicker();
@@ -2424,7 +2652,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.6.1");
+    glutCreateWindow("Chess - Staunton v1.7");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -2441,6 +2669,7 @@ void InitGraphics(int argc, char** argv) {
     glMaterialfv(GL_FRONT, GL_SPECULAR, specular);
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
 
+    LoadSettings();
     Restart();
     MusicStart();
 #ifdef TESTPROMO
@@ -2490,6 +2719,10 @@ void InitGraphics(int argc, char** argv) {
 #ifdef TESTV16
     ui = UI_CONTROLS;
     controlsReturn = 0;
+#endif
+#ifdef TESTV17
+    ui = UI_SETTINGS;
+    settingsReturn = 0;
 #endif
     glutDisplayFunc(DisplayAll);
     glutMouseFunc(OnMouse);
