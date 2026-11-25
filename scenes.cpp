@@ -825,10 +825,11 @@ static void CastGarden() { DrawGardenDressing(true); }
 // marks are cleared afterwards so the piece pass starts clean.
 static void GroundShadowPass(float planeY, void (*casters)(),
                              float q1x, float q1z, float q1y,
-                             float q2x, float q2z, float q2y) {
+                             float q2x, float q2z, float q2y,
+                             float holeX, float holeZ) {
     float m[16];
     BuildShadowMatrixY(m, liveLightPos[0], liveLightPos[1], liveLightPos[2], planeY);
-    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_STENCIL_BUFFER_BIT);
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_STENCIL_BUFFER_BIT | GL_POLYGON_BIT);
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
     glDepthMask(GL_FALSE);
     glEnable(GL_DEPTH_TEST);
@@ -849,10 +850,19 @@ static void GroundShadowPass(float planeY, void (*casters)(),
     glStencilFunc(GL_EQUAL, 1, 0xff);
     ShaderFlat();
     glColor4f(0.0f, 0.0f, 0.0f, 0.32f);
-    glBegin(GL_QUADS); // the ground itself
+    glEnable(GL_POLYGON_OFFSET_FILL); // pull the darkening toward the camera in depth, so it can never z-fight the ground it lies on
+    glPolygonOffset(-2.0f, -2.0f);
+    glBegin(GL_QUADS); // the ground itself (a frame around the raised surface when it has its own quad: the two must never overlap, or their shared plane z-fights)
         glNormal3f(0, 1, 0);
-        glVertex3f(-q1x, q1y, -q1z); glVertex3f(-q1x, q1y, q1z);
-        glVertex3f(q1x, q1y, q1z); glVertex3f(q1x, q1y, -q1z);
+        if (holeX > 0.0f) {
+            glVertex3f(-q1x, q1y, -q1z); glVertex3f(-q1x, q1y, -holeZ); glVertex3f(q1x, q1y, -holeZ); glVertex3f(q1x, q1y, -q1z);
+            glVertex3f(-q1x, q1y, holeZ); glVertex3f(-q1x, q1y, q1z); glVertex3f(q1x, q1y, q1z); glVertex3f(q1x, q1y, holeZ);
+            glVertex3f(-q1x, q1y, -holeZ); glVertex3f(-q1x, q1y, holeZ); glVertex3f(-holeX, q1y, holeZ); glVertex3f(-holeX, q1y, -holeZ);
+            glVertex3f(holeX, q1y, -holeZ); glVertex3f(holeX, q1y, holeZ); glVertex3f(q1x, q1y, holeZ); glVertex3f(q1x, q1y, -holeZ);
+        } else {
+            glVertex3f(-q1x, q1y, -q1z); glVertex3f(-q1x, q1y, q1z);
+            glVertex3f(q1x, q1y, q1z); glVertex3f(q1x, q1y, -q1z);
+        }
     glEnd();
     glBegin(GL_QUADS); // the raised surface the board stands on (rug / slab)
         glNormal3f(0, 1, 0);
@@ -868,10 +878,10 @@ void DrawSceneShadows() {
     if (soloIdx >= 0 || settings.quality != 2) return; // High tier only
     if (settings.scene == 1) { // the Study: floor plane, rug on top
         const float FY = -4.2f;
-        GroundShadowPass(FY, CastStudy, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f);
+        GroundShadowPass(FY, CastStudy, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f, 0.0f, 0.0f);
     } else if (settings.scene == 2) { // the Garden: lawn plane, stone slab on top
         const float G = -0.51f;
-        GroundShadowPass(G, CastGarden, 30.0f, 30.0f, G + 0.02f, 6.5f, 5.25f, -0.47f);
+        GroundShadowPass(G, CastGarden, 30.0f, 30.0f, G + 0.02f, 6.5f, 5.25f, -0.47f, 6.5f, 5.25f);
     }
 }
 
