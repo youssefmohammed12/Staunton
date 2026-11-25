@@ -370,7 +370,7 @@ string GraphicsRowLabel(int i) {
         case 3: return string("Performance overlay: ") + (settings.perf ? "On" : "Off");
         case 4: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
         case 5: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
-        case 6: return string("Renderer: ") + (settings.rich ? "Rich" : "Classic");
+        case 6: return string("Renderer: ") + (settings.rich ? "Rich (Beta)" : "Classic");
         case 7: return "Back";
     }
     return "";

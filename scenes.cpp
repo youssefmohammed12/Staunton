@@ -646,6 +646,14 @@ void DrawStudyFurniture(bool shadows) {
     const float TT = -0.516f;
     float lx = liveLightPos[0], lz = liveLightPos[2];
     (void)TT;
+    // quality tiers in the Study (v1.26): High dresses the room
+    // fully; Medium drops the small props; Low also drops the shelf
+    // dressing and the two side zones. Below High the contact
+    // shadows carry the grounding alone, so they run stronger.
+    const bool dressing = settings.quality >= 1;
+    const bool props = settings.quality == 2;
+    const bool zones = settings.quality >= 1;
+    const float ca = settings.quality == 2 ? 1.0f : 1.8f;
     // the board's table: four kit tables in a 2x2 grid, their tops
     // meeting exactly at TT so the frame sits on a single surface
     {
@@ -655,16 +663,16 @@ void DrawStudyFurniture(bool shadows) {
         PlaceRoomModel(rmKTable, -2.94f, FY,  2.95f, 0, 7.0f, tsy, 13.1f);
         PlaceRoomModel(rmKTable,  2.94f, FY,  2.95f, 0, 7.0f, tsy, 13.1f);
     }
-    if (!shadows) ContactShadow(0, 0, FY + 0.045f, 12.8f, 12.8f, lx, lz, 0.18f);
+    if (!shadows) ContactShadow(0, 0, FY + 0.045f, 12.8f, 12.8f, lx, lz, 0.18f * ca);
     // the players' armchairs on the two playing sides, slightly angled
     PlaceRoomModelC(rmKLounge, -1.2f, FY, 9.6f, -10.0f, 8.75f);
     PlaceRoomModelC(rmKLounge, 1.2f, FY, -9.6f, 170.0f, 8.75f);
-    if (!shadows) ContactShadow(-1.2f, 9.6f, FY + 0.045f, 6.8f, 6.4f, lx, lz, 0.18f);
-    if (!shadows) ContactShadow(1.2f, -9.6f, FY + 0.045f, 6.8f, 6.4f, lx, lz, 0.18f);
+    if (!shadows) ContactShadow(-1.2f, 9.6f, FY + 0.045f, 6.8f, 6.4f, lx, lz, 0.18f * ca);
+    if (!shadows) ContactShadow(1.2f, -9.6f, FY + 0.045f, 6.8f, 6.4f, lx, lz, 0.18f * ca);
     // two bookcases on the back wall, filled with the kit's book rows
     PlaceRoomModelC(rmKShelf, -7.0f, FY, -22.2f, 180.0f, 10.8f);
     PlaceRoomModelC(rmKShelf, 2.6f, FY, -22.2f, 180.0f, 10.8f);
-    {
+    if (dressing) {
         const float levels[3] = {0.13f, 0.37f, 0.61f};
         const float units[2] = {-7.0f, 2.6f};
         for (int u = 0; u < 2; u++)
@@ -676,8 +684,8 @@ void DrawStudyFurniture(bool shadows) {
                     PlaceRoomModelC(rmKBooks, units[u] - dx * 10.8f, FY + levels[l] * 10.8f, -21.68f, 180.0f + jit, 10.8f); // on the board, not in front of it);
                 }
     }
-    PlaceRoomModelC(rmKRadio, -7.0f, FY + 9.5f, -21.9f, 165.0f, 4.2f); // the radio lives on top of the left bookcase
-    if (!shadows) ContactShadow(-2.2f, -22.2f, FY + 0.045f, 17.6f, 4.4f, lx, lz, 0.18f);
+    if (dressing) PlaceRoomModelC(rmKRadio, -7.0f, FY + 9.5f, -21.9f, 165.0f, 4.2f); // the radio lives on top of the left bookcase
+    if (!shadows) ContactShadow(-2.2f, -22.2f, FY + 0.045f, 17.6f, 4.4f, lx, lz, 0.18f * ca);
     // flat-colour wall art flanking the bookcases
     SceneBox(-16.5f, 3.4f, -23.8f, 4.6f, 3.4f, 0.18f, 0.23f, 0.14f, 0.07f);
     SceneBox(-16.5f, 3.4f, -23.68f, 3.9f, 2.7f, 0.18f, 0.20f, 0.38f, 0.36f);
@@ -686,24 +694,28 @@ void DrawStudyFurniture(bool shadows) {
     // a sofa and coffee table along the right wall
     PlaceRoomModelC(rmKSofa, 21.6f, FY, 0.5f, 90.0f, 9.57f);
     PlaceRoomModelC(rmKCoffee, 16.9f, FY, 0.5f, 90.0f, 8.0f);
-    PlaceRoomModelC(rmKPlant, 16.9f, FY + 1.84f, 2.2f, 0, 7.0f);
-    if (!shadows) ContactShadow(21.6f, 0.5f, FY + 0.045f, 4.4f, 9.8f, lx, lz, 0.18f);
-    if (!shadows) ContactShadow(16.9f, 0.5f, FY + 0.045f, 3.6f, 5.6f, lx, lz, 0.18f);
+    if (props) PlaceRoomModelC(rmKPlant, 16.9f, FY + 1.84f, 2.2f, 0, 7.0f);
+    if (!shadows) ContactShadow(21.6f, 0.5f, FY + 0.045f, 4.4f, 9.8f, lx, lz, 0.18f * ca);
+    if (!shadows) ContactShadow(16.9f, 0.5f, FY + 0.045f, 3.6f, 5.6f, lx, lz, 0.18f * ca);
     // a work desk in the left-back corner: desk, office chair, laptop
+    if (zones) {
     PlaceRoomModelC(rmKDesk, -21.3f, FY, -8.0f, 270.0f, 10.0f);
     PlaceRoomModelC(rmKDeskChair, -17.9f, FY, -8.0f, 90.0f, 6.2f);
-    PlaceRoomModelC(rmKLaptop, -21.2f, FY + 3.8f, -8.0f, 270.0f, 5.5f);
-    PlaceRoomModelC(rmKTrash, -22.6f, FY, -3.2f, 0, 3.6f);
-    if (!shadows) ContactShadow(-21.3f, -8.0f, FY + 0.045f, 4.4f, 7.8f, lx, lz, 0.18f);
+    if (dressing) PlaceRoomModelC(rmKLaptop, -21.2f, FY + 3.8f, -8.0f, 270.0f, 5.5f);
+    if (props) PlaceRoomModelC(rmKTrash, -22.6f, FY, -3.2f, 0, 3.6f);
+    if (!shadows) ContactShadow(-21.3f, -8.0f, FY + 0.045f, 4.4f, 7.8f, lx, lz, 0.18f * ca);
+    }
     // a reading corner in the left-front: chair, floor lamp, side table
+    if (zones) {
     PlaceRoomModelC(rmKChair, -18.8f, FY, 17.8f, 222.0f, 8.7f);
     PlaceRoomModelC(rmKLamp, -21.5f, FY, 20.8f, 0, 10.0f);
     PlaceRoomModelC(rmKSideTable, -16.4f, FY, 20.9f, 0, 5.5f);
-    PlaceRoomModelC(rmKPlant, -16.4f, FY + 2.1f, 20.9f, 40.0f, 6.0f);
-    if (!shadows) ContactShadow(-18.8f, 17.8f, FY + 0.045f, 2.4f, 2.4f, lx, lz, 0.18f);
+    if (props) PlaceRoomModelC(rmKPlant, -16.4f, FY + 2.1f, 20.9f, 40.0f, 6.0f);
+    if (!shadows) ContactShadow(-18.8f, 17.8f, FY + 0.045f, 2.4f, 2.4f, lx, lz, 0.18f * ca);
+    }
     // book rows where they belong: on the coffee table and the desk
-    PlaceRoomModelC(rmKBooks, 16.9f, FY + 1.84f, -1.7f, 100.0f, 10.8f);
-    PlaceRoomModelC(rmKBooks, -21.2f, FY + 3.8f, -5.4f, 262.0f, 10.8f);
+    if (dressing) PlaceRoomModelC(rmKBooks, 16.9f, FY + 1.84f, -1.7f, 100.0f, 10.8f);
+    if (dressing) PlaceRoomModelC(rmKBooks, -21.2f, FY + 3.8f, -5.4f, 262.0f, 10.8f);
 }
 
 // v1.24: the Study's furniture casts real projected shadows on the
@@ -713,7 +725,7 @@ void DrawStudyFurniture(bool shadows) {
 // on the furniture itself or through the table). The stencil marks
 // are cleared afterwards so the piece pass starts clean.
 void DrawFurnitureShadows() {
-    if (settings.scene != 1 || soloIdx >= 0) return; // the Study only
+    if (settings.scene != 1 || soloIdx >= 0 || settings.quality != 2) return; // the Study, High tier only
     const float FY = -4.2f;
     float m[16];
     BuildShadowMatrixY(m, liveLightPos[0], liveLightPos[1], liveLightPos[2], FY);

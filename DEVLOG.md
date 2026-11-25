@@ -740,3 +740,9 @@ Rich path renders the new room without artifacts.
 
 - The Rich shader was tuned for the earlier PBR furniture set; on the flat-colour kit it added a uniform plastic sheen, tinted surfaces with the HDRI environment, shifted colours away from the Classic render, and ran its derivative normal-mapping on surfaces with no normal map (a shimmer source on the kit's atlas UVs). The lit path now takes per-surface terms (RichSetSurface): a mapless group renders matte - no normal perturbation, no environment reflection, neutral (untinted) ambient, high roughness - and normal perturbation runs only when a real normal map is bound. The environment term on the remaining lit surfaces is reduced to 0.40.
 - Verification: identical-frame Classic/Rich captures from the bookcase camera differ by at most a few RGB points across bookcase wood, sofa, floor and wall samples; Linux build clean; all modules cross-compile for Windows.
+
+## v1.26 - Quality tiers reshape the Study; Rich labelled Beta
+
+- The Graphics menu now shows the shader renderer as "Rich (Beta)".
+- Quality tiers previously changed mostly the chess pieces. The Study now scales with the tier as well (High unchanged): the projected furniture shadows run only on High; Medium drops the small props (plants, trash can); Low additionally drops the shelf dressing (book rows, radio, laptop) and the two side zones (desk corner, reading corner), keeping the table, armchairs, bookcases, sofa and coffee table. Below High the contact shadows run stronger (x1.8) since they carry the grounding alone.
+- Verification: all three tiers rendered from the bookcase camera - High fully dressed, Medium dressed without props, Low with bare shelves and the simple piece set; the desk corner confirmed empty on Low from the side camera. Linux build clean; all modules cross-compile for Windows.
