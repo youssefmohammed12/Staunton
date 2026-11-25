@@ -1,5 +1,9 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.7.1 fixes: the AI no longer waits for an animation that
+//  never runs when animation is off; the timer chain revives from
+//  any window event (the Alt-Tab freeze); clicks on the on-screen
+//  < > arrows in menus/settings now go back/forward by side.
 //  v1.7 "Settings": a settings screen (from the menu and from
 //  pause) - music volume and effects volume separately, shadow
 //  quality Off/Low/High, piece animation on/off, camera speed -
@@ -375,6 +379,8 @@ float aiWait = 0.0f;
 AnimState anim;
 float promoSpin = 0.0f;
 int lastTickMs = 0;
+void OnTimer(int);
+void KickTimer();
 int hintFrom = -1, hintTo = -1;
 int hintUntilMs = 0;
 string hintText;
@@ -1818,6 +1824,7 @@ void DrawCoordinates() {
 }
 
 void OnDisplay() {
+    KickTimer();
     glClearColor(1, 1, 1, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     SetTransformations();
@@ -2242,7 +2249,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.7", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.7.1", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -2381,6 +2388,7 @@ void PickSquare(int x, int y) {
 }
 
 void OnMouse(int button, int state_, int x, int y) {
+    KickTimer();
     if (button == 3 && state_ == GLUT_DOWN) {
         camDist -= 1.0f * CamFactor(); if (camDist < 6.0f) camDist = 6.0f;
         glutPostRedisplay(); return;
@@ -2397,7 +2405,13 @@ void OnMouse(int button, int state_, int x, int y) {
         if (leftDown && !dragging) {
             if (ui == UI_MENU) {
                 int r;
-                if (RowAt(x, y, MenuTopY(), MENU_ROWS, r)) { menuSel = r; MenuActivate(); }
+                if (RowAt(x, y, MenuTopY(), MENU_ROWS, r)) {
+                    menuSel = r;
+                    if (MenuRowIsSetting(r)) {
+                        if (x < winW / 2 - 100) MenuAdjust(-1);
+                        else if (x > winW / 2 + 100) MenuAdjust(1);
+                    } else MenuActivate();
+                }
                 leftDown = false; dragging = false;
                 return;
             }
@@ -2409,7 +2423,12 @@ void OnMouse(int button, int state_, int x, int y) {
             }
             if (ui == UI_SETTINGS) {
                 int r;
-                if (RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) { settingsSel = r; SettingsActivate(); }
+                if (RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
+                    settingsSel = r;
+                    if (r == SETTINGS_ROWS - 1) SettingsBack();
+                    else if (x < winW / 2 - 100) SettingsAdjust(-1);
+                    else if (x > winW / 2 + 100) SettingsAdjust(1);
+                }
                 leftDown = false; dragging = false;
                 return;
             }
@@ -2443,6 +2462,7 @@ void OnMouse(int button, int state_, int x, int y) {
 }
 
 void OnPassiveMotion(int x, int y) {
+    KickTimer();
     int r;
     if (ui == UI_MENU && RowAt(x, y, MenuTopY(), MENU_ROWS, r)) {
         if (r != menuSel) { menuSel = r; glutPostRedisplay(); }
@@ -2454,6 +2474,7 @@ void OnPassiveMotion(int x, int y) {
 }
 
 void OnMotion(int x, int y) {
+    KickTimer();
     if (!leftDown) return;
     if (!dragging && (abs(x - pressX) > 5 || abs(y - pressY) > 5)) dragging = true;
     if (dragging) {
@@ -2467,6 +2488,7 @@ void OnMotion(int x, int y) {
 }
 
 void OnKeyboard(unsigned char key, int, int) {
+    KickTimer();
     if (ui == UI_CONTROLS) {
         ui = (controlsReturn == 1) ? UI_GAME : UI_MENU;
         glutPostRedisplay();
@@ -2555,6 +2577,7 @@ void OnKeyboard(unsigned char key, int, int) {
 }
 
 void OnSpecial(int key, int, int) {
+    KickTimer();
     if (ui == UI_MENU) {
         if (key == GLUT_KEY_UP) menuSel = (menuSel + MENU_ROWS - 1) % MENU_ROWS;
         else if (key == GLUT_KEY_DOWN) menuSel = (menuSel + 1) % MENU_ROWS;
@@ -2584,12 +2607,25 @@ void OnSpecial(int key, int, int) {
 
 void OnTimer(int);
 void OnWindowStatus(int status) {
-    if (status == GLUT_FULLY_RETAINED || status == GLUT_PARTIALLY_RETAINED)
+    if (status == GLUT_FULLY_RETAINED || status == GLUT_PARTIALLY_RETAINED) {
+        KickTimer();
         glutPostRedisplay();
+    }
 }
 
 void OnEntry(int state_) {
+    KickTimer();
     if (state_ == GLUT_ENTERED) glutPostRedisplay();
+}
+
+// If the one-shot timer chain ever dies (it can when the window
+// loses focus to another app), any sign of life - a repaint, the
+// mouse moving over the window, a key, regaining focus - restarts
+// it. A healthy chain ticks every 16 ms, so this only fires when
+// the chain is truly dead.
+void KickTimer() {
+    int now = glutGet(GLUT_ELAPSED_TIME);
+    if (lastTickMs != 0 && now - lastTickMs > 150) OnTimer(0);
 }
 
 void OnIdle() {
@@ -2612,6 +2648,9 @@ void OnTimer(int) {
             if (aiAfterAnim) { aiAfterAnim = false; aiPending = true; aiWait = 0.0f; }
         }
     }
+    // With piece animation off, anim.active never runs - hand over
+    // to the AI directly, or it would wait forever (v1.7.1 fix).
+    if (!anim.active && aiAfterAnim) { aiAfterAnim = false; aiPending = true; aiWait = 0.0f; }
     if (ui == UI_MENU) camTheta += dt * 5.0f;
     promoSpin += dt * 50.0f;
     if (promoSpin > 360.0f) promoSpin -= 360.0f;
@@ -2652,7 +2691,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.7");
+    glutCreateWindow("Chess - Staunton v1.7.1");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);

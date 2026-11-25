@@ -220,3 +220,20 @@ sideways, and the shadows fit neither the pieces nor the board.
 - Verified: full regression suite green, settings persistence
   round-trip test green, Windows cross-compile clean, menu and
   settings screens render-checked.
+
+## v1.7.1 — Fixes · 25 Nov 2026
+
+Three fixes from Youssef's testing:
+- **AI froze with piece animation off:** the AI was chained to the
+  animation finishing; with animation off no animation ever ran,
+  so the handover never fired. The timer now hands over whenever
+  no animation is active (regression-tested both ways).
+- **Alt-Tab freeze, round two:** the v1.5 watchdog only ran on
+  idle. Now every window event — repaint, mouse move, click, key,
+  regaining focus — checks the timer chain and restarts it if it
+  died while the game was in the background.
+- **On-screen arrows:** clicking a setting cycled it forward
+  wherever you clicked. Now the click side decides, in Settings
+  and in the main menu alike: left of centre = back (<), right of
+  centre = forward (>), middle = just select. Keyboard arrows
+  unchanged.
