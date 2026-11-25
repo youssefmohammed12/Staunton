@@ -541,3 +541,24 @@ screen and the README key table list the new key.
 Verified: Linux build clean; Windows cross-compile clean;
 renders of both states (expanded in the Garden, collapsed
 in the Study).
+
+## v1.18 — Cinematic camera option · 25 Nov 2026
+
+Phase 2 of the Chess Ultra pass, reduced to the part that is
+not scene work: the low camera, as an option and never the
+default. A Graphics-tab row or the V key toggles it; the
+camera eases to the preset (24 degrees elevation, distance
+10.2, against the normal 39 / 12.8), orbiting is capped at
+40 degrees while it is on so the framing stays at table
+level, and the choice persists in settings.txt (cine=).
+Turning it off eases back to the standard framing.
+
+The remainder of the original phase-2 sketch — wood, a
+dressed room — is scene construction and is deferred to a
+later full scene rebuild using ready-made assets rather
+than hand-built geometry.
+
+Verified: Linux build clean; Windows cross-compile clean;
+renders of the same Study position in both framings
+(normal and cinematic) confirm the preset and that the
+default is unchanged.

@@ -13,6 +13,14 @@
 //  last moves, and a single bottom-centre status line that
 //  appears only when there is news. The eval bar, the footer
 //  strip and the scattered corner chips are gone.
+//  v1.18 "Phase 2 - the camera option": a cinematic camera
+//  in the Chess Ultra mood - low (24 degrees), close (10.2),
+//  near table level - as an option only, never the default:
+//  a Graphics-tab row or the V key eases the camera to the
+//  preset, orbiting stays capped low while it is on, and the
+//  choice persists (cine=). The scene work from the original
+//  phase-2 sketch is deferred to a later full scene rebuild
+//  with ready-made assets.
 //  v1.17.1: the side plate collapses with Tab to its minimal
 //  lines (eval, material) and expands back; expanded, it is
 //  only as tall as its rows. The choice persists (panel=).
@@ -197,16 +205,18 @@ struct Settings {
     bool perf = false; // performance overlay (Graphics tab)
     bool fullscreen = false; // start fullscreen (Graphics tab / F11)
     bool panel = true; // info side plate expanded (Tab toggles, v1.17.1)
+    bool cine = false; // cinematic camera (Graphics tab / V, v1.18)
 };
 Settings settings;
 
 void SaveSettings() {
     FILE* f = fopen("settings.txt", "w");
     if (!f) return;
-    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\n",
+    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
-            settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0);
+            settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
+            settings.cine ? 1 : 0);
     fclose(f);
 }
 
@@ -226,6 +236,7 @@ void LoadSettings() {
         else if (sscanf(line, "perf=%d", &v) == 1) settings.perf = (v != 0);
         else if (sscanf(line, "fullscreen=%d", &v) == 1) settings.fullscreen = (v != 0);
         else if (sscanf(line, "panel=%d", &v) == 1) settings.panel = (v != 0);
+        else if (sscanf(line, "cine=%d", &v) == 1) settings.cine = (v != 0);
     }
     fclose(f);
 }
@@ -1574,6 +1585,14 @@ float camDist = 12.8f;
 float camThetaT = 0.0f;
 float camPhiT = 39.0f;
 float camDistT = 12.8f;
+// cinematic camera (v1.18): an OPTION, never the default — a low,
+// close, table-level framing in the Chess Ultra mood. Toggling
+// eases the camera to the preset; orbiting stays capped low
+// while it is on
+void ApplyCinematic() {
+    if (settings.cine) { camPhiT = 24.0f; camDistT = 10.2f; }
+    else { camPhiT = 39.0f; camDistT = 12.8f; }
+}
 bool leftDown = false;
 bool dragging = false;
 int pressX = 0, pressY = 0, lastX = 0, lastY = 0;
@@ -3348,7 +3367,7 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 6;
+const int GRAPHICS_ROWS = 7;
 
 string GraphicsRowLabel(int i) {
     switch (i) {
@@ -3357,7 +3376,8 @@ string GraphicsRowLabel(int i) {
         case 2: return string("Quality: ") + (settings.quality == 0 ? "Low" : settings.quality == 1 ? "Medium" : "High");
         case 3: return string("Performance overlay: ") + (settings.perf ? "On" : "Off");
         case 4: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
-        case 5: return "Back";
+        case 5: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
+        case 6: return "Back";
     }
     return "";
 }
@@ -3375,6 +3395,7 @@ void GraphicsAdjust(int dir) {
         case 2: settings.quality = (settings.quality + dir + 3) % 3; break;
         case 3: if (dir != 0) settings.perf = !settings.perf; break;
         case 4: if (dir != 0) ToggleFullscreen(); break;
+        case 5: if (dir != 0) { settings.cine = !settings.cine; ApplyCinematic(); } break;
     }
     SaveSettings();
     EnsureTiersForSettings();
@@ -3517,18 +3538,19 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.17.1", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.18", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
 void DrawControls() {
     void* small = GLUT_BITMAP_HELVETICA_12;
     struct Row { const char* key; const char* act; };
-    const Row left[9] = {
+    const Row left[10] = {
         {"Click", "Select a piece / move it"}, {"Drag", "Orbit the camera"},
         {"Wheel", "Zoom"}, {"Left / Right", "Review the game"},
         {"U", "Undo (in review: back to live)"}, {"F", "Flip the board"},
-        {"H", "Hint"}, {"Tab", "Info panel on / off"}, {"Esc", "Pause / back"}
+        {"H", "Hint"}, {"Tab", "Info panel on / off"},
+        {"V", "Cinematic camera on / off"}, {"Esc", "Pause / back"}
     };
     const Row right[12] = {
         {"A", "AI on / off"}, {"C", "AI plays the other colour"},
@@ -3543,7 +3565,7 @@ void DrawControls() {
     float y0 = winH * 0.70f;
     for (int c = 0; c < 2; c++) {
         const Row* rows = (c == 0) ? left : right;
-        int n = (c == 0) ? 9 : 12;
+        int n = (c == 0) ? 10 : 12;
         float kx = winW / 2.0f + (c == 0 ? -320 : 15);
         for (int i = 0; i < n; i++) {
             float y = y0 - i * 27;
@@ -3809,7 +3831,8 @@ void OnMotion(int x, int y) {
         camThetaT -= (x - lastX) * 0.4f * CamFactor();
         camPhiT -= (y - lastY) * 0.4f * CamFactor();
         if (camPhiT < 10.0f) camPhiT = 10.0f;
-        if (camPhiT > 85.0f) camPhiT = 85.0f;
+        float phiMax = settings.cine ? 40.0f : 85.0f; // cinematic stays low (v1.18)
+        if (camPhiT > phiMax) camPhiT = phiMax;
         glutPostRedisplay();
     }
     lastX = x; lastY = y;
@@ -3848,6 +3871,7 @@ void OnKeyboard(unsigned char key, int, int) {
     }
     if (tolower(key) == 'm') { MusicToggle(); return; }
     if (key == '\t') { settings.panel = !settings.panel; SaveSettings(); glutPostRedisplay(); return; }
+    if (tolower(key) == 'v') { settings.cine = !settings.cine; ApplyCinematic(); SaveSettings(); glutPostRedisplay(); return; }
     if (promoPending) {
         int promo = 0;
         char k = tolower(key);
@@ -4081,7 +4105,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.17.1");
+    glutCreateWindow("Chess - Staunton v1.18");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -4204,6 +4228,25 @@ void InitGraphics(int argc, char** argv) {
         camPhi = 52.0f; camDist = 11.5f;
     }
 #endif
+#ifdef TESTV118
+    settings.scene = TESTV118;
+    ui = UI_GAME;
+    {
+        const char* mv[6] = {"e2e4","e7e5","g1f3","b8c6","f1b5","a7a6"};
+        for (int i = 0; i < 6; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        selectedFrom = 51;
+        currentLegal = LegalMoves(state, state.wt);
+        // no camera lines: the framing under test is the game's own
+    }
+#endif
+    if (settings.cine) { camPhi = 24.0f; camDist = 10.2f; } // cinematic start framing (v1.18)
     camThetaT = camTheta; camPhiT = camPhi; camDistT = camDist; // test hooks set the camera directly
     glutDisplayFunc(DisplayAll);
     glutMouseFunc(OnMouse);
