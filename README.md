@@ -1,2 +1,62 @@
-# shaunton
-A 3D chess game
+# Staunton
+
+A complete 3D chess game in a single C++ file — full rules, a built-in
+engine opponent, and real Staunton piece models rendered with OpenGL/GLUT.
+
+Personal project by Youssef Mohamed. Private for now.
+
+## Features
+
+- **Full rules engine** — castling, en passant, promotion, checkmate and
+  stalemate, fifty-move rule, threefold repetition, insufficient material.
+  Move generation verified with perft tests (20 / 400 / 8902).
+- **Real 3D Staunton pieces** — loaded from the `models/` folder; if the
+  folder is missing, the game falls back to built-in lathe-turned pieces.
+- **Feel** — pieces glide (knights hop), a clickable spinning 3D promotion
+  picker, captured pieces collected as mini 3D pieces on side trays,
+  orbit camera with zoom, legal-move dots and capture rings, last-move and
+  check highlights.
+- **Brain** — alpha-beta search with quiescence and move ordering,
+  piece-square-table evaluation, an opening book, three difficulty levels,
+  hint key and a live evaluation bar.
+- **Match furniture** — 10-minute clocks, move list in algebraic notation,
+  material count, undo, restart, board flip.
+
+## Controls
+
+| Input | Action |
+|---|---|
+| Click | Select a piece / move it |
+| Drag | Orbit the camera |
+| Mouse wheel | Zoom |
+| U | Undo |
+| R | Restart |
+| F | Flip the board |
+| A | Toggle the AI opponent |
+| C | Switch which colour the AI plays |
+| 1 / 2 / 3 | Difficulty: Easy / Medium / Hard |
+| H | Hint |
+
+## Build (Windows, Code::Blocks)
+
+1. Install freeglut once: copy the **x64** files from the freeglut package
+   into Code::Blocks' MinGW — `include\GL` into `MinGW\include\GL`,
+   `lib\x64\freeglut.lib` into `MinGW\lib`, `bin\x64\freeglut.dll` into
+   `MinGW\bin`.
+2. Create an **Empty project** (not the GLUT wizard) and add
+   `Chess_Full_Game.cpp` to it.
+3. Project → Build options → (project name) → Linker settings → add, in
+   this order: `freeglut`, `opengl32`, `glu32`.
+4. Keep the `models/` folder next to the project (it is the working
+   directory when running from the IDE; for a standalone .exe it sits
+   beside the executable, together with `freeglut.dll`).
+5. Build & run (F9).
+
+## Credits
+
+Piece models: "Chess Pieces" from Grab3D, released under **CC0 1.0**
+(public domain) — no attribution required, given anyway. Note: this set's
+king carries a ball finial instead of a cross, as modelled by its author.
+
+Development history lives in [DEVLOG.md](DEVLOG.md); the plan forward is
+in [ROADMAP.md](ROADMAP.md).

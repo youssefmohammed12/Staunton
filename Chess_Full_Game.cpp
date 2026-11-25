@@ -1,0 +1,1658 @@
+// =====================================================================
+//  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.3 "Real pieces": the pieces are now true 3D models (Staunton
+//  set by Grab3D, CC0 1.0 public domain) loaded from the models/
+//  folder beside the game. If a model file is missing, the game
+//  falls back to the built-in lathe pieces, so it always runs.
+//  v1.2 "Brain": a stronger engine (piece-square tables, move-ordered
+//  alpha-beta with quiescence, an opening book), three difficulty
+//  levels, the AI can play either colour, a hint key (H) and a live
+//  evaluation bar. The knight is now a true extruded horse-head
+//  profile and the bishop is slimmer, per Youssef's eye.
+//  v1.1 "Feel": gliding pieces, clickable promotion picker, captured
+//  pieces on 3D trays, Staunton profiles, glossy materials.
+//  Full rules: legal moves, check, checkmate, stalemate, castling,
+//  en passant, promotion (your choice), chess clocks, draws by the
+//  fifty-move rule, threefold repetition and insufficient material.
+//  Board: row 0 = rank 8 (black side), row 7 = rank 1 (white side).
+//  Piece codes: 1 pawn, 2 knight, 3 bishop, 4 rook, 5 queen, 6 king.
+//  Positive = white, negative = black, 0 = empty.
+// =====================================================================
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#include <GL/glut.h>
+#include <math.h>
+#include <string>
+#include <vector>
+#include <array>
+#include <fstream>
+#include <sstream>
+#include <algorithm>
+#include <cstdlib>
+#include <ctime>
+using namespace std;
+
+const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
+
+void Snd(int kind) {
+#ifdef _WIN32
+    if (kind == 2) MessageBeep(MB_ICONEXCLAMATION);
+    else if (kind == 1) MessageBeep(MB_ICONASTERISK);
+    else MessageBeep(MB_OK);
+#else
+    (void)kind;
+#endif
+}
+
+// ----------------------------- game state -----------------------------
+struct GameState {
+    int b[64];
+    bool wt;
+    int castling;     // bits: 1 WK, 2 WQ, 4 BK, 8 BQ
+    int ep;
+    int half;
+    float wc, bc;
+};
+
+struct Move {
+    int from, to;
+    int promo;
+    bool isEP;
+    bool isCastleK, isCastleQ;
+};
+
+Move Mk(int from, int to, int promo = 0, bool ep = false, bool ck = false, bool cq = false) {
+    Move m; m.from = from; m.to = to; m.promo = promo;
+    m.isEP = ep; m.isCastleK = ck; m.isCastleQ = cq;
+    return m;
+}
+
+struct AnimState {
+    bool active = false;
+    int code = 0;
+    int from = -1, to = -1;
+    int capturedCode = 0;
+    int capturedSq = -1;
+    bool castle = false;
+    int rookFrom = -1, rookTo = -1, rookCode = 0;
+    float t = 0.0f, dur = 0.3f, hop = 0.2f;
+};
+
+GameState state;
+vector<GameState> undoStack;
+vector<string> positionHistory;
+vector<string> moveLog;
+vector<string> coordHistory;
+vector<Move> currentLegal;
+bool gameOver = false;
+bool started = false;
+string statusText = "White to move";
+int selectedFrom = -1;
+int lastMoveFrom = -1, lastMoveTo = -1;
+bool promoPending = false;
+int promoFrom = -1, promoTo = -1;
+bool aiEnabled = false;
+bool aiPlaysWhite = false;
+int aiLevel = 1;               // 0 Easy, 1 Medium, 2 Hard
+bool aiPending = false;
+bool aiAfterAnim = false;
+float aiWait = 0.0f;
+AnimState anim;
+float promoSpin = 0.0f;
+int lastTickMs = 0;
+int hintFrom = -1, hintTo = -1;
+int hintUntilMs = 0;
+string hintText;
+
+string SquareName(int sq) {
+    string s;
+    s += char('a' + (sq % 8));
+    s += char('8' - (sq / 8));
+    return s;
+}
+
+GameState InitialState() {
+    GameState s;
+    int back[8] = {ROOK, KNIGHT, BISHOP, QUEEN, KING, BISHOP, KNIGHT, ROOK};
+    for (int i = 0; i < 64; i++) s.b[i] = 0;
+    for (int c = 0; c < 8; c++) {
+        s.b[c] = -back[c];
+        s.b[8 + c] = -PAWN;
+        s.b[48 + c] = PAWN;
+        s.b[56 + c] = back[c];
+    }
+    s.wt = true; s.castling = 15; s.ep = -1; s.half = 0;
+    s.wc = 600.0f; s.bc = 600.0f;
+    return s;
+}
+
+string PositionKey(const GameState& s) {
+    string k;
+    for (int i = 0; i < 64; i++) { k += char('a' + (s.b[i] + 6)); }
+    k += s.wt ? 'w' : 'b';
+    k += char('0' + s.castling);
+    k += to_string(s.ep);
+    return k;
+}
+
+int FindKing(const GameState& s, bool white) {
+    int target = white ? KING : -KING;
+    for (int i = 0; i < 64; i++) if (s.b[i] == target) return i;
+    return -1;
+}
+
+// ----------------------------- rules engine -----------------------------
+bool IsAttacked(const GameState& s, int sq, bool byWhite) {
+    int r = sq / 8, c = sq % 8;
+    int pr = byWhite ? r + 1 : r - 1;
+    if (pr >= 0 && pr < 8) {
+        for (int dc = -1; dc <= 1; dc += 2) {
+            int cc = c + dc;
+            if (cc >= 0 && cc < 8 && s.b[pr * 8 + cc] == (byWhite ? PAWN : -PAWN)) return true;
+        }
+    }
+    const int kn[8][2] = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}};
+    for (int i = 0; i < 8; i++) {
+        int rr = r + kn[i][0], cc = c + kn[i][1];
+        if (rr >= 0 && rr < 8 && cc >= 0 && cc < 8 && s.b[rr * 8 + cc] == (byWhite ? KNIGHT : -KNIGHT)) return true;
+    }
+    for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+        if (dr == 0 && dc == 0) continue;
+        int rr = r + dr, cc = c + dc;
+        if (rr >= 0 && rr < 8 && cc >= 0 && cc < 8 && s.b[rr * 8 + cc] == (byWhite ? KING : -KING)) return true;
+    }
+    const int dg[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}};
+    for (int d = 0; d < 4; d++) {
+        int rr = r, cc = c;
+        while (true) {
+            rr += dg[d][0]; cc += dg[d][1];
+            if (rr < 0 || rr > 7 || cc < 0 || cc > 7) break;
+            int p = s.b[rr * 8 + cc];
+            if (p != 0) {
+                if ((p > 0) == byWhite && (abs(p) == BISHOP || abs(p) == QUEEN)) return true;
+                break;
+            }
+        }
+    }
+    const int st[4][2] = {{-1,0},{1,0},{0,-1},{0,1}};
+    for (int d = 0; d < 4; d++) {
+        int rr = r, cc = c;
+        while (true) {
+            rr += st[d][0]; cc += st[d][1];
+            if (rr < 0 || rr > 7 || cc < 0 || cc > 7) break;
+            int p = s.b[rr * 8 + cc];
+            if (p != 0) {
+                if ((p > 0) == byWhite && (abs(p) == ROOK || abs(p) == QUEEN)) return true;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+bool InCheck(const GameState& s, bool white) {
+    int k = FindKing(s, white);
+    return k >= 0 && IsAttacked(s, k, !white);
+}
+
+void Apply(GameState& s, const Move& m) {
+    int piece = s.b[m.from];
+    bool white = piece > 0;
+    int captured = s.b[m.to];
+    if (m.isEP) {
+        int capSq = white ? m.to + 8 : m.to - 8;
+        captured = s.b[capSq];
+        s.b[capSq] = 0;
+    }
+    s.half = (abs(piece) == PAWN || captured != 0) ? 0 : s.half + 1;
+    s.b[m.to] = piece;
+    s.b[m.from] = 0;
+    if (m.promo != 0) s.b[m.to] = white ? m.promo : -m.promo;
+    if (m.isCastleK) { int base = white ? 56 : 0; s.b[base + 5] = s.b[base + 7]; s.b[base + 7] = 0; }
+    if (m.isCastleQ) { int base = white ? 56 : 0; s.b[base + 3] = s.b[base + 0]; s.b[base + 0] = 0; }
+    if (piece == KING) s.castling &= ~3;
+    if (piece == -KING) s.castling &= ~12;
+    if (m.from == 63 || m.to == 63) s.castling &= ~1;
+    if (m.from == 56 || m.to == 56) s.castling &= ~2;
+    if (m.from == 7 || m.to == 7) s.castling &= ~4;
+    if (m.from == 0 || m.to == 0) s.castling &= ~8;
+    s.ep = -1;
+    if (abs(piece) == PAWN && abs(m.to - m.from) == 16)
+        s.ep = white ? m.from - 8 : m.from + 8;
+    s.wt = !s.wt;
+}
+
+void GenPseudo(const GameState& s, bool white, vector<Move>& out) {
+    const int kn[8][2] = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}};
+    const int dg[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}};
+    const int st[4][2] = {{-1,0},{1,0},{0,-1},{0,1}};
+    for (int sq = 0; sq < 64; sq++) {
+        int p = s.b[sq];
+        if (p == 0 || (p > 0) != white) continue;
+        int r = sq / 8, c = sq % 8, t = abs(p);
+        if (t == PAWN) {
+            int dir = white ? -1 : 1;
+            int startRow = white ? 6 : 1;
+            int promoRow = white ? 0 : 7;
+            int r1 = r + dir;
+            if (r1 >= 0 && r1 < 8 && s.b[r1 * 8 + c] == 0) {
+                if (r1 == promoRow) {
+                    out.push_back(Mk(sq, r1 * 8 + c, QUEEN));
+                    out.push_back(Mk(sq, r1 * 8 + c, ROOK));
+                    out.push_back(Mk(sq, r1 * 8 + c, BISHOP));
+                    out.push_back(Mk(sq, r1 * 8 + c, KNIGHT));
+                } else {
+                    out.push_back(Mk(sq, r1 * 8 + c));
+                    int r2 = r + 2 * dir;
+                    if (r == startRow && s.b[r2 * 8 + c] == 0)
+                        out.push_back(Mk(sq, r2 * 8 + c));
+                }
+            }
+            for (int dc = -1; dc <= 1; dc += 2) {
+                int cc = c + dc;
+                if (cc < 0 || cc > 7 || r1 < 0 || r1 > 7) continue;
+                int tsq = r1 * 8 + cc;
+                int tp = s.b[tsq];
+                if (tp != 0 && (tp > 0) != white) {
+                    if (r1 == promoRow) {
+                        out.push_back(Mk(sq, tsq, QUEEN));
+                        out.push_back(Mk(sq, tsq, ROOK));
+                        out.push_back(Mk(sq, tsq, BISHOP));
+                        out.push_back(Mk(sq, tsq, KNIGHT));
+                    } else out.push_back(Mk(sq, tsq));
+                } else if (tsq == s.ep) {
+                    out.push_back(Mk(sq, tsq, 0, true));
+                }
+            }
+        }
+        else if (t == KNIGHT) {
+            for (int i = 0; i < 8; i++) {
+                int rr = r + kn[i][0], cc = c + kn[i][1];
+                if (rr < 0 || rr > 7 || cc < 0 || cc > 7) continue;
+                int tp = s.b[rr * 8 + cc];
+                if (tp == 0 || (tp > 0) != white) out.push_back(Mk(sq, rr * 8 + cc));
+            }
+        }
+        else if (t == KING) {
+            for (int dr = -1; dr <= 1; dr++) for (int dc = -1; dc <= 1; dc++) {
+                if (dr == 0 && dc == 0) continue;
+                int rr = r + dr, cc = c + dc;
+                if (rr < 0 || rr > 7 || cc < 0 || cc > 7) continue;
+                int tp = s.b[rr * 8 + cc];
+                if (tp == 0 || (tp > 0) != white) out.push_back(Mk(sq, rr * 8 + cc));
+            }
+            int base = white ? 56 : 0;
+            int rightsK = white ? 1 : 4, rightsQ = white ? 2 : 8;
+            if (sq == base + 4) {
+                if ((s.castling & rightsK) && s.b[base + 5] == 0 && s.b[base + 6] == 0
+                    && s.b[base + 7] == (white ? ROOK : -ROOK)
+                    && !IsAttacked(s, base + 4, !white) && !IsAttacked(s, base + 5, !white)
+                    && !IsAttacked(s, base + 6, !white))
+                    out.push_back(Mk(sq, base + 6, 0, false, true, false));
+                if ((s.castling & rightsQ) && s.b[base + 3] == 0 && s.b[base + 2] == 0 && s.b[base + 1] == 0
+                    && s.b[base + 0] == (white ? ROOK : -ROOK)
+                    && !IsAttacked(s, base + 4, !white) && !IsAttacked(s, base + 3, !white)
+                    && !IsAttacked(s, base + 2, !white))
+                    out.push_back(Mk(sq, base + 2, 0, false, false, true));
+            }
+        }
+        else {
+            for (int set = 0; set < 2; set++) {
+                if (set == 0 && t == ROOK) continue;
+                if (set == 1 && t == BISHOP) continue;
+                const int (*dirs)[2] = (set == 0) ? dg : st;
+                for (int d = 0; d < 4; d++) {
+                    int rr = r, cc = c;
+                    while (true) {
+                        rr += dirs[d][0]; cc += dirs[d][1];
+                        if (rr < 0 || rr > 7 || cc < 0 || cc > 7) break;
+                        int tp = s.b[rr * 8 + cc];
+                        if (tp == 0) out.push_back(Mk(sq, rr * 8 + cc));
+                        else { if ((tp > 0) != white) out.push_back(Mk(sq, rr * 8 + cc)); break; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+vector<Move> LegalMoves(const GameState& s, bool white) {
+    vector<Move> pseudo, legal;
+    GenPseudo(s, white, pseudo);
+    for (size_t i = 0; i < pseudo.size(); i++) {
+        GameState copy = s;
+        Apply(copy, pseudo[i]);
+        if (!InCheck(copy, white)) legal.push_back(pseudo[i]);
+    }
+    return legal;
+}
+
+bool InsufficientMaterial(const GameState& s) {
+    int minors = 0, bishopColor = -1;
+    bool bishopsOnly = true, sameColor = true;
+    for (int i = 0; i < 64; i++) {
+        int t = abs(s.b[i]);
+        if (t == PAWN || t == ROOK || t == QUEEN) return false;
+        if (t == BISHOP) {
+            minors++;
+            int col = (i / 8 + i % 8) % 2;
+            if (bishopColor == -1) bishopColor = col;
+            else if (bishopColor != col) sameColor = false;
+        }
+        if (t == KNIGHT) { minors++; bishopsOnly = false; }
+    }
+    if (minors <= 1) return true;
+    if (bishopsOnly && sameColor) return true;
+    return false;
+}
+
+// ----------------------------- notation & flow -----------------------------
+string Notation(const GameState& s, const Move& m, const vector<Move>& legal) {
+    if (m.isCastleK) return "O-O";
+    if (m.isCastleQ) return "O-O-O";
+    int piece = abs(s.b[m.from]);
+    bool capture = s.b[m.to] != 0 || m.isEP;
+    string out;
+    if (piece == PAWN) {
+        if (capture) { out += char('a' + (m.from % 8)); out += 'x'; }
+        out += SquareName(m.to);
+        if (m.promo != 0) {
+            out += '=';
+            out += (m.promo == QUEEN ? 'Q' : m.promo == ROOK ? 'R' : m.promo == BISHOP ? 'B' : 'N');
+        }
+        return out;
+    }
+    out += (piece == KNIGHT ? 'N' : piece == BISHOP ? 'B' : piece == ROOK ? 'R' : piece == QUEEN ? 'Q' : 'K');
+    bool need = false, sameFile = false, sameRank = false;
+    for (size_t i = 0; i < legal.size(); i++) {
+        const Move& o = legal[i];
+        if (o.from != m.from && o.to == m.to && abs(s.b[o.from]) == piece) {
+            need = true;
+            if (o.from % 8 == m.from % 8) sameFile = true;
+            if (o.from / 8 == m.from / 8) sameRank = true;
+        }
+    }
+    if (need) {
+        if (!sameFile) out += char('a' + (m.from % 8));
+        else if (!sameRank) out += char('8' - (m.from / 8));
+        else out += SquareName(m.from);
+    }
+    if (capture) out += 'x';
+    out += SquareName(m.to);
+    return out;
+}
+
+void EvaluateEnd() {
+    currentLegal = LegalMoves(state, state.wt);
+    bool inChk = InCheck(state, state.wt);
+    gameOver = false;
+    if (currentLegal.empty()) {
+        gameOver = true;
+        statusText = inChk ? (state.wt ? "Checkmate - Black wins!" : "Checkmate - White wins!")
+                           : "Stalemate - Draw";
+    }
+    else if (state.half >= 100) { gameOver = true; statusText = "Draw - fifty-move rule"; }
+    else if (InsufficientMaterial(state)) { gameOver = true; statusText = "Draw - insufficient material"; }
+    else {
+        string key = PositionKey(state);
+        int count = 0;
+        for (size_t i = 0; i < positionHistory.size(); i++) if (positionHistory[i] == key) count++;
+        if (count >= 3) { gameOver = true; statusText = "Draw - threefold repetition"; }
+        else statusText = string(state.wt ? "White" : "Black") + " to move" + (inChk ? " - Check!" : "");
+    }
+}
+
+void DoMove(const Move& m) {
+    vector<Move> legal = LegalMoves(state, state.wt);
+    string note = Notation(state, m, legal);
+    bool capture = state.b[m.to] != 0 || m.isEP;
+    undoStack.push_back(state);
+
+    string coord = SquareName(m.from) + SquareName(m.to);
+    if (m.promo != 0) coord += (m.promo == QUEEN ? 'q' : m.promo == ROOK ? 'r' : m.promo == BISHOP ? 'b' : 'n');
+    coordHistory.push_back(coord);
+
+    anim.active = true;
+    anim.code = state.b[m.from];
+    anim.from = m.from;
+    anim.to = m.to;
+    anim.capturedCode = 0;
+    anim.capturedSq = -1;
+    if (m.isEP) {
+        anim.capturedSq = (anim.code > 0) ? m.to + 8 : m.to - 8;
+        anim.capturedCode = state.b[anim.capturedSq];
+    } else if (state.b[m.to] != 0) {
+        anim.capturedSq = m.to;
+        anim.capturedCode = state.b[m.to];
+    }
+    anim.castle = m.isCastleK || m.isCastleQ;
+    if (anim.castle) {
+        int base = (anim.code > 0) ? 56 : 0;
+        anim.rookFrom = m.isCastleK ? base + 7 : base + 0;
+        anim.rookTo = m.isCastleK ? base + 5 : base + 3;
+        anim.rookCode = state.b[anim.rookFrom];
+    }
+    int dr = abs(m.to / 8 - m.from / 8), dc = abs(m.to % 8 - m.from % 8);
+    int dist = dr > dc ? dr : dc;
+    anim.dur = 0.22f + 0.05f * dist;
+    if (anim.dur > 0.45f) anim.dur = 0.45f;
+    anim.hop = (abs(anim.code) == KNIGHT) ? 0.55f : (0.12f + 0.05f * dist > 0.30f ? 0.30f : 0.12f + 0.05f * dist);
+    anim.t = 0.0f;
+
+    Apply(state, m);
+    positionHistory.push_back(PositionKey(state));
+    started = true;
+    lastMoveFrom = m.from;
+    lastMoveTo = m.to;
+    selectedFrom = -1;
+    promoPending = false;
+    hintFrom = hintTo = -1;
+    hintText.clear();
+    EvaluateEnd();
+    if (InCheck(state, state.wt)) note += (currentLegal.empty() ? "#" : "+");
+    moveLog.push_back(note);
+    Snd(gameOver ? 2 : capture ? 1 : 0);
+    if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) aiAfterAnim = true;
+    glutPostRedisplay();
+}
+
+void Undo() {
+    if (undoStack.empty()) return;
+    int n = (aiEnabled && undoStack.size() >= 2) ? 2 : 1;
+    while (n-- > 0 && !undoStack.empty()) {
+        state = undoStack.back(); undoStack.pop_back();
+        if (!positionHistory.empty()) positionHistory.pop_back();
+        if (!moveLog.empty()) moveLog.pop_back();
+        if (!coordHistory.empty()) coordHistory.pop_back();
+    }
+    selectedFrom = -1;
+    promoPending = false;
+    aiPending = false;
+    aiAfterAnim = false;
+    anim.active = false;
+    hintFrom = hintTo = -1;
+    hintText.clear();
+    lastMoveFrom = lastMoveTo = -1;
+    EvaluateEnd();
+    glutPostRedisplay();
+}
+
+void Restart() {
+    state = InitialState();
+    undoStack.clear();
+    moveLog.clear();
+    coordHistory.clear();
+    positionHistory.clear();
+    positionHistory.push_back(PositionKey(state));
+    selectedFrom = -1;
+    promoPending = false;
+    aiPending = false;
+    aiAfterAnim = false;
+    anim.active = false;
+    hintFrom = hintTo = -1;
+    hintText.clear();
+    started = false;
+    lastMoveFrom = lastMoveTo = -1;
+    EvaluateEnd();
+    if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
+    glutPostRedisplay();
+}
+
+// ----------------------------- evaluation -----------------------------
+// Piece-square tables (from White's side, rank 8 first — matching our rows).
+const int PST_PAWN[64] = {
+    0,  0,  0,  0,  0,  0,  0,  0,
+    50, 50, 50, 50, 50, 50, 50, 50,
+    10, 10, 20, 30, 30, 20, 10, 10,
+    5,  5, 10, 25, 25, 10,  5,  5,
+    0,  0,  0, 20, 20,  0,  0,  0,
+    5, -5,-10,  0,  0,-10, -5,  5,
+    5, 10, 10,-20,-20, 10, 10,  5,
+    0,  0,  0,  0,  0,  0,  0,  0
+};
+const int PST_KNIGHT[64] = {
+    -50,-40,-30,-30,-30,-30,-40,-50,
+    -40,-20,  0,  0,  0,  0,-20,-40,
+    -30,  0, 10, 15, 15, 10,  0,-30,
+    -30,  5, 15, 20, 20, 15,  5,-30,
+    -30,  0, 15, 20, 20, 15,  0,-30,
+    -30,  5, 10, 15, 15, 10,  5,-30,
+    -40,-20,  0,  5,  5,  0,-20,-40,
+    -50,-40,-30,-30,-30,-30,-40,-50
+};
+const int PST_BISHOP[64] = {
+    -20,-10,-10,-10,-10,-10,-10,-20,
+    -10,  0,  0,  0,  0,  0,  0,-10,
+    -10,  0,  5, 10, 10,  5,  0,-10,
+    -10,  5,  5, 10, 10,  5,  5,-10,
+    -10,  0, 10, 10, 10, 10,  0,-10,
+    -10, 10, 10, 10, 10, 10, 10,-10,
+    -10,  5,  0,  0,  0,  0,  5,-10,
+    -20,-10,-10,-10,-10,-10,-10,-20
+};
+const int PST_ROOK[64] = {
+    0,  0,  0,  0,  0,  0,  0,  0,
+    5, 10, 10, 10, 10, 10, 10,  5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    0,  0,  0,  5,  5,  0,  0,  0
+};
+const int PST_QUEEN[64] = {
+    -20,-10,-10, -5, -5,-10,-10,-20,
+    -10,  0,  0,  0,  0,  0,  0,-10,
+    -10,  0,  5,  5,  5,  5,  0,-10,
+    -5,  0,  5,  5,  5,  5,  0, -5,
+    0,  0,  5,  5,  5,  5,  0, -5,
+    -10,  5,  5,  5,  5,  5,  0,-10,
+    -10,  0,  5,  0,  0,  0,  0,-10,
+    -20,-10,-10, -5, -5,-10,-10,-20
+};
+const int PST_KING[64] = {
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -20,-30,-30,-40,-40,-30,-30,-20,
+    -10,-20,-20,-20,-20,-20,-20,-10,
+    20, 20,  0,  0,  0,  0, 20, 20,
+    20, 30, 10,  0,  0, 10, 30, 20
+};
+
+const int* PSTFor(int t) {
+    switch (t) {
+        case PAWN: return PST_PAWN;
+        case KNIGHT: return PST_KNIGHT;
+        case BISHOP: return PST_BISHOP;
+        case ROOK: return PST_ROOK;
+        case QUEEN: return PST_QUEEN;
+        default: return PST_KING;
+    }
+}
+
+int EvalBoard(const GameState& s) {
+    const int val[7] = {0, 100, 320, 330, 500, 900, 0};
+    int score = 0;
+    int bishopsW = 0, bishopsB = 0;
+    for (int i = 0; i < 64; i++) {
+        int p = s.b[i];
+        if (p == 0) continue;
+        int t = abs(p);
+        int idx = (p > 0) ? i : (7 - i / 8) * 8 + (i % 8);
+        int v = val[t] + PSTFor(t)[idx];
+        if (t == BISHOP) { if (p > 0) bishopsW++; else bishopsB++; }
+        score += (p > 0 ? v : -v);
+    }
+    if (bishopsW >= 2) score += 30;
+    if (bishopsB >= 2) score -= 30;
+    return score;
+}
+
+int EvalSide(const GameState& s) {
+    int e = EvalBoard(s);
+    return s.wt ? e : -e;
+}
+
+// ----------------------------- search -----------------------------
+int MoveScore(const GameState& s, const Move& m) {
+    const int val[7] = {0, 100, 320, 330, 500, 900, 0};
+    int sc = 0;
+    int victim = s.b[m.to];
+    if (m.isEP) victim = (s.b[m.from] > 0) ? -PAWN : PAWN;
+    if (victim != 0) sc = 10000 + val[abs(victim)] * 10 - val[abs(s.b[m.from])];
+    if (m.promo != 0) sc += 9000 + val[m.promo];
+    return sc;
+}
+
+void OrderMoves(const GameState& s, vector<Move>& mv) {
+    sort(mv.begin(), mv.end(), [&](const Move& a, const Move& b) {
+        return MoveScore(s, a) > MoveScore(s, b);
+    });
+}
+
+int Quiescence(GameState& s, int alpha, int beta) {
+    bool inChk = InCheck(s, s.wt);
+    int stand = EvalSide(s);
+    if (!inChk) {
+        if (stand >= beta) return beta;
+        if (stand > alpha) alpha = stand;
+    }
+    vector<Move> mv = LegalMoves(s, s.wt);
+    if (mv.empty()) {
+        if (inChk) return -100000;
+        return stand;
+    }
+    OrderMoves(s, mv);
+    for (size_t i = 0; i < mv.size(); i++) {
+        const Move& m = mv[i];
+        if (!inChk && s.b[m.to] == 0 && !m.isEP && m.promo == 0) continue;
+        GameState child = s;
+        Apply(child, m);
+        int sc = -Quiescence(child, -beta, -alpha);
+        if (sc >= beta) return beta;
+        if (sc > alpha) alpha = sc;
+    }
+    return alpha;
+}
+
+int Search(GameState& s, int depth, int alpha, int beta) {
+    if (depth == 0) return Quiescence(s, alpha, beta);
+    vector<Move> mv = LegalMoves(s, s.wt);
+    if (mv.empty()) {
+        if (InCheck(s, s.wt)) return -100000 - depth;
+        return 0;
+    }
+    if (s.half >= 100) return 0;
+    OrderMoves(s, mv);
+    int best = -2000000;
+    for (size_t i = 0; i < mv.size(); i++) {
+        GameState child = s;
+        Apply(child, mv[i]);
+        int sc = -Search(child, depth - 1, -beta, -alpha);
+        if (sc > best) best = sc;
+        if (best > alpha) alpha = best;
+        if (alpha >= beta) break;
+    }
+    return best;
+}
+
+// ----------------------------- opening book -----------------------------
+const char* BOOK_LINES[] = {
+    "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 e8g8",
+    "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d3 a7a6",
+    "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6",
+    "e2e4 e7e6 d2d4 d7d5 b1c3 g8f6 e4e5 f6d7",
+    "e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6",
+    "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c4d5 e6d5 c1g5",
+    "d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8",
+    "e2e4 e7e5 f2f4 e5f4 g1f3 g7g5 f1c4"
+};
+
+bool TryBookMove(Move& out) {
+    string hist;
+    for (size_t i = 0; i < coordHistory.size(); i++) {
+        if (i) hist += ' ';
+        hist += coordHistory[i];
+    }
+    vector<string> nextMoves;
+    int nLines = sizeof(BOOK_LINES) / sizeof(BOOK_LINES[0]);
+    for (int li = 0; li < nLines; li++) {
+        string line = BOOK_LINES[li];
+        if (hist.empty()) {
+            nextMoves.push_back(line.substr(0, 4));
+        } else if (line.compare(0, hist.size(), hist) == 0 && line.size() > hist.size() + 1) {
+            nextMoves.push_back(line.substr(hist.size() + 1, 4));
+        }
+    }
+    if (nextMoves.empty()) return false;
+    string pick = nextMoves[rand() % nextMoves.size()];
+    int from = (pick[1] - '1' >= 0) ? (7 - (pick[1] - '1')) * 8 + (pick[0] - 'a') : -1;
+    int to = (7 - (pick[3] - '1')) * 8 + (pick[2] - 'a');
+    if (from < 0) return false;
+    vector<Move> legal = LegalMoves(state, state.wt);
+    for (size_t i = 0; i < legal.size(); i++) {
+        if (legal[i].from == from && legal[i].to == to && legal[i].promo == 0) {
+            out = legal[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+// ----------------------------- AI & hint -----------------------------
+void AIMove() {
+    Move bookMove;
+    if (TryBookMove(bookMove)) { DoMove(bookMove); return; }
+    vector<Move> mv = LegalMoves(state, state.wt);
+    if (mv.empty()) return;
+    if (aiLevel == 0 && mv.size() > 1 && rand() % 8 == 0) {
+        DoMove(mv[rand() % mv.size()]);
+        return;
+    }
+    int depth = (aiLevel == 0) ? 2 : (aiLevel == 1) ? 3 : 4;
+    int tolerance = (aiLevel == 0) ? 120 : 15;
+    OrderMoves(state, mv);
+    int bestScore = -2000000;
+    vector<Move> best;
+    for (size_t i = 0; i < mv.size(); i++) {
+        GameState child = state;
+        Apply(child, mv[i]);
+        int sc = -Search(child, depth - 1, -2000000, 2000000);
+        if (sc > bestScore + tolerance) { bestScore = sc; best.clear(); best.push_back(mv[i]); }
+        else if (sc >= bestScore - tolerance) { if (sc > bestScore) bestScore = sc; best.push_back(mv[i]); }
+    }
+    if (!best.empty()) DoMove(best[rand() % best.size()]);
+}
+
+void ShowHint() {
+    if (gameOver || anim.active || promoPending) return;
+    if (aiEnabled && state.wt == aiPlaysWhite) return;
+    vector<Move> mv = LegalMoves(state, state.wt);
+    if (mv.empty()) return;
+    OrderMoves(state, mv);
+    int bestScore = -2000000;
+    Move best = mv[0];
+    for (size_t i = 0; i < mv.size(); i++) {
+        GameState child = state;
+        Apply(child, mv[i]);
+        int sc = -Search(child, 2, -2000000, 2000000);
+        if (sc > bestScore) { bestScore = sc; best = mv[i]; }
+    }
+    hintFrom = best.from;
+    hintTo = best.to;
+    hintText = "Hint: " + Notation(state, best, mv);
+    hintUntilMs = glutGet(GLUT_ELAPSED_TIME) + 4000;
+    glutPostRedisplay();
+}
+
+// ----------------------------- rendering -----------------------------
+float camTheta = 0.0f;
+float camPhi = 39.0f;
+float camDist = 12.8f;
+bool leftDown = false;
+bool dragging = false;
+int pressX = 0, pressY = 0, lastX = 0, lastY = 0;
+int winW = 700, winH = 700;
+GLUquadric* gQuad;
+
+void SetTransformations() {
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    gluPerspective(45.0, (double)winW / (double)winH, 0.1, 100.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    float phi = camPhi * 3.14159f / 180.0f;
+    float theta = camTheta * 3.14159f / 180.0f;
+    float ex = camDist * cos(phi) * sin(theta);
+    float ey = camDist * sin(phi);
+    float ez = camDist * cos(phi) * cos(theta);
+    gluLookAt(ex, ey, ez, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+}
+
+void Lathe(float pts[][2], int n) {
+    for (int i = 0; i < n - 1; i++) {
+        float r1 = pts[i][0], y1 = pts[i][1];
+        float r2 = pts[i + 1][0], y2 = pts[i + 1][1];
+        float h = y2 - y1;
+        if (h <= 0.0001f) continue;
+        glPushMatrix();
+            glTranslatef(0, y1, 0);
+            glRotatef(-90.0f, 1, 0, 0);
+            gluCylinder(gQuad, r1, r2, h, 36, 1);
+        glPopMatrix();
+    }
+}
+
+void PieceColor(int code) {
+    if (code > 0) glColor3f(0.96f, 0.94f, 0.90f);
+    else          glColor3f(0.09f, 0.08f, 0.085f);
+}
+
+void SetPieceMaterial(int code) {
+    PieceColor(code);
+    if (code > 0) {
+        float sp[4] = {0.25f, 0.25f, 0.25f, 1.0f};
+        glMaterialfv(GL_FRONT, GL_SPECULAR, sp);
+        glMaterialf(GL_FRONT, GL_SHININESS, 35.0f);
+    } else {
+        float sp[4] = {0.65f, 0.65f, 0.65f, 1.0f};
+        glMaterialfv(GL_FRONT, GL_SPECULAR, sp);
+        glMaterialf(GL_FRONT, GL_SHININESS, 60.0f);
+    }
+}
+
+void PawnShape() {
+    float profile[][2] = {
+        {0.315f, 0.00f}, {0.315f, 0.025f}, {0.29f, 0.045f}, {0.25f, 0.07f},
+        {0.205f, 0.11f}, {0.165f, 0.20f}, {0.155f, 0.28f}, {0.175f, 0.315f},
+        {0.20f, 0.34f}, {0.20f, 0.375f}, {0.16f, 0.40f}, {0.125f, 0.42f}
+    };
+    Lathe(profile, 12);
+    glPushMatrix();
+        glTranslatef(0, 0.505f, 0);
+        glutSolidSphere(0.16, 28, 20);
+    glPopMatrix();
+}
+
+void RookShape() {
+    float profile[][2] = {
+        {0.335f, 0.00f}, {0.335f, 0.03f}, {0.305f, 0.055f}, {0.26f, 0.085f},
+        {0.215f, 0.14f}, {0.20f, 0.24f}, {0.205f, 0.36f}, {0.235f, 0.42f},
+        {0.25f, 0.46f}, {0.25f, 0.58f}, {0.235f, 0.60f}, {0.10f, 0.615f}, {0.0f, 0.62f}
+    };
+    Lathe(profile, 13);
+    for (int i = 0; i < 4; i++) {
+        float sx = (i % 2 == 0) ? -0.155f : 0.155f;
+        float sz = (i < 2) ? -0.155f : 0.155f;
+        glPushMatrix();
+            glTranslatef(sx, 0.65f, sz);
+            glScalef(0.12f, 0.10f, 0.12f);
+            glutSolidCube(1.0);
+        glPopMatrix();
+    }
+}
+
+// The knight's head: a horse-head silhouette in the (forward, up) plane,
+// extruded sideways — the flat carved look of a real wooden knight.
+void KnightHead() {
+    static const float prof[8][2] = {   // (z forward, y up)
+        {-0.20f, 0.00f}, {-0.21f, 0.30f}, {-0.14f, 0.47f}, {0.02f, 0.47f},
+        {0.14f, 0.33f}, {0.21f, 0.15f}, {0.18f, 0.05f}, {0.05f, 0.00f}
+    };
+    const float hx = 0.105f;
+    glNormal3f(1, 0, 0);
+    glBegin(GL_POLYGON);
+    for (int i = 0; i < 8; i++) glVertex3f(hx, prof[i][1], prof[i][0]);
+    glEnd();
+    glNormal3f(-1, 0, 0);
+    glBegin(GL_POLYGON);
+    for (int i = 7; i >= 0; i--) glVertex3f(-hx, prof[i][1], prof[i][0]);
+    glEnd();
+    float cz = 0.0f, cy = 0.235f;
+    for (int i = 0; i < 8; i++) {
+        int j = (i + 1) % 8;
+        float z1 = prof[i][0], y1 = prof[i][1], z2 = prof[j][0], y2 = prof[j][1];
+        float ez = z2 - z1, ey = y2 - y1;
+        float nz = ey, ny = -ez;
+        float mz = (z1 + z2) / 2 - cz, my = (y1 + y2) / 2 - cy;
+        if (nz * mz + ny * my < 0) { nz = -nz; ny = -ny; }
+        float len = sqrt(nz * nz + ny * ny);
+        if (len < 1e-6f) continue;
+        glNormal3f(0, ny / len, nz / len);
+        glBegin(GL_QUADS);
+            glVertex3f(-hx, y1, z1);
+            glVertex3f(hx, y1, z1);
+            glVertex3f(hx, y2, z2);
+            glVertex3f(-hx, y2, z2);
+        glEnd();
+    }
+}
+
+void KnightShape(bool white) {
+    float profile[][2] = {
+        {0.325f, 0.00f}, {0.325f, 0.03f}, {0.295f, 0.055f}, {0.25f, 0.085f},
+        {0.205f, 0.14f}, {0.21f, 0.24f}, {0.235f, 0.30f}, {0.225f, 0.33f},
+        {0.10f, 0.345f}, {0.0f, 0.35f}
+    };
+    Lathe(profile, 10);
+    glPushMatrix();
+        glTranslatef(0, 0.30f, 0);
+        if (white) glRotatef(180.0f, 0, 1, 0);   // profile faces +z; white faces -z
+        glScalef(0.9f, 0.9f, 0.9f);
+        KnightHead();
+        // muzzle: a rounded snout so the head also reads from the front
+        glPushMatrix();
+            glTranslatef(0, 0.10f, 0.16f);
+            glScalef(0.075f, 0.065f, 0.13f);
+            glutSolidSphere(1.0, 16, 12);
+        glPopMatrix();
+        // ears
+        glPushMatrix();
+            glTranslatef(-0.045f, 0.46f, -0.10f);
+            glRotatef(-15.0f, 1, 0, 0);
+            glutSolidCone(0.032, 0.10, 10, 3);
+        glPopMatrix();
+        glPushMatrix();
+            glTranslatef(0.045f, 0.46f, -0.10f);
+            glRotatef(-15.0f, 1, 0, 0);
+            glutSolidCone(0.032, 0.10, 10, 3);
+        glPopMatrix();
+        // eyes
+        glColor3f(0.04f, 0.04f, 0.04f);
+        glPushMatrix();
+            glTranslatef(-0.108f, 0.36f, 0.04f);
+            glutSolidSphere(0.018, 10, 8);
+        glPopMatrix();
+        glPushMatrix();
+            glTranslatef(0.108f, 0.36f, 0.04f);
+            glutSolidSphere(0.018, 10, 8);
+        glPopMatrix();
+        PieceColor(white ? 1 : -1);
+    glPopMatrix();
+}
+
+void BishopShape(bool white) {
+    float dir = white ? -1.0f : 1.0f;
+    float profile[][2] = {
+        {0.325f, 0.00f}, {0.325f, 0.03f}, {0.295f, 0.055f}, {0.25f, 0.085f},
+        {0.20f, 0.15f}, {0.175f, 0.24f}, {0.165f, 0.30f}, {0.195f, 0.335f},
+        {0.21f, 0.36f}, {0.205f, 0.385f}, {0.19f, 0.41f}, {0.215f, 0.445f},
+        {0.22f, 0.47f}, {0.15f, 0.52f}
+    };
+    Lathe(profile, 14);
+    glPushMatrix();
+        glTranslatef(0, 0.585f, 0);
+        glScalef(0.88f, 1.32f, 0.88f);
+        glutSolidSphere(0.15, 28, 20);
+    glPopMatrix();
+    if (white) glColor3f(0.78f, 0.75f, 0.68f);
+    else       glColor3f(0.24f, 0.22f, 0.22f);
+    glPushMatrix();
+        glTranslatef(0, 0.585f, dir * 0.082f);
+        glRotatef(-32.0f, 0, 0, 1);
+        glScalef(0.26f, 0.05f, 0.12f);
+        glutSolidCube(1.0);
+    glPopMatrix();
+    PieceColor(white ? 1 : -1);
+    glPushMatrix();
+        glTranslatef(0, 0.775f, 0);
+        glutSolidCone(0.045, 0.07, 14, 3);
+    glPopMatrix();
+    glPushMatrix();
+        glTranslatef(0, 0.855f, 0);
+        glutSolidSphere(0.038, 14, 10);
+    glPopMatrix();
+}
+
+void QueenShape() {
+    float profile[][2] = {
+        {0.335f, 0.00f}, {0.335f, 0.03f}, {0.305f, 0.055f}, {0.26f, 0.085f},
+        {0.21f, 0.15f}, {0.175f, 0.28f}, {0.17f, 0.38f}, {0.215f, 0.45f},
+        {0.23f, 0.49f}, {0.225f, 0.53f}, {0.165f, 0.59f}, {0.175f, 0.66f},
+        {0.205f, 0.72f}, {0.215f, 0.78f}, {0.14f, 0.795f}, {0.0f, 0.80f}
+    };
+    Lathe(profile, 16);
+    for (int i = 0; i < 8; i++) {
+        float a = i * 45.0f * 3.14159f / 180.0f;
+        glPushMatrix();
+            glTranslatef(0.185f * cos(a), 0.815f, 0.185f * sin(a));
+            glutSolidSphere(0.035, 10, 8);
+        glPopMatrix();
+    }
+    glPushMatrix();
+        glTranslatef(0, 0.845f, 0);
+        glutSolidSphere(0.058, 14, 10);
+    glPopMatrix();
+}
+
+void KingShape() {
+    float profile[][2] = {
+        {0.345f, 0.00f}, {0.345f, 0.03f}, {0.315f, 0.055f}, {0.27f, 0.085f},
+        {0.22f, 0.15f}, {0.185f, 0.30f}, {0.18f, 0.42f}, {0.225f, 0.49f},
+        {0.24f, 0.53f}, {0.235f, 0.57f}, {0.175f, 0.63f}, {0.19f, 0.70f},
+        {0.215f, 0.76f}, {0.22f, 0.80f}, {0.12f, 0.815f}, {0.0f, 0.82f}
+    };
+    Lathe(profile, 16);
+    glPushMatrix();
+        glTranslatef(0, 0.925f, 0);
+        glScalef(0.075f, 0.25f, 0.075f);
+        glutSolidCube(1.0);
+    glPopMatrix();
+    glPushMatrix();
+        glTranslatef(0, 0.955f, 0);
+        glScalef(0.20f, 0.075f, 0.075f);
+        glutSolidCube(1.0);
+    glPopMatrix();
+}
+
+// ----------------------------- 3D models -----------------------------
+// Real Staunton meshes (Grab3D "Chess Pieces", CC0), one OBJ per piece
+// in models/. Loaded once into display lists. Any missing file leaves
+// that piece on the built-in lathe fallback below.
+GLuint pieceLists[7] = {0, 0, 0, 0, 0, 0, 0};
+const float MODEL_ROT[7] = {0, 0, 0, 0, 0, 0, 0};   // per-piece facing fix, degrees
+// Blob-shadow radius per piece type, matched to each model's measured
+// base (the old fixed 0.36 disc was sized for the wider lathe pieces
+// and ringed the slimmer models). Lathe fallback keeps 0.36.
+const float MODEL_SHADOW_R[7] = {0, 0.21f, 0.27f, 0.24f, 0.24f, 0.26f, 0.27f};
+
+bool LoadObjAsList(const char* path, GLuint list) {
+    ifstream in(path);
+    if (!in) return false;
+    vector<array<float, 3> > vs, ns;
+    struct Corner { int v, n; };
+    vector<array<Corner, 3> > tris;
+    string line;
+    while (getline(in, line)) {
+        if (line.rfind("v ", 0) == 0) {
+            istringstream ss(line.substr(2));
+            array<float, 3> a = {0, 0, 0};
+            ss >> a[0] >> a[1] >> a[2];
+            vs.push_back(a);
+        } else if (line.rfind("vn ", 0) == 0) {
+            istringstream ss(line.substr(3));
+            array<float, 3> a = {0, 0, 0};
+            ss >> a[0] >> a[1] >> a[2];
+            ns.push_back(a);
+        } else if (line.rfind("f ", 0) == 0) {
+            istringstream ss(line.substr(2));
+            string tok;
+            vector<Corner> cs;
+            while (ss >> tok) {
+                Corner c;
+                size_t p1 = tok.find('/');
+                c.v = atoi(tok.substr(0, p1).c_str()) - 1;
+                c.n = -1;
+                if (p1 != string::npos) {
+                    size_t p2 = tok.find('/', p1 + 1);
+                    if (p2 != string::npos) c.n = atoi(tok.substr(p2 + 1).c_str()) - 1;
+                }
+                cs.push_back(c);
+            }
+            for (size_t i = 1; i + 1 < cs.size(); i++) {
+                array<Corner, 3> tri = {cs[0], cs[i], cs[i + 1]};
+                tris.push_back(tri);
+            }
+        }
+    }
+    if (vs.empty() || tris.empty()) return false;
+    glNewList(list, GL_COMPILE);
+    glBegin(GL_TRIANGLES);
+    for (size_t i = 0; i < tris.size(); i++) {
+        for (int k = 0; k < 3; k++) {
+            const Corner& c = tris[i][k];
+            if (c.n >= 0 && c.n < (int)ns.size())
+                glNormal3f(ns[c.n][0], ns[c.n][1], ns[c.n][2]);
+            if (c.v >= 0 && c.v < (int)vs.size())
+                glVertex3f(vs[c.v][0], vs[c.v][1], vs[c.v][2]);
+        }
+    }
+    glEnd();
+    glEndList();
+    return true;
+}
+
+void LoadModels() {
+    const char* paths[7] = {"", "models/pawn.obj", "models/knight.obj", "models/bishop.obj",
+                            "models/rook.obj", "models/queen.obj", "models/king.obj"};
+    for (int t = 1; t <= 6; t++) {
+        GLuint list = glGenLists(1);
+        if (LoadObjAsList(paths[t], list)) pieceLists[t] = list;
+    }
+}
+
+void DrawShapeOnly(int code) {
+    SetPieceMaterial(code);
+    int t = abs(code);
+    if (pieceLists[t] != 0) {
+        // models are baked facing +Z (Black's direction); White turns around
+        glRotatef(MODEL_ROT[t] + (code > 0 ? 180.0f : 0.0f), 0, 1, 0);
+        glCallList(pieceLists[t]);
+        return;
+    }
+    switch (t) {
+        case PAWN:   PawnShape();           break;
+        case ROOK:   RookShape();           break;
+        case KNIGHT: KnightShape(code > 0); break;
+        case BISHOP: BishopShape(code > 0); break;
+        case QUEEN:  QueenShape();          break;
+        case KING:   KingShape();           break;
+    }
+}
+
+void DrawPieceWorld(int code, float wx, float wz, float scale, float yOff) {
+    glPushMatrix();
+        glTranslatef(wx, 0, wz);
+        glDisable(GL_LIGHTING);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glPushMatrix();
+            int st = abs(code);
+            float sr = (pieceLists[st] != 0) ? MODEL_SHADOW_R[st] : 0.36f;
+            float soff = 0.33f * sr * scale;
+            glTranslatef(-soff, 0.02f, -soff);
+            glScalef(scale, 0.02f, scale);
+            glColor4f(0.0f, 0.0f, 0.0f, 0.35f);
+            glutSolidSphere(sr, 20, 12);
+        glPopMatrix();
+        glDisable(GL_BLEND);
+        glEnable(GL_LIGHTING);
+        glPushMatrix();
+            glTranslatef(0, yOff, 0);
+            glScalef(scale, scale, scale);
+            DrawShapeOnly(code);
+        glPopMatrix();
+    glPopMatrix();
+}
+
+void DrawPieceAt(int code, int row, int col) {
+    DrawPieceWorld(code, col - 4 + 0.5f, row - 4 + 0.5f, 1.0f, 0.0f);
+}
+
+void DrawFrame() {
+    glColor3f(0.45, 0.30, 0.16);
+    glPushMatrix();
+        glTranslatef(0, -0.26, 0);
+        glScalef(10.6, 0.5, 9.2);
+        glutSolidCube(1.0);
+    glPopMatrix();
+}
+
+void DrawBoard() {
+    int checkSq = -1;
+    if (InCheck(state, state.wt)) checkSq = FindKing(state, state.wt);
+    bool hintActive = (hintTo >= 0 && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs);
+    glNormal3f(0.0f, 1.0f, 0.0f);
+    for (int row = 0; row < 8; row++) {
+        for (int col = 0; col < 8; col++) {
+            int sq = row * 8 + col;
+            bool lightSq = ((row + col) % 2 == 0);
+            if (sq == selectedFrom) glColor3f(1.0, 0.75, 0.20);
+            else if (sq == checkSq) glColor3f(0.95, 0.45, 0.40);
+            else if (sq == lastMoveFrom || sq == lastMoveTo) {
+                if (lightSq) glColor3f(1.0, 0.96, 0.78);
+                else         glColor3f(0.32, 0.29, 0.13);
+            }
+            else if (lightSq) glColor3f(1.0, 1.0, 1.0);
+            else glColor3f(0.0, 0.0, 0.0);
+            float x = col - 4.0f;
+            float z = row - 4.0f;
+            glBegin(GL_QUADS);
+                glVertex3f(x,     0, z);
+                glVertex3f(x + 1, 0, z);
+                glVertex3f(x + 1, 0, z + 1);
+                glVertex3f(x,     0, z + 1);
+            glEnd();
+        }
+    }
+    if (selectedFrom >= 0 && !gameOver && !anim.active) {
+        for (size_t i = 0; i < currentLegal.size(); i++) {
+            const Move& m = currentLegal[i];
+            if (m.from != selectedFrom) continue;
+            int r = m.to / 8, c = m.to % 8;
+            float cx = c - 4 + 0.5f, cz = r - 4 + 0.5f;
+            bool capture = state.b[m.to] != 0 || m.isEP;
+            glColor3f(0.15, 0.65, 0.25);
+            glPushMatrix();
+                glTranslatef(cx, 0.03f, cz);
+                if (capture) {
+                    glRotatef(90.0f, 1, 0, 0);
+                    glutSolidTorus(0.05, 0.38, 8, 24);
+                } else {
+                    glScalef(1.0f, 0.25f, 1.0f);
+                    glutSolidSphere(0.13, 16, 10);
+                }
+            glPopMatrix();
+        }
+    }
+    if (hintActive) {
+        float hx = hintTo % 8 - 4 + 0.5f, hz = hintTo / 8 - 4 + 0.5f;
+        glColor3f(0.10, 0.70, 0.75);
+        glPushMatrix();
+            glTranslatef(hx, 0.03f, hz);
+            glRotatef(90.0f, 1, 0, 0);
+            glutSolidTorus(0.05, 0.38, 8, 24);
+        glPopMatrix();
+        float fx = hintFrom % 8 - 4 + 0.5f, fz = hintFrom / 8 - 4 + 0.5f;
+        glPushMatrix();
+            glTranslatef(fx, 0.03f, fz);
+            glScalef(1.0f, 0.25f, 1.0f);
+            glutSolidSphere(0.13, 16, 10);
+        glPopMatrix();
+    }
+}
+
+void DrawCapturedTrays() {
+    const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
+    int curW[7] = {0}, curB[7] = {0};
+    for (int i = 0; i < 64; i++) {
+        int p = state.b[i];
+        if (p > 0) curW[p]++; else if (p < 0) curB[-p]++;
+    }
+    int missW[7], missB[7];
+    for (int t = 1; t < 7; t++) { missW[t] = initCount[t] - curW[t]; missB[t] = initCount[t] - curB[t]; }
+    if (anim.active && anim.capturedCode != 0) {
+        if (anim.capturedCode > 0) { if (missW[anim.capturedCode] > 0) missW[anim.capturedCode]--; }
+        else { int tc = -anim.capturedCode; if (missB[tc] > 0) missB[tc]--; }
+    }
+    int totalB = 0, totalW = 0;
+    for (int t = 1; t <= 5; t++) { totalB += missB[t]; totalW += missW[t]; }
+    int idx = 0;
+    for (int t = QUEEN; t >= PAWN; t--) {
+        for (int k = 0; k < missB[t]; k++) {
+            float z = (idx - (totalB - 1) / 2.0f) * 0.52f;
+            DrawPieceWorld(-t, 4.85f, z, 0.6f, 0.0f);
+            idx++;
+        }
+    }
+    idx = 0;
+    for (int t = QUEEN; t >= PAWN; t--) {
+        for (int k = 0; k < missW[t]; k++) {
+            float z = (idx - (totalW - 1) / 2.0f) * 0.52f;
+            DrawPieceWorld(t, -4.85f, z, 0.6f, 0.0f);
+            idx++;
+        }
+    }
+}
+
+void DrawCoordinates() {
+    glDisable(GL_LIGHTING);
+    glColor3f(0.30, 0.20, 0.10);
+    for (int c = 0; c < 8; c++) {
+        glRasterPos3f(c - 4 + 0.44f, 0.02f, 4.38f);
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_12, 'a' + c);
+    }
+    for (int r = 0; r < 8; r++) {
+        glRasterPos3f(-4.35f, 0.02f, r - 4 + 0.44f);
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_12, '8' - r);
+    }
+    glEnable(GL_LIGHTING);
+}
+
+void OnDisplay() {
+    glClearColor(1, 1, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    SetTransformations();
+
+    float lightPos[4] = {5.0f, 10.0f, 5.0f, 1.0f};
+    glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
+    float defSpec[4] = {0.4f, 0.4f, 0.4f, 1.0f};
+    glMaterialfv(GL_FRONT, GL_SPECULAR, defSpec);
+    glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
+
+    DrawFrame();
+    DrawBoard();
+
+    for (int sq = 0; sq < 64; sq++) {
+        if (state.b[sq] == 0) continue;
+        if (anim.active && sq == anim.to) continue;
+        if (anim.active && anim.castle && sq == anim.rookTo) continue;
+        DrawPieceAt(state.b[sq], sq / 8, sq % 8);
+    }
+    if (anim.active) {
+        float t = anim.t > 1.0f ? 1.0f : anim.t;
+        float e = t * t * (3.0f - 2.0f * t);
+        if (anim.capturedCode != 0 && anim.capturedSq != anim.to && t < 0.8f)
+            DrawPieceAt(anim.capturedCode, anim.capturedSq / 8, anim.capturedSq % 8);
+        float fx = anim.from % 8 - 4 + 0.5f, fz = anim.from / 8 - 4 + 0.5f;
+        float tx = anim.to % 8 - 4 + 0.5f, tz = anim.to / 8 - 4 + 0.5f;
+        float y = sin(3.14159f * t) * anim.hop;
+        DrawPieceWorld(anim.code, fx + (tx - fx) * e, fz + (tz - fz) * e, 1.0f, y);
+        if (anim.castle) {
+            float rfx = anim.rookFrom % 8 - 4 + 0.5f, rz = anim.rookFrom / 8 - 4 + 0.5f;
+            float rtx = anim.rookTo % 8 - 4 + 0.5f;
+            DrawPieceWorld(anim.rookCode, rfx + (rtx - rfx) * e, rz, 1.0f, sin(3.14159f * t) * 0.15f);
+        }
+    }
+
+    DrawCapturedTrays();
+    DrawCoordinates();
+}
+
+// ----------------------------- HUD -----------------------------
+void Text(float x, float y, const string& s, void* font, float r, float g, float b) {
+    glColor3f(r, g, b);
+    glRasterPos2f(x, y);
+    for (size_t i = 0; i < s.size(); i++) glutBitmapCharacter(font, s[i]);
+}
+
+int TextWidth(const string& s, void* font) {
+    int w = 0;
+    for (size_t i = 0; i < s.size(); i++) w += glutBitmapWidth(font, s[i]);
+    return w;
+}
+
+void TextCentered(float cx, float y, const string& s, void* font, float r, float g, float b) {
+    Text(cx - TextWidth(s, font) / 2.0f, y, s, font, r, g, b);
+}
+
+string ClockText(float seconds) {
+    if (seconds < 0) seconds = 0;
+    int t = (int)seconds;
+    string s = to_string(t / 60) + ":";
+    if (t % 60 < 10) s += "0";
+    s += to_string(t % 60);
+    return s;
+}
+
+int PromoX0() { return (winW - (4 * 64 + 3 * 8)) / 2; }
+
+void DrawHUD() {
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    gluOrtho2D(0, winW, 0, winH);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glDisable(GL_LIGHTING);
+    glDisable(GL_DEPTH_TEST);
+
+    void* big = GLUT_BITMAP_HELVETICA_18;
+    void* small = GLUT_BITMAP_HELVETICA_12;
+
+    // evaluation bar (left edge): white's share of the position
+    int eval = EvalBoard(state);
+    double frac = 1.0 / (1.0 + exp(-eval / 250.0));
+    if (frac < 0.02) frac = 0.02;
+    if (frac > 0.98) frac = 0.98;
+    glColor3f(0.12f, 0.12f, 0.12f);
+    glBegin(GL_QUADS);
+        glVertex2f(0, 0); glVertex2f(10, 0); glVertex2f(10, winH); glVertex2f(0, winH);
+    glEnd();
+    glColor3f(0.95f, 0.95f, 0.93f);
+    glBegin(GL_QUADS);
+        glVertex2f(0, 0); glVertex2f(10, 0); glVertex2f(10, (float)(frac * winH)); glVertex2f(0, (float)(frac * winH));
+    glEnd();
+    char evalBuf[32];
+    snprintf(evalBuf, sizeof(evalBuf), "%+.1f", eval / 100.0);
+    Text(16, 24, string("Eval ") + evalBuf, small, 0.25f, 0.25f, 0.25f);
+
+    Text(12, winH - 26, "WHITE  " + ClockText(state.wc), big,
+         state.wt ? 0.55f : 0.15f, state.wt ? 0.35f : 0.15f, state.wt ? 0.05f : 0.15f);
+    string blackClock = "BLACK  " + ClockText(state.bc);
+    Text(winW - 12 - TextWidth(blackClock, big), winH - 26, blackClock, big,
+         !state.wt ? 0.55f : 0.15f, !state.wt ? 0.35f : 0.15f, !state.wt ? 0.05f : 0.15f);
+
+    if (promoPending) {
+        TextCentered(winW / 2.0f, winH - 28, "Choose your promotion piece", big, 0.65f, 0.10f, 0.10f);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.10f, 0.12f, 0.10f, 0.88f);
+        float x0 = PromoX0() - 12, x1 = PromoX0() + 292;
+        float y0 = winH - 124, y1 = winH - 36;
+        glBegin(GL_QUADS);
+            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
+        glEnd();
+        glDisable(GL_BLEND);
+    } else if (!hintText.empty() && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs) {
+        TextCentered(winW / 2.0f, winH - 28, hintText, big, 0.05f, 0.45f, 0.50f);
+    } else {
+        TextCentered(winW / 2.0f, winH - 28, statusText, big, 0.10f, 0.10f, 0.10f);
+    }
+
+    if (aiEnabled) {
+        const char* lvl = (aiLevel == 0) ? "Easy" : (aiLevel == 1) ? "Medium" : "Hard";
+        string aiLine = string("AI: ") + (aiPlaysWhite ? "White" : "Black") + " - " + lvl;
+        Text(winW - 12 - TextWidth(aiLine, small), winH - 46, aiLine, small, 0.35f, 0.35f, 0.35f);
+    }
+
+    const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
+    const int val[7] = {0, 100, 320, 330, 500, 900, 0};
+    int curW[7] = {0}, curB[7] = {0};
+    for (int i = 0; i < 64; i++) {
+        int p = state.b[i];
+        if (p > 0) curW[p]++; else if (p < 0) curB[-p]++;
+    }
+    int matDiff = 0;
+    for (int t = PAWN; t <= QUEEN; t++)
+        matDiff += ((initCount[t] - curB[t]) - (initCount[t] - curW[t])) * val[t];
+    if (matDiff != 0) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%+.1f", matDiff / 100.0);
+        string ms = string("Material: ") + (matDiff > 0 ? "White " : "Black ") + buf;
+        Text(winW - 12 - TextWidth(ms, small), 24, ms, small, 0.25f, 0.25f, 0.25f);
+    }
+
+    if (!moveLog.empty() && !promoPending) {
+        string line;
+        size_t start = moveLog.size() > 12 ? moveLog.size() - 12 : 0;
+        for (size_t i = start; i < moveLog.size(); i++) {
+            if (i % 2 == 0) line += to_string(i / 2 + 1) + ". ";
+            line += moveLog[i] + "  ";
+        }
+        Text(12, winH - 50, line, small, 0.30f, 0.30f, 0.30f);
+    }
+
+    TextCentered(winW / 2.0f, 8, "Click: select / move  -  Drag: orbit  -  Wheel: zoom  -  U undo  -  F flip  -  A AI  -  C AI side  -  1/2/3 level  -  H hint  -  R restart",
+                 GLUT_BITMAP_HELVETICA_10, 0.45f, 0.45f, 0.45f);
+
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_LIGHTING);
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+}
+
+void DrawPromoPicker() {
+    if (!promoPending) return;
+    int codes[4] = {QUEEN, ROOK, BISHOP, KNIGHT};
+    glEnable(GL_SCISSOR_TEST);
+    for (int i = 0; i < 4; i++) {
+        int vx = PromoX0() + i * 72;
+        int vy = winH - 112;
+        glViewport(vx, vy, 64, 64);
+        glScissor(vx, vy, 64, 64);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        gluPerspective(38.0, 1.0, 0.1, 20.0);
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+        gluLookAt(0.0, 0.80, 2.05, 0.0, 0.38, 0.0, 0.0, 1.0, 0.0);
+        float lightPos[4] = {5.0f, 10.0f, 5.0f, 1.0f};
+        glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
+        float amb[4] = {0.25f, 0.25f, 0.25f, 1.0f};
+        glLightfv(GL_LIGHT0, GL_AMBIENT, amb);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_LIGHTING);
+        glPushMatrix();
+            glRotatef(promoSpin + i * 15.0f, 0, 1, 0);
+            DrawShapeOnly(state.wt ? codes[i] : -codes[i]);
+        glPopMatrix();
+    }
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, winW, winH);
+}
+
+// ----------------------------- input -----------------------------
+void PickSquare(int x, int y) {
+    if (gameOver || promoPending || anim.active) return;
+    if (aiEnabled && state.wt == aiPlaysWhite) return;
+    double modelview[16], projection[16];
+    int viewport[4];
+    glGetDoublev(GL_MODELVIEW_MATRIX, modelview);
+    glGetDoublev(GL_PROJECTION_MATRIX, projection);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    double winY = viewport[3] - y;
+    double x0, y0, z0, x1, y1, z1;
+    gluUnProject(x, winY, 0.0, modelview, projection, viewport, &x0, &y0, &z0);
+    gluUnProject(x, winY, 1.0, modelview, projection, viewport, &x1, &y1, &z1);
+    double t = -y0 / (y1 - y0);
+    double hx = x0 + t * (x1 - x0);
+    double hz = z0 + t * (z1 - z0);
+    int col = (int)floor(hx + 4.0);
+    int row = (int)floor(hz + 4.0);
+    if (row < 0 || row > 7 || col < 0 || col > 7) return;
+    int sq = row * 8 + col;
+
+    if (selectedFrom == -1) {
+        if (state.b[sq] != 0 && (state.b[sq] > 0) == state.wt) {
+            for (size_t i = 0; i < currentLegal.size(); i++)
+                if (currentLegal[i].from == sq) { selectedFrom = sq; break; }
+        }
+    } else if (sq == selectedFrom) {
+        selectedFrom = -1;
+    } else {
+        bool has = false, isPromo = false;
+        Move found = Mk(0, 0);
+        for (size_t i = 0; i < currentLegal.size(); i++) {
+            if (currentLegal[i].from == selectedFrom && currentLegal[i].to == sq) {
+                has = true; found = currentLegal[i];
+                if (currentLegal[i].promo != 0) isPromo = true;
+                break;
+            }
+        }
+        if (has) {
+            if (isPromo) { promoPending = true; promoFrom = selectedFrom; promoTo = sq; }
+            else DoMove(found);
+        } else if (state.b[sq] != 0 && (state.b[sq] > 0) == state.wt) {
+            for (size_t i = 0; i < currentLegal.size(); i++)
+                if (currentLegal[i].from == sq) { selectedFrom = sq; break; }
+        }
+    }
+    glutPostRedisplay();
+}
+
+void OnMouse(int button, int state_, int x, int y) {
+    if (button == 3 && state_ == GLUT_DOWN) {
+        camDist -= 1.0f; if (camDist < 6.0f) camDist = 6.0f;
+        glutPostRedisplay(); return;
+    }
+    if (button == 4 && state_ == GLUT_DOWN) {
+        camDist += 1.0f; if (camDist > 25.0f) camDist = 25.0f;
+        glutPostRedisplay(); return;
+    }
+    if (button != GLUT_LEFT_BUTTON) return;
+    if (state_ == GLUT_DOWN) {
+        leftDown = true; dragging = false;
+        pressX = x; pressY = y; lastX = x; lastY = y;
+    } else if (state_ == GLUT_UP) {
+        if (leftDown && !dragging) {
+            if (promoPending) {
+                int codes[4] = {QUEEN, ROOK, BISHOP, KNIGHT};
+                for (int i = 0; i < 4; i++) {
+                    int bx = PromoX0() + i * 72;
+                    if (x >= bx && x < bx + 64 && y >= 48 && y < 112) {
+                        for (size_t j = 0; j < currentLegal.size(); j++) {
+                            if (currentLegal[j].from == promoFrom && currentLegal[j].to == promoTo
+                                && currentLegal[j].promo == codes[i]) {
+                                DoMove(currentLegal[j]);
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+            } else {
+                PickSquare(x, y);
+            }
+        }
+        leftDown = false; dragging = false;
+    }
+}
+
+void OnMotion(int x, int y) {
+    if (!leftDown) return;
+    if (!dragging && (abs(x - pressX) > 5 || abs(y - pressY) > 5)) dragging = true;
+    if (dragging) {
+        camTheta -= (x - lastX) * 0.4f;
+        camPhi -= (y - lastY) * 0.4f;
+        if (camPhi < 10.0f) camPhi = 10.0f;
+        if (camPhi > 85.0f) camPhi = 85.0f;
+        glutPostRedisplay();
+    }
+    lastX = x; lastY = y;
+}
+
+void OnKeyboard(unsigned char key, int, int) {
+    if (promoPending) {
+        int promo = 0;
+        char k = tolower(key);
+        if (k == 'q') promo = QUEEN;
+        else if (k == 'r') promo = ROOK;
+        else if (k == 'b') promo = BISHOP;
+        else if (k == 'n') promo = KNIGHT;
+        if (promo != 0) {
+            for (size_t i = 0; i < currentLegal.size(); i++) {
+                if (currentLegal[i].from == promoFrom && currentLegal[i].to == promoTo
+                    && currentLegal[i].promo == promo) {
+                    DoMove(currentLegal[i]);
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    char k = tolower(key);
+    if (k == 'u') Undo();
+    else if (k == 'r') Restart();
+    else if (k == 'f') { camTheta += 180.0f; glutPostRedisplay(); }
+    else if (k == 'h') ShowHint();
+    else if (k == 'a') {
+        aiEnabled = !aiEnabled;
+        if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
+        glutPostRedisplay();
+    }
+    else if (k == 'c') {
+        aiPlaysWhite = !aiPlaysWhite;
+        if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
+        glutPostRedisplay();
+    }
+    else if (key == '1') { aiLevel = 0; glutPostRedisplay(); }
+    else if (key == '2') { aiLevel = 1; glutPostRedisplay(); }
+    else if (key == '3') { aiLevel = 2; glutPostRedisplay(); }
+}
+
+void OnTimer(int) {
+    int now = glutGet(GLUT_ELAPSED_TIME);
+    float dt = (lastTickMs == 0) ? 0.016f : (now - lastTickMs) / 1000.0f;
+    if (dt > 0.1f) dt = 0.1f;
+    lastTickMs = now;
+
+    if (anim.active) {
+        anim.t += dt / anim.dur;
+        if (anim.t >= 1.0f) {
+            anim.active = false;
+            if (aiAfterAnim) { aiAfterAnim = false; aiPending = true; aiWait = 0.0f; }
+        }
+    }
+    promoSpin += dt * 50.0f;
+    if (promoSpin > 360.0f) promoSpin -= 360.0f;
+
+    if (started && !gameOver && !promoPending) {
+        if (state.wt) state.wc -= dt; else state.bc -= dt;
+        if (state.wc <= 0.0f) { gameOver = true; statusText = "Time - Black wins on time"; Snd(2); }
+        if (state.bc <= 0.0f) { gameOver = true; statusText = "Time - White wins on time"; Snd(2); }
+    }
+    if (aiPending) {
+        aiWait += dt;
+        if (aiWait >= 0.5f) { aiPending = false; AIMove(); }
+    }
+    glutPostRedisplay();
+    glutTimerFunc(16, OnTimer, 0);
+}
+
+void OnReshape(int w, int h) {
+    winW = w; winH = h;
+    glViewport(0, 0, w, h);
+}
+
+void DisplayAll() {
+    OnDisplay();
+    DrawHUD();
+    DrawPromoPicker();
+    glutSwapBuffers();
+}
+
+void InitGraphics(int argc, char** argv) {
+    glutInit(&argc, argv);
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
+    glutInitWindowSize(700, 700);
+    glutInitWindowPosition(100, 100);
+    glutCreateWindow("Chess - Full Game v1.3");
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+    glEnable(GL_COLOR_MATERIAL);
+    glEnable(GL_NORMALIZE);
+
+    gQuad = gluNewQuadric();
+    gluQuadricNormals(gQuad, GLU_SMOOTH);
+    LoadModels();
+
+    float ambient[4] = {0.25f, 0.25f, 0.25f, 1.0f};
+    glLightfv(GL_LIGHT0, GL_AMBIENT, ambient);
+    float specular[4] = {0.4f, 0.4f, 0.4f, 1.0f};
+    glMaterialfv(GL_FRONT, GL_SPECULAR, specular);
+    glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
+
+    Restart();
+#ifdef TESTPROMO
+    for (int i = 0; i < 64; i++) state.b[i] = 0;
+    state.b[60] = KING; state.b[4] = -KING;
+    state.b[8] = PAWN;
+    state.b[27] = -QUEEN; state.b[28] = -PAWN; state.b[35] = PAWN; state.b[36] = KNIGHT;
+    state.b[20] = -ROOK; state.b[50] = BISHOP; state.b[45] = -BISHOP; state.b[52] = -KNIGHT;
+    state.wt = true; state.castling = 0; state.ep = -1;
+    EvaluateEnd();
+    promoPending = true; promoFrom = 8; promoTo = 0;
+#endif
+    glutDisplayFunc(DisplayAll);
+    glutMouseFunc(OnMouse);
+    glutMotionFunc(OnMotion);
+    glutKeyboardFunc(OnKeyboard);
+    glutReshapeFunc(OnReshape);
+    glutTimerFunc(16, OnTimer, 0);
+    glutMainLoop();
+}
+
+int main(int argc, char** argv) {
+    srand((unsigned)time(0));
+    InitGraphics(argc, argv);
+    return 0;
+}

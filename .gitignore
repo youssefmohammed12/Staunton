@@ -1,0 +1,12 @@
+# Code::Blocks build output
+bin/
+obj/
+*.exe
+*.dll
+*.depend
+*.layout
+
+# OS noise
+.DS_Store
+Thumbs.db
+desktop.ini

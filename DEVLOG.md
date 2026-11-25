@@ -1,0 +1,96 @@
+# Development log — Staunton
+
+Every version since the first build, newest last. Started 24 November
+2026 as a one-evening experiment ("show me what you can make"); became a
+real project the same night.
+
+## v1 — First full game · 24 Nov 2026
+
+- Complete rules engine on an 8×8 board array: castling with all
+  conditions, en passant, four-way promotion, checkmate/stalemate,
+  fifty-move rule, threefold repetition, insufficient material.
+  Verified before delivery: perft(1)=20, perft(2)=400, perft(3)=8902 —
+  the known-correct values — plus Fool's mate, castling and en-passant
+  probes.
+- Pieces built as lathe-turned profiles with one shared helper; lighting,
+  blob shadows, board coordinates.
+- Legal-move dots and capture rings; selected square gold, last-move
+  tint, king-in-check tint.
+- HUD: 10-minute clocks, status line, captured pieces as letters,
+  material difference, recent moves in algebraic notation.
+- Undo (U), restart (R), board flip (F); promotion by keyboard.
+- Optional AI: negamax alpha-beta, material + small positional score,
+  near-best move variety. Windows beeps on move/capture/check.
+
+## v1.1 — "Feel" · 24 Nov 2026
+
+- Pieces **glide** between squares with smoothstep easing and a hop
+  (knights hop higher); castling glides the rook too; input locks during
+  the animation; the AI answers only after the player's glide lands.
+- **Clickable promotion picker**: four slowly spinning 3D pieces
+  (queen/rook/bishop/knight) instead of keyboard-only promotion.
+- Captured pieces now collect as **mini 3D pieces on side trays**
+  (the board frame was widened to fit them); the captured-as-letters
+  HUD lines were removed.
+- Piece profiles refined (concave feet, 36-slice lathes) and materials
+  split: ivory for White, glossy ebony for Black.
+- Bug found by screenshot and fixed: the HUD had been drawn **after**
+  the buffer swap, so in v1 the clocks and status were never actually
+  visible. Also fixed hollow-looking queen/king crowns (open profile
+  tops) and a hole that let the human move Black's pieces during the
+  AI's turn.
+
+## v1.2 — "Brain" · 24 Nov 2026
+
+Directed by Youssef's verdict on v1.1 ("the knight and bishop don't
+look good; the light under the last move looks wrong"):
+
+- Knight rebuilt as an extruded horse-head silhouette with a rounded
+  muzzle and eyes; bishop slimmed with a deeper mitre slot and a
+  pointed tip.
+- Last-move highlight made parity-aware (soft cream on light squares,
+  deep olive on dark) instead of one pale colour glowing on both; the
+  glide shadow no longer lightens mid-hop.
+- Evaluation upgraded: piece-square tables for all six piece types,
+  bishop-pair bonus.
+- Search upgraded: MVV-LVA move ordering at every node and a
+  quiescence search (captures/promotions) to stop horizon blunders.
+- Opening book: eight known lines (Ruy Lopez, Italian, Sicilian,
+  French, Caro-Kann, Queen's Gambit Declined, Nimzo-Indian, King's
+  Gambit) with randomised continuation picks.
+- Difficulty levels (keys 1/2/3): Easy searches depth 2 with a
+  tolerance band and occasional blunders; Medium depth 3; Hard depth 4.
+- The AI can play either colour (A toggles it, C switches its side).
+- Hint key (H) marks the engine's suggested move on the board; a live
+  **evaluation bar** runs down the left edge of the window.
+- Verified: engine suite green, including a mate-in-1 position the
+  engine solves exactly; depth-4 search ≈ 1 second from a middlegame.
+
+## v1.3 — "Real pieces" · 24 Nov 2026
+
+- All six pieces replaced with **real Staunton 3D models** (Grab3D,
+  CC0): the combined model file was split into per-piece OBJ files,
+  normalised to one scale, and the game loads them from `models/`
+  into display lists. The promotion picker and the captured trays use
+  the same models.
+- The lathe-built pieces remain in the code as an automatic fallback:
+  if the models folder is missing, the game still runs.
+- This model set's king has a ball finial instead of a cross (the
+  set author's choice).
+
+## v1.3.1 — Facing + shadow fixes · 25 Nov 2026
+
+Youssef's catches from his own screen: the knight looked rotated
+sideways, and the shadows fit neither the pieces nor the board.
+
+- **Knight facing**: measured, not eyeballed — a marker test (red
+  sphere at +Z, blue at +X) proved the model faced −X (full sideways),
+  so the first "verified facing" claim in v1.3 was wrong. The knight
+  was rebaked rotated +90° and re-proven with the same marker test.
+  The bishop's slit was measured geometrically (groove-angle analysis)
+  and already faced +Z, so it was left untouched.
+- **Shadows**: the blob shadow was one fixed 0.36-radius disc sized
+  for the old, wider lathe pieces, so it ringed the slimmer models.
+  Each piece's shadow is now sized from its model's measured base
+  radius (0.21–0.27), with the offset scaled to match.
+- Engine code untouched in this round.

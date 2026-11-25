@@ -1,0 +1,75 @@
+# Chess Game — personal project roadmap
+
+Youssef's own game project (NOT the course project). Started 24 Nov 2026 from
+helpy's one-file full chess game, after Youssef said he always wanted to
+develop games and wants to build this into a real game together.
+
+## How we work
+- helpy is the builder; Youssef directs features, tests on his laptop, judges.
+- One master file, versioned: `ChessGame_v1.cpp`, `v1_1.cpp`, ... kept in
+  `~/workspace/chess-game/` (helpy's side) and in his Code::Blocks project.
+- Loop: he picks a milestone -> helpy builds + verifies (compile + engine
+  tests) -> sends the file -> he runs it and reports what he sees -> repeat.
+- The visuals/camera come from his course-project code grown up, so he can
+  tweak profiles, colours and camera values himself; helpy explains any part
+  of the engine part-by-part when he asks, same as the course build.
+
+## Versions
+- **v1 (done 24 Nov 2026)** — full rules, AI (depth 3), clocks, HUD, notation,
+  undo/flip/restart. Engine verified: perft 20 / 400 / 8902, Fool's mate,
+  castling, en passant, promotion tests all pass.
+- **v1.1 — feel (done 24 Nov 2026)** — pieces glide with a hop (knights jump
+  higher), clickable promotion picker (four spinning 3D pieces in a panel;
+  keys still work), captured pieces as mini 3D pieces on widened board trays,
+  reworked profiles (curved feet, capped crowns) + glossy ebony / warm ivory
+  materials. Also fixed a v1 bug helpy caught by rendering the game herself:
+  the HUD was drawn after the buffer swap, so clocks/status never appeared.
+  Verified: compiles clean, engine tests pass, headless renders inspected.
+- **v1.2 — brain (done 24 Nov 2026)** — piece-square-table evaluation,
+  move-ordered alpha-beta with quiescence search, a small opening book,
+  three difficulty levels (keys 1/2/3), the AI can play either colour
+  (A toggles, C switches side), hint key (H) and a live evaluation bar.
+  Also carries Youssef's v1.1 fixes: the knight rebuilt as an extruded
+  horse-head profile with a muzzle, the bishop slimmed with a deeper
+  mitre slot, the last-move highlight made parity-aware (soft cream /
+  dark olive instead of one bright patch), and the glide shadow no
+  longer lightens mid-hop. Verified: compiles clean; perft, mate-in-1,
+  book and eval tests pass; depth-4 root search ~1 s on the throttled
+  VM (faster on his laptop); headless renders inspected.
+- **v1.3 — real pieces (done 24 Nov 2026)** — all six pieces are true 3D
+  models now: a Staunton set by Grab3D (CC0 1.0, public domain), downloaded
+  as one combined GLB, split into per-piece OBJs, normalized (base centred,
+  ground at y=0, king 1.30 tall) and loaded at startup into display lists
+  from the `models/` folder beside the game. Youssef asked for this after
+  the extruded-profile knight still read as a rocket. The built-in lathe
+  pieces remain as an automatic fallback if a model file is missing.
+  Facing verified from headless renders: knights and bishop slits face
+  their opponent. Verified: compiles clean, full engine suite passes.
+  **v1.3.1 fix round (25 Nov 2026, Youssef's catches):** he reported the
+  knight looked rotated sideways and the blob shadows fit neither the
+  pieces nor the board. He was right on the knight — a marker test (red
+  ball at +Z, blue at +X, no eyeballing) proved the model faced −X, not
+  +Z; the earlier crop-based "verification" had misread a profile as a
+  back view. Knight rebaked rotated +90° and re-proven with the same
+  marker test; the bishop's slit was measured geometrically and already
+  faced +Z, so it was left alone. Shadows are now sized per piece from
+  each model's measured base radius (0.21–0.27 instead of the fixed
+  0.36 disc sized for the wider lathe pieces). Engine untouched.
+- **v1.4 — real app** — save/load games as PGN, step through a finished game
+  move by move, board/piece themes, time controls with increment.
+- **v2.0 — the .exe release** — Release build, custom icon and name,
+  freeglut.dll bundled beside the exe, zipped so it runs on any Windows PC
+  with no Code::Blocks installed.
+
+## The .exe facts
+- Every F9 already produces an .exe in the project's bin\Debug.
+- Standalone = Release-build .exe + freeglut.dll in the same folder.
+  Nothing else needed; small (a few hundred KB total).
+- Unsigned indie .exe: Windows SmartScreen may warn on first run — normal.
+
+## Parking lot (far future, hard)
+- Online multiplayer, real sound files instead of beeps, 3D piece themes.
+
+## Guardrail
+Side project for joy. Studies, the EPFL deadline (29 Nov 2026) and
+freelancing come first; this gets the leftover energy, not the needed energy.
