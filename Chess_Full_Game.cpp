@@ -1,5 +1,10 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.11.1 "Performance": a measurement overlay (Graphics tab) -
+//  FPS, worst frame gap, AI think time - plus a cheaper soft-
+//  shadow fringe pass. Pairs with the project file now building
+//  the Debug target with -O2 (an unoptimized build was the main
+//  source of the game's lag on the developer's laptop).
 //  v1.11 "Graphics": a Graphics tab (Shadows, Piece animation,
 //  Quality) split out of Settings. Quality Low = the game as it
 //  was; Medium adds anti-aliasing and generated wood grain on the
@@ -95,6 +100,12 @@ const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 // Player-tweakable, saved to settings.txt beside the game and
 // reloaded at startup: music/effects volume, shadow quality,
 // piece animation, camera speed.
+// performance measurement state (v1.11.1; functions near DisplayAll)
+int perfFrames = 0, perfWindowStart = 0, perfLastFrameMs = 0;
+int perfWorstMs = 0, perfWorstShown = 0;
+float perfFps = 0.0f;
+int aiThinkMs = -1;
+
 struct Settings {
     int musicVol = 35;
     int sfxVol = 100;
@@ -103,15 +114,17 @@ struct Settings {
     int camSpeed = 1; // 0 slow, 1 normal, 2 fast
     int scene = 0;    // index into SCENES (rendering section)
     int quality = 2;  // 0 Low, 1 Medium, 2 High (Graphics tab)
+    bool perf = false; // performance overlay (Graphics tab)
 };
 Settings settings;
 
 void SaveSettings() {
     FILE* f = fopen("settings.txt", "w");
     if (!f) return;
-    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\n",
+    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
-            settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality);
+            settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
+            settings.perf ? 1 : 0);
     fclose(f);
 }
 
@@ -128,6 +141,7 @@ void LoadSettings() {
         else if (sscanf(line, "cam=%d", &v) == 1) settings.camSpeed = max(0, min(2, v));
         else if (sscanf(line, "scene=%d", &v) == 1) settings.scene = max(0, min(3, v));
         else if (sscanf(line, "quality=%d", &v) == 1) settings.quality = max(0, min(2, v));
+        else if (sscanf(line, "perf=%d", &v) == 1) settings.perf = (v != 0);
     }
     fclose(f);
 }
@@ -2131,7 +2145,7 @@ void CastOneShadow(const float m[16], int code, float wx, float wz, float scale,
     glPopMatrix();
 }
 
-void DrawShadowCasters(const float m[16]) {
+void DrawShadowCasters(const float m[16], bool includeTrays) {
     for (int sq = 0; sq < 64; sq++) {
         if (state.b[sq] == 0) continue;
         if (anim.active && sq == anim.to) continue;
@@ -2153,7 +2167,7 @@ void DrawShadowCasters(const float m[16]) {
             CastOneShadow(m, anim.rookCode, rfx + (rtx - rfx) * e, rz, 1.0f, sin(3.14159f * t) * 0.15f);
         }
     }
-    {   // captured trays - same layout as DrawCapturedTrays
+    if (includeTrays) {   // captured trays - same layout as DrawCapturedTrays
         const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
         int curW[7] = {0}, curB[7] = {0};
         for (int i = 0; i < 64; i++) {
@@ -2195,7 +2209,7 @@ void DrawProjectedShadows() {
     glEnable(GL_STENCIL_TEST);
     glStencilFunc(GL_ALWAYS, 1, 0xff);
     glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-    DrawShadowCasters(m);
+    DrawShadowCasters(m, true);
 
     bool soft = (settings.quality == 2);
     if (soft) { // a second, jittered projection feathers the edge (marked 2)
@@ -2206,7 +2220,7 @@ void DrawProjectedShadows() {
         BuildShadowMatrix(m2, lx - lz / gl2 * 0.6f, ly, lz + lx / gl2 * 0.6f);
         glStencilFunc(GL_NOTEQUAL, 1, 0xff);
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-        DrawShadowCasters(m2);
+        DrawShadowCasters(m2, false);
     }
 
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -2422,6 +2436,13 @@ void DrawHUD() {
         Text(12, winH - 68, info, small, infoInk, infoInk, infoInk);
     }
 
+    if (settings.perf && !reviewing) {
+        char pb[96];
+        if (aiThinkMs >= 0) snprintf(pb, sizeof(pb), "FPS %.0f - worst frame %d ms - AI think %.2f s", perfFps, perfWorstShown, aiThinkMs / 1000.0f);
+        else snprintf(pb, sizeof(pb), "FPS %.0f - worst frame %d ms", perfFps, perfWorstShown);
+        int tw = (int)glutBitmapLength(small, (const unsigned char*)pb);
+        Text(winW - tw - 12, 46, pb, small, 0.35f, 0.85f, 0.45f);
+    }
     if (gameOver && !reviewing) {
         string title, sub;
         GameOverParts(title, sub);
@@ -2598,14 +2619,15 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 4;
+const int GRAPHICS_ROWS = 5;
 
 string GraphicsRowLabel(int i) {
     switch (i) {
         case 0: return string("Shadows: ") + (settings.shadows == 0 ? "Off" : settings.shadows == 1 ? "Low" : "High");
         case 1: return string("Piece animation: ") + (settings.anim ? "On" : "Off");
         case 2: return string("Quality: ") + (settings.quality == 0 ? "Low" : settings.quality == 1 ? "Medium" : "High");
-        case 3: return "Back";
+        case 3: return string("Performance overlay: ") + (settings.perf ? "On" : "Off");
+        case 4: return "Back";
     }
     return "";
 }
@@ -2621,6 +2643,7 @@ void GraphicsAdjust(int dir) {
         case 0: settings.shadows = (settings.shadows + dir + 3) % 3; break;
         case 1: if (dir != 0) settings.anim = !settings.anim; break;
         case 2: settings.quality = (settings.quality + dir + 3) % 3; break;
+        case 3: if (dir != 0) settings.perf = !settings.perf; break;
     }
     SaveSettings();
     glutPostRedisplay();
@@ -2762,7 +2785,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.11", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.11.1", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -3239,7 +3262,12 @@ void OnTimer(int) {
     }
     if (aiPending && !reviewing && ui == UI_GAME && !paused) {
         aiWait += dt;
-        if (aiWait >= 0.5f) { aiPending = false; AIMove(); }
+        if (aiWait >= 0.5f) {
+            aiPending = false;
+            int t0 = glutGet(GLUT_ELAPSED_TIME);
+            AIMove();
+            aiThinkMs = glutGet(GLUT_ELAPSED_TIME) - t0;
+        }
     }
     glutPostRedisplay();
     glutTimerFunc(16, OnTimer, 0);
@@ -3250,7 +3278,27 @@ void OnReshape(int w, int h) {
     glViewport(0, 0, w, h);
 }
 
+// -------------------- performance measurement (v1.11.1) --------------------
+void PerfFrameTick() {
+    int nowMs = glutGet(GLUT_ELAPSED_TIME);
+    if (perfLastFrameMs != 0 && perfWindowStart != 0) {
+        int gap = nowMs - perfLastFrameMs;
+        if (gap > perfWorstMs) perfWorstMs = gap;
+    }
+    perfLastFrameMs = nowMs;
+    if (perfWindowStart == 0) { perfWindowStart = nowMs; perfFrames = 0; return; }
+    perfFrames++;
+    if (nowMs - perfWindowStart >= 500) {
+        perfFps = perfFrames * 1000.0f / (nowMs - perfWindowStart);
+        perfWorstShown = perfWorstMs;
+        perfFrames = 0;
+        perfWindowStart = nowMs;
+        perfWorstMs = 0;
+    }
+}
+
 void DisplayAll() {
+    PerfFrameTick();
     OnDisplay();
     if (ui == UI_MENU) DrawMenu();
     else if (ui == UI_CONTROLS) DrawControls();
@@ -3277,7 +3325,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.11");
+    glutCreateWindow("Chess - Staunton v1.11.1");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);

@@ -321,3 +321,19 @@ with today's rendering as Low.
   the fringe; the shadow fill rides at tile height).
 - First texture pass was too tan/dark — lightened the maple and
   deepened the walnut before shipping, verified by crops.
+
+## v1.11.1 — Performance pass · 25 Nov 2026
+
+Youssef reported the game feels laggy on his laptop. Root cause
+found in the repo's own project file: the Code::Blocks Debug
+target (what F9 builds) had -g and NO optimization, so he has
+been running an unoptimized build all along — the AI search
+suffers most. Fix shipped in the repo: Staunton.cbp's Debug
+target now also carries -O2 (Release already had it), so the
+usual Pull -> F9 habit produces an optimized build.
+In-game: a Performance overlay row in the Graphics tab shows
+FPS, worst frame gap and AI think time (measured around the
+search), so lag can be diagnosed from his screen instead of
+guessed. Soft-shadow fringe pass no longer re-projects the
+captured trays. (Checker note: the VM's software renderer does
+14 FPS at High — not representative of his Quadro.)
