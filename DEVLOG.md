@@ -94,3 +94,15 @@ sideways, and the shadows fit neither the pieces nor the board.
   Each piece's shadow is now sized from its model's measured base
   radius (0.21–0.27), with the offset scaled to match.
 - Engine code untouched in this round.
+
+## v1.3.2 — Knight centring fix · 25 Nov 2026
+
+- Youssef's catch again: the knight still did not sit centred on its
+  square. Measured, not eyeballed: the knight's base disc centre was at
+  z = −0.0375 while every other piece's base sits at exactly (0, 0) —
+  a leftover of the v1.3.1 rotation rebake, which centred the piece's
+  bounding box rather than its base.
+- Fix: translated knight.obj by +0.0375 in z so the base disc centre is
+  exactly (0, 0), matching the other five pieces. Re-measured after the
+  fix (disc centre and vertex centroid both 0.0000) and verified in a
+  start-position render. No code change in this round.
