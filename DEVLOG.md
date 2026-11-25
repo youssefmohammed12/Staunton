@@ -489,3 +489,41 @@ captures go straight to the tray as before.
 Verified: Linux build, Windows cross-compile, renders for
 the markers, the Garden HUD, and the flight (frozen
 mid-arc; the landed frame shows the pawn in its slot).
+
+## v1.17 — "Light, not paint" · 25 Nov 2026
+
+Problem: two successive marker/HUD redesigns (v1.15, v1.16)
+verified in small software renders did not hold up at
+fullscreen on the target display — flat web-style overlays
+read as pasted onto a 3D scene. The reference chosen for the
+correction is Chess Ultra, a 3D game: its markers are light
+inside the scene and its interface is two corner plates.
+
+Markers: all flat overlays replaced by feathered radial
+glows (concentric discs, alpha rising toward the centre).
+Selection is a warm gold pool of light on the square; quiet
+moves are small soft discs of the same light; captures are a
+feathered ring of light around the enemy piece's base; the
+last move is a faint feathered wash; hover only lifts the
+light on a square. Check keeps its red glow, now drawn by
+the same glow helper. The hint keeps a cool tint so a
+suggestion never reads as a move.
+
+HUD: the evaluation bar, footer strip, status pill and the
+scattered corner chips are removed. Two slim corner plates
+carry name + clock (the AI's plate names its level; a gold
+edge marks the side to move; clock figures turn red under
+30 seconds). Evaluation, material, clock/theme and the last
+eight full moves fold into one side plate on the right edge.
+A single bottom-centre status line appears only when there
+is news — check, draw offers, messages; a bare side-to-move
+state stays silent.
+
+Method: one build against the reference instead of another
+blind redesign; verified in renders on two scenes (Garden,
+Study) with a held selection, with final judgement reserved
+for the target display at fullscreen.
+
+Verified: Linux build clean; Windows cross-compile clean;
+renders confirm marker placement (d2 selected, d3/d4
+targets, a6 last-move wash) and the plate layout.

@@ -14,11 +14,11 @@ Personal project by Youssef Mohamed. Private for now.
   folder is missing, the game falls back to built-in lathe-turned pieces.
 - **Feel** — pieces glide (knights hop), a clickable spinning 3D promotion
   picker, captured pieces arc through the air to mini 3D trays at the sides,
-  orbit camera with zoom, legal-move dots and capture rings, last-move and
-  check highlights.
+  orbit camera with zoom, legal moves shown as pools of warm light on the
+  squares, last-move and check glows.
 - **Brain** — alpha-beta search with quiescence and move ordering,
   piece-square-table evaluation, an opening book, three difficulty levels,
-  hint key and a live evaluation bar.
+  hint key and a live evaluation readout.
 - **Match furniture** — chess clocks, move list in algebraic notation,
   material count, undo, restart, board flip.
 - **Real app (v1.4)** — save/load games as PGN (`game.pgn` beside the

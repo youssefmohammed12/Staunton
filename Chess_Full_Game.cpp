@@ -1,5 +1,18 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.17 "Light, not paint": the board markers change language
+//  from flat web overlays to the way a 3D game (Chess Ultra)
+//  draws them - warm gold light pooled on the squares. The
+//  selection is a feathered radial glow, quiet moves are small
+//  soft discs of light, captures are a feathered ring of light
+//  around the enemy piece's base, the last move is a faint
+//  feathered wash, hover merely lifts the light on a square,
+//  and check keeps its red glow. The HUD strips back to two
+//  slim corner plates (name + clock; the AI's level rides in
+//  its plate), one side plate carrying eval, material and the
+//  last moves, and a single bottom-centre status line that
+//  appears only when there is news. The eval bar, the footer
+//  strip and the scattered corner chips are gone.
 //  v1.16 "Copied from the best": the markers now use
 //  Chessground's own published values (Lichess's board) -
 //  move dots rgba(20,85,30,0.5) at 21% with the dark rim,
@@ -2508,6 +2521,32 @@ void MarkerRing(float cx, float cz, float rIn, float rOut, float y, float r, flo
     glEnd();
 }
 
+// soft radial glow (v1.17, Chess Ultra language): concentric discs,
+// faint at the rim and hot in the centre, so a marker reads as light
+// pooled on the board instead of a shape pasted onto it
+void GlowDisc(float cx, float cz, float rad, float y, float r, float g, float b, float a) {
+    static const float LAYERS[5][2] = {
+        {1.00f, 0.16f}, {0.80f, 0.30f}, {0.60f, 0.48f}, {0.42f, 0.70f}, {0.26f, 0.95f}
+    };
+    for (int i = 0; i < 5; i++)
+        MarkerDisc(cx, cz, rad * LAYERS[i][0], y, r, g, b, a * LAYERS[i][1]);
+}
+
+// a ring of light with feathered edges (capture targets)
+void GlowRing(float cx, float cz, float y, float r, float g, float b, float a) {
+    MarkerRing(cx, cz, 0.34f, 0.54f, y, r, g, b, a * 0.30f);
+    MarkerRing(cx, cz, 0.38f, 0.50f, y, r, g, b, a * 0.55f);
+    MarkerRing(cx, cz, 0.41f, 0.47f, y, r, g, b, a * 0.80f);
+}
+
+// a square wash with feathered edges (last move): nested quads whose
+// alphas stack toward the middle
+void GlowSquare(float cx, float cz, float y, float r, float g, float b, float a) {
+    MarkerQuad(cx, cz, 0.50f, y, r, g, b, a * 0.38f);
+    MarkerQuad(cx, cz, 0.42f, y, r, g, b, a * 0.34f);
+    MarkerQuad(cx, cz, 0.34f, y, r, g, b, a * 0.30f);
+}
+
 void MarkerBorder(float cx, float cz, float y, float r, float g, float b, float a) {
     glColor4f(r, g, b, a);
     float o = 0.462f, w = 0.05f;
@@ -2566,29 +2605,28 @@ void DrawBoard() {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
     float my = (settings.quality == 2) ? 0.016f : 0.004f;
+    // v1.17: every marker is light, not paint — warm gold glows pooled
+    // on the squares (Chess Ultra language), feathered at the edges
     if (lastMoveFrom >= 0) {
-        MarkerQuad(lastMoveFrom % 8 - 4 + 0.5f, lastMoveFrom / 8 - 4 + 0.5f, 0.5f, my, 0.61f, 0.78f, 0.0f, 0.41f);
-        MarkerQuad(lastMoveTo % 8 - 4 + 0.5f, lastMoveTo / 8 - 4 + 0.5f, 0.5f, my, 0.61f, 0.78f, 0.0f, 0.41f);
+        GlowSquare(lastMoveFrom % 8 - 4 + 0.5f, lastMoveFrom / 8 - 4 + 0.5f, my, 1.0f, 0.80f, 0.42f, 0.34f);
+        GlowSquare(lastMoveTo % 8 - 4 + 0.5f, lastMoveTo / 8 - 4 + 0.5f, my, 1.0f, 0.80f, 0.42f, 0.34f);
     }
-    if (checkSq >= 0) { // a soft red glow under the king, not a painted square
+    if (checkSq >= 0) { // the red glow stays: it was already light, not paint
         float kx = checkSq % 8 - 4 + 0.5f, kz = checkSq / 8 - 4 + 0.5f;
-        MarkerDisc(kx, kz, 0.54f, my, 0.66f, 0.0f, 0.0f, 0.18f);
-        MarkerDisc(kx, kz, 0.45f, my, 0.78f, 0.0f, 0.0f, 0.40f);
-        MarkerDisc(kx, kz, 0.33f, my, 0.91f, 0.0f, 0.0f, 0.70f);
-        MarkerDisc(kx, kz, 0.20f, my, 1.0f, 0.0f, 0.0f, 0.95f);
+        GlowDisc(kx, kz, 0.56f, my, 0.92f, 0.10f, 0.05f, 0.95f);
     }
     if (selectedFrom >= 0) {
         float sx = selectedFrom % 8 - 4 + 0.5f, sz = selectedFrom / 8 - 4 + 0.5f;
-        MarkerQuad(sx, sz, 0.5f, my, 0.08f, 0.33f, 0.12f, 0.50f);
+        GlowDisc(sx, sz, 0.64f, my, 1.0f, 0.78f, 0.36f, 0.90f);
     }
     if (hoverSq >= 0 && ui == UI_GAME && !paused && !gameOver && !anim.active && !(aiEnabled && state.wt == aiPlaysWhite)) {
         float hx = hoverSq % 8 - 4 + 0.5f, hz = hoverSq / 8 - 4 + 0.5f;
         if (selectedFrom >= 0) {
             for (size_t i = 0; i < currentLegal.size(); i++)
-                if (currentLegal[i].from == selectedFrom && currentLegal[i].to == hoverSq) { MarkerQuad(hx, hz, 0.5f, my + 0.001f, 0.08f, 0.33f, 0.12f, 0.30f); break; }
+                if (currentLegal[i].from == selectedFrom && currentLegal[i].to == hoverSq) { MarkerQuad(hx, hz, 0.5f, my + 0.001f, 1.0f, 0.95f, 0.85f, 0.10f); break; }
         } else if (state.b[hoverSq] != 0 && (state.b[hoverSq] > 0) == state.wt) {
             for (size_t i = 0; i < currentLegal.size(); i++)
-                if (currentLegal[i].from == hoverSq) { MarkerQuad(hx, hz, 0.5f, my + 0.001f, 0.08f, 0.33f, 0.12f, 0.22f); break; }
+                if (currentLegal[i].from == hoverSq) { MarkerQuad(hx, hz, 0.5f, my + 0.001f, 1.0f, 0.95f, 0.85f, 0.07f); break; }
         }
     }
     if (selectedFrom >= 0 && !gameOver && !anim.active) {
@@ -2597,18 +2635,15 @@ void DrawBoard() {
             if (m.from != selectedFrom) continue;
             float cx = m.to % 8 - 4 + 0.5f, cz = m.to / 8 - 4 + 0.5f;
             bool capture = state.b[m.to] != 0 || m.isEP;
-            if (capture) MarkerRing(cx, cz, 0.38f, 0.50f, my, 0.08f, 0.33f, 0.0f, 0.50f);
-            else {
-                MarkerDisc(cx, cz, 0.21f, my, 0.08f, 0.33f, 0.12f, 0.50f);
-                MarkerRing(cx, cz, 0.21f, 0.245f, my, 0.0f, 0.0f, 0.0f, 0.30f);
-            }
+            if (capture) GlowRing(cx, cz, my, 1.0f, 0.72f, 0.32f, 0.85f);
+            else GlowDisc(cx, cz, 0.30f, my, 1.0f, 0.82f, 0.45f, 0.60f);
         }
     }
-    if (hintActive) {
+    if (hintActive) { // the hint keeps its own cool tint: a suggestion, not a move
         float hx = hintTo % 8 - 4 + 0.5f, hz = hintTo / 8 - 4 + 0.5f;
-        MarkerRing(hx, hz, 0.38f, 0.50f, my, 0.10f, 0.62f, 0.68f, 0.85f);
+        GlowRing(hx, hz, my, 0.62f, 0.85f, 0.90f, 0.80f);
         float fx = hintFrom % 8 - 4 + 0.5f, fz = hintFrom / 8 - 4 + 0.5f;
-        MarkerDisc(fx, fz, 0.13f, my, 0.10f, 0.62f, 0.68f, 0.60f);
+        GlowDisc(fx, fz, 0.26f, my, 0.62f, 0.85f, 0.90f, 0.55f);
     }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
@@ -2991,90 +3026,56 @@ void DrawHUD() {
     void* big = GLUT_BITMAP_HELVETICA_18;
     void* small = GLUT_BITMAP_HELVETICA_12;
 
-    // evaluation bar (left edge): white's share of the position
+    // v1.17 HUD (Chess Ultra arrangement): two slim plates in the top
+    // corners carry name + clock; the game record lives in one side
+    // plate; a single status line speaks only when there is news.
+    // The board is the interface.
     int eval = EvalBoard(state);
-    double frac = 1.0 / (1.0 + exp(-eval / 250.0));
-    if (frac < 0.02) frac = 0.02;
-    if (frac > 0.98) frac = 0.98;
-    glColor3f(0.12f, 0.12f, 0.12f);
-    glBegin(GL_QUADS);
-        glVertex2f(0, 0); glVertex2f(12, 0); glVertex2f(12, winH); glVertex2f(0, winH);
-    glEnd();
-    glColor3f(0.95f, 0.95f, 0.93f);
-    glBegin(GL_QUADS);
-        glVertex2f(0, 0); glVertex2f(12, 0); glVertex2f(12, (float)(frac * winH)); glVertex2f(0, (float)(frac * winH));
-    glEnd();
-    glColor3f(1.0f, 0.78f, 0.30f); // centre tick: the equal-position line
-    glBegin(GL_QUADS);
-        glVertex2f(0, winH / 2.0f - 1); glVertex2f(12, winH / 2.0f - 1); glVertex2f(12, winH / 2.0f + 1); glVertex2f(0, winH / 2.0f + 1);
-    glEnd();
-    glColor3f(0.45f, 0.45f, 0.45f);
-    glBegin(GL_LINE_LOOP);
-        glVertex2f(0.5f, 0.5f); glVertex2f(11.5f, 0.5f); glVertex2f(11.5f, winH - 0.5f); glVertex2f(0.5f, winH - 0.5f);
-    glEnd();
-    char evalBuf[32];
-    snprintf(evalBuf, sizeof(evalBuf), "%+.1f", eval / 100.0);
-    bool darkScene = (SCENES[settings.scene].kind == 1 || SCENES[settings.scene].kind == 3);
-    float inkDim = darkScene ? 0.72f : 0.25f;
-    {
-        string es = string("Eval ") + evalBuf;
-        float ew = (float)TextWidth(es, small);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.05f, 0.06f, 0.05f, 0.55f);
-        glBegin(GL_QUADS);
-            glVertex2f(16, 16); glVertex2f(28 + ew, 16); glVertex2f(28 + ew, 38); glVertex2f(16, 38);
-        glEnd();
-        glDisable(GL_BLEND);
-        Text(22, 24, es, small, 0.88f, 0.88f, 0.84f);
-    }
 
-    // clock panels (v1.15): a dark chip behind each clock, a gold edge
-    // on the side to move, red figures under 30 seconds
-    auto clockPanel = [&](bool leftSide, bool active, double secs, const string& label) {
-        float tw = (float)TextWidth(label, big);
-        float pw = tw + 30, ph = 36;
-        float x0 = leftSide ? 10 : winW - 10 - pw;
-        float y1 = winH - 12, y0 = y1 - ph;
+    auto plateRect = [&](float x0, float y0, float x1, float y1, bool active) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glColor4f(0.05f, 0.06f, 0.05f, 0.72f);
         glBegin(GL_QUADS);
-            glVertex2f(x0, y0); glVertex2f(x0 + pw, y0); glVertex2f(x0 + pw, y1); glVertex2f(x0, y1);
+            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
         glEnd();
         glDisable(GL_BLEND);
         if (active) glColor3f(1.0f, 0.78f, 0.30f); else glColor3f(0.45f, 0.45f, 0.45f);
         glBegin(GL_LINE_LOOP);
-            glVertex2f(x0, y0); glVertex2f(x0 + pw, y0); glVertex2f(x0 + pw, y1); glVertex2f(x0, y1);
+            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
         glEnd();
+    };
+    auto sideName = [&](bool whiteSide) -> string {
+        if (aiEnabled) {
+            if (whiteSide == aiPlaysWhite) {
+                const char* l = (aiLevel == 0) ? "Easy" : (aiLevel == 1) ? "Medium" : "Hard";
+                return string("COMPUTER - ") + l;
+            }
+            return "YOU";
+        }
+        return whiteSide ? "WHITE" : "BLACK";
+    };
+    auto clockPlate = [&](bool leftSide, bool whiteSide) {
+        string name = sideName(whiteSide);
+        string clk = clocksOn ? ClockText(whiteSide ? state.wc : state.bc) : string("--:--");
+        float nw = (float)TextWidth(name, small), cw2 = (float)TextWidth(clk, big);
+        float pw = nw + cw2 + 46; if (pw < 176) pw = 176;
+        float x0 = leftSide ? 10 : winW - 10 - pw;
+        float y1 = winH - 12, y0 = y1 - 38;
+        bool active = (state.wt == whiteSide) && !gameOver;
+        plateRect(x0, y0, x0 + pw, y1, active);
+        double secs = whiteSide ? state.wc : state.bc;
         bool low = clocksOn && secs < 30.0 && !gameOver;
         float r = low ? 1.0f : (active ? 0.98f : 0.72f);
         float g = low ? 0.35f : (active ? 0.95f : 0.72f);
         float b = low ? 0.30f : (active ? 0.88f : 0.72f);
-        Text(x0 + 15, y0 + 12, label, big, r, g, b);
+        Text(x0 + 14, y0 + 15, name, small, 0.82f, 0.82f, 0.78f);
+        Text(x0 + pw - 14 - cw2, y0 + 11, clk, big, r, g, b);
     };
-    clockPanel(true, state.wt, state.wc, "WHITE  " + (clocksOn ? ClockText(state.wc) : string("--:--")));
-    clockPanel(false, !state.wt, state.bc, "BLACK  " + (clocksOn ? ClockText(state.bc) : string("--:--")));
+    clockPlate(true, true);
+    clockPlate(false, false);
 
-    if (!promoPending) { // status pill behind the top-centre line (v1.15)
-        string topLine = (!hintText.empty() && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs) ? hintText : statusText;
-        float tw = (float)TextWidth(topLine, big);
-        float px0 = winW / 2.0f - tw / 2 - 18, px1 = winW / 2.0f + tw / 2 + 18;
-        float py0 = winH - 46, py1 = winH - 14;
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.05f, 0.06f, 0.05f, 0.72f);
-        glBegin(GL_QUADS);
-            glVertex2f(px0, py0); glVertex2f(px1, py0); glVertex2f(px1, py1); glVertex2f(px0, py1);
-        glEnd();
-        glDisable(GL_BLEND);
-        glColor3f(0.45f, 0.45f, 0.45f);
-        glBegin(GL_LINE_LOOP);
-            glVertex2f(px0, py0); glVertex2f(px1, py0); glVertex2f(px1, py1); glVertex2f(px0, py1);
-        glEnd();
-    }
-    if (promoPending) {
-        TextCentered(winW / 2.0f, winH - 28, "Choose your promotion piece", big, 0.98f, 0.50f, 0.44f);
+    if (promoPending) { // dark backdrop behind the promotion picker pieces
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glColor4f(0.10f, 0.12f, 0.10f, 0.88f);
@@ -3084,73 +3085,59 @@ void DrawHUD() {
             glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
         glEnd();
         glDisable(GL_BLEND);
-    } else if (!hintText.empty() && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs) {
-        TextCentered(winW / 2.0f, winH - 28, hintText, big, 0.45f, 0.85f, 0.88f);
-    } else {
-        TextCentered(winW / 2.0f, winH - 28, statusText, big, 0.95f, 0.93f, 0.88f);
     }
-
-    if (aiEnabled) {
-        const char* lvl = (aiLevel == 0) ? "Easy" : (aiLevel == 1) ? "Medium" : "Hard";
-        string aiLine = string("AI: ") + (aiPlaysWhite ? "White" : "Black") + " - " + lvl;
-        float aw = (float)TextWidth(aiLine, small);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.05f, 0.06f, 0.05f, 0.55f);
-        glBegin(GL_QUADS);
-            glVertex2f(winW - 24 - aw, winH - 68); glVertex2f(winW - 2, winH - 68); glVertex2f(winW - 2, winH - 48); glVertex2f(winW - 24 - aw, winH - 48);
-        glEnd();
-        glDisable(GL_BLEND);
-        Text(winW - 12 - TextWidth(aiLine, small), winH - 58, aiLine, small, 0.88f, 0.88f, 0.84f);
-    }
-
-    const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
-    const int val[7] = {0, 100, 320, 330, 500, 900, 0};
-    int curW[7] = {0}, curB[7] = {0};
-    for (int i = 0; i < 64; i++) {
-        int p = state.b[i];
-        if (p > 0) curW[p]++; else if (p < 0) curB[-p]++;
-    }
-    int matDiff = 0;
-    for (int t = PAWN; t <= QUEEN; t++)
-        matDiff += ((initCount[t] - curB[t]) - (initCount[t] - curW[t])) * val[t];
-    if (matDiff != 0) {
-        char buf[32];
-        snprintf(buf, sizeof(buf), "%+.1f", matDiff / 100.0);
-        string ms = string("Material: ") + (matDiff > 0 ? "White " : "Black ") + buf;
-        float mw = (float)TextWidth(ms, small);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.05f, 0.06f, 0.05f, 0.55f);
-        glBegin(GL_QUADS);
-            glVertex2f(winW - 24 - mw, 16); glVertex2f(winW - 2, 16); glVertex2f(winW - 2, 38); glVertex2f(winW - 24 - mw, 38);
-        glEnd();
-        glDisable(GL_BLEND);
-        Text(winW - 12 - TextWidth(ms, small), 24, ms, small, 0.88f, 0.88f, 0.84f);
-    }
-
-    if (!promoPending) {
+    // one status line, bottom centre, only when there is something to
+    // say — a bare "White to move" stays silent (v1.17)
+    {
         string line;
-        if (!moveLog.empty()) {
-            size_t start = moveLog.size() > 12 ? moveLog.size() - 12 : 0;
-            for (size_t i = start; i < moveLog.size(); i++) {
-                if (i % 2 == 0) line += to_string(i / 2 + 1) + ". ";
-                line += moveLog[i] + "  ";
-            }
+        if (promoPending) line = "Choose your promotion piece";
+        else if (!hintText.empty() && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs) line = hintText;
+        else if (!gameOver && statusText != "White to move" && statusText != "Black to move") line = statusText;
+        if (!line.empty()) {
+            float tw = (float)TextWidth(line, big);
+            plateRect(winW / 2.0f - tw / 2 - 16, 26, winW / 2.0f + tw / 2 + 16, 58, false);
+            TextCentered(winW / 2.0f, 37, line, big, 0.95f, 0.93f, 0.88f);
         }
-        string info = string("Clock: ") + TC_LIST[activeTc].name + "   Theme: " + THEMES[themeIndex].name;
-        float cw = (float)TextWidth(line, small), iw = (float)TextWidth(info, small);
-        float chipW = (cw > iw ? cw : iw) + 24;
-        float chipTop = winH - 50, chipBot = line.empty() ? winH - 64 : winH - 82;
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.05f, 0.06f, 0.05f, 0.55f);
-        glBegin(GL_QUADS);
-            glVertex2f(4, chipBot); glVertex2f(4 + chipW, chipBot); glVertex2f(4 + chipW, chipTop); glVertex2f(4, chipTop);
-        glEnd();
-        glDisable(GL_BLEND);
-        if (!line.empty()) Text(16, winH - 56, line, small, 0.88f, 0.88f, 0.84f);
-        Text(16, line.empty() ? winH - 56 : winH - 74, info, small, 0.78f, 0.78f, 0.74f);
+    }
+
+    // one side plate on the right edge carries the record of the game —
+    // eval, material, clock/theme, and the last moves — as a single
+    // designed object instead of loose chips in the corners (v1.17)
+    {
+        const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
+        const int val[7] = {0, 100, 320, 330, 500, 900, 0};
+        int curW[7] = {0}, curB[7] = {0};
+        for (int i = 0; i < 64; i++) {
+            int p = state.b[i];
+            if (p > 0) curW[p]++; else if (p < 0) curB[-p]++;
+        }
+        int matDiff = 0;
+        for (int t = PAWN; t <= QUEEN; t++)
+            matDiff += ((initCount[t] - curB[t]) - (initCount[t] - curW[t])) * val[t];
+        float px1 = winW - 10, px0 = px1 - 236;
+        float py1 = winH - 62, py0 = 64;
+        plateRect(px0, py0, px1, py1, false);
+        float tx = px0 + 14;
+        float ty = py1 - 24;
+        char eb[40];
+        snprintf(eb, sizeof(eb), "Eval  %+.1f", eval / 100.0);
+        Text(tx, ty, eb, small, 0.88f, 0.88f, 0.84f); ty -= 18;
+        if (matDiff != 0) {
+            char mb[48];
+            snprintf(mb, sizeof(mb), "Material  %s %+.1f", matDiff > 0 ? "White" : "Black", matDiff / 100.0);
+            Text(tx, ty, mb, small, 0.78f, 0.78f, 0.74f); ty -= 18;
+        }
+        Text(tx, ty, string("Clock  ") + TC_LIST[activeTc].name + "    Theme  " + THEMES[themeIndex].name, small, 0.78f, 0.78f, 0.74f); ty -= 26;
+        size_t total = moveLog.size();
+        size_t full = (total + 1) / 2;
+        size_t firstFull = full > 8 ? full - 8 : 0; // the last 8 full moves
+        for (size_t f = firstFull; f * 2 < total; f++) {
+            string row = to_string(f + 1) + ".  " + moveLog[f * 2];
+            if (f * 2 + 1 < total) row += "    " + moveLog[f * 2 + 1];
+            Text(tx, ty, row, small, 0.88f, 0.88f, 0.84f);
+            ty -= 17;
+            if (ty < py0 + 14) break;
+        }
     }
 
     if (settings.perf && !reviewing) {
@@ -3176,16 +3163,6 @@ void DrawHUD() {
         TextCentered(winW / 2.0f, winH / 2.0f - 4, sub, small, 0.85f, 0.85f, 0.80f);
         TextCentered(winW / 2.0f, winH / 2.0f - 34, "N: new game   -   arrows: review   -   P: save PGN", small, 0.65f, 0.70f, 0.65f);
     }
-
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glColor4f(0.05f, 0.06f, 0.05f, 0.45f);
-    glBegin(GL_QUADS);
-        glVertex2f(12, 0); glVertex2f(winW, 0); glVertex2f(winW, 20); glVertex2f(12, 20);
-    glEnd();
-    glDisable(GL_BLEND);
-    TextCentered(winW / 2.0f, 10, "Click piece + square to move  |  Drag: orbit  |  Wheel: zoom  |  H hint  |  U undo  |  F flip  |  Esc menu  |  F11 fullscreen",
-                 GLUT_BITMAP_HELVETICA_10, 0.78f, 0.78f, 0.74f);
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
@@ -3512,7 +3489,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.16", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.17", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -4075,7 +4052,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.16");
+    glutCreateWindow("Chess - Staunton v1.17");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -4179,6 +4156,24 @@ void InitGraphics(int argc, char** argv) {
     settings.quality = TESTV111;
     settings.shadows = 2;
     ui = UI_GAME;
+#endif
+#ifdef TESTV117
+    settings.scene = TESTV117;
+    ui = UI_GAME;
+    {
+        const char* mv[6] = {"e2e4","e7e5","g1f3","b8c6","f1b5","a7a6"};
+        for (int i = 0; i < 6; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        selectedFrom = 51; // the d2 pawn, held selected: glow + move discs
+        currentLegal = LegalMoves(state, state.wt);
+        camPhi = 52.0f; camDist = 11.5f;
+    }
 #endif
     camThetaT = camTheta; camPhiT = camPhi; camDistT = camDist; // test hooks set the camera directly
     glutDisplayFunc(DisplayAll);
