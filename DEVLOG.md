@@ -562,3 +562,40 @@ Verified: Linux build clean; Windows cross-compile clean;
 renders of the same Study position in both framings
 (normal and cinematic) confirm the preset and that the
 default is unchanged.
+
+## v1.19 — The new Study · 25 Nov 2026
+
+The deferred scene rebuild, first room. The Study is now
+furnished with real models (Poly Haven, CC0) instead of
+boxes: a wooden dining table under the board, two ornate
+armchairs, a side table with a vase, two bookshelf units, a
+grandfather clock, a framed picture, and a stack of
+encyclopedias on the table. The room floor drops to real
+furniture depth and the rug grows to match.
+
+Support work: a multi-material OBJ loader (the piece loader
+is single-material) — each usemtl group in a model gets its
+own display list and the diffuse BMP named in the model's
+.mtl. Models were converted from glTF with a small local
+converter; only diffuse maps are used, at 1k. The Poly
+Haven bookshelf unit ships empty, so its shelves are filled
+with simple coloured spines in a muted palette.
+
+Light discipline: one visible source. An industrial pendant
+hangs with its bulb exactly at the scene's light point, so
+the lamp model, the OpenGL shading, the projected piece
+shadows and the soft contact shadows under the furniture
+all agree on where the light comes from. The pendant sways
+with the light, as the old cone lamp did. Contact shadows
+are plain dark quads offset away from the light — furniture
+does not cast projected shadows yet.
+
+Asset note: Poly Haven's dining table model wears a
+gingham tablecloth; a plain wooden table from the same
+library is used instead. The other three scenes are
+untouched.
+
+Verified: Linux build clean; Windows cross-compile clean;
+renders in the normal and cinematic framings and from
+behind the board confirm the table contact, the lamp/light
+coincidence and the filled shelves.
