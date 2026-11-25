@@ -10,3 +10,7 @@ obj/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Staunton runtime files
+*.obj.bin
+settings.txt

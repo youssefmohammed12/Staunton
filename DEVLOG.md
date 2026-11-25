@@ -372,3 +372,17 @@ material/texture setup. Casters now project the low-poly lists
 (same silhouettes) with no material/texture state. Still to
 diagnose with him: whether Windows is running the game on the
 Quadro at all - the overlay numbers on High vs Low will say.
+
+## v1.12.2 — Startup + think budget · 25 Nov 2026
+
+Startup: the OBJ loader is now a fast pointer parser (was
+istringstream per line) with a binary cache - each .obj gets a
+.obj.bin twin (gitignored); later launches read floats, not
+text. Only the tiers the settings can use are loaded (High
+loads all; Medium skips the 29 MB full-detail parse; Low skips
+both new sets); raising quality/shadows mid-session tops up on
+demand. AI: iterative deepening under a hard budget - 0.3 s
+Easy, 0.8 s Medium, 1.5 s Hard - verified in a sharp middlegame
+where the uncapped search ground far past the cap: the AI
+answered in 1503 ms with the best move of the last completed
+depth. Hint capped at 0.6 s the same way.

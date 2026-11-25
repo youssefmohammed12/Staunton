@@ -1,5 +1,11 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.12.2 "Startup + think budget": models load through a fast
+//  parser with a binary cache (king.obj.bin beside each .obj -
+//  later launches skip the text parse), only the tiers the
+//  current settings use are loaded (others top up on demand),
+//  and the AI thinks under a hard budget (0.3/0.8/1.5 s by level)
+//  via iterative deepening, so Hard can never stall on a position.
 //  v1.12.1 "Lean shadows": shadow casters project the LOW-POLY
 //  lists (silhouette-identical, ~13x cheaper) and skip material
 //  and texture state - on High, shadows were two of the three
@@ -107,6 +113,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <sys/stat.h>
 using namespace std;
 
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
@@ -1257,7 +1264,20 @@ void OrderMoves(const GameState& s, vector<Move>& mv) {
     });
 }
 
+// think-time budget (v1.12.2): iterative deepening under a hard
+// deadline - the search unwinds when the budget is spent and the
+// best move of the last COMPLETED depth is played.
+int searchDeadlineMs = 2000000000;
+bool searchAborted = false;
+long searchNodes = 0;
+inline void SearchTick() {
+    if ((++searchNodes & 1023) == 0 && glutGet(GLUT_ELAPSED_TIME) > searchDeadlineMs)
+        searchAborted = true;
+}
+
 int Quiescence(GameState& s, int alpha, int beta) {
+    if (searchAborted) return 0;
+    SearchTick();
     bool inChk = InCheck(s, s.wt);
     int stand = EvalSide(s);
     if (!inChk) {
@@ -1283,6 +1303,8 @@ int Quiescence(GameState& s, int alpha, int beta) {
 }
 
 int Search(GameState& s, int depth, int alpha, int beta) {
+    if (searchAborted) return 0;
+    SearchTick();
     if (depth == 0) return Quiescence(s, alpha, beta);
     vector<Move> mv = LegalMoves(s, s.wt);
     if (mv.empty()) {
@@ -1347,6 +1369,27 @@ bool TryBookMove(Move& out) {
 }
 
 // ----------------------------- AI & hint -----------------------------
+bool RootIteration(int depth, int tolerance, Move& out, int& outScore) {
+    searchAborted = false;
+    vector<Move> mv = LegalMoves(state, state.wt);
+    if (mv.empty()) return false;
+    OrderMoves(state, mv);
+    int bestScore = -2000000;
+    vector<Move> best;
+    for (size_t i = 0; i < mv.size(); i++) {
+        GameState child = state;
+        Apply(child, mv[i]);
+        int sc = -Search(child, depth - 1, -2000000, 2000000);
+        if (searchAborted) return false; // partial iteration - discard it whole
+        if (sc > bestScore + tolerance) { bestScore = sc; best.clear(); best.push_back(mv[i]); }
+        else if (sc >= bestScore - tolerance) { if (sc > bestScore) bestScore = sc; best.push_back(mv[i]); }
+    }
+    if (best.empty()) return false;
+    outScore = bestScore;
+    out = best[rand() % best.size()];
+    return true;
+}
+
 void AIMove() {
     Move bookMove;
     if (TryBookMove(bookMove)) { DoMove(bookMove); return; }
@@ -1356,19 +1399,26 @@ void AIMove() {
         DoMove(mv[rand() % mv.size()]);
         return;
     }
-    int depth = (aiLevel == 0) ? 2 : (aiLevel == 1) ? 3 : 4;
+    int maxDepth = (aiLevel == 0) ? 2 : (aiLevel == 1) ? 3 : 4;
     int tolerance = (aiLevel == 0) ? 120 : 15;
-    OrderMoves(state, mv);
-    int bestScore = -2000000;
-    vector<Move> best;
-    for (size_t i = 0; i < mv.size(); i++) {
-        GameState child = state;
-        Apply(child, mv[i]);
-        int sc = -Search(child, depth - 1, -2000000, 2000000);
-        if (sc > bestScore + tolerance) { bestScore = sc; best.clear(); best.push_back(mv[i]); }
-        else if (sc >= bestScore - tolerance) { if (sc > bestScore) bestScore = sc; best.push_back(mv[i]); }
+    int budgetMs = (aiLevel == 0) ? 300 : (aiLevel == 1) ? 800 : 1500;
+    searchNodes = 0;
+    searchDeadlineMs = glutGet(GLUT_ELAPSED_TIME) + budgetMs;
+    Move chosen = mv[0];
+    bool have = false;
+    for (int d = 1; d <= maxDepth; d++) {
+        Move cand; int candScore = 0;
+        if (RootIteration(d, tolerance, cand, candScore)) {
+            chosen = cand;
+            have = true;
+            if (candScore > 90000) break; // forced mate - stop thinking
+        }
+        if (searchAborted) break;
     }
-    if (!best.empty()) DoMove(best[rand() % best.size()]);
+    searchDeadlineMs = 2000000000;
+    if (have) { DoMove(chosen); return; }
+    OrderMoves(state, mv);
+    DoMove(mv[0]);
 }
 
 void ShowHint() {
@@ -1379,12 +1429,17 @@ void ShowHint() {
     OrderMoves(state, mv);
     int bestScore = -2000000;
     Move best = mv[0];
+    searchAborted = false;
+    searchNodes = 0;
+    searchDeadlineMs = glutGet(GLUT_ELAPSED_TIME) + 600;
     for (size_t i = 0; i < mv.size(); i++) {
         GameState child = state;
         Apply(child, mv[i]);
         int sc = -Search(child, 2, -2000000, 2000000);
+        if (searchAborted) break;
         if (sc > bestScore) { bestScore = sc; best = mv[i]; }
     }
+    searchDeadlineMs = 2000000000;
     hintFrom = best.from;
     hintTo = best.to;
     hintText = "Hint: " + Notation(state, best, mv);
@@ -1735,96 +1790,189 @@ GLuint pieceTexLight[7] = {0, 0, 0, 0, 0, 0, 0};
 GLuint pieceTexDark[7] = {0, 0, 0, 0, 0, 0, 0};
 GLuint boardTex = 0;
 
-bool LoadObjAsList(const char* path, GLuint list) {
-    ifstream in(path);
-    if (!in) return false;
+// ---------------- OBJ loading: fast parse + binary cache (v1.12.2) ----------
+struct ObjCorner { float px, py, pz, nx, ny, nz, tu, tv; };
+
+static const char* ScanFloat(const char* p, float& out) {
+    while (*p == ' ' || *p == '\t') p++;
+    out = strtof(p, (char**)&p);
+    return p;
+}
+static const char* ScanInt(const char* p, int& out) {
+    while (*p == ' ' || *p == '\t') p++;
+    out = (int)strtol(p, (char**)&p, 10);
+    return p;
+}
+
+bool ParseObjFast(const char* path, vector<ObjCorner>& out) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    vector<char> buf((size_t)sz + 1);
+    if (sz > 0 && fread(buf.data(), 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return false; }
+    fclose(f);
+    buf[(size_t)sz] = '\0';
     vector<array<float, 3> > vs, ns;
     vector<array<float, 2> > ts;
-    struct Corner { int v, t, n; };
-    vector<array<Corner, 3> > tris;
-    string line;
-    while (getline(in, line)) {
-        if (line.rfind("v ", 0) == 0) {
-            istringstream ss(line.substr(2));
-            array<float, 3> a = {0, 0, 0};
-            ss >> a[0] >> a[1] >> a[2];
+    struct Idx { int v, t, n; };
+    vector<array<Idx, 3> > tris;
+    vs.reserve(60000); ns.reserve(60000); tris.reserve(60000);
+    const char* p = buf.data();
+    const char* end = p + sz;
+    while (p < end) {
+        if (p[0] == 'v' && p + 1 < end && p[1] == ' ') {
+            array<float, 3> a; p += 2;
+            p = ScanFloat(p, a[0]); p = ScanFloat(p, a[1]); p = ScanFloat(p, a[2]);
             vs.push_back(a);
-        } else if (line.rfind("vt ", 0) == 0) {
-            istringstream ss(line.substr(3));
-            array<float, 2> a = {0, 0};
-            ss >> a[0] >> a[1];
+        } else if (p[0] == 'v' && p + 2 < end && p[1] == 't' && p[2] == ' ') {
+            array<float, 2> a; p += 3;
+            p = ScanFloat(p, a[0]); p = ScanFloat(p, a[1]);
             ts.push_back(a);
-        } else if (line.rfind("vn ", 0) == 0) {
-            istringstream ss(line.substr(3));
-            array<float, 3> a = {0, 0, 0};
-            ss >> a[0] >> a[1] >> a[2];
+        } else if (p[0] == 'v' && p + 2 < end && p[1] == 'n' && p[2] == ' ') {
+            array<float, 3> a; p += 3;
+            p = ScanFloat(p, a[0]); p = ScanFloat(p, a[1]); p = ScanFloat(p, a[2]);
             ns.push_back(a);
-        } else if (line.rfind("f ", 0) == 0) {
-            istringstream ss(line.substr(2));
-            string tok;
-            vector<Corner> cs;
-            while (ss >> tok) {
-                Corner c;
-                c.t = -1; c.n = -1;
-                size_t p1 = tok.find('/');
-                c.v = atoi(tok.substr(0, p1).c_str()) - 1;
-                if (p1 != string::npos) {
-                    size_t p2 = tok.find('/', p1 + 1);
-                    if (p2 != string::npos) {
-                        if (p2 > p1 + 1) c.t = atoi(tok.substr(p1 + 1, p2 - p1 - 1).c_str()) - 1;
-                        c.n = atoi(tok.substr(p2 + 1).c_str()) - 1;
-                    } else {
-                        c.t = atoi(tok.substr(p1 + 1).c_str()) - 1;
-                    }
+        } else if (p[0] == 'f' && p + 1 < end && p[1] == ' ') {
+            p += 2;
+            Idx cs[16]; int nc = 0;
+            while (p < end && *p != '\n' && nc < 16) {
+                while (p < end && (*p == ' ' || *p == '\t')) p++;
+                if (p >= end || *p == '\n' || *p == '\r') break;
+                Idx c; c.t = -1; c.n = -1;
+                p = ScanInt(p, c.v); c.v--;
+                if (p < end && *p == '/') {
+                    p++;
+                    if (p < end && *p != '/') { p = ScanInt(p, c.t); c.t--; }
+                    if (p < end && *p == '/') { p++; p = ScanInt(p, c.n); c.n--; }
                 }
-                cs.push_back(c);
+                cs[nc++] = c;
             }
-            for (size_t i = 1; i + 1 < cs.size(); i++) {
-                array<Corner, 3> tri = {cs[0], cs[i], cs[i + 1]};
+            for (int i = 1; i + 1 < nc; i++) {
+                array<Idx, 3> tri = {cs[0], cs[i], cs[i + 1]};
                 tris.push_back(tri);
             }
         }
+        while (p < end && *p != '\n') p++;
+        if (p < end) p++;
     }
     if (vs.empty() || tris.empty()) return false;
     float maxY = 0.001f;
     for (size_t i = 0; i < vs.size(); i++) if (vs[i][1] > maxY) maxY = vs[i][1];
-    glNewList(list, GL_COMPILE);
-    glBegin(GL_TRIANGLES);
+    out.reserve(tris.size() * 3);
     for (size_t i = 0; i < tris.size(); i++) {
         for (int k = 0; k < 3; k++) {
-            const Corner& c = tris[i][k];
-            if (c.n >= 0 && c.n < (int)ns.size())
-                glNormal3f(ns[c.n][0], ns[c.n][1], ns[c.n][2]);
-            if (c.v >= 0 && c.v < (int)vs.size()) {
-                float vx = vs[c.v][0], vy = vs[c.v][1], vz = vs[c.v][2];
-                if (c.t >= 0 && c.t < (int)ts.size())
-                    glTexCoord2f(ts[c.t][0], ts[c.t][1]); // the model's own UVs (v1.12 sets)
-                else
-                    glTexCoord2f((atan2f(vz, vx) / 6.28318f + 0.5f) * 3.0f, (vy / maxY) * 1.5f);
-                glVertex3f(vx, vy, vz);
-            }
+            const Idx& c = tris[i][k];
+            if (c.v < 0 || c.v >= (int)vs.size()) continue;
+            ObjCorner oc;
+            oc.px = vs[c.v][0]; oc.py = vs[c.v][1]; oc.pz = vs[c.v][2];
+            if (c.n >= 0 && c.n < (int)ns.size()) { oc.nx = ns[c.n][0]; oc.ny = ns[c.n][1]; oc.nz = ns[c.n][2]; }
+            else { oc.nx = 0; oc.ny = 1; oc.nz = 0; }
+            if (c.t >= 0 && c.t < (int)ts.size()) { oc.tu = ts[c.t][0]; oc.tv = ts[c.t][1]; }
+            else { oc.tu = (atan2f(oc.pz, oc.px) / 6.28318f + 0.5f) * 3.0f; oc.tv = (oc.py / maxY) * 1.5f; }
+            out.push_back(oc);
         }
+    }
+    return !out.empty();
+}
+
+struct ObjCacheHdr { char magic[4]; unsigned ver; long long objSize; long long objMtime; unsigned corners; };
+
+bool LoadObjCache(const char* path, vector<ObjCorner>& out) {
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    string cp = string(path) + ".bin";
+    FILE* f = fopen(cp.c_str(), "rb");
+    if (!f) return false;
+    ObjCacheHdr h;
+    bool ok = fread(&h, sizeof(h), 1, f) == 1 && memcmp(h.magic, "STNC", 4) == 0 && h.ver == 1
+              && h.objSize == (long long)st.st_size && h.objMtime == (long long)st.st_mtime && h.corners > 0;
+    if (ok) {
+        out.resize(h.corners);
+        ok = fread(out.data(), sizeof(ObjCorner), h.corners, f) == h.corners;
+    }
+    fclose(f);
+    return ok;
+}
+
+void SaveObjCache(const char* path, const vector<ObjCorner>& corners) {
+    struct stat st;
+    if (stat(path, &st) != 0 || corners.empty()) return;
+    string cp = string(path) + ".bin";
+    FILE* f = fopen(cp.c_str(), "wb");
+    if (!f) return;
+    ObjCacheHdr h;
+    memcpy(h.magic, "STNC", 4); h.ver = 1;
+    h.objSize = (long long)st.st_size; h.objMtime = (long long)st.st_mtime;
+    h.corners = (unsigned)corners.size();
+    fwrite(&h, sizeof(h), 1, f);
+    fwrite(corners.data(), sizeof(ObjCorner), corners.size(), f);
+    fclose(f);
+}
+
+bool LoadObjAsList(const char* path, GLuint list) {
+    vector<ObjCorner> corners;
+    if (!LoadObjCache(path, corners)) {
+        if (!ParseObjFast(path, corners)) return false;
+        SaveObjCache(path, corners);
+    }
+    glNewList(list, GL_COMPILE);
+    glBegin(GL_TRIANGLES);
+    for (size_t i = 0; i < corners.size(); i++) {
+        const ObjCorner& c = corners[i];
+        glNormal3f(c.nx, c.ny, c.nz);
+        glTexCoord2f(c.tu, c.tv);
+        glVertex3f(c.px, c.py, c.pz);
     }
     glEnd();
     glEndList();
     return true;
 }
 
-void LoadModels() {
+bool baseLoaded = false, hiLoaded = false, loLoaded = false;
+
+void LoadTierBase() {
     const char* paths[7] = {"", "models/pawn.obj", "models/knight.obj", "models/bishop.obj",
                             "models/rook.obj", "models/queen.obj", "models/king.obj"};
+    for (int t = 1; t <= 6; t++) {
+        GLuint list = glGenLists(1);
+        if (LoadObjAsList(paths[t], list)) pieceLists[t] = list;
+    }
+    baseLoaded = true;
+}
+
+void LoadTierHi() {
     const char* pathsHi[7] = {"", "models-hi/pawn.obj", "models-hi/knight.obj", "models-hi/bishop.obj",
                               "models-hi/rook.obj", "models-hi/queen.obj", "models-hi/king.obj"};
+    for (int t = 1; t <= 6; t++) {
+        GLuint list = glGenLists(1);
+        if (LoadObjAsList(pathsHi[t], list)) pieceListsHi[t] = list;
+    }
+    hiLoaded = true;
+}
+
+void LoadTierLo() {
     const char* pathsLo[7] = {"", "models-lo/pawn.obj", "models-lo/knight.obj", "models-lo/bishop.obj",
                               "models-lo/rook.obj", "models-lo/queen.obj", "models-lo/king.obj"};
     for (int t = 1; t <= 6; t++) {
         GLuint list = glGenLists(1);
-        if (LoadObjAsList(paths[t], list)) pieceLists[t] = list;
-        GLuint listHi = glGenLists(1);
-        if (LoadObjAsList(pathsHi[t], listHi)) pieceListsHi[t] = listHi;
-        GLuint listLo = glGenLists(1);
-        if (LoadObjAsList(pathsLo[t], listLo)) pieceListsLo[t] = listLo;
+        if (LoadObjAsList(pathsLo[t], list)) pieceListsLo[t] = list;
     }
+    loLoaded = true;
+}
+
+// v1.12.2: only load the tiers the current settings can actually
+// use; EnsureTiersForSettings tops up on demand when the player
+// raises quality or shadow detail mid-session.
+void EnsureTiersForSettings() {
+    if (settings.quality == 2 && !hiLoaded) LoadTierHi();
+    if ((settings.quality >= 1 || settings.shadows == 2) && !loLoaded) LoadTierLo();
+}
+
+void LoadModels() {
+    LoadTierBase();
+    EnsureTiersForSettings();
 }
 
 GLuint ActivePieceList(int t) {
@@ -2772,6 +2920,7 @@ void GraphicsAdjust(int dir) {
         case 3: if (dir != 0) settings.perf = !settings.perf; break;
     }
     SaveSettings();
+    EnsureTiersForSettings();
     glutPostRedisplay();
 }
 
@@ -2911,7 +3060,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.12.1", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.12.2", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -3457,7 +3606,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.12.1");
+    glutCreateWindow("Chess - Staunton v1.12.2");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
