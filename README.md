@@ -19,8 +19,12 @@ Personal project by Youssef Mohamed. Private for now.
 - **Brain** — alpha-beta search with quiescence and move ordering,
   piece-square-table evaluation, an opening book, three difficulty levels,
   hint key and a live evaluation bar.
-- **Match furniture** — 10-minute clocks, move list in algebraic notation,
+- **Match furniture** — chess clocks, move list in algebraic notation,
   material count, undo, restart, board flip.
+- **Real app (v1.4)** — save/load games as PGN (`game.pgn` beside the
+  game), step through a game move by move with the arrow keys, four
+  board themes, and time controls with increment (10+0, 5+0, 3+2, 5+3,
+  15+10, or no clock).
 
 ## Controls
 
@@ -36,6 +40,11 @@ Personal project by Youssef Mohamed. Private for now.
 | C | Switch which colour the AI plays |
 | 1 / 2 / 3 | Difficulty: Easy / Medium / Hard |
 | H | Hint |
+| K | Cycle the time control (applies at once before a game, or to the next game) |
+| T | Cycle the board theme: Classic / Walnut / Tournament / Slate |
+| P | Save the game to game.pgn |
+| L | Load game.pgn |
+| Left / Right arrows | Step through the game (review mode); U returns to live |
 
 ## Build (Windows, Code::Blocks)
 

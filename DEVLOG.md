@@ -106,3 +106,25 @@ sideways, and the shadows fit neither the pieces nor the board.
   exactly (0, 0), matching the other five pieces. Re-measured after the
   fix (disc centre and vertex centroid both 0.0000) and verified in a
   start-position render. No code change in this round.
+
+## v1.4 — Real app · 25 Nov 2026
+
+- **PGN save/load (P / L):** P writes `game.pgn` beside the game with
+  tag headers and full SAN movetext; L reads it back and replays the
+  game move by move. Verified by round-trip tests: Scholar's mate and
+  an en-passant + castling game both save, reload and land on the
+  identical position with an identical move log. Loading is forgiving
+  (move numbers, results, comments, +/#, 0-0 castling all accepted);
+  variations in foreign files are not followed.
+- **Step-through review (Left/Right arrows):** walk the whole game
+  backwards and forwards; the board, captured trays, eval bar and
+  last-move highlight all follow the position being viewed, the clocks
+  pause, and U (or stepping past the end) returns to the live game.
+- **Themes (T):** Classic (black & white), Walnut, Tournament
+  (green/cream) and Slate — board, frame and coordinate colours.
+- **Time controls (K):** 10+0, 5+0, 3+2, 5+3, 15+10 and No clock, with
+  Fischer increment added after each move (verified: 3+2 gives the
+  mover exactly +2 s). K applies immediately before a game or after it
+  ends; mid-game it sets up the next game.
+- Engine untouched: perft 20 / 400 / 8902 still exact, plus new tests
+  for PGN round-trips, review, promotion SAN and the increment.

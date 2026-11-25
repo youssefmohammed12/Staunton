@@ -55,8 +55,12 @@ develop games and wants to build this into a real game together.
   faced +Z, so it was left alone. Shadows are now sized per piece from
   each model's measured base radius (0.21–0.27 instead of the fixed
   0.36 disc sized for the wider lathe pieces). Engine untouched.
-- **v1.4 — real app** — save/load games as PGN, step through a finished game
-  move by move, board/piece themes, time controls with increment.
+- **v1.4 — real app (done 25 Nov 2026)** — save/load games as PGN (P/L,
+  round-trip tested), step through the game move by move with the arrow
+  keys (board, trays, eval and clocks all follow the viewed position),
+  four board themes (T: Classic, Walnut, Tournament, Slate), time
+  controls with Fischer increment (K: 10+0, 5+0, 3+2, 5+3, 15+10, no
+  clock; increment verified to the second).
 - **v2.0 — the .exe release** — Release build, custom icon and name,
   freeglut.dll bundled beside the exe, zipped so it runs on any Windows PC
   with no Code::Blocks installed.

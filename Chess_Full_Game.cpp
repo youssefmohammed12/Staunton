@@ -1,5 +1,9 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.4 "Real app": save/load games as PGN (P / L), step through the
+//  game move by move with the Left/Right arrow keys, four board
+//  themes (T), and time controls with increment (K): 10+0, 5+0,
+//  3+2, 5+3, 15+10 or no clock.
 //  v1.3 "Real pieces": the pieces are now true 3D models (Staunton
 //  set by Grab3D, CC0 1.0 public domain) loaded from the models/
 //  folder beside the game. If a model file is missing, the game
@@ -105,6 +109,30 @@ int hintFrom = -1, hintTo = -1;
 int hintUntilMs = 0;
 string hintText;
 
+// ----------------------------- v1.4: time controls, themes, review -----------------------------
+struct TimeControl { const char* name; float base; float inc; };
+const TimeControl TC_LIST[6] = {
+    {"10+0", 600.0f, 0.0f}, {"5+0", 300.0f, 0.0f}, {"3+2", 180.0f, 2.0f},
+    {"5+3", 300.0f, 3.0f}, {"15+10", 900.0f, 10.0f}, {"No clock", 0.0f, 0.0f}
+};
+int tcIndex = 0;        // chosen preset (applies at Restart)
+int activeTc = 0;       // preset the current game's clocks came from
+bool clocksOn = true;
+
+struct Theme { const char* name; float light[3]; float dark[3]; float frame[3]; float coord[3]; };
+const Theme THEMES[4] = {
+    {"Classic",    {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {0.45f, 0.30f, 0.16f}, {0.30f, 0.20f, 0.10f}},
+    {"Walnut",     {0.93f, 0.85f, 0.71f}, {0.52f, 0.35f, 0.19f}, {0.30f, 0.19f, 0.10f}, {0.85f, 0.75f, 0.58f}},
+    {"Tournament", {0.95f, 0.93f, 0.82f}, {0.24f, 0.44f, 0.29f}, {0.16f, 0.26f, 0.18f}, {0.80f, 0.85f, 0.75f}},
+    {"Slate",      {0.78f, 0.83f, 0.88f}, {0.33f, 0.40f, 0.51f}, {0.20f, 0.22f, 0.26f}, {0.75f, 0.79f, 0.84f}}
+};
+int themeIndex = 0;
+
+bool reviewing = false;
+int reviewPly = -1;
+GameState liveBackup;
+void ExitReview();
+
 string SquareName(int sq) {
     string s;
     s += char('a' + (sq % 8));
@@ -123,7 +151,7 @@ GameState InitialState() {
         s.b[56 + c] = back[c];
     }
     s.wt = true; s.castling = 15; s.ep = -1; s.half = 0;
-    s.wc = 600.0f; s.bc = 600.0f;
+    s.wc = TC_LIST[tcIndex].base; s.bc = TC_LIST[tcIndex].base;
     return s;
 }
 
@@ -403,7 +431,8 @@ void EvaluateEnd() {
     }
 }
 
-void DoMove(const Move& m) {
+void DoMove(const Move& m, bool instant = false) {
+    bool moverWhite = state.wt;
     vector<Move> legal = LegalMoves(state, state.wt);
     string note = Notation(state, m, legal);
     bool capture = state.b[m.to] != 0 || m.isEP;
@@ -413,7 +442,7 @@ void DoMove(const Move& m) {
     if (m.promo != 0) coord += (m.promo == QUEEN ? 'q' : m.promo == ROOK ? 'r' : m.promo == BISHOP ? 'b' : 'n');
     coordHistory.push_back(coord);
 
-    anim.active = true;
+    anim.active = !instant;
     anim.code = state.b[m.from];
     anim.from = m.from;
     anim.to = m.to;
@@ -441,6 +470,10 @@ void DoMove(const Move& m) {
     anim.t = 0.0f;
 
     Apply(state, m);
+    if (!instant && clocksOn && TC_LIST[activeTc].inc > 0.0f) {
+        if (moverWhite) state.wc += TC_LIST[activeTc].inc;
+        else state.bc += TC_LIST[activeTc].inc;
+    }
     positionHistory.push_back(PositionKey(state));
     started = true;
     lastMoveFrom = m.from;
@@ -452,12 +485,13 @@ void DoMove(const Move& m) {
     EvaluateEnd();
     if (InCheck(state, state.wt)) note += (currentLegal.empty() ? "#" : "+");
     moveLog.push_back(note);
-    Snd(gameOver ? 2 : capture ? 1 : 0);
-    if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) aiAfterAnim = true;
+    if (!instant) Snd(gameOver ? 2 : capture ? 1 : 0);
+    if (!instant && aiEnabled && !gameOver && state.wt == aiPlaysWhite) aiAfterAnim = true;
     glutPostRedisplay();
 }
 
 void Undo() {
+    if (reviewing) { ExitReview(); glutPostRedisplay(); return; }
     if (undoStack.empty()) return;
     int n = (aiEnabled && undoStack.size() >= 2) ? 2 : 1;
     while (n-- > 0 && !undoStack.empty()) {
@@ -479,6 +513,10 @@ void Undo() {
 }
 
 void Restart() {
+    activeTc = tcIndex;
+    clocksOn = TC_LIST[tcIndex].base > 0.0f;
+    reviewing = false;
+    reviewPly = -1;
     state = InitialState();
     undoStack.clear();
     moveLog.clear();
@@ -496,6 +534,178 @@ void Restart() {
     lastMoveFrom = lastMoveTo = -1;
     EvaluateEnd();
     if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
+    glutPostRedisplay();
+}
+
+// ----------------------------- PGN save / load -----------------------------
+string GameResult() {
+    if (!gameOver) return "*";
+    if (statusText.find("White wins") != string::npos) return "1-0";
+    if (statusText.find("Black wins") != string::npos) return "0-1";
+    return "1/2-1/2";
+}
+
+string BuildPGN() {
+    char dateBuf[16];
+    time_t nowT = time(0);
+    tm* lt = localtime(&nowT);
+    strftime(dateBuf, sizeof(dateBuf), "%Y.%m.%d", lt);
+    string whiteName = (aiEnabled && aiPlaysWhite) ? "Staunton AI" : "Player";
+    string blackName = (aiEnabled && !aiPlaysWhite) ? "Staunton AI" : "Player";
+    string out;
+    out += "[Event \"Casual game\"]\n";
+    out += "[Site \"Staunton\"]\n";
+    out += string("[Date \"") + dateBuf + "\"]\n";
+    out += "[Round \"-\"]\n";
+    out += "[White \"" + whiteName + "\"]\n";
+    out += "[Black \"" + blackName + "\"]\n";
+    out += "[Result \"" + GameResult() + "\"]\n\n";
+    for (size_t i = 0; i < moveLog.size(); i++) {
+        if (i % 2 == 0) out += to_string(i / 2 + 1) + ". ";
+        out += moveLog[i] + " ";
+    }
+    out += GameResult();
+    out += "\n";
+    return out;
+}
+
+void SavePGN() {
+    ofstream out("game.pgn");
+    if (!out) { statusText = "Could not write game.pgn"; return; }
+    out << BuildPGN();
+    out.close();
+    statusText = "Saved to game.pgn";
+    glutPostRedisplay();
+}
+
+bool ParsePGN(const string& text) {
+    // strip tag pairs [ ... ] and { ... } comments, then tokenise
+    string body;
+    bool inTag = false, inBrace = false;
+    for (size_t i = 0; i < text.size(); i++) {
+        char ch = text[i];
+        if (inTag) { if (ch == ']') inTag = false; continue; }
+        if (inBrace) { if (ch == '}') inBrace = false; continue; }
+        if (ch == '[') { inTag = true; continue; }
+        if (ch == '{') { inBrace = true; continue; }
+        if (ch == ';') { while (i < text.size() && text[i] != '\n') i++; continue; }
+        body += ch;
+    }
+    Restart();
+    stringstream ss(body);
+    string tok;
+    int applied = 0;
+    while (ss >> tok) {
+        // skip move numbers like "1." or "3..."
+        bool isNum = true;
+        for (size_t i = 0; i < tok.size(); i++) {
+            char ch = tok[i];
+            if ((ch >= '0' && ch <= '9') || ch == '.') continue;
+            isNum = false; break;
+        }
+        if (isNum) continue;
+        if (tok == "1-0" || tok == "0-1" || tok == "1/2-1/2" || tok == "*") break;
+        if (tok[0] == '$') continue;
+        // normalise: zeros castling, drop ( ) variation marks, + # ! ?
+        string san;
+        for (size_t i = 0; i < tok.size(); i++) {
+            char ch = tok[i];
+            if (ch == '(' || ch == ')' || ch == '+' || ch == '#' || ch == '!' || ch == '?') continue;
+            san += ch;
+        }
+        if (san.rfind("0-0-0", 0) == 0) san = "O-O-O" + san.substr(5);
+        else if (san.rfind("0-0", 0) == 0) san = "O-O" + san.substr(3);
+        if (san.empty()) continue;
+        vector<Move> legal = LegalMoves(state, state.wt);
+        bool found = false;
+        for (size_t i = 0; i < legal.size(); i++) {
+            if (Notation(state, legal[i], legal) == san) {
+                DoMove(legal[i], true);
+                found = true; applied++;
+                break;
+            }
+        }
+        if (!found) {
+            char buf[128];
+            snprintf(buf, sizeof(buf), "PGN load stopped at '%s' after %d moves", san.c_str(), applied);
+            statusText = buf;
+            glutPostRedisplay();
+            return false;
+        }
+    }
+    aiPending = aiEnabled && !gameOver && state.wt == aiPlaysWhite;
+    aiWait = 0.0f;
+    char buf[96];
+    snprintf(buf, sizeof(buf), "Loaded %d moves from PGN - %s", applied,
+             gameOver ? statusText.c_str() : (state.wt ? "White to move" : "Black to move"));
+    if (!gameOver) statusText = buf;
+    else { string s = buf; statusText = s; }
+    glutPostRedisplay();
+    return true;
+}
+
+bool LoadPGN() {
+    ifstream in("game.pgn");
+    if (!in) { statusText = "game.pgn not found next to the game"; glutPostRedisplay(); return false; }
+    stringstream ss;
+    ss << in.rdbuf();
+    return ParsePGN(ss.str());
+}
+
+// ----------------------------- review / step-through -----------------------------
+int SquareFromName(const string& s, size_t off) {
+    int c = s[off] - 'a';
+    int r = 7 - (s[off + 1] - '1');
+    return r * 8 + c;
+}
+
+void ShowPly(int ply) {
+    state = undoStack[ply];
+    if (ply == 0) { lastMoveFrom = lastMoveTo = -1; }
+    else {
+        const string& co = coordHistory[ply - 1];
+        lastMoveFrom = SquareFromName(co, 0);
+        lastMoveTo = SquareFromName(co, 2);
+    }
+    selectedFrom = -1;
+    char buf[128];
+    snprintf(buf, sizeof(buf), "Reviewing move %d of %d - U for live",
+             ply, (int)moveLog.size());
+    statusText = buf;
+}
+
+void EnterReview() {
+    if (reviewing || moveLog.empty() || promoPending || anim.active) return;
+    liveBackup = state;
+    reviewing = true;
+    hintFrom = hintTo = -1;
+    hintText.clear();
+    reviewPly = (int)moveLog.size() - 1;
+    ShowPly(reviewPly);
+    glutPostRedisplay();
+}
+
+void ExitReview() {
+    if (!reviewing) return;
+    state = liveBackup;
+    reviewing = false;
+    reviewPly = -1;
+    selectedFrom = -1;
+    if (!coordHistory.empty()) {
+        const string& co = coordHistory.back();
+        lastMoveFrom = SquareFromName(co, 0);
+        lastMoveTo = SquareFromName(co, 2);
+    } else lastMoveFrom = lastMoveTo = -1;
+    EvaluateEnd();
+}
+
+void ReviewStep(int d) {
+    if (!reviewing) { if (d < 0) EnterReview(); return; }
+    int p = reviewPly + d;
+    if (p >= (int)moveLog.size()) { ExitReview(); glutPostRedisplay(); return; }
+    if (p < 0) p = 0;
+    reviewPly = p;
+    ShowPly(p);
     glutPostRedisplay();
 }
 
@@ -1113,7 +1323,8 @@ void DrawPieceAt(int code, int row, int col) {
 }
 
 void DrawFrame() {
-    glColor3f(0.45, 0.30, 0.16);
+    const Theme& th = THEMES[themeIndex];
+    glColor3f(th.frame[0], th.frame[1], th.frame[2]);
     glPushMatrix();
         glTranslatef(0, -0.26, 0);
         glScalef(10.6, 0.5, 9.2);
@@ -1136,8 +1347,8 @@ void DrawBoard() {
                 if (lightSq) glColor3f(1.0, 0.96, 0.78);
                 else         glColor3f(0.32, 0.29, 0.13);
             }
-            else if (lightSq) glColor3f(1.0, 1.0, 1.0);
-            else glColor3f(0.0, 0.0, 0.0);
+            else if (lightSq) { const Theme& th = THEMES[themeIndex]; glColor3f(th.light[0], th.light[1], th.light[2]); }
+            else { const Theme& th = THEMES[themeIndex]; glColor3f(th.dark[0], th.dark[1], th.dark[2]); }
             float x = col - 4.0f;
             float z = row - 4.0f;
             glBegin(GL_QUADS);
@@ -1220,7 +1431,8 @@ void DrawCapturedTrays() {
 
 void DrawCoordinates() {
     glDisable(GL_LIGHTING);
-    glColor3f(0.30, 0.20, 0.10);
+    const Theme& th = THEMES[themeIndex];
+    glColor3f(th.coord[0], th.coord[1], th.coord[2]);
     for (int c = 0; c < 8; c++) {
         glRasterPos3f(c - 4 + 0.44f, 0.02f, 4.38f);
         glutBitmapCharacter(GLUT_BITMAP_HELVETICA_12, 'a' + c);
@@ -1331,9 +1543,9 @@ void DrawHUD() {
     snprintf(evalBuf, sizeof(evalBuf), "%+.1f", eval / 100.0);
     Text(16, 24, string("Eval ") + evalBuf, small, 0.25f, 0.25f, 0.25f);
 
-    Text(12, winH - 26, "WHITE  " + ClockText(state.wc), big,
+    Text(12, winH - 26, "WHITE  " + (clocksOn ? ClockText(state.wc) : string("--:--")), big,
          state.wt ? 0.55f : 0.15f, state.wt ? 0.35f : 0.15f, state.wt ? 0.05f : 0.15f);
-    string blackClock = "BLACK  " + ClockText(state.bc);
+    string blackClock = "BLACK  " + (clocksOn ? ClockText(state.bc) : string("--:--"));
     Text(winW - 12 - TextWidth(blackClock, big), winH - 26, blackClock, big,
          !state.wt ? 0.55f : 0.15f, !state.wt ? 0.35f : 0.15f, !state.wt ? 0.05f : 0.15f);
 
@@ -1387,7 +1599,13 @@ void DrawHUD() {
         Text(12, winH - 50, line, small, 0.30f, 0.30f, 0.30f);
     }
 
-    TextCentered(winW / 2.0f, 8, "Click: select / move  -  Drag: orbit  -  Wheel: zoom  -  U undo  -  F flip  -  A AI  -  C AI side  -  1/2/3 level  -  H hint  -  R restart",
+    if (!promoPending) {
+        string info = string("Clock: ") + TC_LIST[activeTc].name + "   Theme: " + THEMES[themeIndex].name
+                    + "   AI: A on/off - C side - 1/2/3 level";
+        Text(12, winH - 68, info, small, 0.40f, 0.40f, 0.40f);
+    }
+
+    TextCentered(winW / 2.0f, 8, "Click select/move - Drag orbit - Wheel zoom - U undo - F flip - H hint - K clock - T theme - P save - L load - Arrows review - R restart",
                  GLUT_BITMAP_HELVETICA_10, 0.45f, 0.45f, 0.45f);
 
     glEnable(GL_DEPTH_TEST);
@@ -1431,6 +1649,7 @@ void DrawPromoPicker() {
 
 // ----------------------------- input -----------------------------
 void PickSquare(int x, int y) {
+    if (reviewing) return;
     if (gameOver || promoPending || anim.active) return;
     if (aiEnabled && state.wt == aiPlaysWhite) return;
     double modelview[16], projection[16];
@@ -1549,6 +1768,12 @@ void OnKeyboard(unsigned char key, int, int) {
         return;
     }
     char k = tolower(key);
+    if (reviewing) {
+        if (k == 'u') Undo();
+        else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
+        else if (k == 'f') { camTheta += 180.0f; glutPostRedisplay(); }
+        return;
+    }
     if (k == 'u') Undo();
     else if (k == 'r') Restart();
     else if (k == 'f') { camTheta += 180.0f; glutPostRedisplay(); }
@@ -1563,9 +1788,27 @@ void OnKeyboard(unsigned char key, int, int) {
         if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
         glutPostRedisplay();
     }
+    else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
+    else if (k == 'k') {
+        tcIndex = (tcIndex + 1) % 6;
+        if (!started || gameOver) {
+            Restart();
+            statusText = string("Time control: ") + TC_LIST[tcIndex].name;
+        } else {
+            statusText = string("Next game: ") + TC_LIST[tcIndex].name + " - finish this one or press R";
+        }
+        glutPostRedisplay();
+    }
+    else if (k == 'p') SavePGN();
+    else if (k == 'l') LoadPGN();
     else if (key == '1') { aiLevel = 0; glutPostRedisplay(); }
     else if (key == '2') { aiLevel = 1; glutPostRedisplay(); }
     else if (key == '3') { aiLevel = 2; glutPostRedisplay(); }
+}
+
+void OnSpecial(int key, int, int) {
+    if (key == GLUT_KEY_LEFT) ReviewStep(-1);
+    else if (key == GLUT_KEY_RIGHT) ReviewStep(1);
 }
 
 void OnTimer(int) {
@@ -1584,12 +1827,12 @@ void OnTimer(int) {
     promoSpin += dt * 50.0f;
     if (promoSpin > 360.0f) promoSpin -= 360.0f;
 
-    if (started && !gameOver && !promoPending) {
+    if (started && !gameOver && !promoPending && !reviewing && clocksOn) {
         if (state.wt) state.wc -= dt; else state.bc -= dt;
         if (state.wc <= 0.0f) { gameOver = true; statusText = "Time - Black wins on time"; Snd(2); }
         if (state.bc <= 0.0f) { gameOver = true; statusText = "Time - White wins on time"; Snd(2); }
     }
-    if (aiPending) {
+    if (aiPending && !reviewing) {
         aiWait += dt;
         if (aiWait >= 0.5f) { aiPending = false; AIMove(); }
     }
@@ -1614,7 +1857,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Full Game v1.3");
+    glutCreateWindow("Chess - Staunton v1.4");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -1642,10 +1885,30 @@ void InitGraphics(int argc, char** argv) {
     EvaluateEnd();
     promoPending = true; promoFrom = 8; promoTo = 0;
 #endif
+#ifdef TESTV14
+    {
+        const char* mv[7] = {"e2e4","e7e5","f1c4","b8c6","d1h5","g8f6","h5f7"};
+        for (int i = 0; i < 7; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        SavePGN();
+        themeIndex = 2;
+        tcIndex = 3; activeTc = 3;
+        EnterReview();
+        ReviewStep(-1);
+        ReviewStep(-1);
+    }
+#endif
     glutDisplayFunc(DisplayAll);
     glutMouseFunc(OnMouse);
     glutMotionFunc(OnMotion);
     glutKeyboardFunc(OnKeyboard);
+    glutSpecialFunc(OnSpecial);
     glutReshapeFunc(OnReshape);
     glutTimerFunc(16, OnTimer, 0);
     glutMainLoop();
