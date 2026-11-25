@@ -192,6 +192,30 @@
 #ifndef GL_MULTISAMPLE
 #define GL_MULTISAMPLE 0x809D // ARB multisample token; the 1.1-era headers omit it
 #endif
+// GL 2.0 tokens for the Rich renderer (v1.20.1): the same 1.1-era
+// headers omit these too; the values are the spec constants, so
+// defining them when absent is exact on every implementation.
+#ifndef GL_TEXTURE0
+#define GL_TEXTURE0 0x84C0
+#endif
+#ifndef GL_TEXTURE1
+#define GL_TEXTURE1 0x84C1
+#endif
+#ifndef GL_TEXTURE2
+#define GL_TEXTURE2 0x84C2
+#endif
+#ifndef GL_VERTEX_SHADER
+#define GL_VERTEX_SHADER 0x8B31
+#endif
+#ifndef GL_FRAGMENT_SHADER
+#define GL_FRAGMENT_SHADER 0x8B30
+#endif
+#ifndef GL_COMPILE_STATUS
+#define GL_COMPILE_STATUS 0x8B81
+#endif
+#ifndef GL_LINK_STATUS
+#define GL_LINK_STATUS 0x8B82
+#endif
 
 #include <math.h>
 #include <string>
@@ -1979,16 +2003,16 @@ GLuint LoadBmpTexture(const char* path) {
 // nothing. Colour semantics mirror the fixed pipeline (glColor is
 // the material colour, COLOR_MATERIAL style; texture modulates).
 typedef GLuint (*PFNCREATESHADER)(GLenum);
-typedef void (*PFNSHADERSOURCE)(GLuint, GLsizei, const GLchar* const*, const GLint*);
+typedef void (*PFNSHADERSOURCE)(GLuint, GLsizei, const char* const*, const GLint*);
 typedef void (*PFNCOMPILESHADER)(GLuint);
 typedef void (*PFNGETSHADERIV)(GLuint, GLenum, GLint*);
-typedef void (*PFNGETSHADERINFOLOG)(GLuint, GLsizei, GLsizei*, GLchar*);
+typedef void (*PFNGETSHADERINFOLOG)(GLuint, GLsizei, GLsizei*, char*);
 typedef GLuint (*PFNCREATEPROGRAM)(void);
 typedef void (*PFNATTACHSHADER)(GLuint, GLuint);
 typedef void (*PFNLINKPROGRAM)(GLuint);
 typedef void (*PFNGETPROGRAMIV)(GLuint, GLenum, GLint*);
 typedef void (*PFNUSEPROGRAM)(GLuint);
-typedef GLint (*PFNGETUNIFORMLOC)(GLuint, const GLchar*);
+typedef GLint (*PFNGETUNIFORMLOC)(GLuint, const char*);
 typedef void (*PFNUNIFORM1I)(GLint, GLint);
 typedef void (*PFNUNIFORM1F)(GLint, GLfloat);
 typedef void (*PFNUNIFORM3F)(GLint, GLfloat, GLfloat, GLfloat);

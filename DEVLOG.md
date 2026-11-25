@@ -635,3 +635,17 @@ framings (fabric relief and board sheen visible, markers
 and HUD unchanged); Classic renders identically to v1.19.
 Phase 2 (board and piece material tuning) is separate.
 
+
+## v1.20.1 — Build fix for 1.1-era GL headers · 25 Nov 2026
+
+The Rich renderer's GL 2.0 tokens (GL_TEXTURE0..2,
+GL_VERTEX_SHADER, GL_FRAGMENT_SHADER, GL_COMPILE_STATUS,
+GL_LINK_STATUS) and the GLchar type are absent from the
+1.1-era headers in the Code::Blocks MinGW include path, so
+v1.20 failed to build there while passing against newer
+headers. The tokens are now defined under #ifndef guards
+with their spec values (the pattern already used for
+GL_MULTISAMPLE), and the shader function-pointer typedefs
+use plain char instead of GLchar.
+
+Verified: Linux build clean; Windows cross-compile clean.
