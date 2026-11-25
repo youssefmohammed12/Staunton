@@ -37,7 +37,7 @@ Personal project by Youssef Mohamed. Private for now.
   from a Settings screen in the menu and the pause menu. Saved to
   `settings.txt` beside the game and reloaded at startup.
 
-On Shadows = High the pieces cast real projected shadows from the scene's light. Four scenes (Classic, The Study, The Garden, Midnight) set the room, light and mood around the board — pick one in Settings or press B in game.
+On Shadows = High the pieces cast real projected shadows from the scene's light — and the light moves: the Garden's sun arcs across the sky, Midnight's moon circles, the Study's lamp sways. Four scenes (Classic, The Study, The Garden, Midnight) set the room, light and mood around the board — pick one in Settings or press B in game.
 
 ## Controls
 

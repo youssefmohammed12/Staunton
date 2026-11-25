@@ -1,5 +1,9 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.10 "Moving light": the light lives - the Garden's sun arcs
+//  across the sky in 180 s (warming as it lowers, sky tinting
+//  with it), Midnight's moon circles in 240 s, the Study's lamp
+//  sways gently. Shadows trace the same live light every frame.
 //  v1.9 "Real shadows": Shadows = High now draws true projected
 //  shadows - each piece's silhouette cast from the scene's light
 //  onto the board (stencil-buffered, darkened once, stretching
@@ -1948,6 +1952,58 @@ void DrawCoordinates() {
     glEnable(GL_LIGHTING);
 }
 
+// -------------------- moving light (v1.10) --------------------
+// The scene's light is alive: the Garden's sun arcs across the sky
+// (a full arc in 180 s, warming as it gets low, sky and fog tint
+// with it), Midnight's moon circles slowly (240 s), the Study's
+// lamp sways gently. Lighting and shadow projection both read the
+// SAME live position every frame, so they can never disagree.
+float liveLightPos[3] = {5.0f, 10.0f, 5.0f};
+
+struct LiveScene {
+    float lightPos[3], lightCol[3], amb[3], bg[3], fogCol[3];
+};
+
+void ComputeLiveScene(LiveScene& L) {
+    const SceneDef& sc = SCENES[settings.scene];
+    for (int i = 0; i < 3; i++) {
+        L.lightPos[i] = sc.lightPos[i];
+        L.lightCol[i] = sc.lightCol[i];
+        L.amb[i] = sc.amb[i];
+        L.bg[i] = sc.bg[i];
+        L.fogCol[i] = sc.fogCol[i];
+    }
+    float t = glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
+    if (sc.kind == 1) { // The Study: a hanging lamp's gentle sway
+        L.lightPos[0] += 0.45f * sinf(t * 0.8976f);
+        L.lightPos[2] += 0.30f * sinf(t * 0.8976f + 1.3f);
+    } else if (sc.kind == 2) { // The Garden: the sun's arc
+        float p = fmodf(t, 180.0f) / 180.0f;
+        float th = 3.14159f * (0.15f + 0.70f * p);
+        L.lightPos[0] = cosf(th) * 13.0f;
+        L.lightPos[1] = sinf(th) * 13.0f;
+        L.lightPos[2] = 4.0f;
+        float w = 1.0f - sinf(th); // 0 at noon, ~0.55 low
+        L.lightCol[0] = 1.0f;
+        L.lightCol[1] = 1.0f - 0.38f * w;
+        L.lightCol[2] = 0.97f - 0.63f * w;
+        const float noonSky[3] = {0.62f, 0.78f, 0.92f};
+        const float lowSky[3] = {0.98f, 0.62f, 0.38f};
+        for (int i = 0; i < 3; i++) {
+            L.bg[i] = noonSky[i] + (lowSky[i] - noonSky[i]) * w * 0.8f;
+            L.fogCol[i] = L.bg[i];
+        }
+    } else if (sc.kind == 3) { // Midnight: the moon's slow circle
+        float a = t * 0.02618f; // 2pi / 240 s
+        L.lightPos[0] = 9.0f * sinf(a);
+        L.lightPos[1] = 9.5f;
+        L.lightPos[2] = -6.0f * cosf(a);
+    }
+    liveLightPos[0] = L.lightPos[0];
+    liveLightPos[1] = L.lightPos[1];
+    liveLightPos[2] = L.lightPos[2];
+}
+
 // -------------------- projected shadows (v1.9) --------------------
 // Shadows = High: every piece's real silhouette is projected from
 // the scene's light onto the board plane into the stencil buffer,
@@ -1974,9 +2030,8 @@ void CastOneShadow(const float m[16], int code, float wx, float wz, float scale,
 }
 
 void DrawProjectedShadows() {
-    const SceneDef& sc = SCENES[settings.scene];
     float m[16];
-    BuildShadowMatrix(m, sc.lightPos[0], sc.lightPos[1], sc.lightPos[2]);
+    BuildShadowMatrix(m, liveLightPos[0], liveLightPos[1], liveLightPos[2]);
 
     glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_STENCIL_BUFFER_BIT);
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -2054,18 +2109,20 @@ void DrawProjectedShadows() {
 void OnDisplay() {
     KickTimer();
     const SceneDef& sc = SCENES[settings.scene];
-    glClearColor(sc.bg[0], sc.bg[1], sc.bg[2], 1);
+    LiveScene LS;
+    ComputeLiveScene(LS);
+    glClearColor(LS.bg[0], LS.bg[1], LS.bg[2], 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     SetTransformations();
 
-    float lightPos[4] = {sc.lightPos[0], sc.lightPos[1], sc.lightPos[2], 1.0f};
+    float lightPos[4] = {LS.lightPos[0], LS.lightPos[1], LS.lightPos[2], 1.0f};
     glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
-    float lightCol[4] = {sc.lightCol[0], sc.lightCol[1], sc.lightCol[2], 1.0f};
+    float lightCol[4] = {LS.lightCol[0], LS.lightCol[1], LS.lightCol[2], 1.0f};
     glLightfv(GL_LIGHT0, GL_DIFFUSE, lightCol);
-    float lightAmb[4] = {sc.amb[0], sc.amb[1], sc.amb[2], 1.0f};
+    float lightAmb[4] = {LS.amb[0], LS.amb[1], LS.amb[2], 1.0f};
     glLightfv(GL_LIGHT0, GL_AMBIENT, lightAmb);
     if (sc.fogDensity > 0.0f) {
-        float fogCol[4] = {sc.fogCol[0], sc.fogCol[1], sc.fogCol[2], 1.0f};
+        float fogCol[4] = {LS.fogCol[0], LS.fogCol[1], LS.fogCol[2], 1.0f};
         glEnable(GL_FOG);
         glFogi(GL_FOG_MODE, GL_EXP2);
         glFogfv(GL_FOG_COLOR, fogCol);
@@ -2541,7 +2598,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.9", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.10", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -3001,7 +3058,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.9");
+    glutCreateWindow("Chess - Staunton v1.10");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);

@@ -285,3 +285,20 @@ Next on the presentation track: v1.9 dynamic shadows.
   pass now runs depth-free.)
 - Noted for later, at Youssef's word: a full visual overhaul of
   the scenes and surfaces — v1.9 is the first step of it.
+
+## v1.10 — Moving light · 25 Nov 2026
+
+At Youssef's ask ("shadows that move by tracing the sun"): the
+scene light is alive, and because lighting and shadow projection
+read the same live position every frame, the shadows trace it
+exactly.
+- **The Garden:** the sun arcs across the sky in 180 s — long
+  warm morning shadows, short noon shadows, long evening ones
+  the other way; the light warms and the sky/fog tint as it
+  lowers. Verified with two captures 30 s apart in one run:
+  shadows visibly shortened and swung as the sun climbed.
+- **Midnight:** the moon circles slowly (240 s); shadows creep
+  around the pieces.
+- **The Study:** the lamp sways gently (7 s period); the light
+  and shadows breathe.
+- **Classic:** fixed, as the reference scene.

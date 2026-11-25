@@ -106,4 +106,5 @@ develop games and wants to build this into a real game together.
 Side project for joy. Studies, the EPFL deadline (29 Nov 2026) and
 freelancing come first; this gets the leftover energy, not the needed energy.
 
+- v1.10 — DONE 25 Nov 2026: moving light (Garden sun arc, Midnight moon orbit, Study lamp sway); shadows trace the live light.
 - Visual overhaul track (Youssef, 25 Nov 2026): richer scenes and surfaces across the whole game — after the shadows step, version by version.
