@@ -729,3 +729,9 @@ centres on the model's XZ centroid), which keeps layout numbers
 readable. The Poly Haven furniture is no longer placed in the
 Study; its models and the Rich renderer remain in place, and the
 Rich path renders the new room without artifacts.
+
+## v1.24 - Furniture shadows; shelf dressing corrected
+
+- The Study's furniture now casts real projected shadows on the floor: the piece-shadow stencil technique generalised with a shadow matrix built for the floor plane (BuildShadowMatrixY) and depth testing left enabled, so shadows land only on visible floor and rug surfaces. The furniture placements live in a single DrawStudyFurniture list used by both the render and the shadow pass; contact-shadow quads remain underneath at reduced alpha as a grounding layer.
+- Shelf dressing corrected against the measured case geometry: book rows now sit on the shelf boards within the case interior (two segments per level, z centred on the boards) instead of floating in front of the cases; the radio sits on the case top; the book row that hung past the board table's edge moved to the coffee table, with a second row on the desk.
+- Verification: Linux build clean; all modules cross-compile for Windows; rendered checks from the playing view show the books inside the cases on their boards and furniture shadows falling on the floor and rug.

@@ -739,6 +739,17 @@ void BuildShadowMatrix(float m[16], float lx, float ly, float lz) {
             m[j * 4 + i] = (i == j ? dot : 0.0f) - L[i] * P[j];
 }
 
+// the same projection onto an arbitrary horizontal plane (v1.24:
+// the furniture shadows land on the Study floor, y = planeY)
+void BuildShadowMatrixY(float m[16], float lx, float ly, float lz, float planeY) {
+    float L[4] = {lx, ly, lz, 1.0f};
+    float P[4] = {0.0f, 1.0f, 0.0f, -planeY};
+    float dot = ly - planeY;               // P . L
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < 4; i++)
+            m[j * 4 + i] = (i == j ? dot : 0.0f) - L[i] * P[j];
+}
+
 void CastOneShadow(const float m[16], int code, float wx, float wz, float scale, float yOff) {
     glPushMatrix();
         glMultMatrixf(m);

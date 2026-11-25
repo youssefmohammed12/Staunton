@@ -478,3 +478,5 @@ extern GLuint richWhiteTex;
 extern GLuint richFlatNorTex;
 extern GLuint richDefArmTex;
 bool PlayWav(const char* file);
+void BuildShadowMatrixY(float m[16], float lx, float ly, float lz, float planeY);
+void DrawFurnitureShadows();

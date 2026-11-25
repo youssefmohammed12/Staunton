@@ -312,6 +312,7 @@ void OnDisplay() {
     RichBegin(sc.fogDensity > 0.0f, LS.lightPos[0], LS.lightPos[1], LS.lightPos[2]);
     DrawScene();
     if (soloIdx >= 0) { RichEnd(); return; } // solo stage: no board, no pieces
+    if (settings.shadows == 2) DrawFurnitureShadows(); // the Study's furniture casts on the floor (v1.24)
     float defSpec[4] = {0.4f, 0.4f, 0.4f, 1.0f};
     glMaterialfv(GL_FRONT, GL_SPECULAR, defSpec);
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
@@ -564,6 +565,11 @@ void InitGraphics(int argc, char** argv) {
     settings.rich = true;
     ui = UI_GAME;
     camTheta = -64.0f; camPhi = 35.0f; camDist = 15.0f; // just past the near armchair, looking in
+#endif
+#ifdef TESTCASES
+    settings.scene = 1; // the bookcase wall, face-on from the board (v1.24 check)
+    ui = UI_GAME;
+    camTheta = 0.0f; camPhi = 25.0f; camDist = 9.5f;
 #endif
 #ifdef TESTV119
     settings.scene = 1; // The Study, rebuilt

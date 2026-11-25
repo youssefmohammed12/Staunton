@@ -196,10 +196,18 @@ void LoadRoomModels() {
     LoadRoomModel("models-room/krug.obj", rmKRug);
 }
 
+// when set, DrawRoomModel renders silhouettes only (display lists,
+// no material state) - the furniture shadow pass (v1.24)
+bool g_roomShadowPass = false;
+
 // draws a room model with its per-material textures; the caller sets
 // the transform (translate/rotate/scale) before calling
 void DrawRoomModel(const RoomModel& m) {
     if (!m.ok) return;
+    if (g_roomShadowPass) {
+        for (size_t i = 0; i < m.groups.size(); i++) glCallList(m.groups[i].list);
+        return;
+    }
     bool rich = RichActive();
     for (size_t i = 0; i < m.groups.size(); i++) {
         const RoomGroup& g = m.groups[i];
@@ -626,6 +634,120 @@ void DrawSoloStage() {
     }
 }
 
+// the Study's furniture, placed once for the render and once for
+// the furniture shadow pass (v1.24) - one list, two uses
+void DrawStudyFurniture(bool shadows) {
+    const float FY = -4.2f;
+    const float TT = -0.516f;
+    float lx = liveLightPos[0], lz = liveLightPos[2];
+    (void)TT;
+    // the board's table: four kit tables in a 2x2 grid, their tops
+    // meeting exactly at TT so the frame sits on a single surface
+    {
+        const float tsy = (TT - FY) / 0.33f;
+        PlaceRoomModel(rmKTable, -2.94f, FY, -2.95f, 0, 7.0f, tsy, 13.1f);
+        PlaceRoomModel(rmKTable,  2.94f, FY, -2.95f, 0, 7.0f, tsy, 13.1f);
+        PlaceRoomModel(rmKTable, -2.94f, FY,  2.95f, 0, 7.0f, tsy, 13.1f);
+        PlaceRoomModel(rmKTable,  2.94f, FY,  2.95f, 0, 7.0f, tsy, 13.1f);
+    }
+    if (!shadows) ContactShadow(0, 0, FY + 0.045f, 12.8f, 12.8f, lx, lz, 0.18f);
+    // the players' armchairs on the two playing sides, slightly angled
+    PlaceRoomModelC(rmKLounge, -1.2f, FY, 9.6f, -10.0f, 8.75f);
+    PlaceRoomModelC(rmKLounge, 1.2f, FY, -9.6f, 170.0f, 8.75f);
+    if (!shadows) ContactShadow(-1.2f, 9.6f, FY + 0.045f, 6.8f, 6.4f, lx, lz, 0.18f);
+    if (!shadows) ContactShadow(1.2f, -9.6f, FY + 0.045f, 6.8f, 6.4f, lx, lz, 0.18f);
+    // two bookcases on the back wall, filled with the kit's book rows
+    PlaceRoomModelC(rmKShelf, -7.0f, FY, -22.2f, 180.0f, 10.8f);
+    PlaceRoomModelC(rmKShelf, 2.6f, FY, -22.2f, 180.0f, 10.8f);
+    {
+        const float levels[3] = {0.13f, 0.37f, 0.61f};
+        const float units[2] = {-7.0f, 2.6f};
+        for (int u = 0; u < 2; u++)
+            for (int l = 0; l < 3; l++)
+                for (int sg = 0; sg < 2; sg++) {
+                    if ((l + sg + u) % 4 == 3) continue; // a lived-in gap
+                    float dx = -0.09f + sg * 0.18f; // the case interior is only +-0.18 in local x
+                    float jit = (float)((l * 7 + sg * 3 + u * 5) % 9) - 4.0f;
+                    PlaceRoomModelC(rmKBooks, units[u] - dx * 10.8f, FY + levels[l] * 10.8f, -21.68f, 180.0f + jit, 10.8f); // on the board, not in front of it);
+                }
+    }
+    PlaceRoomModelC(rmKRadio, -7.0f, FY + 9.5f, -21.9f, 165.0f, 4.2f); // the radio lives on top of the left bookcase
+    if (!shadows) ContactShadow(-2.2f, -22.2f, FY + 0.045f, 17.6f, 4.4f, lx, lz, 0.18f);
+    // flat-colour wall art flanking the bookcases
+    SceneBox(-16.5f, 3.4f, -23.8f, 4.6f, 3.4f, 0.18f, 0.23f, 0.14f, 0.07f);
+    SceneBox(-16.5f, 3.4f, -23.68f, 3.9f, 2.7f, 0.18f, 0.20f, 0.38f, 0.36f);
+    SceneBox(13.5f, 3.4f, -23.8f, 4.6f, 3.4f, 0.18f, 0.23f, 0.14f, 0.07f);
+    SceneBox(13.5f, 3.4f, -23.68f, 3.9f, 2.7f, 0.18f, 0.55f, 0.38f, 0.16f);
+    // a sofa and coffee table along the right wall
+    PlaceRoomModelC(rmKSofa, 21.6f, FY, 0.5f, 90.0f, 9.57f);
+    PlaceRoomModelC(rmKCoffee, 16.9f, FY, 0.5f, 90.0f, 8.0f);
+    PlaceRoomModelC(rmKPlant, 16.9f, FY + 1.84f, 2.2f, 0, 7.0f);
+    if (!shadows) ContactShadow(21.6f, 0.5f, FY + 0.045f, 4.4f, 9.8f, lx, lz, 0.18f);
+    if (!shadows) ContactShadow(16.9f, 0.5f, FY + 0.045f, 3.6f, 5.6f, lx, lz, 0.18f);
+    // a work desk in the left-back corner: desk, office chair, laptop
+    PlaceRoomModelC(rmKDesk, -21.3f, FY, -8.0f, 270.0f, 10.0f);
+    PlaceRoomModelC(rmKDeskChair, -17.9f, FY, -8.0f, 90.0f, 6.2f);
+    PlaceRoomModelC(rmKLaptop, -21.2f, FY + 3.8f, -8.0f, 270.0f, 5.5f);
+    PlaceRoomModelC(rmKTrash, -22.6f, FY, -3.2f, 0, 3.6f);
+    if (!shadows) ContactShadow(-21.3f, -8.0f, FY + 0.045f, 4.4f, 7.8f, lx, lz, 0.18f);
+    // a reading corner in the left-front: chair, floor lamp, side table
+    PlaceRoomModelC(rmKChair, -18.8f, FY, 17.8f, 222.0f, 8.7f);
+    PlaceRoomModelC(rmKLamp, -21.5f, FY, 20.8f, 0, 10.0f);
+    PlaceRoomModelC(rmKSideTable, -16.4f, FY, 20.9f, 0, 5.5f);
+    PlaceRoomModelC(rmKPlant, -16.4f, FY + 2.1f, 20.9f, 40.0f, 6.0f);
+    if (!shadows) ContactShadow(-18.8f, 17.8f, FY + 0.045f, 2.4f, 2.4f, lx, lz, 0.18f);
+    // book rows where they belong: on the coffee table and the desk
+    PlaceRoomModelC(rmKBooks, 16.9f, FY + 1.84f, -1.7f, 100.0f, 10.8f);
+    PlaceRoomModelC(rmKBooks, -21.2f, FY + 3.8f, -5.4f, 262.0f, 10.8f);
+}
+
+// v1.24: the Study's furniture casts real projected shadows on the
+// floor - the same stencil technique as the pieces, with the shadow
+// matrix built for the floor plane and depth testing left ON, so a
+// shadow lands only on floor/rug the camera can actually see (never
+// on the furniture itself or through the table). The stencil marks
+// are cleared afterwards so the piece pass starts clean.
+void DrawFurnitureShadows() {
+    if (settings.scene != 1 || soloIdx >= 0) return; // the Study only
+    const float FY = -4.2f;
+    float m[16];
+    BuildShadowMatrixY(m, liveLightPos[0], liveLightPos[1], liveLightPos[2], FY);
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_STENCIL_BUFFER_BIT);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_LIGHTING);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_ALWAYS, 1, 0xff);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    g_roomShadowPass = true;
+    glPushMatrix();
+        glMultMatrixf(m);
+        DrawStudyFurniture(true);
+    glPopMatrix();
+    g_roomShadowPass = false;
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glStencilFunc(GL_EQUAL, 1, 0xff);
+    ShaderFlat();
+    glColor4f(0.0f, 0.0f, 0.0f, 0.32f);
+    glBegin(GL_QUADS); // the whole floor
+        glNormal3f(0, 1, 0);
+        glVertex3f(-24.0f, FY + 0.02f, -24.0f); glVertex3f(-24.0f, FY + 0.02f, 24.0f);
+        glVertex3f(24.0f, FY + 0.02f, 24.0f); glVertex3f(24.0f, FY + 0.02f, -24.0f);
+    glEnd();
+    glBegin(GL_QUADS); // the rug's top surface (the rug model stands 0.15 proud of the floor)
+        glNormal3f(0, 1, 0);
+        glVertex3f(-11.8f, FY + 0.185f, -6.9f); glVertex3f(-11.8f, FY + 0.185f, 6.9f);
+        glVertex3f(11.8f, FY + 0.185f, 6.9f); glVertex3f(11.8f, FY + 0.185f, -6.9f);
+    glEnd();
+    ShaderLit();
+    glPopAttrib();
+    glClear(GL_STENCIL_BUFFER_BIT);
+}
+
 void DrawScene() {
     const SceneDef& sc = SCENES[settings.scene];
     if (sc.kind == 0) return;
@@ -648,63 +770,8 @@ void DrawScene() {
         TexBox(0, FY + 1.1f, 23.85f, 48, 2.2f, 0.3f, 8, 1);
         TexBox(-23.85f, FY + 1.1f, 0, 0.3f, 2.2f, 48, 8, 1);
         TexBox(23.85f, FY + 1.1f, 0, 0.3f, 2.2f, 48, 8, 1);
-        // the board's table: four kit tables in a 2x2 grid, their tops
-        // meeting exactly at TT so the frame sits on a single surface
-        {
-            const float tsy = (TT - FY) / 0.33f;
-            PlaceRoomModel(rmKTable, -2.94f, FY, -2.95f, 0, 7.0f, tsy, 13.1f);
-            PlaceRoomModel(rmKTable,  2.94f, FY, -2.95f, 0, 7.0f, tsy, 13.1f);
-            PlaceRoomModel(rmKTable, -2.94f, FY,  2.95f, 0, 7.0f, tsy, 13.1f);
-            PlaceRoomModel(rmKTable,  2.94f, FY,  2.95f, 0, 7.0f, tsy, 13.1f);
-        }
-        ContactShadow(0, 0, FY + 0.045f, 12.8f, 12.8f, lx, lz, 0.30f);
-        // the players' armchairs on the two playing sides, slightly angled
-        PlaceRoomModelC(rmKLounge, -1.2f, FY, 9.6f, -10.0f, 8.75f);
-        PlaceRoomModelC(rmKLounge, 1.2f, FY, -9.6f, 170.0f, 8.75f);
-        ContactShadow(-1.2f, 9.6f, FY + 0.045f, 6.8f, 6.4f, lx, lz, 0.35f);
-        ContactShadow(1.2f, -9.6f, FY + 0.045f, 6.8f, 6.4f, lx, lz, 0.35f);
-        // two bookcases on the back wall, filled with the kit's book rows
-        PlaceRoomModelC(rmKShelf, -7.0f, FY, -22.2f, 180.0f, 10.8f);
-        PlaceRoomModelC(rmKShelf, 2.6f, FY, -22.2f, 180.0f, 10.8f);
-        {
-            const float levels[3] = {0.13f, 0.37f, 0.61f};
-            const float units[2] = {-7.0f, 2.6f};
-            for (int u = 0; u < 2; u++)
-                for (int l = 0; l < 3; l++)
-                    for (int sg = 0; sg < 4; sg++) {
-                        if ((l + sg + u) % 5 == 4) continue; // a lived-in gap
-                        float dx = -0.27f + sg * 0.18f;
-                        float jit = (float)((l * 7 + sg * 3 + u * 5) % 9) - 4.0f;
-                        PlaceRoomModelC(rmKBooks, units[u] - dx * 10.8f, FY + levels[l] * 10.8f, -21.25f, 180.0f + jit, 10.8f);
-                    }
-        }
-        PlaceRoomModelC(rmKRadio, -7.0f, FY + 9.5f, -22.2f, 165.0f, 4.2f); // the radio lives on top of the left bookcase
-        ContactShadow(-2.2f, -22.2f, FY + 0.045f, 17.6f, 4.4f, lx, lz, 0.30f);
-        // flat-colour wall art flanking the bookcases
-        SceneBox(-16.5f, 3.4f, -23.8f, 4.6f, 3.4f, 0.18f, 0.23f, 0.14f, 0.07f);
-        SceneBox(-16.5f, 3.4f, -23.68f, 3.9f, 2.7f, 0.18f, 0.20f, 0.38f, 0.36f);
-        SceneBox(13.5f, 3.4f, -23.8f, 4.6f, 3.4f, 0.18f, 0.23f, 0.14f, 0.07f);
-        SceneBox(13.5f, 3.4f, -23.68f, 3.9f, 2.7f, 0.18f, 0.55f, 0.38f, 0.16f);
-        // a sofa and coffee table along the right wall
-        PlaceRoomModelC(rmKSofa, 21.6f, FY, 0.5f, 90.0f, 9.57f);
-        PlaceRoomModelC(rmKCoffee, 16.9f, FY, 0.5f, 90.0f, 8.0f);
-        PlaceRoomModelC(rmKPlant, 16.9f, FY + 1.84f, 2.2f, 0, 7.0f);
-        ContactShadow(21.6f, 0.5f, FY + 0.045f, 4.4f, 9.8f, lx, lz, 0.32f);
-        ContactShadow(16.9f, 0.5f, FY + 0.045f, 3.6f, 5.6f, lx, lz, 0.30f);
-        // a work desk in the left-back corner: desk, office chair, laptop
-        PlaceRoomModelC(rmKDesk, -21.3f, FY, -8.0f, 270.0f, 10.0f);
-        PlaceRoomModelC(rmKDeskChair, -17.9f, FY, -8.0f, 90.0f, 6.2f);
-        PlaceRoomModelC(rmKLaptop, -21.2f, FY + 3.8f, -8.0f, 270.0f, 5.5f);
-        PlaceRoomModelC(rmKTrash, -22.6f, FY, -3.2f, 0, 3.6f);
-        ContactShadow(-21.3f, -8.0f, FY + 0.045f, 4.4f, 7.8f, lx, lz, 0.30f);
-        // a reading corner in the left-front: chair, floor lamp, side table
-        PlaceRoomModelC(rmKChair, -18.8f, FY, 17.8f, 222.0f, 8.7f);
-        PlaceRoomModelC(rmKLamp, -21.5f, FY, 20.8f, 0, 10.0f);
-        PlaceRoomModelC(rmKSideTable, -16.4f, FY, 20.9f, 0, 5.5f);
-        PlaceRoomModelC(rmKPlant, -16.4f, FY + 2.1f, 20.9f, 40.0f, 6.0f);
-        ContactShadow(-18.8f, 17.8f, FY + 0.045f, 2.4f, 2.4f, lx, lz, 0.32f);
-        // a book row on the table beside the board, as before
-        PlaceRoomModelC(rmKBooks, -6.6f, TT, -3.4f, 15.0f, 10.8f);
+        DrawStudyFurniture(false);
+
         // THE light source: the kit's ceiling lamp hangs so the bulb
         // sphere sits inside its shade at liveLightPos - the same point
         // the lighting and the projected piece shadows are computed
