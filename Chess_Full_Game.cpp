@@ -43,6 +43,17 @@
 //  shadow quads, contact shadows) pass through flat. Classic
 //  remains the default, and any shader failure falls back to
 //  it silently. Phase 2 will tune the board and pieces.
+//  v1.22 "Rich renderer, phase 2 - real light": the analytic
+//  environment is replaced by a real one - a CC0 HDRI of a
+//  wood-panelled interior (Poly Haven, cayley_interior),
+//  stored as two equirect BMPs in textures/ (env_map for
+//  reflections, mipmapped so roughness blurs it; env_irr,
+//  pre-blurred, for ambient irradiance). The lit path now
+//  works in linear colour: textures decode from sRGB, fog
+//  blends in linear, and the frame ends with ACES filmic
+//  tone mapping and gamma. The flat overlay path is
+//  unchanged. If the env files are missing, the shader
+//  falls back to the v1.20 analytic environment.
 //  v1.17.1: the side plate collapses with Tab to its minimal
 //  lines (eval, material) and expands back; expanded, it is
 //  only as tall as its rows. The choice persists (panel=).
@@ -203,6 +214,15 @@
 #endif
 #ifndef GL_TEXTURE2
 #define GL_TEXTURE2 0x84C2
+#endif
+#ifndef GL_TEXTURE3
+#define GL_TEXTURE3 0x84C3
+#endif
+#ifndef GL_TEXTURE4
+#define GL_TEXTURE4 0x84C4
+#endif
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
 #endif
 #ifndef GL_VERTEX_SHADER
 #define GL_VERTEX_SHADER 0x8B31
@@ -2036,16 +2056,22 @@ static PFNACTIVETEX pActiveTexture = 0;
 static GLuint richProg = 0;
 static bool richOK = false;
 static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
-             uLocFog = -1, uLocUp = -1, uLocLampDir = -1, uLocNorStr = -1;
+             uLocFog = -1, uLocUp = -1, uLocLampDir = -1, uLocNorStr = -1,
+             uLocEnvMap = -1, uLocEnvIrr = -1, uLocEnvOK = -1, uLocLampW = -1;
 static GLuint richWhiteTex = 0, richFlatNorTex = 0, richDefArmTex = 0;
+static GLuint richEnvTex = 0, richEnvIrrTex = 0;
 
 static const char* RICH_VS =
     "varying vec3 vN; varying vec3 vEyePos; varying vec2 vUv;\n"
     "varying vec4 vColor; varying float vFogDepth;\n"
+    "varying vec3 vWorldN; varying vec3 vWorldPos;\n"
     "void main() {\n"
     "    vec4 mv = gl_ModelViewMatrix * gl_Vertex;\n"
     "    vEyePos = mv.xyz; vFogDepth = -mv.z;\n"
     "    vN = gl_NormalMatrix * gl_Normal;\n"
+    "    mat3 Rt = transpose(mat3(gl_ModelViewMatrix));\n"
+    "    vWorldN = Rt * vN;\n"
+    "    vWorldPos = Rt * mv.xyz - Rt * vec3(gl_ModelViewMatrix[3]);\n"
     "    vUv = gl_MultiTexCoord0.xy;\n"
     "    vColor = gl_Color;\n"
     "    gl_Position = gl_ProjectionMatrix * mv;\n"
@@ -2053,10 +2079,13 @@ static const char* RICH_VS =
 
 static const char* RICH_FS =
     "uniform sampler2D uTex; uniform sampler2D uNor; uniform sampler2D uArm;\n"
+    "uniform sampler2D uEnvMap; uniform sampler2D uEnvIrr;\n"
     "uniform float uFlat; uniform float uFogOn; uniform float uNorStrength;\n"
-    "uniform vec3 uUpEye; uniform vec3 uLampDirEye;\n"
+    "uniform float uEnvOK;\n"
+    "uniform vec3 uUpEye; uniform vec3 uLampDirEye; uniform vec3 uLampDirW;\n"
     "varying vec3 vN; varying vec3 vEyePos; varying vec2 vUv;\n"
     "varying vec4 vColor; varying float vFogDepth;\n"
+    "varying vec3 vWorldN; varying vec3 vWorldPos;\n"
     "vec3 PerturbNormal(vec3 N, vec3 p, vec2 uv, vec3 mapN) {\n"
     "    vec3 q0 = dFdx(p); vec3 q1 = dFdy(p);\n"
     "    vec2 st0 = dFdx(uv); vec2 st1 = dFdy(uv);\n"
@@ -2071,10 +2100,34 @@ static const char* RICH_FS =
     "    float lobe = pow(max(dot(R, uLampDirEye), 0.0), 18.0);\n"
     "    return c + vec3(1.0, 0.85, 0.60) * lobe * 0.9;\n"
     "}\n"
+    "vec2 EnvUV(vec3 d) {\n"
+    "    return vec2(atan(d.z, d.x) * 0.15915494 + 0.5,\n"
+    "                acos(clamp(d.y, -1.0, 1.0)) * 0.31830989);\n"
+    "}\n"
+    "vec3 EnvIrradiance(vec3 wN) {\n"
+    "    if (uEnvOK < 0.5) return vec3(0.30, 0.26, 0.20);\n"
+    "    vec3 c = texture2D(uEnvIrr, EnvUV(normalize(wN))).rgb;\n"
+    "    return pow(c, vec3(2.2)) * 2.6;\n"
+    "}\n"
+    "vec3 EnvReflect(vec3 wR, vec3 Reye, float rough) {\n"
+    "    if (uEnvOK < 0.5) return EnvColor(Reye);\n"
+    "    float er = rough * 0.7 + 0.3;\n"
+    "    vec3 c = texture2D(uEnvMap, EnvUV(normalize(wR)), er * er * 6.0).rgb;\n"
+    "    vec3 e = pow(c, vec3(2.2)) * 3.0;\n"
+    "    float lobe = pow(max(dot(normalize(wR), uLampDirW), 0.0), 24.0);\n"
+    "    return e + vec3(1.0, 0.85, 0.60) * lobe * 1.2;\n"
+    "}\n"
+    "vec3 ACES(vec3 x) {\n"
+    "    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);\n"
+    "}\n"
     "void main() {\n"
     "    vec4 outCol;\n"
     "    if (uFlat > 0.5) {\n"
     "        outCol = vColor;\n"
+    "        if (uFogOn > 0.5) {\n"
+    "            float f = 1.0 - exp(-gl_Fog.density * gl_Fog.density * vFogDepth * vFogDepth);\n"
+    "            outCol.rgb = mix(outCol.rgb, gl_Fog.color.rgb, clamp(f, 0.0, 1.0));\n"
+    "        }\n"
     "    } else {\n"
     "        vec3 N = normalize(vN);\n"
     "        vec3 mapN = texture2D(uNor, vUv).rgb * 2.0 - 1.0;\n"
@@ -2084,32 +2137,81 @@ static const char* RICH_FS =
     "        float ao = mix(0.35, 1.0, arm.r);\n"
     "        float rough = clamp(arm.g, 0.05, 1.0);\n"
     "        float metal = arm.b;\n"
-    "        vec3 alb = texture2D(uTex, vUv).rgb * vColor.rgb;\n"
+    "        vec3 alb = pow(texture2D(uTex, vUv).rgb * vColor.rgb, vec3(2.2));\n"
     "        vec3 V = normalize(-vEyePos);\n"
     "        vec3 Lp = gl_LightSource[0].position.xyz;\n"
     "        vec3 L = normalize(Lp - vEyePos);\n"
     "        vec3 H = normalize(L + V);\n"
     "        float ndl = max(dot(N, L), 0.0);\n"
-    "        vec3 ambCol = gl_LightSource[0].ambient.rgb + gl_LightModel.ambient.rgb;\n"
-    "        vec3 hemi = mix(vec3(0.55), vec3(1.05), N.y * 0.5 + 0.5);\n"
-    "        vec3 col = alb * ambCol * hemi * ao;\n"
-    "        col += alb * gl_LightSource[0].diffuse.rgb * ndl * (0.45 + 0.55 * ao);\n"
+    "        vec3 wN = normalize(vWorldN);\n"
+    "        vec3 wV = normalize(-vWorldPos);\n"
+    "        vec3 wR = reflect(-wV, wN);\n"
+    "        vec3 irr = EnvIrradiance(wN);\n"
+    "        vec3 col = alb * (gl_LightSource[0].ambient.rgb * 0.30 + irr * 0.65 + vec3(0.10)) * ao;\n"
+    "        col += alb * gl_LightSource[0].diffuse.rgb * ndl * (0.45 + 0.55 * ao) * 1.25;\n"
     "        float shin = mix(120.0, 8.0, rough);\n"
     "        float spec = pow(max(dot(N, H), 0.0), shin) * step(0.0, ndl);\n"
     "        vec3 specCol = mix(vec3(1.0), alb, metal) * mix(0.30, 1.0, metal);\n"
     "        col += gl_LightSource[0].diffuse.rgb * spec * specCol * (1.0 - rough * 0.55);\n"
     "        vec3 R = reflect(-V, N);\n"
     "        float fres = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);\n"
-    "        col += EnvColor(R) * mix(fres, 1.0, metal) * mix(vec3(1.0), alb, metal)\n"
+    "        col += EnvReflect(wR, R, rough) * mix(fres, 1.0, metal) * mix(vec3(1.0), alb, metal)\n"
     "             * (1.0 - rough * rough) * ao;\n"
+    "        if (uFogOn > 0.5) {\n"
+    "            float f = 1.0 - exp(-gl_Fog.density * gl_Fog.density * vFogDepth * vFogDepth);\n"
+    "            col = mix(col, pow(gl_Fog.color.rgb, vec3(2.2)), clamp(f, 0.0, 1.0));\n"
+    "        }\n"
+    "        col = ACES(col * 1.6);\n"
+    "        col = pow(col, vec3(1.0 / 2.2));\n"
     "        outCol = vec4(col, vColor.a);\n"
-    "    }\n"
-    "    if (uFogOn > 0.5) {\n"
-    "        float f = 1.0 - exp(-gl_Fog.density * gl_Fog.density * vFogDepth * vFogDepth);\n"
-    "        outCol.rgb = mix(outCol.rgb, gl_Fog.color.rgb, clamp(f, 0.0, 1.0));\n"
     "    }\n"
     "    gl_FragColor = outCol;\n"
     "}\n";
+
+// the environment pair (v1.22): a 24-bit BMP equirect, the sharp
+// one mipmapped so roughness can blur it in the shader
+static GLuint RichLoadEnvTex(const char* path, bool mip) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    unsigned char hdr[54];
+    if (fread(hdr, 1, 54, f) != 54) { fclose(f); return 0; }
+    int dataOff = *(int*)(hdr + 10);
+    int w = *(int*)(hdr + 18);
+    int h = *(int*)(hdr + 22);
+    short bpp = *(short*)(hdr + 28);
+    if (bpp != 24 || w <= 0 || h == 0) { fclose(f); return 0; }
+    bool flip = h > 0;
+    if (h < 0) h = -h;
+    int rowSize = ((w * 3 + 3) / 4) * 4;
+    vector<unsigned char> data((size_t)rowSize * h);
+    fseek(f, dataOff, SEEK_SET);
+    if (fread(data.data(), 1, data.size(), f) != data.size()) { fclose(f); return 0; }
+    fclose(f);
+    vector<unsigned char> rgb((size_t)w * h * 3);
+    for (int y = 0; y < h; y++) {
+        int sy = flip ? (h - 1 - y) : y;
+        for (int x = 0; x < w; x++) {
+            const unsigned char* px = &data[(size_t)sy * rowSize + x * 3];
+            unsigned char* dst = &rgb[((size_t)y * w + x) * 3];
+            dst[0] = px[2]; dst[1] = px[1]; dst[2] = px[0];
+        }
+    }
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (mip) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGB, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+    } else {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+    }
+    return tex;
+}
 
 static GLuint RichSolidTex(unsigned char r, unsigned char g, unsigned char b) {
     unsigned char px[3] = {r, g, b};
@@ -2181,9 +2283,15 @@ void InitRichRenderer() {
     uLocUp = pGetUniformLocation(richProg, "uUpEye");
     uLocLampDir = pGetUniformLocation(richProg, "uLampDirEye");
     uLocNorStr = pGetUniformLocation(richProg, "uNorStrength");
+    uLocEnvMap = pGetUniformLocation(richProg, "uEnvMap");
+    uLocEnvIrr = pGetUniformLocation(richProg, "uEnvIrr");
+    uLocEnvOK = pGetUniformLocation(richProg, "uEnvOK");
+    uLocLampW = pGetUniformLocation(richProg, "uLampDirW");
     richWhiteTex = RichSolidTex(255, 255, 255);
     richFlatNorTex = RichSolidTex(128, 128, 255);
     richDefArmTex = RichSolidTex(255, 128, 0); // AO 1, roughness 0.5, no metal
+    richEnvTex = RichLoadEnvTex("textures/env_map.bmp", true);
+    richEnvIrrTex = RichLoadEnvTex("textures/env_irr.bmp", false);
     richOK = true;
 }
 
@@ -2197,6 +2305,13 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     pUniform1i(uLocTex, 0);
     pUniform1i(uLocNor, 1);
     pUniform1i(uLocArm, 2);
+    pUniform1i(uLocEnvMap, 3);
+    pUniform1i(uLocEnvIrr, 4);
+    pUniform1f(uLocEnvOK, (richEnvTex && richEnvIrrTex) ? 1.0f : 0.0f);
+    {
+        float ll = sqrtf(lampX * lampX + lampY * lampY + lampZ * lampZ);
+        if (ll > 0.001f) pUniform3f(uLocLampW, lampX / ll, lampY / ll, lampZ / ll);
+    }
     pUniform1f(uLocFlat, 0.0f);
     pUniform1f(uLocFog, fogOn ? 1.0f : 0.0f);
     pUniform1f(uLocNorStr, 1.0f);
@@ -2211,6 +2326,10 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     float ez = mv[2] * lampX + mv[6] * lampY + mv[10] * lampZ + mv[14];
     float el = sqrtf(ex * ex + ey * ey + ez * ez);
     if (el > 0.001f) pUniform3f(uLocLampDir, ex / el, ey / el, ez / el);
+    pActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, richEnvIrrTex);
+    pActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, richEnvTex);
     pActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, richDefArmTex);
     pActiveTexture(GL_TEXTURE1);

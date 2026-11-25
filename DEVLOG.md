@@ -666,3 +666,28 @@ room redesign: the layout work is a later phase.
 
 Verified: Linux build clean; Windows cross-compile clean;
 the modern chair renders in the room in Rich.
+
+## v1.22 — Rich renderer phase 2: a real environment · 25 Nov 2026
+
+The v1.20 shader lit PBR materials with a small analytic
+environment — a gradient and a lamp lobe. This phase gives
+Rich the environment those materials expect: a CC0 HDRI
+of a wood-panelled interior (Poly Haven cayley_interior,
+1k), converted offline to two equirectangular BMPs —
+env_map.bmp (mipmapped, sampled by the reflection vector
+with a roughness-driven blur) and env_irr.bmp (pre-blurred,
+sampled by the world normal as ambient irradiance). World
+normals and positions are carried as new varyings. The lit
+path now works in linear colour end to end: albedo decodes
+from sRGB, fog blends in linear, and the frame finishes
+with ACES filmic tone mapping and a gamma encode. The flat
+overlay path is unchanged, and if the env files are absent
+the shader falls back to the analytic environment.
+
+Verified: Linux build clean; Windows cross-compile clean;
+solo renders of both candidate chairs and a wide Study
+render compared before/after. Known side effect: colours
+authored as flat material tints in the old pipeline (the
+rug, scene walls) shift saturation under the linear path;
+a colour pass follows only if the direction is approved.
+This build is the photoreal direction's verdict gate.
