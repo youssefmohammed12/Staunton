@@ -2392,7 +2392,7 @@ bool LoadObjAsList(const char* path, GLuint list) {
 // model is a set of display lists, one per material, each with its
 // own texture. The piece loader above stays single-material.
 struct RoomGroup { GLuint list; GLuint tex; GLuint texNor; GLuint texArm; float kd[3]; };
-struct RoomModel { vector<RoomGroup> groups; bool ok; };
+struct RoomModel { vector<RoomGroup> groups; bool ok; float h; float minY; };
 
 static bool ParseMtl(const string& path, map<string, RoomGroup>& mats) {
     FILE* f = fopen(path.c_str(), "rb");
@@ -2495,8 +2495,13 @@ static bool LoadRoomModel(const char* objPath, RoomModel& out) {
         if (p < end) p++;
     }
     if (vs.empty() || groupTris.empty()) return false;
-    float maxY = 0.001f;
-    for (size_t i = 0; i < vs.size(); i++) if (vs[i][1] > maxY) maxY = vs[i][1];
+    float maxY = 0.001f, minY = 1e9f;
+    for (size_t i = 0; i < vs.size(); i++) {
+        if (vs[i][1] > maxY) maxY = vs[i][1];
+        if (vs[i][1] < minY) minY = vs[i][1];
+    }
+    out.h = maxY - minY;
+    out.minY = minY;
     for (map<string, vector<array<Idx, 3> > >::iterator it = groupTris.begin(); it != groupTris.end(); ++it) {
         RoomGroup g; g.list = 0; g.tex = 0; g.texNor = 0; g.texArm = 0; g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
         map<string, RoomGroup>::iterator mi = mats.find(it->first);
@@ -2530,6 +2535,7 @@ static bool LoadRoomModel(const char* objPath, RoomModel& out) {
 }
 
 RoomModel rmTable, rmArmchair, rmShelf, rmLamp, rmBooks, rmFrame, rmClock, rmSideTable, rmVase;
+RoomModel rmChairMid, rmChairCn, rmChairMod, rmLampMod, rmShelf01; // Phase 0 candidates (v1.21)
 bool roomLoaded = false;
 
 void LoadRoomModels() {
@@ -2544,6 +2550,11 @@ void LoadRoomModels() {
     LoadRoomModel("models-room/clock.obj", rmClock);
     LoadRoomModel("models-room/sidetable.obj", rmSideTable);
     LoadRoomModel("models-room/vase.obj", rmVase);
+    LoadRoomModel("models-room/chairmid.obj", rmChairMid);
+    LoadRoomModel("models-room/chaircn.obj", rmChairCn);
+    LoadRoomModel("models-room/chairmod.obj", rmChairMod);
+    LoadRoomModel("models-room/lampmod.obj", rmLampMod);
+    LoadRoomModel("models-room/shelf01.obj", rmShelf01);
 }
 
 // draws a room model with its per-material textures; the caller sets
@@ -2921,10 +2932,58 @@ void SceneFloorTex(float x0, float z0, float x1, float z1, float y, GLuint tex, 
     glDisable(GL_TEXTURE_2D);
 }
 
+// ---------------- solo stage (Phase 0 judging, v1.21) ----------------
+// STAUNTON_SOLO=<n> shows one room model alone under the Study's
+// light in Rich, at a fixed framing, so a piece of furniture is
+// approved from this engine's own render before it enters a room.
+int soloIdx = -1;
+
+void DrawSoloStage() {
+    float lx = liveLightPos[0], lz = liveLightPos[2];
+    GLuint floorTex = (boardTex != 0) ? boardTex : woodDarkTex;
+    SceneFloorTex(-30, -30, 30, 30, 0.0f, floorTex, 6.0f, 0.50f, 0.42f, 0.36f);
+    SceneWallAt(0, -9, 0, 40, 14, 0.0f, 0.16f, 0.11f, 0.07f);
+    const RoomModel* m = 0;
+    float targetH = 4.47f;
+    bool lamp = false;
+    switch (soloIdx) {
+        case 0: m = &rmArmchair; break;
+        case 1: m = &rmChairMid; break;
+        case 2: m = &rmChairCn; break;
+        case 3: m = &rmChairMod; break;
+        case 4: m = &rmLamp; lamp = true; targetH = 2.6f; break;
+        case 5: m = &rmLampMod; lamp = true; targetH = 2.6f; break;
+        case 6: m = &rmShelf; targetH = 8.8f; break;
+        case 7: m = &rmShelf01; targetH = 8.8f; break;
+    }
+    if (!m || !m->ok || m->h <= 0.0f) return;
+    float s = targetH / m->h;
+    if (lamp) {
+        float topY = 2.8f;
+        float y = topY - (m->minY + m->h) * s;
+        PlaceRoomModel(*m, 0, y, 0, 0, s, s, s);
+        glDisable(GL_LIGHTING);
+        ShaderFlat();
+        glColor3f(1.0f, 0.92f, 0.70f);
+        glPushMatrix();
+            glTranslatef(0, y + m->minY * s + 0.10f * s, 0);
+            glutSolidSphere(0.16f * s, 12, 10);
+        glPopMatrix();
+        ShaderLit();
+        glEnable(GL_LIGHTING);
+    } else {
+        glColor3f(0.40f, 0.10f, 0.12f);
+        TexBox(0, 0.013f, 0, 7.5f, 0.026f, 6.0f, 1, 1);
+        PlaceRoomModel(*m, 0, -m->minY * s, 0, 38.0f, s, s, s);
+        ContactShadow(0, 0, 0.045f, targetH * 0.95f, targetH * 0.8f, lx, lz, 0.35f);
+    }
+}
+
 void DrawScene() {
     const SceneDef& sc = SCENES[settings.scene];
     if (sc.kind == 0) return;
     if (sc.kind == 1) { // The Study (v1.19): a real room - Poly Haven furniture, the board on a dining table
+        if (soloIdx >= 0) { DrawSoloStage(); return; }
         const float FY = -4.2f;          // the room floor
         const float TT = -0.516f;        // the table top the board rests on
         float lx = liveLightPos[0], ly = liveLightPos[1], lz = liveLightPos[2];
@@ -2957,8 +3016,13 @@ void DrawScene() {
         }
         ContactShadow(0, 0, FY + 0.045f, 16.5f, 12.0f, lx, lz, 0.30f);
         // two armchairs angled toward the table, a side table and vase
-        PlaceRoomModel(rmArmchair, -10.8f, FY, 5.2f, 116.0f, 4.2f, 4.2f, 4.2f);
-        PlaceRoomModel(rmArmchair, 10.8f, FY, -5.2f, -64.0f, 4.2f, 4.2f, 4.2f);
+        // v1.21 judgement build: the two Phase 0 finalists sit in the
+        // room, one per side, so the pick is made on the player's own
+        // screen - mid-century (left), modern black leather (right)
+        if (rmChairMid.ok) PlaceRoomModel(rmChairMid, -10.8f, FY, 5.2f, 116.0f, 3.82f, 3.82f, 3.82f);
+        else PlaceRoomModel(rmArmchair, -10.8f, FY, 5.2f, 116.0f, 4.2f, 4.2f, 4.2f);
+        if (rmChairMod.ok) PlaceRoomModel(rmChairMod, 10.8f, FY, -5.2f, -64.0f, 4.37f, 4.37f, 4.37f);
+        else PlaceRoomModel(rmArmchair, 10.8f, FY, -5.2f, -64.0f, 4.2f, 4.2f, 4.2f);
         ContactShadow(-10.8f, 5.2f, FY + 0.045f, 4.6f, 4.2f, lx, lz, 0.35f);
         ContactShadow(10.8f, -5.2f, FY + 0.045f, 4.6f, 4.2f, lx, lz, 0.35f);
         PlaceRoomModel(rmSideTable, -13.4f, FY, 0.6f, 0, 4.2f, 4.2f, 4.2f);
@@ -3577,6 +3641,7 @@ void OnDisplay() {
 
     RichBegin(sc.fogDensity > 0.0f, LS.lightPos[0], LS.lightPos[1], LS.lightPos[2]);
     DrawScene();
+    if (soloIdx >= 0) { RichEnd(); return; } // solo stage: no board, no pieces
     float defSpec[4] = {0.4f, 0.4f, 0.4f, 1.0f};
     glMaterialfv(GL_FRONT, GL_SPECULAR, defSpec);
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
@@ -4863,6 +4928,16 @@ void InitGraphics(int argc, char** argv) {
         // no camera lines: the framing under test is the game's own
     }
 #endif
+    {
+        const char* soloEnv = getenv("STAUNTON_SOLO");
+        if (soloEnv) {
+            soloIdx = atoi(soloEnv);
+            settings.scene = 1; settings.rich = true; ui = UI_GAME;
+            camTheta = 38.0f; camPhi = 46.0f; camDist = 11.5f;
+            if (soloIdx >= 6) { camDist = 14.5f; camPhi = 48.0f; }
+            if (soloIdx == 4 || soloIdx == 5) { camDist = 6.0f; camPhi = 58.0f; }
+        }
+    }
 #ifdef TESTRICH
     settings.scene = 1; // The Study under the Rich renderer
     settings.rich = true;

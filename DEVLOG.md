@@ -649,3 +649,20 @@ GL_MULTISAMPLE), and the shader function-pointer typedefs
 use plain char instead of GLchar.
 
 Verified: Linux build clean; Windows cross-compile clean.
+
+## v1.21 — Judgement build: two candidate chairs in situ · 25 Nov 2026
+
+Phase 0 of the furniture fix plan rendered candidate pieces
+solo in-engine. Its chair finalists — a mid-century plywood
+lounge chair and a modern black-leather arm chair — now sit
+in the Study itself, one per side (left: mid-century,
+right: modern), height-matched to the chairs they may
+replace, so the pick is made in the room, on the player's
+own screen, instead of from test renders. The rejected
+candidates (the ribbed original, a Chinese armchair that
+comes apart in this pipeline, a pale shelf) are documented
+in the phase notes. This is a comparison build, not the
+room redesign: the layout work is a later phase.
+
+Verified: Linux build clean; Windows cross-compile clean;
+the modern chair renders in the room in Rich.
