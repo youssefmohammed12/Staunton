@@ -462,7 +462,9 @@ void SceneWallAt(float cx, float cz, float rotDeg, float w, float h, float baseY
 
 // a soft contact shadow on a horizontal surface, stretched away from
 // the light so the furniture agrees with the piece shadows (v1.19)
+static bool g_suppressContacts = false; // the shadow map grounds the furniture when it is active; contact quads would double the shade
 void ContactShadow(float x, float z, float y, float sx, float sz, float lx, float lz, float strength) {
+    if (g_suppressContacts) return;
     float dx = x - lx, dz = z - lz;
     float dl = sqrtf(dx * dx + dz * dz);
     if (dl > 0.001f) { dx /= dl; dz /= dl; }
@@ -959,7 +961,7 @@ static void* SMGetProc(const char* name) {
 #endif
 }
 
-static const int SM_SIZE = 1024;
+static const int SM_SIZE = 2048;
 static GLuint smTex = 0, smFbo = 0;
 static bool smTried = false, smOK = false;
 static float smPlanes[4][4];
@@ -1003,7 +1005,7 @@ static void MatMul4(float out[16], const float a[16], const float b[16]) {
         }
 }
 
-static void RenderShadowMap() {
+static void RenderShadowMap(void (*casters)(), float half, float nearP, float farP) {
     float lx = liveLightPos[0] * 2.0f, ly = liveLightPos[1] * 2.0f, lz = liveLightPos[2] * 2.0f;
     GLint vp[4];
     glGetIntegerv(GL_VIEWPORT, vp);
@@ -1012,7 +1014,7 @@ static void RenderShadowMap() {
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
     glLoadIdentity();
-    glOrtho(-20.0, 20.0, -20.0, 20.0, 10.0, 56.0);
+    glOrtho(-half, half, -half, half, nearP, farP);
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
     glLoadIdentity();
@@ -1037,7 +1039,7 @@ static void RenderShadowMap() {
     glPolygonOffset(2.0f, 4.0f);
     glClear(GL_DEPTH_BUFFER_BIT);
     g_roomShadowPass = true;
-    DrawGardenModels();
+    casters();
     g_roomShadowPass = false;
     glPopAttrib();
     glMatrixMode(GL_MODELVIEW);
@@ -1065,7 +1067,7 @@ static void ShadowMapUnitOff() {
 // result as a greyscale and a multiply blend, so the shade darkens
 // what is already drawn by exactly the shadow strength - the
 // texture chain alone cannot multiply by a remapped compare value
-static void ApplyShadowMap(float strength) {
+static void ApplyShadowMap(float strength, float q1x, float q1z, float q1y, float q2x, float q2z, float q2y) {
     pActiveTexture(GL_TEXTURE1);
     glEnable(GL_TEXTURE_2D);
     glBindTexture(GL_TEXTURE_2D, smTex);
@@ -1102,15 +1104,15 @@ static void ApplyShadowMap(float strength) {
     glDepthFunc(GL_LEQUAL);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(-2.0f, -2.0f);
-    glBegin(GL_QUADS); // the lawn
+    glBegin(GL_QUADS); // the ground
         glNormal3f(0, 1, 0);
-        glVertex3f(-70.0f, -0.51f, -70.0f); glVertex3f(-70.0f, -0.51f, 70.0f);
-        glVertex3f(70.0f, -0.51f, 70.0f); glVertex3f(70.0f, -0.51f, -70.0f);
+        glVertex3f(-q1x, q1y, -q1z); glVertex3f(-q1x, q1y, q1z);
+        glVertex3f(q1x, q1y, q1z); glVertex3f(q1x, q1y, -q1z);
     glEnd();
-    glBegin(GL_QUADS); // the slab's top
+    glBegin(GL_QUADS); // the raised surface (slab / rug)
         glNormal3f(0, 1, 0);
-        glVertex3f(-6.5f, -0.49f, -5.25f); glVertex3f(-6.5f, -0.49f, 5.25f);
-        glVertex3f(6.5f, -0.49f, 5.25f); glVertex3f(6.5f, -0.49f, -5.25f);
+        glVertex3f(-q2x, q2y, -q2z); glVertex3f(-q2x, q2y, q2z);
+        glVertex3f(q2x, q2y, q2z); glVertex3f(q2x, q2y, -q2z);
     glEnd();
     glPopAttrib();
     ShadowMapUnitOff();
@@ -1118,7 +1120,12 @@ static void ApplyShadowMap(float strength) {
     glEnable(GL_LIGHTING);
 }
 
+static bool StudyMapActive() {
+    return settings.scene == 1 && settings.shadows == 2 && settings.quality >= 1 && !RichActive() && InitShadowMap();
+}
+
 static void CastStudy() { DrawStudyFurniture(true); }
+static void CastGarden() { DrawGardenModels(); }
 
 // real projected shadows for the scene's dressing (v1.24, generalised
 // v1.27): the piece-shadow stencil technique with the shadow matrix
@@ -1178,6 +1185,7 @@ static void GroundShadowPass(float planeY, void (*casters)(),
 
 void DrawSceneShadows() {
     if (soloIdx >= 0 || settings.quality != 2) return; // High tier only
+    if (StudyMapActive()) return; // the shadow map serves the Study now; the stencil pass is its fallback
     if (settings.scene == 1) { // the Study: floor plane, rug on top
         const float FY = -4.2f;
         GroundShadowPass(FY, CastStudy, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f, 0.0f, 0.0f);
@@ -1189,6 +1197,8 @@ void DrawScene() {
     if (sc.kind == 0) return;
     if (sc.kind == 1) { // The Study (v1.23): a real room dressed from the Kenney stylised kit - flat colours, no textures to smear
         if (soloIdx >= 0) { DrawSoloStage(); return; }
+        bool useMap = StudyMapActive();
+        if (useMap) RenderShadowMap(CastStudy, 27.0f, 4.0f, 50.0f);
         const float FY = -4.2f;          // the room floor
         const float TT = -0.516f;        // the table top the board rests on
         float lx = liveLightPos[0], ly = liveLightPos[1], lz = liveLightPos[2];
@@ -1206,7 +1216,9 @@ void DrawScene() {
         TexBox(0, FY + 1.1f, 23.85f, 48, 2.2f, 0.3f, 8, 1);
         TexBox(-23.85f, FY + 1.1f, 0, 0.3f, 2.2f, 48, 8, 1);
         TexBox(23.85f, FY + 1.1f, 0, 0.3f, 2.2f, 48, 8, 1);
+        g_suppressContacts = useMap;
         DrawStudyFurniture(false);
+        g_suppressContacts = false;
 
         // THE light source: the kit's ceiling lamp hangs so the bulb
         // sphere sits inside its shade at liveLightPos - the same point
@@ -1224,10 +1236,10 @@ void DrawScene() {
         glPopMatrix();
         ShaderLit();
         glEnable(GL_LIGHTING);
-    
+        if (useMap) ApplyShadowMap(0.50f, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f);
     } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
         bool useMap = settings.shadows > 0 && !RichActive() && InitShadowMap();
-        if (useMap) RenderShadowMap();
+        if (useMap) RenderShadowMap(CastGarden, 20.0f, 10.0f, 56.0f);
         SceneFloorTex(-70, -70, 70, 70, -0.51f, grassTex, 5.0f, 1.0f, 1.0f, 1.0f);
         if (grainTex != 0) {
             glEnable(GL_TEXTURE_2D);
@@ -1238,7 +1250,7 @@ void DrawScene() {
             SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.62f, 0.62f, 0.60f);
         }
         DrawGardenDressing(!useMap && settings.shadows > 0);
-        if (useMap) ApplyShadowMap(0.52f);
+        if (useMap) ApplyShadowMap(0.52f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f);
     } else if (sc.kind == 3) { // Midnight: plank floor in the dark, cypresses, stars and the moon itself
         GLuint floorTex = (boardTex != 0) ? boardTex : woodDarkTex;
         SceneFloorTex(-70, -70, 70, 70, -0.51f, floorTex, 6.0f, 0.15f, 0.16f, 0.21f);
