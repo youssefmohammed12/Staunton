@@ -302,3 +302,22 @@ exactly.
 - **The Study:** the lamp sways gently (7 s period); the light
   and shadows breathe.
 - **Classic:** fixed, as the reference scene.
+
+## v1.11 — Graphics tab + quality tiers · 25 Nov 2026
+
+Youssef's design: a Graphics tab of its own, and quality tiers
+with today's rendering as Low.
+- **Graphics tab** (main menu + pause): Shadows first, Piece
+  animation, Quality, Back — same arrows/navigation as Settings.
+  Settings keeps Music, Effects, Camera speed, Scene.
+- **Quality** (persisted, default High): Low = the exact look up
+  to v1.10. Medium adds anti-aliasing and generated wood grain
+  (procedural textures, no files: pale maple on White, deep
+  walnut on Black, grain running like lathe-turned wood; the
+  frame's top apron got its own UV'd strips after the GLUT cube
+  proved to have unusable texcoords). High adds bevelled inlaid
+  board tiles, a polished lacquer specular, and soft-edged
+  projected shadows (a second jittered stencil pass feathers
+  the fringe; the shadow fill rides at tile height).
+- First texture pass was too tan/dark — lightened the maple and
+  deepened the walnut before shipping, verified by crops.

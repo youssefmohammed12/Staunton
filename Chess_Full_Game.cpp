@@ -1,5 +1,10 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.11 "Graphics": a Graphics tab (Shadows, Piece animation,
+//  Quality) split out of Settings. Quality Low = the game as it
+//  was; Medium adds anti-aliasing and generated wood grain on the
+//  pieces and frame; High adds bevelled inlaid board tiles, a
+//  polished lacquer specular and soft-edged projected shadows.
 //  v1.10 "Moving light": the light lives - the Garden's sun arcs
 //  across the sky in 180 s (warming as it lowers, sky tinting
 //  with it), Midnight's moon circles in 240 s, the Study's lamp
@@ -67,6 +72,10 @@
 #include <windows.h>
 #endif
 #include <GL/glut.h>
+#ifndef GL_MULTISAMPLE
+#define GL_MULTISAMPLE 0x809D // ARB multisample token; the 1.1-era headers omit it
+#endif
+
 #include <math.h>
 #include <string>
 #include <vector>
@@ -93,15 +102,16 @@ struct Settings {
     bool anim = true;
     int camSpeed = 1; // 0 slow, 1 normal, 2 fast
     int scene = 0;    // index into SCENES (rendering section)
+    int quality = 2;  // 0 Low, 1 Medium, 2 High (Graphics tab)
 };
 Settings settings;
 
 void SaveSettings() {
     FILE* f = fopen("settings.txt", "w");
     if (!f) return;
-    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\n",
+    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
-            settings.anim ? 1 : 0, settings.camSpeed, settings.scene);
+            settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality);
     fclose(f);
 }
 
@@ -117,6 +127,7 @@ void LoadSettings() {
         else if (sscanf(line, "anim=%d", &v) == 1) settings.anim = (v != 0);
         else if (sscanf(line, "cam=%d", &v) == 1) settings.camSpeed = max(0, min(2, v));
         else if (sscanf(line, "scene=%d", &v) == 1) settings.scene = max(0, min(3, v));
+        else if (sscanf(line, "quality=%d", &v) == 1) settings.quality = max(0, min(2, v));
     }
     fclose(f);
 }
@@ -440,7 +451,7 @@ bool drawOfferByWhite = false;
 int lastDrawDeclinePly = -1;
 
 // v1.6: UI states, menu, music
-enum UiState { UI_MENU, UI_CONTROLS, UI_GAME, UI_SETTINGS };
+enum UiState { UI_MENU, UI_CONTROLS, UI_GAME, UI_SETTINGS, UI_GRAPHICS };
 UiState ui = UI_MENU;
 bool paused = false;
 int menuSel = 0;
@@ -448,6 +459,8 @@ int pauseSel = 0;
 int controlsReturn = 0; // 0 = main menu, 1 = pause
 int settingsSel = 0;
 int settingsReturn = 0; // 0 = main menu, 1 = pause
+int graphicsSel = 0;    // graphics tab state (functions live below)
+int graphicsReturn = 0; // 0 = main menu, 1 = pause
 int arrowPopRow = -1, arrowPopDir = 0, arrowPopStartMs = 0;
 bool playAsBlack = false;
 string menuStatus;
@@ -1395,14 +1408,17 @@ void PieceColor(int code) {
 
 void SetPieceMaterial(int code) {
     PieceColor(code);
+    bool hi = (settings.quality == 2); // High: a polished lacquer specular
     if (code > 0) {
-        float sp[4] = {0.25f, 0.25f, 0.25f, 1.0f};
+        float s = hi ? 0.55f : 0.25f;
+        float sp[4] = {s, s, s, 1.0f};
         glMaterialfv(GL_FRONT, GL_SPECULAR, sp);
-        glMaterialf(GL_FRONT, GL_SHININESS, 35.0f);
+        glMaterialf(GL_FRONT, GL_SHININESS, hi ? 70.0f : 35.0f);
     } else {
-        float sp[4] = {0.65f, 0.65f, 0.65f, 1.0f};
+        float s = hi ? 0.95f : 0.65f;
+        float sp[4] = {s, s, s, 1.0f};
         glMaterialfv(GL_FRONT, GL_SPECULAR, sp);
-        glMaterialf(GL_FRONT, GL_SHININESS, 60.0f);
+        glMaterialf(GL_FRONT, GL_SHININESS, hi ? 100.0f : 60.0f);
     }
 }
 
@@ -1601,6 +1617,42 @@ const float MODEL_ROT[7] = {0, 0, 0, 0, 0, 0, 0};   // per-piece facing fix, deg
 // and ringed the slimmer models). Lathe fallback keeps 0.36.
 const float MODEL_SHADOW_R[7] = {0, 0.21f, 0.27f, 0.24f, 0.24f, 0.26f, 0.27f};
 
+// -------------------- procedural wood (v1.11) --------------------
+// No texture files: the grain is generated at startup - vertical
+// streaks like lathe-turned wood. Maple for White, walnut for Black
+// (and the board frame).
+GLuint woodLightTex = 0, woodDarkTex = 0;
+
+float WoodHash(float x, float y) {
+    float v = sinf(x * 12.9898f + y * 78.233f) * 43758.5453f;
+    return v - floorf(v);
+}
+
+void MakeWoodTexture(GLuint& tex, float baseR, float baseG, float baseB, float darkR, float darkG, float darkB) {
+    const int S = 256;
+    static unsigned char img[256 * 256 * 3];
+    for (int y = 0; y < S; y++) {
+        for (int x = 0; x < S; x++) {
+            float u = x / (float)S, v = y / (float)S;
+            float warp = 0.5f * WoodHash(u * 6, v * 6) + 0.25f * WoodHash(u * 24, v * 24);
+            float rings = sinf(6.28318f * (u * 14.0f + warp * 1.2f + 0.3f * sinf(v * 18.8496f)));
+            float g = powf(0.5f + 0.5f * rings, 1.6f);
+            float fine = 0.92f + 0.08f * WoodHash(u * 90, v * 90);
+            int idx = (y * S + x) * 3;
+            img[idx + 0] = (unsigned char)(255 * (darkR + (baseR - darkR) * g) * fine);
+            img[idx + 1] = (unsigned char)(255 * (darkG + (baseG - darkG) * g) * fine);
+            img[idx + 2] = (unsigned char)(255 * (darkB + (baseB - darkB) * g) * fine);
+        }
+    }
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, S, S, 0, GL_RGB, GL_UNSIGNED_BYTE, img);
+}
+
 bool LoadObjAsList(const char* path, GLuint list) {
     ifstream in(path);
     if (!in) return false;
@@ -1641,6 +1693,8 @@ bool LoadObjAsList(const char* path, GLuint list) {
         }
     }
     if (vs.empty() || tris.empty()) return false;
+    float maxY = 0.001f;
+    for (size_t i = 0; i < vs.size(); i++) if (vs[i][1] > maxY) maxY = vs[i][1];
     glNewList(list, GL_COMPILE);
     glBegin(GL_TRIANGLES);
     for (size_t i = 0; i < tris.size(); i++) {
@@ -1648,8 +1702,11 @@ bool LoadObjAsList(const char* path, GLuint list) {
             const Corner& c = tris[i][k];
             if (c.n >= 0 && c.n < (int)ns.size())
                 glNormal3f(ns[c.n][0], ns[c.n][1], ns[c.n][2]);
-            if (c.v >= 0 && c.v < (int)vs.size())
-                glVertex3f(vs[c.v][0], vs[c.v][1], vs[c.v][2]);
+            if (c.v >= 0 && c.v < (int)vs.size()) {
+                float vx = vs[c.v][0], vy = vs[c.v][1], vz = vs[c.v][2];
+                glTexCoord2f((atan2f(vz, vx) / 6.28318f + 0.5f) * 3.0f, (vy / maxY) * 1.5f);
+                glVertex3f(vx, vy, vz);
+            }
         }
     }
     glEnd();
@@ -1669,6 +1726,12 @@ void LoadModels() {
 void DrawShapeOnly(int code) {
     SetPieceMaterial(code);
     int t = abs(code);
+    if (settings.quality >= 1 && pieceLists[t] != 0) {
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, code > 0 ? woodLightTex : woodDarkTex);
+        if (code > 0) glColor3f(1.0f, 0.98f, 0.94f);
+        else glColor3f(0.62f, 0.58f, 0.55f);
+    }
     if (pieceLists[t] != 0) {
         // models are baked facing +Z (Black's direction); White turns around
         glRotatef(MODEL_ROT[t] + (code > 0 ? 180.0f : 0.0f), 0, 1, 0);
@@ -1832,12 +1895,43 @@ void DrawScene() {
 
 void DrawFrame() {
     const Theme& th = THEMES[themeIndex];
-    glColor3f(th.frame[0], th.frame[1], th.frame[2]);
+    bool tex = (settings.quality >= 1);
+    if (tex) {
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, woodDarkTex);
+        glColor3f(1.02f, 0.97f, 0.90f);
+    } else {
+        glColor3f(th.frame[0], th.frame[1], th.frame[2]);
+    }
     glPushMatrix();
         glTranslatef(0, -0.26, 0);
         glScalef(10.6, 0.5, 9.2);
         glutSolidCube(1.0);
     glPopMatrix();
+    if (tex) {
+        glNormal3f(0, 1, 0);
+        glBegin(GL_QUADS);
+            // left and right aprons (u runs along z)
+            glTexCoord2f(0, 0); glVertex3f(-5.3f, -0.004f, -4.6f);
+            glTexCoord2f(0, 1); glVertex3f(-4.0f, -0.004f, -4.6f);
+            glTexCoord2f(4, 1); glVertex3f(-4.0f, -0.004f, 4.6f);
+            glTexCoord2f(4, 0); glVertex3f(-5.3f, -0.004f, 4.6f);
+            glTexCoord2f(0, 0); glVertex3f(4.0f, -0.004f, -4.6f);
+            glTexCoord2f(0, 1); glVertex3f(5.3f, -0.004f, -4.6f);
+            glTexCoord2f(4, 1); glVertex3f(5.3f, -0.004f, 4.6f);
+            glTexCoord2f(4, 0); glVertex3f(4.0f, -0.004f, 4.6f);
+            // back and front aprons (u runs along x)
+            glTexCoord2f(0, 0); glVertex3f(-4.0f, -0.004f, -4.6f);
+            glTexCoord2f(4, 0); glVertex3f(4.0f, -0.004f, -4.6f);
+            glTexCoord2f(4, 1); glVertex3f(4.0f, -0.004f, -4.0f);
+            glTexCoord2f(0, 1); glVertex3f(-4.0f, -0.004f, -4.0f);
+            glTexCoord2f(0, 0); glVertex3f(-4.0f, -0.004f, 4.0f);
+            glTexCoord2f(4, 0); glVertex3f(4.0f, -0.004f, 4.0f);
+            glTexCoord2f(4, 1); glVertex3f(4.0f, -0.004f, 4.6f);
+            glTexCoord2f(0, 1); glVertex3f(-4.0f, -0.004f, 4.6f);
+        glEnd();
+        glDisable(GL_TEXTURE_2D);
+    }
 }
 
 void DrawBoard() {
@@ -1859,12 +1953,20 @@ void DrawBoard() {
             else { const Theme& th = THEMES[themeIndex]; glColor3f(th.dark[0], th.dark[1], th.dark[2]); }
             float x = col - 4.0f;
             float z = row - 4.0f;
-            glBegin(GL_QUADS);
-                glVertex3f(x,     0, z);
-                glVertex3f(x + 1, 0, z);
-                glVertex3f(x + 1, 0, z + 1);
-                glVertex3f(x,     0, z + 1);
-            glEnd();
+            if (settings.quality == 2) { // an inlaid tile, not a flat plane
+                glPushMatrix();
+                    glTranslatef(x + 0.5f, -0.013f, z + 0.5f);
+                    glScalef(0.97f, 0.05f, 0.97f);
+                    glutSolidCube(1.0);
+                glPopMatrix();
+            } else {
+                glBegin(GL_QUADS);
+                    glVertex3f(x,     0, z);
+                    glVertex3f(x + 1, 0, z);
+                    glVertex3f(x + 1, 0, z + 1);
+                    glVertex3f(x,     0, z + 1);
+                glEnd();
+            }
         }
     }
     if (selectedFrom >= 0 && !gameOver && !anim.active) {
@@ -1876,7 +1978,7 @@ void DrawBoard() {
             bool capture = state.b[m.to] != 0 || m.isEP;
             glColor3f(0.15, 0.65, 0.25);
             glPushMatrix();
-                glTranslatef(cx, 0.03f, cz);
+                glTranslatef(cx, settings.quality == 2 ? 0.045f : 0.03f, cz);
                 if (capture) {
                     glRotatef(90.0f, 1, 0, 0);
                     glutSolidTorus(0.05, 0.38, 8, 24);
@@ -2029,19 +2131,7 @@ void CastOneShadow(const float m[16], int code, float wx, float wz, float scale,
     glPopMatrix();
 }
 
-void DrawProjectedShadows() {
-    float m[16];
-    BuildShadowMatrix(m, liveLightPos[0], liveLightPos[1], liveLightPos[2]);
-
-    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_STENCIL_BUFFER_BIT);
-    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-    glDepthMask(GL_FALSE);
-    glDisable(GL_DEPTH_TEST); // the stencil only needs the 2D footprint - depth would punch holes in it
-    glDisable(GL_LIGHTING);
-    glEnable(GL_STENCIL_TEST);
-    glStencilFunc(GL_ALWAYS, 1, 0xff);
-    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-
+void DrawShadowCasters(const float m[16]) {
     for (int sq = 0; sq < 64; sq++) {
         if (state.b[sq] == 0) continue;
         if (anim.active && sq == anim.to) continue;
@@ -2091,23 +2181,62 @@ void DrawProjectedShadows() {
                 idx++;
             }
     }
+}
 
-    glStencilFunc(GL_EQUAL, 1, 0xff);
-    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+void DrawProjectedShadows() {
+    float m[16];
+    BuildShadowMatrix(m, liveLightPos[0], liveLightPos[1], liveLightPos[2]);
+
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_STENCIL_BUFFER_BIT);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_DEPTH_TEST); // the stencil only needs the 2D footprint - depth would punch holes in it
+    glDisable(GL_LIGHTING);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_ALWAYS, 1, 0xff);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    DrawShadowCasters(m);
+
+    bool soft = (settings.quality == 2);
+    if (soft) { // a second, jittered projection feathers the edge (marked 2)
+        float lx = liveLightPos[0], ly = liveLightPos[1], lz = liveLightPos[2];
+        float gl2 = sqrtf(lx * lx + lz * lz);
+        if (gl2 < 0.001f) gl2 = 1.0f;
+        float m2[16];
+        BuildShadowMatrix(m2, lx - lz / gl2 * 0.6f, ly, lz + lx / gl2 * 0.6f);
+        glStencilFunc(GL_NOTEQUAL, 1, 0xff);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+        DrawShadowCasters(m2);
+    }
+
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    float shY = (settings.quality == 2) ? 0.016f : 0.004f; // ride on top of the bevelled tiles
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glStencilFunc(GL_EQUAL, 1, 0xff);
     glColor4f(0.0f, 0.0f, 0.0f, 0.34f);
     glBegin(GL_QUADS);
         glNormal3f(0, 1, 0);
-        glVertex3f(-5.3f, 0.004f, -4.6f); glVertex3f(-5.3f, 0.004f, 4.6f);
-        glVertex3f(5.3f, 0.004f, 4.6f); glVertex3f(5.3f, 0.004f, -4.6f);
+        glVertex3f(-5.3f, shY, -4.6f); glVertex3f(-5.3f, shY, 4.6f);
+        glVertex3f(5.3f, shY, 4.6f); glVertex3f(5.3f, shY, -4.6f);
     glEnd();
+    if (soft) {
+        glStencilFunc(GL_EQUAL, 2, 0xff);
+        glColor4f(0.0f, 0.0f, 0.0f, 0.17f);
+        glBegin(GL_QUADS);
+            glNormal3f(0, 1, 0);
+            glVertex3f(-5.3f, shY, -4.6f); glVertex3f(-5.3f, shY, 4.6f);
+            glVertex3f(5.3f, shY, 4.6f); glVertex3f(5.3f, shY, -4.6f);
+        glEnd();
+    }
     glPopAttrib();
 }
 
 void OnDisplay() {
     KickTimer();
+    glDisable(GL_TEXTURE_2D);
+    if (settings.quality >= 1) glEnable(GL_MULTISAMPLE); else glDisable(GL_MULTISAMPLE);
     const SceneDef& sc = SCENES[settings.scene];
     LiveScene LS;
     ComputeLiveScene(LS);
@@ -2163,6 +2292,7 @@ void OnDisplay() {
     }
 
     DrawCapturedTrays();
+    glDisable(GL_TEXTURE_2D);
     DrawCoordinates();
 }
 
@@ -2351,11 +2481,12 @@ void DrawPromoPicker() {
     }
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, winW, winH);
+    glDisable(GL_TEXTURE_2D);
 }
 
 // ----------------------------- v1.6: menu, controls, pause -----------------------------
-const int MENU_ROWS = 11;
-const int PAUSE_ROWS = 6;
+const int MENU_ROWS = 12;
+const int PAUSE_ROWS = 7;
 
 bool MenuRowIsSetting(int i) { return i >= 3 && i <= 7; }
 
@@ -2370,8 +2501,9 @@ string MenuRowLabel(int i) {
         case 6: return string("Theme: ") + THEMES[themeIndex].name;
         case 7: return string("Scene: ") + SCENES[settings.scene].name;
         case 8: return "Settings";
-        case 9: return "Controls";
-        case 10: return "Quit";
+        case 9: return "Graphics";
+        case 10: return "Controls";
+        case 11: return "Quit";
     }
     return "";
 }
@@ -2409,14 +2541,15 @@ void MenuActivate() {
             break;
         case 3: case 4: case 5: case 6: case 7: MenuAdjust(1); break;
         case 8: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; break;
-        case 9: controlsReturn = 0; ui = UI_CONTROLS; break;
-        case 10: exit(0); break;
+        case 9: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; break;
+        case 10: controlsReturn = 0; ui = UI_CONTROLS; break;
+        case 11: exit(0); break;
     }
     glutPostRedisplay();
 }
 
 string PauseRowLabel(int i) {
-    const char* L[PAUSE_ROWS] = {"Resume", "Settings", "Controls", "Restart game", "Main menu", "Quit"};
+    const char* L[PAUSE_ROWS] = {"Resume", "Settings", "Graphics", "Controls", "Restart game", "Main menu", "Quit"};
     return L[i];
 }
 
@@ -2424,26 +2557,25 @@ void PauseActivate() {
     switch (pauseSel) {
         case 0: paused = false; break;
         case 1: settingsReturn = 1; settingsSel = 0; ui = UI_SETTINGS; break;
-        case 2: controlsReturn = 1; ui = UI_CONTROLS; break;
-        case 3: Restart(); paused = false; break;
-        case 4: paused = false; ui = UI_MENU; break;
-        case 5: exit(0); break;
+        case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; break;
+        case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
+        case 4: Restart(); paused = false; break;
+        case 5: paused = false; ui = UI_MENU; break;
+        case 6: exit(0); break;
     }
     glutPostRedisplay();
 }
 
-const int SETTINGS_ROWS = 7;
+const int SETTINGS_ROWS = 5;
 
 string SettingsRowLabel(int i) {
     char buf[64];
     switch (i) {
         case 0: snprintf(buf, sizeof(buf), "Music volume: %d%%", settings.musicVol); return buf;
         case 1: snprintf(buf, sizeof(buf), "Effects volume: %d%%", settings.sfxVol); return buf;
-        case 2: return string("Shadows: ") + (settings.shadows == 0 ? "Off" : settings.shadows == 1 ? "Low" : "High");
-        case 3: return string("Piece animation: ") + (settings.anim ? "On" : "Off");
-        case 4: return string("Camera speed: ") + (settings.camSpeed == 0 ? "Slow" : settings.camSpeed == 1 ? "Normal" : "Fast");
-        case 5: return string("Scene: ") + SCENES[settings.scene].name;
-        case 6: return "Back";
+        case 2: return string("Camera speed: ") + (settings.camSpeed == 0 ? "Slow" : settings.camSpeed == 1 ? "Normal" : "Fast");
+        case 3: return string("Scene: ") + SCENES[settings.scene].name;
+        case 4: return "Back";
     }
     return "";
 }
@@ -2453,10 +2585,8 @@ void SettingsAdjust(int dir) {
     switch (settingsSel) {
         case 0: settings.musicVol = max(0, min(100, settings.musicVol + dir * 5)); MusicApplyVolume(); break;
         case 1: settings.sfxVol = max(0, min(100, settings.sfxVol + dir * 5)); break;
-        case 2: settings.shadows = (settings.shadows + dir + 3) % 3; break;
-        case 3: if (dir != 0) settings.anim = !settings.anim; break;
-        case 4: settings.camSpeed = (settings.camSpeed + dir + 3) % 3; break;
-        case 5: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; break;
+        case 2: settings.camSpeed = (settings.camSpeed + dir + 3) % 3; break;
+        case 3: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; break;
     }
     SaveSettings();
     glutPostRedisplay();
@@ -2465,6 +2595,40 @@ void SettingsAdjust(int dir) {
 void SettingsBack() {
     ui = (settingsReturn == 1) ? UI_GAME : UI_MENU;
     glutPostRedisplay();
+}
+
+// ----------------------------- graphics tab (v1.11) -----------------------------
+const int GRAPHICS_ROWS = 4;
+
+string GraphicsRowLabel(int i) {
+    switch (i) {
+        case 0: return string("Shadows: ") + (settings.shadows == 0 ? "Off" : settings.shadows == 1 ? "Low" : "High");
+        case 1: return string("Piece animation: ") + (settings.anim ? "On" : "Off");
+        case 2: return string("Quality: ") + (settings.quality == 0 ? "Low" : settings.quality == 1 ? "Medium" : "High");
+        case 3: return "Back";
+    }
+    return "";
+}
+
+void GraphicsBack() {
+    ui = (graphicsReturn == 1) ? UI_GAME : UI_MENU;
+    glutPostRedisplay();
+}
+
+void GraphicsAdjust(int dir) {
+    arrowPopRow = graphicsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
+    switch (graphicsSel) {
+        case 0: settings.shadows = (settings.shadows + dir + 3) % 3; break;
+        case 1: if (dir != 0) settings.anim = !settings.anim; break;
+        case 2: settings.quality = (settings.quality + dir + 3) % 3; break;
+    }
+    SaveSettings();
+    glutPostRedisplay();
+}
+
+void GraphicsActivate() {
+    if (graphicsSel == GRAPHICS_ROWS - 1) GraphicsBack();
+    else GraphicsAdjust(1);
 }
 
 void SettingsActivate() {
@@ -2598,7 +2762,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.10", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.11", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -2660,6 +2824,30 @@ void DrawSettings() {
     EndOverlay();
 }
 
+void DrawGraphics() {
+    void* big = GLUT_BITMAP_HELVETICA_18;
+    void* small = GLUT_BITMAP_HELVETICA_12;
+    BeginOverlay();
+    Veil(0.62f);
+    StrokeTextCentered(winW / 2.0f, winH * 0.76f, "GRAPHICS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
+    float topY = SettingsTopY();
+    for (int i = 0; i < GRAPHICS_ROWS; i++) {
+        float y = topY - i * 34;
+        string label = GraphicsRowLabel(i);
+        if (i < GRAPHICS_ROWS - 1) {
+            DrawSettingRow(winW / 2.0f, y, label, i == graphicsSel, i, big);
+        } else if (i == graphicsSel) {
+            RowBar(winW / 2.0f, y);
+            TextCentered(winW / 2.0f, y, label, big, 1.0f, 0.98f, 0.92f);
+        } else {
+            TextCentered(winW / 2.0f, y, label, big, 0.72f, 0.74f, 0.70f);
+        }
+    }
+    TextCentered(winW / 2.0f, 28, "Left / Right to change a setting - saved automatically", small, 0.55f, 0.57f, 0.53f);
+    TextCentered(winW / 2.0f, 10, "Esc to go back", small, 0.40f, 0.42f, 0.38f);
+    EndOverlay();
+}
+
 void DrawPause() {
     void* big = GLUT_BITMAP_HELVETICA_18;
     BeginOverlay();
@@ -2668,7 +2856,7 @@ void DrawPause() {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glColor4f(0.08f, 0.10f, 0.08f, 0.88f);
     float x0 = winW / 2.0f - 210, x1 = winW / 2.0f + 210;
-    float y0 = winH / 2.0f - 152, y1 = winH / 2.0f + 138;
+    float y0 = winH / 2.0f - 172, y1 = winH / 2.0f + 138;
     glBegin(GL_QUADS);
         glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
     glEnd();
@@ -2789,6 +2977,21 @@ void OnMouse(int button, int state_, int x, int y) {
                 leftDown = false; dragging = false;
                 return;
             }
+            if (ui == UI_GRAPHICS) {
+                int r;
+                if (RowAt(x, y, SettingsTopY(), GRAPHICS_ROWS, r)) {
+                    graphicsSel = r;
+                    if (r == GRAPHICS_ROWS - 1) GraphicsBack();
+                    else {
+                        float lc, rc;
+                        SettingArrowCentres(winW / 2.0f, GraphicsRowLabel(r), GLUT_BITMAP_HELVETICA_18, lc, rc);
+                        if (fabsf((float)x - lc) <= 26) GraphicsAdjust(-1);
+                        else if (fabsf((float)x - rc) <= 26) GraphicsAdjust(1);
+                    }
+                }
+                leftDown = false; dragging = false;
+                return;
+            }
             if (paused) {
                 int r;
                 if (RowAt(x, y, PauseTopY(), PAUSE_ROWS, r)) { pauseSel = r; PauseActivate(); }
@@ -2827,6 +3030,8 @@ void OnPassiveMotion(int x, int y) {
         if (r != pauseSel) { pauseSel = r; glutPostRedisplay(); }
     } else if (ui == UI_SETTINGS && RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
         if (r != settingsSel) { settingsSel = r; glutPostRedisplay(); }
+    } else if (ui == UI_GRAPHICS && RowAt(x, y, SettingsTopY(), GRAPHICS_ROWS, r)) {
+        if (r != graphicsSel) { graphicsSel = r; glutPostRedisplay(); }
     }
 }
 
@@ -2859,6 +3064,11 @@ void OnKeyboard(unsigned char key, int, int) {
     if (ui == UI_SETTINGS) {
         if (key == 27) SettingsBack();
         else if (key == 13 || key == ' ') SettingsActivate();
+        return;
+    }
+    if (ui == UI_GRAPHICS) {
+        if (key == 27) GraphicsBack();
+        else if (key == 13 || key == ' ') GraphicsActivate();
         return;
     }
     if (key == 27) {
@@ -2959,6 +3169,14 @@ void OnSpecial(int key, int, int) {
         glutPostRedisplay();
         return;
     }
+    if (ui == UI_GRAPHICS) {
+        if (key == GLUT_KEY_UP) graphicsSel = (graphicsSel + GRAPHICS_ROWS - 1) % GRAPHICS_ROWS;
+        else if (key == GLUT_KEY_DOWN) graphicsSel = (graphicsSel + 1) % GRAPHICS_ROWS;
+        else if (key == GLUT_KEY_LEFT) GraphicsAdjust(-1);
+        else if (key == GLUT_KEY_RIGHT) GraphicsAdjust(1);
+        glutPostRedisplay();
+        return;
+    }
     if (ui != UI_GAME) return;
     if (key == GLUT_KEY_LEFT) ReviewStep(-1);
     else if (key == GLUT_KEY_RIGHT) ReviewStep(1);
@@ -3037,6 +3255,7 @@ void DisplayAll() {
     if (ui == UI_MENU) DrawMenu();
     else if (ui == UI_CONTROLS) DrawControls();
     else if (ui == UI_SETTINGS) DrawSettings();
+    else if (ui == UI_GRAPHICS) DrawGraphics();
     else {
         DrawHUD();
         DrawPromoPicker();
@@ -3055,10 +3274,10 @@ static void CALLBACK HeartbeatProc(HWND, UINT, UINT_PTR, DWORD) { KickTimer(); }
 
 void InitGraphics(int argc, char** argv) {
     glutInit(&argc, argv);
-    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL);
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.10");
+    glutCreateWindow("Chess - Staunton v1.11");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -3068,6 +3287,8 @@ void InitGraphics(int argc, char** argv) {
     gQuad = gluNewQuadric();
     gluQuadricNormals(gQuad, GLU_SMOOTH);
     LoadModels();
+    MakeWoodTexture(woodLightTex, 0.98f, 0.93f, 0.82f, 0.90f, 0.80f, 0.62f);
+    MakeWoodTexture(woodDarkTex, 0.30f, 0.20f, 0.12f, 0.11f, 0.07f, 0.04f);
 
     float ambient[4] = {0.25f, 0.25f, 0.25f, 1.0f};
     glLightfv(GL_LIGHT0, GL_AMBIENT, ambient);
@@ -3140,6 +3361,11 @@ void InitGraphics(int argc, char** argv) {
 #endif
 #ifdef TESTV19L
     settings.shadows = 1;
+    ui = UI_GAME;
+#endif
+#ifdef TESTV111
+    settings.quality = TESTV111;
+    settings.shadows = 2;
     ui = UI_GAME;
 #endif
     glutDisplayFunc(DisplayAll);

@@ -107,4 +107,5 @@ Side project for joy. Studies, the EPFL deadline (29 Nov 2026) and
 freelancing come first; this gets the leftover energy, not the needed energy.
 
 - v1.10 — DONE 25 Nov 2026: moving light (Garden sun arc, Midnight moon orbit, Study lamp sway); shadows trace the live light.
+- v1.11 — DONE 25 Nov 2026: Graphics tab + Quality tiers (Low = pre-v1.11 look; Medium = AA + wood grain; High = + bevelled tiles, lacquer specular, soft shadows).
 - Visual overhaul track (Youssef, 25 Nov 2026): richer scenes and surfaces across the whole game — after the shadows step, version by version.
