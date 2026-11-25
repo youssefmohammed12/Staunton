@@ -67,9 +67,24 @@ develop games and wants to build this into a real game together.
   a game-over result panel (N for a new game), real sound effects from
   a sounds/ folder with the beeps as fallback, and the Alt-Tab freeze
   fix (redraw on window restore + a timer watchdog).
+- **v1.6 — the menu (done 25 Nov 2026)** — start menu over the
+  orbiting board (mode, difficulty, colour, clock and theme chosen
+  on the menu), a proper Controls screen, an Esc pause menu, and
+  quiet looping music (M toggles). Next on the presentation track:
+  v1.7 background scenes, v1.8 dynamic shadows, v1.9 settings.
 - **More updates to come** — Youssef (25 Nov 2026): v1.5 is not the
   last feature update; the game is still far from what he wants. The
   .exe release stays LAST, after the feature work is done.
+- **Youssef's vision (25 Nov 2026):** the game must stop feeling like
+  a demo and start feeling like a REAL game — presentation and
+  atmosphere, not only mechanics. In his words: a menu for the game,
+  better controls representation, background scenes that add weight,
+  good graphics, shadows that move with the camera/light, and a
+  settings screen to tweak things. Update order reshaped around it:
+  v1.6 the menu (+ a proper controls screen, pause), v1.7 the first
+  background scene(s), v1.8 real dynamic shadows, v1.9 settings.
+  The mechanics backlog (FEN positions, resume, opening names,
+  auto-flip, clock tenths) slots in after the presentation track.
 - **v2.0 — the .exe release** — Release build, custom icon and name,
   freeglut.dll bundled beside the exe, zipped so it runs on any Windows PC
   with no Code::Blocks installed.

@@ -28,6 +28,10 @@ Personal project by Youssef Mohamed. Private for now.
 - **Finish the match (v1.5)** — resign, draw offers judged by the AI,
   a game-over result panel, and real sound effects (WAV files in a
   `sounds/` folder beside the game; Windows beeps if they are missing).
+- **The Menu (v1.6)** — the game opens on a start menu over the slowly
+  orbiting board: pick the mode, difficulty, your colour, time control
+  and theme there; a Controls screen presents every key; Esc pauses;
+  quiet composed music loops in the background (M toggles it).
 
 ## Controls
 
@@ -51,6 +55,8 @@ Personal project by Youssef Mohamed. Private for now.
 | D | Offer a draw (vs the AI it decides by the evaluation; in two-player the opponent presses D to accept) |
 | X | Resign — press twice to confirm |
 | N | New game (after the game has ended) |
+| M | Music on / off |
+| Esc | Pause menu (in menus: back) |
 
 ## Build (Windows, Code::Blocks)
 

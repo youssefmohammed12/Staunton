@@ -172,3 +172,23 @@ sideways, and the shadows fit neither the pieces nor the board.
 - Tests: full v1.4 suite still green, plus resign, draw accept/decline
   against the AI, hot-seat draw accept/decline, game-over text and
   the watchdog.
+
+## v1.6 — The Menu · 25 Nov 2026
+
+- **Start menu:** the game now opens on a menu over the live board,
+  which slowly orbits behind a dark veil. STAUNTON title in stroke
+  lettering; rows: Play vs AI, Two Players, Load PGN, then settings
+  you change right on the menu — Difficulty, Play as (White/Black),
+  Time control, Theme — then Controls and Quit. Mouse hover/click
+  and arrow keys + Enter both work.
+- **Controls screen:** every binding in two clean columns (gold keys,
+  white actions) instead of the tiny footer lines. Reached from the
+  menu or from pause; Esc or click goes back.
+- **Pause (Esc):** its own small menu — Resume, Controls, Restart
+  game, Main menu, Quit. Clocks and the AI wait while paused.
+- **Music:** a quiet 64-second composed loop (A-minor pads with
+  sparse plucked notes, seamless) in sounds/music.wav, played on its
+  own MCI channel so move sounds never cut it. M toggles it. Like
+  the other WAVs it reaches the repo through Youssef's Desktop.
+- The in-game keys all still work exactly as before; the menu is an
+  addition, not a replacement. Full v1.5 test suite still green.

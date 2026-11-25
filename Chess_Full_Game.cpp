@@ -1,5 +1,11 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.6 "The Menu": the game opens on a start menu (the board
+//  slowly orbiting behind it) - choose Play vs AI / Two Players /
+//  Load PGN and set difficulty, your colour, time control and theme
+//  right there. A Controls screen presents every key properly, Esc
+//  pauses with its own menu, and quiet composed music loops from
+//  sounds/music.wav (M toggles it).
 //  v1.5 "Finish the match": resign (X, press twice), draw offers
 //  (D - the AI judges by the evaluation, a second player accepts
 //  with D), a game-over result panel with N for a new game, real
@@ -163,6 +169,48 @@ int resignArmUntilMs = 0;
 bool drawOfferPending = false;
 bool drawOfferByWhite = false;
 int lastDrawDeclinePly = -1;
+
+// v1.6: UI states, menu, music
+enum UiState { UI_MENU, UI_CONTROLS, UI_GAME };
+UiState ui = UI_MENU;
+bool paused = false;
+int menuSel = 0;
+int pauseSel = 0;
+int controlsReturn = 0; // 0 = main menu, 1 = pause
+bool playAsBlack = false;
+string menuStatus;
+bool musicOn = true;
+
+#ifdef _WIN32
+typedef unsigned long (WINAPI *MciFn)(const char*, char*, unsigned int, void*);
+static MciFn g_Mci = nullptr;
+static bool g_MciTried = false;
+static bool MciCmd(const char* cmd) {
+    if (!g_MciTried) {
+        g_MciTried = true;
+        HMODULE h = LoadLibraryA("winmm.dll");
+        if (h) g_Mci = (MciFn)GetProcAddress(h, "mciSendStringA");
+    }
+    if (!g_Mci) return false;
+    return g_Mci(cmd, nullptr, 0, nullptr) == 0;
+}
+#endif
+void MusicStart() {
+#ifdef _WIN32
+    if (GetFileAttributesA("sounds/music.wav") == INVALID_FILE_ATTRIBUTES) return;
+    if (MciCmd("open \"sounds/music.wav\" type waveaudio alias bgm")) {
+        MciCmd("setaudio bgm volume to 350");
+        if (musicOn) MciCmd("play bgm repeat");
+    }
+#endif
+}
+void MusicToggle() {
+    musicOn = !musicOn;
+#ifdef _WIN32
+    MciCmd(musicOn ? "play bgm repeat" : "pause bgm");
+#endif
+    glutPostRedisplay();
+}
 
 string SquareName(int sq) {
     string s;
@@ -1769,8 +1817,236 @@ void DrawPromoPicker() {
     glViewport(0, 0, winW, winH);
 }
 
+// ----------------------------- v1.6: menu, controls, pause -----------------------------
+const int MENU_ROWS = 9;
+const int PAUSE_ROWS = 5;
+
+bool MenuRowIsSetting(int i) { return i >= 3 && i <= 6; }
+
+string MenuRowLabel(int i) {
+    switch (i) {
+        case 0: return "Play vs AI";
+        case 1: return "Two Players";
+        case 2: return "Load PGN";
+        case 3: return string("Difficulty: ") + (aiLevel == 0 ? "Easy" : aiLevel == 1 ? "Medium" : "Hard");
+        case 4: return string("Play as: ") + (playAsBlack ? "Black" : "White");
+        case 5: return string("Time control: ") + TC_LIST[tcIndex].name;
+        case 6: return string("Theme: ") + THEMES[themeIndex].name;
+        case 7: return "Controls";
+        case 8: return "Quit";
+    }
+    return "";
+}
+
+void MenuAdjust(int dir) {
+    switch (menuSel) {
+        case 3: aiLevel = (aiLevel + dir + 3) % 3; break;
+        case 4: playAsBlack = !playAsBlack; break;
+        case 5: tcIndex = (tcIndex + dir + 6) % 6; break;
+        case 6: themeIndex = (themeIndex + dir + 4) % 4; break;
+    }
+    glutPostRedisplay();
+}
+
+void StartGame(bool vsAI) {
+    aiEnabled = vsAI;
+    if (vsAI) aiPlaysWhite = playAsBlack;
+    paused = false;
+    menuStatus.clear();
+    Restart();
+    ui = UI_GAME;
+    glutPostRedisplay();
+}
+
+void MenuActivate() {
+    switch (menuSel) {
+        case 0: StartGame(true); break;
+        case 1: StartGame(false); break;
+        case 2:
+            aiEnabled = false;
+            if (LoadPGN()) { paused = false; menuStatus.clear(); ui = UI_GAME; }
+            else menuStatus = "game.pgn not found next to the game";
+            break;
+        case 3: case 4: case 5: case 6: MenuAdjust(1); break;
+        case 7: controlsReturn = 0; ui = UI_CONTROLS; break;
+        case 8: exit(0); break;
+    }
+    glutPostRedisplay();
+}
+
+string PauseRowLabel(int i) {
+    const char* L[PAUSE_ROWS] = {"Resume", "Controls", "Restart game", "Main menu", "Quit"};
+    return L[i];
+}
+
+void PauseActivate() {
+    switch (pauseSel) {
+        case 0: paused = false; break;
+        case 1: controlsReturn = 1; ui = UI_CONTROLS; break;
+        case 2: Restart(); paused = false; break;
+        case 3: paused = false; ui = UI_MENU; break;
+        case 4: exit(0); break;
+    }
+    glutPostRedisplay();
+}
+
+float MenuTopY() { return winH * 0.56f; }
+float PauseTopY() { return winH / 2.0f + 55; }
+
+bool RowAt(int mx, int my, float topY, int rows, int& row) {
+    int hy = winH - my;
+    for (int i = 0; i < rows; i++) {
+        float y = topY - i * 34;
+        if (hy >= y - 9 && hy <= y + 24 && mx >= winW / 2 - 190 && mx <= winW / 2 + 190) { row = i; return true; }
+    }
+    return false;
+}
+
+void BeginOverlay() {
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    gluOrtho2D(0, winW, 0, winH);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glDisable(GL_LIGHTING);
+    glDisable(GL_DEPTH_TEST);
+}
+
+void EndOverlay() {
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_LIGHTING);
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+}
+
+void Veil(float a) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(0.04f, 0.05f, 0.04f, a);
+    glBegin(GL_QUADS);
+        glVertex2f(0, 0); glVertex2f((float)winW, 0); glVertex2f((float)winW, (float)winH); glVertex2f(0, (float)winH);
+    glEnd();
+    glDisable(GL_BLEND);
+}
+
+void RowBar(float cx, float baselineY) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(0.72f, 0.55f, 0.25f, 0.38f);
+    glBegin(GL_QUADS);
+        glVertex2f(cx - 185, baselineY - 8); glVertex2f(cx + 185, baselineY - 8);
+        glVertex2f(cx + 185, baselineY + 23); glVertex2f(cx - 185, baselineY + 23);
+    glEnd();
+    glDisable(GL_BLEND);
+}
+
+void StrokeTextCentered(float cx, float y, const char* s, float scale, float r, float g, float b, float width) {
+    float w = 0;
+    for (const char* p = s; *p; p++) w += (float)glutStrokeWidth(GLUT_STROKE_ROMAN, *p);
+    w *= scale;
+    glColor3f(r, g, b);
+    glLineWidth(width);
+    glPushMatrix();
+    glTranslatef(cx - w / 2, y, 0);
+    glScalef(scale, scale, 1);
+    for (const char* p = s; *p; p++) glutStrokeCharacter(GLUT_STROKE_ROMAN, *p);
+    glPopMatrix();
+    glLineWidth(1);
+}
+
+void DrawMenu() {
+    void* big = GLUT_BITMAP_HELVETICA_18;
+    void* small = GLUT_BITMAP_HELVETICA_12;
+    BeginOverlay();
+    Veil(0.55f);
+    StrokeTextCentered(winW / 2.0f, winH * 0.70f, "STAUNTON", 0.55f, 0.98f, 0.95f, 0.85f, 2.5f);
+    TextCentered(winW / 2.0f, winH * 0.70f - 30, "a game of chess", small, 0.78f, 0.80f, 0.74f);
+    float topY = MenuTopY();
+    for (int i = 0; i < MENU_ROWS; i++) {
+        float y = topY - i * 34;
+        string label = MenuRowLabel(i);
+        if (MenuRowIsSetting(i)) label = "<  " + label + "  >";
+        if (i == menuSel) {
+            RowBar(winW / 2.0f, y);
+            TextCentered(winW / 2.0f, y, label, big, 1.0f, 0.98f, 0.92f);
+        } else {
+            TextCentered(winW / 2.0f, y, label, big, 0.72f, 0.74f, 0.70f);
+        }
+    }
+    if (!menuStatus.empty())
+        TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
+    TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.6", small, 0.40f, 0.42f, 0.38f);
+    EndOverlay();
+}
+
+void DrawControls() {
+    void* small = GLUT_BITMAP_HELVETICA_12;
+    struct Row { const char* key; const char* act; };
+    const Row left[8] = {
+        {"Click", "Select a piece / move it"}, {"Drag", "Orbit the camera"},
+        {"Wheel", "Zoom"}, {"Left / Right", "Review the game"},
+        {"U", "Undo (in review: back to live)"}, {"F", "Flip the board"},
+        {"H", "Hint"}, {"Esc", "Pause / back"}
+    };
+    const Row right[10] = {
+        {"A", "AI on / off"}, {"C", "AI plays the other colour"},
+        {"1 / 2 / 3", "Difficulty"}, {"K", "Time control"}, {"T", "Theme"},
+        {"D", "Offer a draw"}, {"X", "Resign (press twice)"},
+        {"P / L", "Save / load PGN"}, {"M", "Music on / off"}, {"N / R", "New game / restart"}
+    };
+    BeginOverlay();
+    Veil(0.72f);
+    StrokeTextCentered(winW / 2.0f, winH * 0.80f, "CONTROLS", 0.30f, 0.98f, 0.95f, 0.85f, 2.0f);
+    float y0 = winH * 0.70f;
+    for (int c = 0; c < 2; c++) {
+        const Row* rows = (c == 0) ? left : right;
+        int n = (c == 0) ? 8 : 10;
+        float kx = winW / 2.0f + (c == 0 ? -320 : 15);
+        for (int i = 0; i < n; i++) {
+            float y = y0 - i * 27;
+            Text(kx, y, rows[i].key, small, 0.88f, 0.72f, 0.42f);
+            Text(kx + 105, y, rows[i].act, small, 0.92f, 0.92f, 0.88f);
+        }
+    }
+    TextCentered(winW / 2.0f, winH * 0.10f, "Esc or click to go back", small, 0.60f, 0.62f, 0.58f);
+    EndOverlay();
+}
+
+void DrawPause() {
+    void* big = GLUT_BITMAP_HELVETICA_18;
+    BeginOverlay();
+    Veil(0.45f);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(0.08f, 0.10f, 0.08f, 0.88f);
+    float x0 = winW / 2.0f - 210, x1 = winW / 2.0f + 210;
+    float y0 = winH / 2.0f - 118, y1 = winH / 2.0f + 138;
+    glBegin(GL_QUADS);
+        glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
+    glEnd();
+    glDisable(GL_BLEND);
+    StrokeTextCentered(winW / 2.0f, winH / 2.0f + 92, "PAUSED", 0.30f, 0.98f, 0.95f, 0.85f, 2.0f);
+    float topY = PauseTopY();
+    for (int i = 0; i < PAUSE_ROWS; i++) {
+        float y = topY - i * 34;
+        if (i == pauseSel) {
+            RowBar(winW / 2.0f, y);
+            TextCentered(winW / 2.0f, y, PauseRowLabel(i), big, 1.0f, 0.98f, 0.92f);
+        } else {
+            TextCentered(winW / 2.0f, y, PauseRowLabel(i), big, 0.72f, 0.74f, 0.70f);
+        }
+    }
+    EndOverlay();
+}
+
 // ----------------------------- input -----------------------------
 void PickSquare(int x, int y) {
+    if (ui != UI_GAME || paused) return;
     if (reviewing) return;
     if (gameOver || promoPending || anim.active) return;
     if (aiEnabled && state.wt == aiPlaysWhite) return;
@@ -1834,6 +2110,24 @@ void OnMouse(int button, int state_, int x, int y) {
         pressX = x; pressY = y; lastX = x; lastY = y;
     } else if (state_ == GLUT_UP) {
         if (leftDown && !dragging) {
+            if (ui == UI_MENU) {
+                int r;
+                if (RowAt(x, y, MenuTopY(), MENU_ROWS, r)) { menuSel = r; MenuActivate(); }
+                leftDown = false; dragging = false;
+                return;
+            }
+            if (ui == UI_CONTROLS) {
+                ui = (controlsReturn == 1) ? UI_GAME : UI_MENU;
+                glutPostRedisplay();
+                leftDown = false; dragging = false;
+                return;
+            }
+            if (paused) {
+                int r;
+                if (RowAt(x, y, PauseTopY(), PAUSE_ROWS, r)) { pauseSel = r; PauseActivate(); }
+                leftDown = false; dragging = false;
+                return;
+            }
             if (promoPending) {
                 int codes[4] = {QUEEN, ROOK, BISHOP, KNIGHT};
                 for (int i = 0; i < 4; i++) {
@@ -1857,6 +2151,15 @@ void OnMouse(int button, int state_, int x, int y) {
     }
 }
 
+void OnPassiveMotion(int x, int y) {
+    int r;
+    if (ui == UI_MENU && RowAt(x, y, MenuTopY(), MENU_ROWS, r)) {
+        if (r != menuSel) { menuSel = r; glutPostRedisplay(); }
+    } else if (ui == UI_GAME && paused && RowAt(x, y, PauseTopY(), PAUSE_ROWS, r)) {
+        if (r != pauseSel) { pauseSel = r; glutPostRedisplay(); }
+    }
+}
+
 void OnMotion(int x, int y) {
     if (!leftDown) return;
     if (!dragging && (abs(x - pressX) > 5 || abs(y - pressY) > 5)) dragging = true;
@@ -1871,6 +2174,26 @@ void OnMotion(int x, int y) {
 }
 
 void OnKeyboard(unsigned char key, int, int) {
+    if (ui == UI_CONTROLS) {
+        ui = (controlsReturn == 1) ? UI_GAME : UI_MENU;
+        glutPostRedisplay();
+        return;
+    }
+    if (ui == UI_MENU) {
+        if (key == 13 || key == ' ') MenuActivate();
+        else if (tolower(key) == 'm') MusicToggle();
+        return;
+    }
+    if (key == 27) {
+        if (!promoPending) { paused = !paused; pauseSel = 0; }
+        glutPostRedisplay();
+        return;
+    }
+    if (paused) {
+        if (key == 13 || key == ' ') PauseActivate();
+        return;
+    }
+    if (tolower(key) == 'm') { MusicToggle(); return; }
     if (promoPending) {
         int promo = 0;
         char k = tolower(key);
@@ -1934,6 +2257,21 @@ void OnKeyboard(unsigned char key, int, int) {
 }
 
 void OnSpecial(int key, int, int) {
+    if (ui == UI_MENU) {
+        if (key == GLUT_KEY_UP) menuSel = (menuSel + MENU_ROWS - 1) % MENU_ROWS;
+        else if (key == GLUT_KEY_DOWN) menuSel = (menuSel + 1) % MENU_ROWS;
+        else if (key == GLUT_KEY_LEFT) { if (MenuRowIsSetting(menuSel)) MenuAdjust(-1); }
+        else if (key == GLUT_KEY_RIGHT) { if (MenuRowIsSetting(menuSel)) MenuAdjust(1); }
+        glutPostRedisplay();
+        return;
+    }
+    if (ui == UI_GAME && paused) {
+        if (key == GLUT_KEY_UP) pauseSel = (pauseSel + PAUSE_ROWS - 1) % PAUSE_ROWS;
+        else if (key == GLUT_KEY_DOWN) pauseSel = (pauseSel + 1) % PAUSE_ROWS;
+        glutPostRedisplay();
+        return;
+    }
+    if (ui != UI_GAME) return;
     if (key == GLUT_KEY_LEFT) ReviewStep(-1);
     else if (key == GLUT_KEY_RIGHT) ReviewStep(1);
 }
@@ -1968,15 +2306,16 @@ void OnTimer(int) {
             if (aiAfterAnim) { aiAfterAnim = false; aiPending = true; aiWait = 0.0f; }
         }
     }
+    if (ui == UI_MENU) camTheta += dt * 5.0f;
     promoSpin += dt * 50.0f;
     if (promoSpin > 360.0f) promoSpin -= 360.0f;
 
-    if (started && !gameOver && !promoPending && !reviewing && clocksOn) {
+    if (started && !gameOver && !promoPending && !reviewing && clocksOn && ui == UI_GAME && !paused) {
         if (state.wt) state.wc -= dt; else state.bc -= dt;
         if (state.wc <= 0.0f) { gameOver = true; statusText = "Time - Black wins on time"; Snd(2); }
         if (state.bc <= 0.0f) { gameOver = true; statusText = "Time - White wins on time"; Snd(2); }
     }
-    if (aiPending && !reviewing) {
+    if (aiPending && !reviewing && ui == UI_GAME && !paused) {
         aiWait += dt;
         if (aiWait >= 0.5f) { aiPending = false; AIMove(); }
     }
@@ -1991,8 +2330,13 @@ void OnReshape(int w, int h) {
 
 void DisplayAll() {
     OnDisplay();
-    DrawHUD();
-    DrawPromoPicker();
+    if (ui == UI_MENU) DrawMenu();
+    else if (ui == UI_CONTROLS) DrawControls();
+    else {
+        DrawHUD();
+        DrawPromoPicker();
+        if (paused) DrawPause();
+    }
     glutSwapBuffers();
 }
 
@@ -2001,7 +2345,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.5");
+    glutCreateWindow("Chess - Staunton v1.6");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -2019,6 +2363,7 @@ void InitGraphics(int argc, char** argv) {
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
 
     Restart();
+    MusicStart();
 #ifdef TESTPROMO
     for (int i = 0; i < 64; i++) state.b[i] = 0;
     state.b[60] = KING; state.b[4] = -KING;
@@ -2030,6 +2375,7 @@ void InitGraphics(int argc, char** argv) {
     promoPending = true; promoFrom = 8; promoTo = 0;
 #endif
 #ifdef TESTV14
+    ui = UI_GAME;
     {
         const char* mv[7] = {"e2e4","e7e5","f1c4","b8c6","d1h5","g8f6","h5f7"};
         for (int i = 0; i < 7; i++) {
@@ -2049,6 +2395,7 @@ void InitGraphics(int argc, char** argv) {
     }
 #endif
 #ifdef TESTV15
+    ui = UI_GAME;
     {
         const char* mv[7] = {"e2e4","e7e5","f1c4","b8c6","d1h5","g8f6","h5f7"};
         for (int i = 0; i < 7; i++) {
@@ -2061,9 +2408,14 @@ void InitGraphics(int argc, char** argv) {
         }
     }
 #endif
+#ifdef TESTV16
+    ui = UI_CONTROLS;
+    controlsReturn = 0;
+#endif
     glutDisplayFunc(DisplayAll);
     glutMouseFunc(OnMouse);
     glutMotionFunc(OnMotion);
+    glutPassiveMotionFunc(OnPassiveMotion);
     glutKeyboardFunc(OnKeyboard);
     glutSpecialFunc(OnSpecial);
     glutWindowStatusFunc(OnWindowStatus);
