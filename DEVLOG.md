@@ -192,3 +192,13 @@ sideways, and the shadows fit neither the pieces nor the board.
   the other WAVs it reaches the repo through Youssef's Desktop.
 - The in-game keys all still work exactly as before; the menu is an
   addition, not a replacement. Full v1.5 test suite still green.
+
+## v1.6.1 — Music fix · 25 Nov 2026
+
+- The v1.6 music used the legacy MCI channel: on Youssef's Windows
+  it opened silently and never played (the file itself was fine —
+  it played in a media player, and the sound effects worked).
+  Playback rebuilt on the waveOut API: the WAV is parsed and loaded
+  into memory, then looped as one buffer on its own audio stream at
+  ~35% volume; M pauses/resumes it. Verified by cross-compiling the
+  full game for Windows (MinGW), not just the Linux build.

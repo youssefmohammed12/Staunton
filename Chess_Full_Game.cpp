@@ -1,5 +1,6 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.6.1: music playback rebuilt on the waveOut API (see below).
 //  v1.6 "The Menu": the game opens on a start menu (the board
 //  slowly orbiting behind it) - choose Play vs AI / Two Players /
 //  Load PGN and set difficulty, your colour, time control and theme
@@ -181,33 +182,111 @@ bool playAsBlack = false;
 string menuStatus;
 bool musicOn = true;
 
+// v1.6.1: music plays through waveOut directly - the legacy MCI
+// channel stayed silent in the game on Youssef's Windows (the same
+// file played fine in a media player). The WAV is loaded into
+// memory and handed to the audio device as one looping buffer on
+// its own stream, so PlaySound effects never interrupt it.
 #ifdef _WIN32
-typedef unsigned long (WINAPI *MciFn)(const char*, char*, unsigned int, void*);
-static MciFn g_Mci = nullptr;
-static bool g_MciTried = false;
-static bool MciCmd(const char* cmd) {
-    if (!g_MciTried) {
-        g_MciTried = true;
-        HMODULE h = LoadLibraryA("winmm.dll");
-        if (h) g_Mci = (MciFn)GetProcAddress(h, "mciSendStringA");
+struct MusWfx {
+    unsigned short wFormatTag, nChannels;
+    unsigned long nSamplesPerSec, nAvgBytesPerSec;
+    unsigned short nBlockAlign, wBitsPerSample, cbSize;
+};
+struct MusHdr {
+    char* lpData;
+    unsigned long dwBufferLength, dwBytesRecorded;
+    void* dwUser;
+    unsigned long dwFlags, dwLoops;
+    void* lpNext;
+    void* reserved;
+};
+typedef unsigned int (WINAPI *WoOpenFn)(void**, unsigned int, const MusWfx*, void*, void*, unsigned long);
+typedef unsigned int (WINAPI *WoHdrFn)(void*, MusHdr*, unsigned int);
+typedef unsigned int (WINAPI *WoSimpleFn)(void*);
+typedef unsigned int (WINAPI *WoVolFn)(void*, unsigned long);
+static WoOpenFn g_WoOpen = nullptr;
+static WoHdrFn g_WoPrepare = nullptr, g_WoWrite = nullptr;
+static WoSimpleFn g_WoPause = nullptr, g_WoRestart = nullptr;
+static WoVolFn g_WoSetVol = nullptr;
+static void* g_WoHandle = nullptr;
+static MusHdr g_WoHdr;
+static char* g_MusData = nullptr;
+static bool g_MusReady = false;
+
+static bool MusicLoadWin32() {
+    FILE* f = fopen("sounds/music.wav", "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size < 44) { fclose(f); return false; }
+    char* raw = new char[size];
+    if (fread(raw, 1, size, f) != (size_t)size) { fclose(f); delete[] raw; return false; }
+    fclose(f);
+    if (memcmp(raw, "RIFF", 4) != 0 || memcmp(raw + 8, "WAVE", 4) != 0) { delete[] raw; return false; }
+    MusWfx wfx;
+    memset(&wfx, 0, sizeof(wfx));
+    char* dataPtr = nullptr;
+    unsigned long dataLen = 0;
+    bool haveFmt = false;
+    long pos = 12;
+    while (pos + 8 <= size) {
+        unsigned long chunkSize = (unsigned long)(unsigned char)raw[pos + 4]
+            | ((unsigned long)(unsigned char)raw[pos + 5] << 8)
+            | ((unsigned long)(unsigned char)raw[pos + 6] << 16)
+            | ((unsigned long)(unsigned char)raw[pos + 7] << 24);
+        if (memcmp(raw + pos, "fmt ", 4) == 0 && chunkSize >= 16) {
+            memcpy(&wfx, raw + pos + 8, 16);
+            wfx.cbSize = 0;
+            haveFmt = true;
+        } else if (memcmp(raw + pos, "data", 4) == 0) {
+            dataPtr = raw + pos + 8;
+            dataLen = chunkSize;
+            if (pos + 8 + (long)dataLen > size) dataLen = (unsigned long)(size - (pos + 8));
+        }
+        pos += 8 + (long)chunkSize + (long)(chunkSize & 1);
     }
-    if (!g_Mci) return false;
-    return g_Mci(cmd, nullptr, 0, nullptr) == 0;
+    if (!haveFmt || !dataPtr || dataLen == 0) { delete[] raw; return false; }
+    g_MusData = new char[dataLen];
+    memcpy(g_MusData, dataPtr, dataLen);
+    delete[] raw;
+    HMODULE h = LoadLibraryA("winmm.dll");
+    if (!h) return false;
+    g_WoOpen = (WoOpenFn)GetProcAddress(h, "waveOutOpen");
+    g_WoPrepare = (WoHdrFn)GetProcAddress(h, "waveOutPrepareHeader");
+    g_WoWrite = (WoHdrFn)GetProcAddress(h, "waveOutWrite");
+    g_WoPause = (WoSimpleFn)GetProcAddress(h, "waveOutPause");
+    g_WoRestart = (WoSimpleFn)GetProcAddress(h, "waveOutRestart");
+    g_WoSetVol = (WoVolFn)GetProcAddress(h, "waveOutSetVolume");
+    if (!g_WoOpen || !g_WoPrepare || !g_WoWrite) return false;
+    void* handle = nullptr;
+    if (g_WoOpen(&handle, 0xFFFFFFFFu, &wfx, nullptr, nullptr, 0) != 0) return false;
+    g_WoHandle = handle;
+    if (g_WoSetVol) g_WoSetVol(g_WoHandle, 0x59FF59FFul);
+    memset(&g_WoHdr, 0, sizeof(g_WoHdr));
+    g_WoHdr.lpData = g_MusData;
+    g_WoHdr.dwBufferLength = dataLen;
+    g_WoHdr.dwFlags = 0x00000004ul | 0x00000008ul;
+    g_WoHdr.dwLoops = 0xFFFFFFFFul;
+    if (g_WoPrepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) return false;
+    if (g_WoWrite(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) return false;
+    g_MusReady = true;
+    return true;
 }
 #endif
 void MusicStart() {
 #ifdef _WIN32
-    if (GetFileAttributesA("sounds/music.wav") == INVALID_FILE_ATTRIBUTES) return;
-    if (MciCmd("open \"sounds/music.wav\" type waveaudio alias bgm")) {
-        MciCmd("setaudio bgm volume to 350");
-        if (musicOn) MciCmd("play bgm repeat");
-    }
+    if (MusicLoadWin32() && !musicOn && g_WoPause) g_WoPause(g_WoHandle);
 #endif
 }
 void MusicToggle() {
     musicOn = !musicOn;
 #ifdef _WIN32
-    MciCmd(musicOn ? "play bgm repeat" : "pause bgm");
+    if (g_MusReady) {
+        if (musicOn) { if (g_WoRestart) g_WoRestart(g_WoHandle); }
+        else if (g_WoPause) g_WoPause(g_WoHandle);
+    }
 #endif
     glutPostRedisplay();
 }
@@ -1980,7 +2059,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.6", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.6.1", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -2345,7 +2424,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.6");
+    glutCreateWindow("Chess - Staunton v1.6.1");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
