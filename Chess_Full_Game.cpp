@@ -1,5 +1,9 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.12.1 "Lean shadows": shadow casters project the LOW-POLY
+//  lists (silhouette-identical, ~13x cheaper) and skip material
+//  and texture state - on High, shadows were two of the three
+//  full-detail draws every frame.
 //  v1.12 "New pieces + board rework": the Polyy.AI CC0 Staunton
 //  set (full detail ~55k tris/piece on High, its low-poly twins
 //  on Medium, the original Grab3D set stays as Low), baked to
@@ -2253,7 +2257,17 @@ void CastOneShadow(const float m[16], int code, float wx, float wz, float scale,
         glTranslatef(wx, 0, wz);
         glTranslatef(0, yOff, 0);
         glScalef(scale, scale, scale);
-        DrawShapeOnly(code);
+        // lean caster (v1.12.1): a shadow needs only the silhouette -
+        // use the low-poly list when it exists (~13x cheaper than the
+        // full-detail one) and skip material/texture state entirely
+        int t = abs(code);
+        GLuint lst = pieceListsLo[t] != 0 ? pieceListsLo[t] : ActivePieceList(t);
+        if (lst != 0) {
+            glRotatef(MODEL_ROT[t] + (code > 0 ? 180.0f : 0.0f), 0, 1, 0);
+            glCallList(lst);
+        } else {
+            DrawShapeOnly(code); // lathe fallback has no list to call
+        }
     glPopMatrix();
 }
 
@@ -2897,7 +2911,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.12", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.12.1", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -3443,7 +3457,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.12");
+    glutCreateWindow("Chess - Staunton v1.12.1");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);

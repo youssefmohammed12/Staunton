@@ -362,3 +362,13 @@ Haven's CC0 dark wooden planks (textures/planks.bmp, real
 photographed wood) on Medium/High. Assets ship as a zip (they
 are large/binary); the game falls back to the old set gracefully
 until they are extracted.
+
+## v1.12.1 — Lean shadows · 25 Nov 2026
+
+Youssef: pieces look great, game at ~1 FPS on High. First fix:
+the shadow casters were drawing the FULL-detail lists twice
+more per frame (core + fringe stencil passes) with full
+material/texture setup. Casters now project the low-poly lists
+(same silhouettes) with no material/texture state. Still to
+diagnose with him: whether Windows is running the game on the
+Quadro at all - the overlay numbers on High vs Low will say.
