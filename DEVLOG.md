@@ -237,3 +237,18 @@ Three fixes from Youssef's testing:
   and in the main menu alike: left of centre = back (<), right of
   centre = forward (>), middle = just select. Keyboard arrows
   unchanged.
+
+## v1.7.2 — Fixes · 25 Nov 2026
+
+- **Arrow-true clicks:** in Settings and the main menu, only the
+  on-screen arrow itself (or ~26 px around it) changes a value
+  now; clicking the label just selects the row. The arrows are
+  drawn separately from the label: on the selected row they
+  breathe gently, and a pressed arrow pops in its direction.
+- **Alt-Tab freeze, attacked at the OS level:** the game loop's
+  heartbeat was GLUT's one-shot timer chain, which can lose an
+  event while the window is backgrounded. A Windows SetTimer now
+  pokes the game 10x per second through the message queue and
+  restarts the chain if it ever stalls - on top of the v1.7.1
+  event-driven revivals. (Still Youssef's stress test that
+  decides; he saw it freeze once on v1.7.1.)

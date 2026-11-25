@@ -1,5 +1,10 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.7.2 fixes: only the on-screen arrows (or just around them)
+//  change a setting now, and the arrows move - a gentle breathing
+//  on the selected row and a pop when pressed. A Windows SetTimer
+//  heartbeat restarts the game loop if it ever stalls in the
+//  background (the Alt-Tab freeze, attacked at the OS level).
 //  v1.7.1 fixes: the AI no longer waits for an animation that
 //  never runs when animation is off; the timer chain revives from
 //  any window event (the Alt-Tab freeze); clicks on the on-screen
@@ -426,6 +431,7 @@ int pauseSel = 0;
 int controlsReturn = 0; // 0 = main menu, 1 = pause
 int settingsSel = 0;
 int settingsReturn = 0; // 0 = main menu, 1 = pause
+int arrowPopRow = -1, arrowPopDir = 0, arrowPopStartMs = 0;
 bool playAsBlack = false;
 string menuStatus;
 
@@ -2068,6 +2074,7 @@ string MenuRowLabel(int i) {
 }
 
 void MenuAdjust(int dir) {
+    arrowPopRow = menuSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     switch (menuSel) {
         case 3: aiLevel = (aiLevel + dir + 3) % 3; break;
         case 4: playAsBlack = !playAsBlack; break;
@@ -2137,6 +2144,7 @@ string SettingsRowLabel(int i) {
 }
 
 void SettingsAdjust(int dir) {
+    arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     switch (settingsSel) {
         case 0: settings.musicVol = max(0, min(100, settings.musicVol + dir * 5)); MusicApplyVolume(); break;
         case 1: settings.sfxVol = max(0, min(100, settings.sfxVol + dir * 5)); break;
@@ -2227,6 +2235,40 @@ void StrokeTextCentered(float cx, float y, const char* s, float scale, float r, 
     glLineWidth(1);
 }
 
+void SettingArrowCentres(float cx, const string& label, void* font, float& leftCx, float& rightCx) {
+    float wLabel = (float)TextWidth(label, font);
+    float wL = (float)TextWidth("<", font), wR = (float)TextWidth(">", font);
+    float gap = (float)TextWidth("  ", font);
+    float x0 = cx - (wL + gap + wLabel + gap + wR) / 2;
+    leftCx = x0 + wL / 2;
+    rightCx = x0 + wL + gap + wLabel + gap + wR / 2;
+}
+
+// A setting row: the label centred, the < > arrows drawn separately
+// so they can move - on the selected row they breathe gently, and
+// the pressed arrow pops in its direction (v1.7.2).
+void DrawSettingRow(float cx, float y, const string& label, bool selected, int rowIdx, void* font) {
+    float leftCx, rightCx;
+    SettingArrowCentres(cx, label, font, leftCx, rightCx);
+    float wL = (float)TextWidth("<", font);
+    int now = glutGet(GLUT_ELAPSED_TIME);
+    float nudge = 0, popL = 0, popR = 0;
+    if (selected) {
+        nudge = sinf(now * 0.006f) * 1.6f;
+        if (rowIdx == arrowPopRow && now - arrowPopStartMs < 220) {
+            float k = 1.0f - (now - arrowPopStartMs) / 220.0f;
+            if (arrowPopDir < 0) popL = -5.0f * k;
+            else if (arrowPopDir > 0) popR = 5.0f * k;
+        }
+        RowBar(cx, y);
+    }
+    float tr = selected ? 1.0f : 0.72f, tg = selected ? 0.98f : 0.74f, tb = selected ? 0.92f : 0.70f;
+    float ar = selected ? 0.92f : 0.72f, ag = selected ? 0.74f : 0.74f, ab = selected ? 0.42f : 0.70f;
+    Text(leftCx - wL / 2 - nudge + popL, y, "<", font, ar, ag, ab);
+    TextCentered(cx, y, label, font, tr, tg, tb);
+    Text(rightCx - wL / 2 + nudge + popR, y, ">", font, ar, ag, ab);
+}
+
 void DrawMenu() {
     void* big = GLUT_BITMAP_HELVETICA_18;
     void* small = GLUT_BITMAP_HELVETICA_12;
@@ -2238,8 +2280,9 @@ void DrawMenu() {
     for (int i = 0; i < MENU_ROWS; i++) {
         float y = topY - i * 34;
         string label = MenuRowLabel(i);
-        if (MenuRowIsSetting(i)) label = "<  " + label + "  >";
-        if (i == menuSel) {
+        if (MenuRowIsSetting(i)) {
+            DrawSettingRow(winW / 2.0f, y, label, i == menuSel, i, big);
+        } else if (i == menuSel) {
             RowBar(winW / 2.0f, y);
             TextCentered(winW / 2.0f, y, label, big, 1.0f, 0.98f, 0.92f);
         } else {
@@ -2249,7 +2292,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.7.1", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.7.2", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -2296,8 +2339,9 @@ void DrawSettings() {
     for (int i = 0; i < SETTINGS_ROWS; i++) {
         float y = topY - i * 34;
         string label = SettingsRowLabel(i);
-        if (i < SETTINGS_ROWS - 1) label = "<  " + label + "  >";
-        if (i == settingsSel) {
+        if (i < SETTINGS_ROWS - 1) {
+            DrawSettingRow(winW / 2.0f, y, label, i == settingsSel, i, big);
+        } else if (i == settingsSel) {
             RowBar(winW / 2.0f, y);
             TextCentered(winW / 2.0f, y, label, big, 1.0f, 0.98f, 0.92f);
         } else {
@@ -2408,8 +2452,10 @@ void OnMouse(int button, int state_, int x, int y) {
                 if (RowAt(x, y, MenuTopY(), MENU_ROWS, r)) {
                     menuSel = r;
                     if (MenuRowIsSetting(r)) {
-                        if (x < winW / 2 - 100) MenuAdjust(-1);
-                        else if (x > winW / 2 + 100) MenuAdjust(1);
+                        float lc, rc;
+                        SettingArrowCentres(winW / 2.0f, MenuRowLabel(r), GLUT_BITMAP_HELVETICA_18, lc, rc);
+                        if (fabsf((float)x - lc) <= 26) MenuAdjust(-1);
+                        else if (fabsf((float)x - rc) <= 26) MenuAdjust(1);
                     } else MenuActivate();
                 }
                 leftDown = false; dragging = false;
@@ -2426,8 +2472,12 @@ void OnMouse(int button, int state_, int x, int y) {
                 if (RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
                     settingsSel = r;
                     if (r == SETTINGS_ROWS - 1) SettingsBack();
-                    else if (x < winW / 2 - 100) SettingsAdjust(-1);
-                    else if (x > winW / 2 + 100) SettingsAdjust(1);
+                    else {
+                        float lc, rc;
+                        SettingArrowCentres(winW / 2.0f, SettingsRowLabel(r), GLUT_BITMAP_HELVETICA_18, lc, rc);
+                        if (fabsf((float)x - lc) <= 26) SettingsAdjust(-1);
+                        else if (fabsf((float)x - rc) <= 26) SettingsAdjust(1);
+                    }
                 }
                 leftDown = false; dragging = false;
                 return;
@@ -2686,12 +2736,20 @@ void DisplayAll() {
     glutSwapBuffers();
 }
 
+#ifdef _WIN32
+// Windows SetTimer heartbeat (v1.7.2): the OS delivers this through
+// the message queue GLUT pumps, independent of GLUT's own fragile
+// timer delivery - if the game loop's heartbeat ever stalls (the
+// Alt-Tab freeze), this restarts it within a tenth of a second.
+static void CALLBACK HeartbeatProc(HWND, UINT, UINT_PTR, DWORD) { KickTimer(); }
+#endif
+
 void InitGraphics(int argc, char** argv) {
     glutInit(&argc, argv);
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.7.1");
+    glutCreateWindow("Chess - Staunton v1.7.2");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -2774,6 +2832,9 @@ void InitGraphics(int argc, char** argv) {
     glutIdleFunc(OnIdle);
     glutReshapeFunc(OnReshape);
     glutTimerFunc(16, OnTimer, 0);
+#ifdef _WIN32
+    SetTimer(nullptr, 1, 100, (TIMERPROC)HeartbeatProc);
+#endif
     glutMainLoop();
 }
 
