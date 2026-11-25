@@ -252,3 +252,21 @@ Three fixes from Youssef's testing:
   restarts the chain if it ever stalls - on top of the v1.7.1
   event-driven revivals. (Still Youssef's stress test that
   decides; he saw it freeze once on v1.7.1.)
+
+## v1.8 — Scenes · 25 Nov 2026
+
+The board sits in a place now. Four scenes, each with its own
+light colour/position, ambient, fog and set dressing:
+- **Classic** — the original empty white, unchanged.
+- **The Study** — warm dark room: wooden floor, a heavy table
+  under the board, walls, lamplight.
+- **The Garden** — two-tone lawn, the board on a stone slab,
+  bushes and trees around (they appear as you orbit).
+- **Midnight** — dark floor, slate slab, stars, cool moonlight.
+Chosen in Settings (new Scene row), cycled in game with **B**,
+remembered between runs. HUD text switches to light ink in the
+dark scenes so status/clocks stay readable. Caught while
+verifying: the garden/midnight slab tops were exactly coplanar
+with the lawn/floor, which striped at grazing angles — the slabs
+now stand 0.02 proud.
+Next on the presentation track: v1.9 dynamic shadows.

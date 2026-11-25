@@ -1,5 +1,11 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.8 "Scenes": the board sits in a place - Classic (the
+//  original white void), The Study (warm dark room, wooden table,
+//  lamplight), The Garden (lawn, stone slab, trees, daylight) and
+//  Midnight (dark floor, slate, stars, moonlight). Each scene sets
+//  its own light and fog. Chosen in Settings, cycled in game with
+//  B, remembered between runs.
 //  v1.7.2 fixes: only the on-screen arrows (or just around them)
 //  change a setting now, and the arrows move - a gentle breathing
 //  on the selected row and a pop when pressed. A Windows SetTimer
@@ -77,15 +83,16 @@ struct Settings {
     int shadows = 1;  // 0 off, 1 low, 2 high
     bool anim = true;
     int camSpeed = 1; // 0 slow, 1 normal, 2 fast
+    int scene = 0;    // index into SCENES (rendering section)
 };
 Settings settings;
 
 void SaveSettings() {
     FILE* f = fopen("settings.txt", "w");
     if (!f) return;
-    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\n",
+    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
-            settings.anim ? 1 : 0, settings.camSpeed);
+            settings.anim ? 1 : 0, settings.camSpeed, settings.scene);
     fclose(f);
 }
 
@@ -100,6 +107,7 @@ void LoadSettings() {
         else if (sscanf(line, "shadows=%d", &v) == 1) settings.shadows = max(0, min(2, v));
         else if (sscanf(line, "anim=%d", &v) == 1) settings.anim = (v != 0);
         else if (sscanf(line, "cam=%d", &v) == 1) settings.camSpeed = max(0, min(2, v));
+        else if (sscanf(line, "scene=%d", &v) == 1) settings.scene = max(0, min(3, v));
     }
     fclose(f);
 }
@@ -1707,6 +1715,120 @@ void DrawPieceAt(int code, int row, int col) {
     DrawPieceWorld(code, col - 4 + 0.5f, row - 4 + 0.5f, 1.0f, 0.0f);
 }
 
+// ----------------------------- scenes (v1.8) -----------------------------
+// The board sits in a place now. Each scene brings its own light,
+// air (fog) and set dressing; Classic is the original empty white.
+struct SceneDef {
+    const char* name;
+    float bg[3];
+    float lightPos[3];
+    float lightCol[3];
+    float amb[3];
+    float fogCol[3];
+    float fogDensity; // 0 = no fog
+    int kind;         // 0 none, 1 study, 2 garden, 3 midnight
+};
+const SceneDef SCENES[4] = {
+    {"Classic",   {1.00f, 1.00f, 1.00f}, {5.0f, 10.0f, 5.0f},  {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {1.00f, 1.00f, 1.00f}, 0.0f,   0},
+    {"The Study", {0.10f, 0.07f, 0.05f}, {3.5f, 6.5f, 2.5f},   {1.00f, 0.85f, 0.62f}, {0.22f, 0.16f, 0.10f}, {0.10f, 0.07f, 0.05f}, 0.016f, 1},
+    {"The Garden",{0.62f, 0.78f, 0.92f}, {8.0f, 14.0f, 4.0f},  {1.00f, 1.00f, 0.97f}, {0.32f, 0.36f, 0.38f}, {0.62f, 0.78f, 0.92f}, 0.010f, 2},
+    {"Midnight",  {0.03f, 0.04f, 0.08f}, {-6.0f, 9.0f, -3.0f}, {0.65f, 0.75f, 1.00f}, {0.10f, 0.12f, 0.20f}, {0.03f, 0.04f, 0.08f}, 0.020f, 3},
+};
+const int SCENE_COUNT = 4;
+
+void SceneBox(float cx, float cy, float cz, float sx, float sy, float sz, float r, float g, float b) {
+    glColor3f(r, g, b);
+    glPushMatrix();
+        glTranslatef(cx, cy, cz);
+        glScalef(sx, sy, sz);
+        glutSolidCube(1.0);
+    glPopMatrix();
+}
+
+void SceneBall(float x, float y, float z, float rad, float r, float g, float b) {
+    glColor3f(r, g, b);
+    glPushMatrix();
+        glTranslatef(x, y, z);
+        glutSolidSphere(rad, 14, 10);
+    glPopMatrix();
+}
+
+void SceneRect(float x0, float z0, float x1, float z1, float y, float r, float g, float b) {
+    glColor3f(r, g, b);
+    glBegin(GL_QUADS);
+        glNormal3f(0, 1, 0);
+        glVertex3f(x0, y, z0); glVertex3f(x0, y, z1);
+        glVertex3f(x1, y, z1); glVertex3f(x1, y, z0);
+    glEnd();
+}
+
+void SceneFloor(float y, float half, float r, float g, float b) {
+    glColor3f(r, g, b);
+    glBegin(GL_QUADS);
+        glNormal3f(0, 1, 0);
+        glVertex3f(-half, y, -half); glVertex3f(-half, y, half);
+        glVertex3f(half, y, half); glVertex3f(half, y, -half);
+    glEnd();
+}
+
+void SceneWall(float cx, float cz, float rotDeg, float w, float h, float r, float g, float b) {
+    glColor3f(r, g, b);
+    glPushMatrix();
+        glTranslatef(cx, -0.87f, cz);
+        glRotatef(rotDeg, 0, 1, 0);
+        glBegin(GL_QUADS);
+            glNormal3f(0, 0, 1);
+            glVertex3f(-w / 2, 0, 0); glVertex3f(w / 2, 0, 0);
+            glVertex3f(w / 2, h, 0); glVertex3f(-w / 2, h, 0);
+        glEnd();
+    glPopMatrix();
+}
+
+void DrawScene() {
+    const SceneDef& sc = SCENES[settings.scene];
+    if (sc.kind == 0) return;
+    if (sc.kind == 1) { // The Study: a warm, dark room and a heavy table
+        SceneFloor(-0.87f, 50, 0.30f, 0.19f, 0.10f);
+        SceneBox(0, -0.69f, 0, 15, 0.36f, 11, 0.23f, 0.14f, 0.07f);
+        SceneWall(0, -34, 0, 72, 16, 0.16f, 0.11f, 0.07f);
+        SceneWall(0, 34, 180, 72, 16, 0.13f, 0.09f, 0.06f);
+        SceneWall(-34, 0, 90, 72, 16, 0.15f, 0.10f, 0.065f);
+        SceneWall(34, 0, -90, 72, 16, 0.15f, 0.10f, 0.065f);
+    } else if (sc.kind == 2) { // The Garden: lawn, a stone slab, bushes and trees
+        SceneRect(-70, -70, 70, -26, -0.51f, 0.24f, 0.44f, 0.22f);
+        SceneRect(-70, 26, 70, 70, -0.51f, 0.24f, 0.44f, 0.22f);
+        SceneRect(-70, -26, -26, 26, -0.51f, 0.24f, 0.44f, 0.22f);
+        SceneRect(26, -26, 70, 26, -0.51f, 0.24f, 0.44f, 0.22f);
+        SceneFloor(-0.51f, 26, 0.32f, 0.55f, 0.28f);
+        SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.62f, 0.62f, 0.60f);
+        SceneBall(-8.5f, -0.05f, -6.5f, 1.3f, 0.16f, 0.32f, 0.14f);
+        SceneBall(8.5f, -0.12f, -6.0f, 1.15f, 0.18f, 0.35f, 0.15f);
+        SceneBall(-8.0f, -0.08f, 6.5f, 1.25f, 0.15f, 0.30f, 0.13f);
+        SceneBall(9.0f, -0.02f, 6.5f, 1.4f, 0.17f, 0.33f, 0.14f);
+        SceneBox(-10.5f, 0.99f, -8.5f, 0.6f, 3.0f, 0.6f, 0.35f, 0.22f, 0.12f);
+        SceneBall(-10.5f, 3.4f, -8.5f, 2.4f, 0.13f, 0.28f, 0.12f);
+        SceneBox(10.5f, 0.99f, -8.5f, 0.6f, 3.0f, 0.6f, 0.35f, 0.22f, 0.12f);
+        SceneBall(10.5f, 3.4f, -8.5f, 2.5f, 0.14f, 0.29f, 0.12f);
+        SceneBox(-11, 0.99f, 11, 0.6f, 3.0f, 0.6f, 0.35f, 0.22f, 0.12f);
+        SceneBall(-11, 3.4f, 11, 2.1f, 0.13f, 0.28f, 0.12f);
+    } else if (sc.kind == 3) { // Midnight: a dark floor, a slate slab, stars
+        SceneFloor(-0.51f, 70, 0.05f, 0.06f, 0.10f);
+        SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.10f, 0.11f, 0.14f);
+        glDisable(GL_LIGHTING);
+        glColor3f(0.90f, 0.93f, 1.0f);
+        glPointSize(1.6f);
+        glBegin(GL_POINTS);
+            for (int i = 0; i < 160; i++) {
+                float a = (i * 137.5f) * 0.0174533f;
+                float e = 0.15f + 0.75f * ((i * 61) % 100) / 100.0f;
+                float r = 55.0f;
+                glVertex3f(r * cosf(e) * cosf(a), r * sinf(e), r * cosf(e) * sinf(a));
+            }
+        glEnd();
+        glEnable(GL_LIGHTING);
+    }
+}
+
 void DrawFrame() {
     const Theme& th = THEMES[themeIndex];
     glColor3f(th.frame[0], th.frame[1], th.frame[2]);
@@ -1831,12 +1953,28 @@ void DrawCoordinates() {
 
 void OnDisplay() {
     KickTimer();
-    glClearColor(1, 1, 1, 1);
+    const SceneDef& sc = SCENES[settings.scene];
+    glClearColor(sc.bg[0], sc.bg[1], sc.bg[2], 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     SetTransformations();
 
-    float lightPos[4] = {5.0f, 10.0f, 5.0f, 1.0f};
+    float lightPos[4] = {sc.lightPos[0], sc.lightPos[1], sc.lightPos[2], 1.0f};
     glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
+    float lightCol[4] = {sc.lightCol[0], sc.lightCol[1], sc.lightCol[2], 1.0f};
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, lightCol);
+    float lightAmb[4] = {sc.amb[0], sc.amb[1], sc.amb[2], 1.0f};
+    glLightfv(GL_LIGHT0, GL_AMBIENT, lightAmb);
+    if (sc.fogDensity > 0.0f) {
+        float fogCol[4] = {sc.fogCol[0], sc.fogCol[1], sc.fogCol[2], 1.0f};
+        glEnable(GL_FOG);
+        glFogi(GL_FOG_MODE, GL_EXP2);
+        glFogfv(GL_FOG_COLOR, fogCol);
+        glFogf(GL_FOG_DENSITY, sc.fogDensity);
+    } else {
+        glDisable(GL_FOG);
+    }
+
+    DrawScene();
     float defSpec[4] = {0.4f, 0.4f, 0.4f, 1.0f};
     glMaterialfv(GL_FRONT, GL_SPECULAR, defSpec);
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
@@ -1927,13 +2065,15 @@ void DrawHUD() {
     glEnd();
     char evalBuf[32];
     snprintf(evalBuf, sizeof(evalBuf), "%+.1f", eval / 100.0);
-    Text(16, 24, string("Eval ") + evalBuf, small, 0.25f, 0.25f, 0.25f);
+    bool darkScene = (SCENES[settings.scene].kind == 1 || SCENES[settings.scene].kind == 3);
+    float inkDim = darkScene ? 0.72f : 0.25f;
+    Text(16, 24, string("Eval ") + evalBuf, small, inkDim, inkDim, inkDim);
 
     Text(12, winH - 26, "WHITE  " + (clocksOn ? ClockText(state.wc) : string("--:--")), big,
-         state.wt ? 0.55f : 0.15f, state.wt ? 0.35f : 0.15f, state.wt ? 0.05f : 0.15f);
+         state.wt ? 0.55f : (darkScene ? 0.55f : 0.15f), state.wt ? 0.35f : (darkScene ? 0.55f : 0.15f), state.wt ? 0.05f : (darkScene ? 0.52f : 0.15f));
     string blackClock = "BLACK  " + (clocksOn ? ClockText(state.bc) : string("--:--"));
     Text(winW - 12 - TextWidth(blackClock, big), winH - 26, blackClock, big,
-         !state.wt ? 0.55f : 0.15f, !state.wt ? 0.35f : 0.15f, !state.wt ? 0.05f : 0.15f);
+         !state.wt ? 0.55f : (darkScene ? 0.55f : 0.15f), !state.wt ? 0.35f : (darkScene ? 0.55f : 0.15f), !state.wt ? 0.05f : (darkScene ? 0.52f : 0.15f));
 
     if (promoPending) {
         TextCentered(winW / 2.0f, winH - 28, "Choose your promotion piece", big, 0.65f, 0.10f, 0.10f);
@@ -1949,13 +2089,15 @@ void DrawHUD() {
     } else if (!hintText.empty() && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs) {
         TextCentered(winW / 2.0f, winH - 28, hintText, big, 0.05f, 0.45f, 0.50f);
     } else {
-        TextCentered(winW / 2.0f, winH - 28, statusText, big, 0.10f, 0.10f, 0.10f);
+        if (darkScene) TextCentered(winW / 2.0f, winH - 28, statusText, big, 0.93f, 0.91f, 0.86f);
+        else TextCentered(winW / 2.0f, winH - 28, statusText, big, 0.10f, 0.10f, 0.10f);
     }
 
     if (aiEnabled) {
         const char* lvl = (aiLevel == 0) ? "Easy" : (aiLevel == 1) ? "Medium" : "Hard";
         string aiLine = string("AI: ") + (aiPlaysWhite ? "White" : "Black") + " - " + lvl;
-        Text(winW - 12 - TextWidth(aiLine, small), winH - 46, aiLine, small, 0.35f, 0.35f, 0.35f);
+        float aiInk = darkScene ? 0.68f : 0.35f;
+        Text(winW - 12 - TextWidth(aiLine, small), winH - 46, aiLine, small, aiInk, aiInk, aiInk);
     }
 
     const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
@@ -1972,7 +2114,7 @@ void DrawHUD() {
         char buf[32];
         snprintf(buf, sizeof(buf), "%+.1f", matDiff / 100.0);
         string ms = string("Material: ") + (matDiff > 0 ? "White " : "Black ") + buf;
-        Text(winW - 12 - TextWidth(ms, small), 24, ms, small, 0.25f, 0.25f, 0.25f);
+        Text(winW - 12 - TextWidth(ms, small), 24, ms, small, inkDim, inkDim, inkDim);
     }
 
     if (!moveLog.empty() && !promoPending) {
@@ -1982,12 +2124,14 @@ void DrawHUD() {
             if (i % 2 == 0) line += to_string(i / 2 + 1) + ". ";
             line += moveLog[i] + "  ";
         }
-        Text(12, winH - 50, line, small, 0.30f, 0.30f, 0.30f);
+        float mvInk = darkScene ? 0.75f : 0.30f;
+        Text(12, winH - 50, line, small, mvInk, mvInk, mvInk);
     }
 
     if (!promoPending) {
         string info = string("Clock: ") + TC_LIST[activeTc].name + "   Theme: " + THEMES[themeIndex].name;
-        Text(12, winH - 68, info, small, 0.40f, 0.40f, 0.40f);
+        float infoInk = darkScene ? 0.78f : 0.40f;
+        Text(12, winH - 68, info, small, infoInk, infoInk, infoInk);
     }
 
     if (gameOver && !reviewing) {
@@ -2128,7 +2272,7 @@ void PauseActivate() {
     glutPostRedisplay();
 }
 
-const int SETTINGS_ROWS = 6;
+const int SETTINGS_ROWS = 7;
 
 string SettingsRowLabel(int i) {
     char buf[64];
@@ -2138,7 +2282,8 @@ string SettingsRowLabel(int i) {
         case 2: return string("Shadows: ") + (settings.shadows == 0 ? "Off" : settings.shadows == 1 ? "Low" : "High");
         case 3: return string("Piece animation: ") + (settings.anim ? "On" : "Off");
         case 4: return string("Camera speed: ") + (settings.camSpeed == 0 ? "Slow" : settings.camSpeed == 1 ? "Normal" : "Fast");
-        case 5: return "Back";
+        case 5: return string("Scene: ") + SCENES[settings.scene].name;
+        case 6: return "Back";
     }
     return "";
 }
@@ -2151,6 +2296,7 @@ void SettingsAdjust(int dir) {
         case 2: settings.shadows = (settings.shadows + dir + 3) % 3; break;
         case 3: if (dir != 0) settings.anim = !settings.anim; break;
         case 4: settings.camSpeed = (settings.camSpeed + dir + 3) % 3; break;
+        case 5: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; break;
     }
     SaveSettings();
     glutPostRedisplay();
@@ -2292,7 +2438,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.7.2", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.8", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -2305,11 +2451,12 @@ void DrawControls() {
         {"U", "Undo (in review: back to live)"}, {"F", "Flip the board"},
         {"H", "Hint"}, {"Esc", "Pause / back"}
     };
-    const Row right[10] = {
+    const Row right[11] = {
         {"A", "AI on / off"}, {"C", "AI plays the other colour"},
         {"1 / 2 / 3", "Difficulty"}, {"K", "Time control"}, {"T", "Theme"},
         {"D", "Offer a draw"}, {"X", "Resign (press twice)"},
-        {"P / L", "Save / load PGN"}, {"M", "Music on / off"}, {"N / R", "New game / restart"}
+        {"P / L", "Save / load PGN"}, {"M", "Music on / off"}, {"N / R", "New game / restart"},
+        {"B", "Scene"}
     };
     BeginOverlay();
     Veil(0.72f);
@@ -2317,7 +2464,7 @@ void DrawControls() {
     float y0 = winH * 0.70f;
     for (int c = 0; c < 2; c++) {
         const Row* rows = (c == 0) ? left : right;
-        int n = (c == 0) ? 8 : 10;
+        int n = (c == 0) ? 8 : 11;
         float kx = winW / 2.0f + (c == 0 ? -320 : 15);
         for (int i = 0; i < n; i++) {
             float y = y0 - i * 27;
@@ -2587,6 +2734,8 @@ void OnKeyboard(unsigned char key, int, int) {
     if (reviewing) {
         if (k == 'u') Undo();
         else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
+    else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); }
+        else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); }
         else if (k == 'f') { camTheta += 180.0f; glutPostRedisplay(); }
         else if (k == 'n' && gameOver) Restart();
         return;
@@ -2749,7 +2898,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.7.2");
+    glutCreateWindow("Chess - Staunton v1.8");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -2820,6 +2969,10 @@ void InitGraphics(int argc, char** argv) {
 #ifdef TESTV17
     ui = UI_SETTINGS;
     settingsReturn = 0;
+#endif
+#ifdef TESTV18
+    settings.scene = TESTV18;
+    ui = UI_GAME;
 #endif
     glutDisplayFunc(DisplayAll);
     glutMouseFunc(OnMouse);

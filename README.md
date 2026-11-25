@@ -37,6 +37,8 @@ Personal project by Youssef Mohamed. Private for now.
   from a Settings screen in the menu and the pause menu. Saved to
   `settings.txt` beside the game and reloaded at startup.
 
+Four scenes (Classic, The Study, The Garden, Midnight) set the room, light and mood around the board — pick one in Settings or press B in game.
+
 ## Controls
 
 | Input | Action |
