@@ -1,5 +1,8 @@
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
+//  v1.11.2 "Smooth camera": input moves a camera TARGET and the
+//  camera eases to it every frame, so dragging the camera glides
+//  instead of stepping with bursty mouse events.
 //  v1.11.1 "Performance": a measurement overlay (Graphics tab) -
 //  FPS, worst frame gap, AI think time - plus a cheaper soft-
 //  shadow fringe pass. Pairs with the project file now building
@@ -1381,6 +1384,11 @@ void ShowHint() {
 float camTheta = 0.0f;
 float camPhi = 39.0f;
 float camDist = 12.8f;
+// camera targets (v1.11.2): input moves the TARGET, the camera
+// eases toward it every frame - bursty mouse events become a glide
+float camThetaT = 0.0f;
+float camPhiT = 39.0f;
+float camDistT = 12.8f;
 bool leftDown = false;
 bool dragging = false;
 int pressX = 0, pressY = 0, lastX = 0, lastY = 0;
@@ -2785,7 +2793,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.11.1", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.11.2", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -2952,11 +2960,11 @@ void PickSquare(int x, int y) {
 void OnMouse(int button, int state_, int x, int y) {
     KickTimer();
     if (button == 3 && state_ == GLUT_DOWN) {
-        camDist -= 1.0f * CamFactor(); if (camDist < 6.0f) camDist = 6.0f;
+        camDistT -= 1.0f * CamFactor(); if (camDistT < 6.0f) camDistT = 6.0f;
         glutPostRedisplay(); return;
     }
     if (button == 4 && state_ == GLUT_DOWN) {
-        camDist += 1.0f * CamFactor(); if (camDist > 25.0f) camDist = 25.0f;
+        camDistT += 1.0f * CamFactor(); if (camDistT > 25.0f) camDistT = 25.0f;
         glutPostRedisplay(); return;
     }
     if (button != GLUT_LEFT_BUTTON) return;
@@ -3063,10 +3071,10 @@ void OnMotion(int x, int y) {
     if (!leftDown) return;
     if (!dragging && (abs(x - pressX) > 5 || abs(y - pressY) > 5)) dragging = true;
     if (dragging) {
-        camTheta -= (x - lastX) * 0.4f * CamFactor();
-        camPhi -= (y - lastY) * 0.4f * CamFactor();
-        if (camPhi < 10.0f) camPhi = 10.0f;
-        if (camPhi > 85.0f) camPhi = 85.0f;
+        camThetaT -= (x - lastX) * 0.4f * CamFactor();
+        camPhiT -= (y - lastY) * 0.4f * CamFactor();
+        if (camPhiT < 10.0f) camPhiT = 10.0f;
+        if (camPhiT > 85.0f) camPhiT = 85.0f;
         glutPostRedisplay();
     }
     lastX = x; lastY = y;
@@ -3129,7 +3137,7 @@ void OnKeyboard(unsigned char key, int, int) {
         else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
     else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); }
         else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); }
-        else if (k == 'f') { camTheta += 180.0f; glutPostRedisplay(); }
+        else if (k == 'f') { camThetaT += 180.0f; glutPostRedisplay(); }
         else if (k == 'n' && gameOver) Restart();
         return;
     }
@@ -3138,7 +3146,7 @@ void OnKeyboard(unsigned char key, int, int) {
     else if (k == 'd') OfferDraw();
     else if (k == 'n') { if (gameOver) Restart(); }
     else if (k == 'r') Restart();
-    else if (k == 'f') { camTheta += 180.0f; glutPostRedisplay(); }
+    else if (k == 'f') { camThetaT += 180.0f; glutPostRedisplay(); }
     else if (k == 'h') ShowHint();
     else if (k == 'a') {
         aiEnabled = !aiEnabled;
@@ -3241,6 +3249,12 @@ void OnTimer(int) {
     if (dt > 0.1f) dt = 0.1f;
     lastTickMs = now;
 
+    {   // camera easing: glide to the target (v1.11.2)
+        float k = 1.0f - expf(-dt * 16.0f);
+        camTheta += (camThetaT - camTheta) * k;
+        camPhi += (camPhiT - camPhi) * k;
+        camDist += (camDistT - camDist) * k;
+    }
     if (anim.active) {
         anim.t += dt / anim.dur;
         if (anim.t >= 1.0f) {
@@ -3251,7 +3265,7 @@ void OnTimer(int) {
     // With piece animation off, anim.active never runs - hand over
     // to the AI directly, or it would wait forever (v1.7.1 fix).
     if (!anim.active && aiAfterAnim) { aiAfterAnim = false; aiPending = true; aiWait = 0.0f; }
-    if (ui == UI_MENU) camTheta += dt * 5.0f;
+    if (ui == UI_MENU) camThetaT += dt * 5.0f;
     promoSpin += dt * 50.0f;
     if (promoSpin > 360.0f) promoSpin -= 360.0f;
 
@@ -3325,7 +3339,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.11.1");
+    glutCreateWindow("Chess - Staunton v1.11.2");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -3416,6 +3430,7 @@ void InitGraphics(int argc, char** argv) {
     settings.shadows = 2;
     ui = UI_GAME;
 #endif
+    camThetaT = camTheta; camPhiT = camPhi; camDistT = camDist; // test hooks set the camera directly
     glutDisplayFunc(DisplayAll);
     glutMouseFunc(OnMouse);
     glutMotionFunc(OnMotion);

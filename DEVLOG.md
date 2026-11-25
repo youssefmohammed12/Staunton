@@ -337,3 +337,10 @@ search), so lag can be diagnosed from his screen instead of
 guessed. Soft-shadow fringe pass no longer re-projects the
 captured trays. (Checker note: the VM's software renderer does
 14 FPS at High — not representative of his Quadro.)
+
+## v1.11.2 — Smooth camera · 25 Nov 2026
+
+Youssef located the lag: camera dragging. Input now moves a
+camera TARGET (drag, wheel, flip, menu orbit) and the camera
+eases toward it every frame (1 - exp(-16 dt)), so mouse events
+arriving in bursts read as a glide instead of steps.
