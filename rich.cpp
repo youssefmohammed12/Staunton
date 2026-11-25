@@ -30,7 +30,8 @@ static GLuint richProg = 0;
 static bool richOK = false;
 static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocFog = -1, uLocUp = -1, uLocLampDir = -1, uLocNorStr = -1,
-             uLocEnvMap = -1, uLocEnvIrr = -1, uLocEnvOK = -1, uLocLampW = -1;
+             uLocEnvMap = -1, uLocEnvIrr = -1, uLocEnvOK = -1, uLocLampW = -1,
+             uLocMatte = -1, uLocHasNor = -1, uLocExpo = -1;
 GLuint richWhiteTex = 0, richFlatNorTex = 0, richDefArmTex = 0;
 static GLuint richEnvTex = 0, richEnvIrrTex = 0;
 
@@ -54,6 +55,7 @@ static const char* RICH_FS =
     "uniform sampler2D uTex; uniform sampler2D uNor; uniform sampler2D uArm;\n"
     "uniform sampler2D uEnvMap; uniform sampler2D uEnvIrr;\n"
     "uniform float uFlat; uniform float uFogOn; uniform float uNorStrength;\n"
+    "uniform float uMatte; uniform float uHasNor; uniform float uExpo;\n"
     "uniform float uEnvOK;\n"
     "uniform vec3 uUpEye; uniform vec3 uLampDirEye; uniform vec3 uLampDirW;\n"
     "varying vec3 vN; varying vec3 vEyePos; varying vec2 vUv;\n"
@@ -105,10 +107,10 @@ static const char* RICH_FS =
     "        vec3 N = normalize(vN);\n"
     "        vec3 mapN = texture2D(uNor, vUv).rgb * 2.0 - 1.0;\n"
     "        mapN.xy *= uNorStrength;\n"
-    "        if (dot(mapN, mapN) > 0.001) N = PerturbNormal(N, vEyePos, vUv, normalize(mapN));\n"
+    "        if (uHasNor > 0.5 && dot(mapN, mapN) > 0.001) N = PerturbNormal(N, vEyePos, vUv, normalize(mapN));\n"
     "        vec4 arm = texture2D(uArm, vUv);\n"
     "        float ao = mix(0.35, 1.0, arm.r);\n"
-    "        float rough = clamp(arm.g, 0.05, 1.0);\n"
+    "        float rough = uMatte > 0.5 ? 0.92 : clamp(arm.g, 0.05, 1.0);\n"
     "        float metal = arm.b;\n"
     "        vec3 alb = pow(texture2D(uTex, vUv).rgb * vColor.rgb, vec3(2.2));\n"
     "        vec3 V = normalize(-vEyePos);\n"
@@ -120,21 +122,22 @@ static const char* RICH_FS =
     "        vec3 wV = normalize(-vWorldPos);\n"
     "        vec3 wR = reflect(-wV, wN);\n"
     "        vec3 irr = EnvIrradiance(wN);\n"
+    "        if (uMatte > 0.5) irr = vec3(dot(irr, vec3(0.3333))); // neutral ambient: no photo tint on flat colours\n"
     "        vec3 col = alb * (gl_LightSource[0].ambient.rgb * 0.30 + irr * 0.65 + vec3(0.10)) * ao;\n"
     "        col += alb * gl_LightSource[0].diffuse.rgb * ndl * (0.45 + 0.55 * ao) * 1.25;\n"
     "        float shin = mix(120.0, 8.0, rough);\n"
     "        float spec = pow(max(dot(N, H), 0.0), shin) * step(0.0, ndl);\n"
     "        vec3 specCol = mix(vec3(1.0), alb, metal) * mix(0.30, 1.0, metal);\n"
-    "        col += gl_LightSource[0].diffuse.rgb * spec * specCol * (1.0 - rough * 0.55);\n"
+    "        col += gl_LightSource[0].diffuse.rgb * spec * specCol * (1.0 - rough * 0.55) * (1.0 - uMatte * 0.75);\n"
     "        vec3 R = reflect(-V, N);\n"
     "        float fres = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);\n"
     "        col += EnvReflect(wR, R, rough) * mix(fres, 1.0, metal) * mix(vec3(1.0), alb, metal)\n"
-    "             * (1.0 - rough * rough) * ao;\n"
+    "             * (1.0 - rough * rough) * ao * (1.0 - uMatte) * 0.40; // env kept only where it earns it, and reduced (v1.25)\n"
     "        if (uFogOn > 0.5) {\n"
     "            float f = 1.0 - exp(-gl_Fog.density * gl_Fog.density * vFogDepth * vFogDepth);\n"
     "            col = mix(col, pow(gl_Fog.color.rgb, vec3(2.2)), clamp(f, 0.0, 1.0));\n"
     "        }\n"
-    "        col = ACES(col * 1.6);\n"
+    "        col = ACES(col * uExpo);\n"
     "        col = pow(col, vec3(1.0 / 2.2));\n"
     "        outCol = vec4(col, vColor.a);\n"
     "    }\n"
@@ -260,6 +263,9 @@ void InitRichRenderer() {
     uLocEnvIrr = pGetUniformLocation(richProg, "uEnvIrr");
     uLocEnvOK = pGetUniformLocation(richProg, "uEnvOK");
     uLocLampW = pGetUniformLocation(richProg, "uLampDirW");
+    uLocMatte = pGetUniformLocation(richProg, "uMatte");
+    uLocHasNor = pGetUniformLocation(richProg, "uHasNor");
+    uLocExpo = pGetUniformLocation(richProg, "uExpo");
     richWhiteTex = RichSolidTex(255, 255, 255);
     richFlatNorTex = RichSolidTex(128, 128, 255);
     richDefArmTex = RichSolidTex(255, 128, 0); // AO 1, roughness 0.5, no metal
@@ -288,6 +294,9 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     pUniform1f(uLocFlat, 0.0f);
     pUniform1f(uLocFog, fogOn ? 1.0f : 0.0f);
     pUniform1f(uLocNorStr, 1.0f);
+    pUniform1f(uLocMatte, 0.0f);
+    pUniform1f(uLocHasNor, 0.0f);
+    pUniform1f(uLocExpo, 1.6f);
     float mv[16];
     glGetFloatv(GL_MODELVIEW_MATRIX, mv);
     // world up and the lamp direction, carried into eye space
@@ -322,6 +331,17 @@ void RichEnd() {
 // shader outputs glColor untouched, exactly like the fixed path
 void ShaderFlat() { if (RichActive()) pUniform1f(uLocFlat, 1.0f); }
 void ShaderLit() { if (RichActive()) pUniform1f(uLocFlat, 0.0f); }
+
+// per-surface terms for the lit path (v1.25): matte = a mapless
+// flat-colour material (the furniture kit) - no normal perturbation,
+// no environment reflection, neutral ambient, its own exposure;
+// hasNor = a real normal map is bound on unit 1
+void RichSetSurface(float matte, float hasNor, float expo) {
+    if (!RichActive()) return;
+    pUniform1f(uLocMatte, matte);
+    pUniform1f(uLocHasNor, hasNor);
+    pUniform1f(uLocExpo, expo);
+}
 
 // unit-0 white: for draws that are plain colour in the fixed path
 void RichBindWhite() {
