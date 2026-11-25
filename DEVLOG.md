@@ -757,3 +757,7 @@ Rich path renders the new room without artifacts.
 
 - The Garden's lawn shadow layer sat at exactly the stone slab's top height, so the two surfaces z-fought wherever they overlapped and the shadows flickered as the camera moved. The lawn layer is now drawn as a frame around the slab footprint (the slab keeps its own layer), and the ground shadow pass enables a polygon offset that pulls its darkening toward the camera in depth, so the layer can never fight the ground it lies on in either scene.
 - Verification: builds clean on Linux and Windows; a shadows on/off capture diff confirms the projected shadows still land on the lawn after the change.
+
+## v1.27.2 - The Garden's sun is fixed; the moving sun was the flicker
+
+- v1.27.1 fixed a real coplanar overlap but the flicker remained: the Garden's light was an animated sun arcing across the sky on a 180-second cycle, so every projected shadow swept continuously, and hard unfiltered stencil edges shimmer as they move. The sun now stays at the scene's defined angle and grade; the Study's lamp sway and Midnight's moon are unchanged. Measured: two captures six seconds apart previously differed in ~1,700 lawn pixels; after the change they are identical.

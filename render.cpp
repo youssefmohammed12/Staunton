@@ -697,22 +697,7 @@ void ComputeLiveScene(LiveScene& L) {
     if (sc.kind == 1) { // The Study: a hanging lamp's gentle sway
         L.lightPos[0] += 0.45f * sinf(t * 0.8976f);
         L.lightPos[2] += 0.30f * sinf(t * 0.8976f + 1.3f);
-    } else if (sc.kind == 2) { // The Garden: the sun's arc
-        float p = fmodf(t, 180.0f) / 180.0f;
-        float th = 3.14159f * (0.15f + 0.70f * p);
-        L.lightPos[0] = cosf(th) * 13.0f;
-        L.lightPos[1] = sinf(th) * 13.0f;
-        L.lightPos[2] = 4.0f;
-        float w = 1.0f - sinf(th); // 0 at noon, ~0.55 low
-        L.lightCol[0] = 1.0f;
-        L.lightCol[1] = 1.0f - 0.38f * w;
-        L.lightCol[2] = 0.97f - 0.63f * w;
-        const float noonSky[3] = {0.62f, 0.78f, 0.92f};
-        const float lowSky[3] = {0.98f, 0.62f, 0.38f};
-        for (int i = 0; i < 3; i++) {
-            L.bg[i] = noonSky[i] + (lowSky[i] - noonSky[i]) * w * 0.8f;
-            L.fogCol[i] = L.bg[i];
-        }
+    } else if (sc.kind == 2) { // The Garden: the sun stays fixed at the scene's angle. A moving sun made every projected shadow sweep and shimmer (hard stencil edges, no filtering); a fixed sun keeps the shadows rock steady.
     } else if (sc.kind == 3) { // Midnight: the moon's slow circle
         float a = t * 0.02618f; // 2pi / 240 s
         L.lightPos[0] = 9.0f * sinf(a);
