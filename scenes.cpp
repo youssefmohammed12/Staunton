@@ -915,6 +915,18 @@ void DrawGardenDressing(bool soft) {
 #ifndef GL_COMBINE
 #define GL_COMBINE 0x8570
 #endif
+#ifndef GL_COMBINE_RGB
+#define GL_COMBINE_RGB 0x8571
+#endif
+#ifndef GL_COMBINE_ALPHA
+#define GL_COMBINE_ALPHA 0x8572
+#endif
+#ifndef GL_CONSTANT
+#define GL_CONSTANT 0x8576
+#endif
+#ifndef GL_SOURCE0_ALPHA
+#define GL_SOURCE0_ALPHA 0x8588
+#endif
 #ifndef GL_INTERPOLATE
 #define GL_INTERPOLATE 0x8575
 #endif
