@@ -742,15 +742,56 @@ void DrawStudyFurniture(bool shadows) {
 // shadow lands only on floor/rug the camera can actually see (never
 // on the furniture itself or through the table). The stencil marks
 // are cleared afterwards so the piece pass starts clean.
+// one soft shadow (v1.28): concentric ellipses whose alpha ramps to
+// the centre - a feathered pool of shade with no hard edge to crawl
+// while the camera moves and no stacked layers to fight. Depth
+// writing stays OFF (the old flat contact quads wrote depth, which
+// made overlapping ground layers flicker in motion).
+static void SoftShadow(float cx, float cz, float y, float rx, float rz, float angDeg, float strength) {
+    static const float LAYERS[6][2] = {{1.00f, 0.14f}, {0.84f, 0.26f}, {0.68f, 0.42f}, {0.52f, 0.60f}, {0.36f, 0.80f}, {0.20f, 1.00f}};
+    float ca = cosf(angDeg * 0.0174533f), sa = sinf(angDeg * 0.0174533f);
+    glDisable(GL_LIGHTING);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    ShaderFlat();
+    for (int i = 0; i < 6; i++) {
+        float ex = rx * LAYERS[i][0], ez = rz * LAYERS[i][0];
+        glColor4f(0.0f, 0.0f, 0.0f, strength * LAYERS[i][1]);
+        glBegin(GL_TRIANGLE_FAN);
+            glVertex3f(cx, y, cz);
+            for (int k = 0; k <= 20; k++) {
+                float a = k * 0.3141593f;
+                float px = cosf(a) * ex, pz = sinf(a) * ez;
+                glVertex3f(cx + px * ca - pz * sa, y, cz + px * sa + pz * ca);
+            }
+        glEnd();
+    }
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    ShaderLit();
+    glEnable(GL_LIGHTING);
+}
+
+// the shadow of a plant whose canopy centre is h above the lawn and
+// r wide: displaced away from the sun by the sun's real geometry and
+// stretched along its azimuth, darkest pooled under the canopy
+static void PlantShadow(float x, float z, float r, float h, float strength) {
+    const float G = -0.51f;
+    float ly = liveLightPos[1] - G;
+    float ox = -liveLightPos[0] / ly * h, oz = -liveLightPos[2] / ly * h;
+    float len = sqrtf(ox * ox + oz * oz);
+    float ang = atan2f(oz, ox) * 57.29578f;
+    SoftShadow(x + ox * 0.5f, z + oz * 0.5f, G + 0.03f, r + len * 0.5f, r, ang, strength);
+}
+
 // the Garden's dressing (v1.27): Kenney Nature Kit models on the
 // lawn - one list for the render and the ground shadow pass, the
 // same pattern as the Study furniture
-void DrawGardenDressing(bool shadows) {
+void DrawGardenDressing() {
     const float G = -0.51f; // the lawn
-    float lx = liveLightPos[0], lz = liveLightPos[2];
     const bool dressing = settings.quality >= 1;
     const bool props = settings.quality == 2;
-    const float ca = settings.quality == 2 ? 1.0f : 1.8f;
     // hedges: overlapping large bushes along the four borders
     for (int side = 0; side < 4; side++) {
         bool alongX = side < 2;
@@ -763,30 +804,39 @@ void DrawGardenDressing(bool shadows) {
             PlaceRoomModelC(rmGBushLg, x, G, z, (float)((i * 71 + side * 31) % 180), sc);
         }
     }
-    if (!shadows) ContactShadow(0, -11.8f, G + 0.03f, 27.0f, 2.6f, lx, lz, 0.16f * ca);
-    if (!shadows) ContactShadow(0, 11.8f, G + 0.03f, 27.0f, 2.6f, lx, lz, 0.16f * ca);
-    if (!shadows) ContactShadow(-13.9f, 0, G + 0.03f, 2.6f, 24.0f, lx, lz, 0.16f * ca);
-    if (!shadows) ContactShadow(13.9f, 0, G + 0.03f, 2.6f, 24.0f, lx, lz, 0.16f * ca);
+    { // one soft strip per hedge side, slipped away from the sun like everything else
+        float ly = liveLightPos[1] - G;
+        float ox = -liveLightPos[0] / ly * 0.55f, oz = -liveLightPos[2] / ly * 0.55f;
+        SoftShadow(ox, -11.8f + oz, G + 0.03f, 13.6f, 1.6f, 0.0f, 0.34f);
+        SoftShadow(ox, 11.8f + oz, G + 0.03f, 13.6f, 1.6f, 0.0f, 0.34f);
+        SoftShadow(-13.9f + ox, oz, G + 0.03f, 12.4f, 1.6f, 90.0f, 0.34f);
+        SoftShadow(13.9f + ox, oz, G + 0.03f, 12.4f, 1.6f, 90.0f, 0.34f);
+    }
     // five trees: oaks and defaults mixed, at the old tree spots and the back corners
     PlaceRoomModelC(rmGTree, -10.5f, G, -8.5f, 20.0f, 5.2f);
     PlaceRoomModelC(rmGTree, 10.5f, G, -8.5f, 140.0f, 4.7f);
     PlaceRoomModelC(rmGTree2, -11.0f, G, 11.0f, 75.0f, 3.9f);
     PlaceRoomModelC(rmGTree, 11.5f, G, 10.8f, 260.0f, 4.9f);
     PlaceRoomModelC(rmGTree2, 0.0f, G, -10.3f, 310.0f, 3.1f);
-    if (!shadows) ContactShadow(-10.5f, -8.5f, G + 0.03f, 4.6f, 4.6f, lx, lz, 0.20f * ca);
-    if (!shadows) ContactShadow(10.5f, -8.5f, G + 0.03f, 4.2f, 4.2f, lx, lz, 0.20f * ca);
-    if (!shadows) ContactShadow(-11.0f, 11.0f, G + 0.03f, 3.6f, 3.6f, lx, lz, 0.20f * ca);
-    if (!shadows) ContactShadow(11.5f, 10.8f, G + 0.03f, 4.4f, 4.4f, lx, lz, 0.20f * ca);
-    if (!shadows) ContactShadow(0.0f, -10.3f, G + 0.03f, 3.0f, 3.0f, lx, lz, 0.20f * ca);
+    PlantShadow(-10.5f, -8.5f, 1.66f, 4.42f, 0.50f);
+    PlantShadow(10.5f, -8.5f, 1.50f, 4.00f, 0.50f);
+    PlantShadow(-11.0f, 11.0f, 1.48f, 4.10f, 0.50f);
+    PlantShadow(11.5f, 10.8f, 1.57f, 4.16f, 0.50f);
+    PlantShadow(0.0f, -10.3f, 1.18f, 3.26f, 0.50f);
     if (dressing) {
         // spiky accent bushes at the slab corners
         PlaceRoomModelC(rmGBush, -7.6f, G, -6.4f, 15.0f, 3.4f);
         PlaceRoomModelC(rmGBush, 7.6f, G, -6.4f, 130.0f, 3.4f);
         PlaceRoomModelC(rmGBush, -7.6f, G, 6.4f, 240.0f, 3.4f);
         PlaceRoomModelC(rmGBush, 7.6f, G, 6.4f, 315.0f, 3.4f);
+        PlantShadow(-7.6f, -6.4f, 1.02f, 0.68f, 0.42f);
+        PlantShadow(7.6f, -6.4f, 1.02f, 0.68f, 0.42f);
+        PlantShadow(-7.6f, 6.4f, 1.02f, 0.68f, 0.42f);
+        PlantShadow(7.6f, 6.4f, 1.02f, 0.68f, 0.42f);
         // a low fence run inside the front hedge
         for (int i = 0; i < 6; i++)
             PlaceRoomModelC(rmGFence, -7.5f + i * 3.0f, G, 10.5f, 0.0f, 3.0f);
+        SoftShadow(-0.2f, 10.4f, G + 0.03f, 9.2f, 0.55f, 0.0f, 0.30f);
         // flower beds along the inside of the back and side hedges
         const RoomModel* fl[3] = {&rmGFlower, &rmGFlower2, &rmGFlower3};
         int nf = settings.quality == 2 ? 26 : 13;
@@ -812,11 +862,13 @@ void DrawGardenDressing(bool shadows) {
         PlaceRoomModelC(rmGRock, -9.0f, G, -4.6f, 40.0f, 3.2f);
         PlaceRoomModelC(rmGRock, 12.2f, G, 5.6f, 190.0f, 2.7f);
         PlaceRoomModelC(rmGRock, -13.0f, G, 1.8f, 95.0f, 3.6f);
+        PlantShadow(-9.0f, -4.6f, 1.44f, 0.42f, 0.40f);
+        PlantShadow(12.2f, 5.6f, 1.22f, 0.35f, 0.40f);
+        PlantShadow(-13.0f, 1.8f, 1.62f, 0.47f, 0.40f);
     }
 }
 
 static void CastStudy() { DrawStudyFurniture(true); }
-static void CastGarden() { DrawGardenDressing(true); }
 
 // real projected shadows for the scene's dressing (v1.24, generalised
 // v1.27): the piece-shadow stencil technique with the shadow matrix
@@ -879,9 +931,6 @@ void DrawSceneShadows() {
     if (settings.scene == 1) { // the Study: floor plane, rug on top
         const float FY = -4.2f;
         GroundShadowPass(FY, CastStudy, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f, 0.0f, 0.0f);
-    } else if (settings.scene == 2) { // the Garden: lawn plane, stone slab on top
-        const float G = -0.51f;
-        GroundShadowPass(G, CastGarden, 30.0f, 30.0f, G + 0.02f, 6.5f, 5.25f, -0.47f, 6.5f, 5.25f);
     }
 }
 
@@ -936,7 +985,7 @@ void DrawScene() {
         } else {
             SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.62f, 0.62f, 0.60f);
         }
-        DrawGardenDressing(false);
+        DrawGardenDressing();
     } else if (sc.kind == 3) { // Midnight: plank floor in the dark, cypresses, stars and the moon itself
         GLuint floorTex = (boardTex != 0) ? boardTex : woodDarkTex;
         SceneFloorTex(-70, -70, 70, 70, -0.51f, floorTex, 6.0f, 0.15f, 0.16f, 0.21f);

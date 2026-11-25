@@ -761,3 +761,8 @@ Rich path renders the new room without artifacts.
 ## v1.27.2 - The Garden's sun is fixed; the moving sun was the flicker
 
 - v1.27.1 fixed a real coplanar overlap but the flicker remained: the Garden's light was an animated sun arcing across the sky on a 180-second cycle, so every projected shadow swept continuously, and hard unfiltered stencil edges shimmer as they move. The sun now stays at the scene's defined angle and grade; the Study's lamp sway and Midnight's moon are unchanged. Measured: two captures six seconds apart previously differed in ~1,700 lawn pixels; after the change they are identical.
+
+## v1.28 - Garden shadows rebuilt as single soft shadows
+
+- The Garden's dressing no longer uses the projected stencil pass (it keeps serving the Study furniture and the pieces). Each tree, bush and rock gets one soft shadow: concentric ellipses with the alpha ramped to the centre, displaced from the base by the sun's real geometry and stretched along its azimuth; the hedges get one feathered strip per side and the fence a thin strip. The double shadow (contact ellipse plus a displaced silhouette) is gone, and with it the hard binary edges that crawled while the camera moved and the stacked depth-writing ground layers that fought each other. The soft shadows write no depth and the sun is fixed, so the Garden is now completely still.
+- Verification: builds clean on Linux and Windows; the Garden rendered from the standard and cinematic cameras; the Study's rendered view is unchanged against the previous build.
