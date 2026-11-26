@@ -4,12 +4,27 @@ Youssef's own game project (NOT the course project). Started 24 Nov 2026 from
 helpy's one-file full chess game, after Youssef said he always wanted to
 develop games and wants to build this into a real game together.
 
+## Current state (v1.41, 26 Nov 2026)
+
+The game is modular now: eight sources around `Staunton.h`, developed in a
+staging tree and pushed to this repository per version; `DEVLOG.md` is the
+authoritative history. Four scenes (Classic, Study, Garden, Midnight), two
+renderers (Classic fixed-function and the Rich GLSL pipeline with cascaded
+PCSS shadow maps), a full rules engine with a three-level AI, PGN save/load,
+clocks, and a complete settings system.
+
+Next, in order: the GGX material treatment for the Rich renderer (including
+true camera-position reflections), AI search on a worker thread with honest
+clock accounting, measured performance passes on the target GPU, and finally
+the v2.0 standalone packaging (assets resolved relative to the executable).
+
 ## How we work
 - helpy is the builder; Youssef directs features, tests on his laptop, judges.
-- One master file, versioned: `ChessGame_v1.cpp`, `v1_1.cpp`, ... kept in
-  `~/workspace/chess-game/` (helpy's side) and in his Code::Blocks project.
+- One master tree, versioned per release (v1, v1.1, ... v1.41) and pushed
+  to GitHub; Youssef pulls with GitHub Desktop and builds with F9.
 - Loop: he picks a milestone -> helpy builds + verifies (compile + engine
-  tests) -> sends the file -> he runs it and reports what he sees -> repeat.
+  tests + rendered checks) -> pushes -> he runs it and reports what he
+  sees -> repeat.
 - The visuals/camera come from his course-project code grown up, so he can
   tweak profiles, colours and camera values himself; helpy explains any part
   of the engine part-by-part when he asks, same as the course build.

@@ -373,6 +373,7 @@ void InitRichRenderer() {
 }
 
 bool RichActive() { return settings.rich && richOK; }
+bool RichReady() { return richOK; } // v1.41: lets the UI say honestly when Rich was requested but failed to initialise
 
 // binds the three default maps; textured draws rebind unit 0 (and
 // the room models units 1/2) with their own maps as they go

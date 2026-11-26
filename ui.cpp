@@ -399,7 +399,7 @@ string GraphicsRowLabel(int i) {
         case 6: return string("Performance overlay: ") + (settings.perf ? "On" : "Off");
         case 7: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
         case 8: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
-        case 9: return string("Renderer: ") + (settings.rich ? "Rich (Beta)" : "Classic");
+        case 9: return string("Renderer: ") + (settings.rich ? (RichReady() ? "Rich (Beta)" : "Rich (unavailable - Classic)") : "Classic"); // v1.41: the label follows the renderer actually in use, not just the setting
         case 10: return "Back";
     }
     return "";
@@ -565,7 +565,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.18", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.41", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -922,8 +922,7 @@ void OnKeyboard(unsigned char key, int, int) {
     if (reviewing) {
         if (k == 'u') Undo();
         else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
-    else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); }
-        else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); }
+    else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); } // v1.41: a duplicated identical branch removed (review finding)
         else if (k == 'f') { camThetaT += 180.0f; glutPostRedisplay(); }
         else if (k == 'n' && gameOver) Restart();
         return;

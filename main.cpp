@@ -316,7 +316,7 @@ void OnDisplay() {
     RichBegin(sc.fogDensity > 0.0f, LS.lightPos[0], LS.lightPos[1], LS.lightPos[2]);
     DrawScene();
     if (soloIdx >= 0) { RichEnd(); return; } // solo stage: no board, no pieces
-    if (settings.shadows == 2 || settings.sceneshadow == 1) DrawSceneShadows(); // the scene dressing casts on the ground (v1.24/v1.27; the stencil pass is the map's fallback, so scene shadows alone can call it too, v1.33)
+    if (settings.sceneshadow == 1) DrawSceneShadows(); // v1.41: scene shadows answer to their own switch alone - the old condition also fired on piece-shadows=Projected, so the Study's stencil fallback (and Garden/Midnight dressing) rendered with Scene shadows Off, against the menu (review finding). The fallback behaviour is unchanged: inside the pass, the map serves when it can and the stencil serves when it cannot
     float defSpec[4] = {0.4f, 0.4f, 0.4f, 1.0f};
     glMaterialfv(GL_FRONT, GL_SPECULAR, defSpec);
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
@@ -414,7 +414,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.18");
+    glutCreateWindow("Chess - Staunton v1.41");
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);

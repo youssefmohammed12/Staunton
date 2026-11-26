@@ -115,7 +115,21 @@ string PositionKey(const GameState& s) {
     for (int i = 0; i < 64; i++) { k += char('a' + (s.b[i] + 6)); }
     k += s.wt ? 'w' : 'b';
     k += char('0' + s.castling);
-    k += to_string(s.ep);
+    // v1.41: the en-passant target belongs to the position's identity only
+    // when a pawn of the side to move actually stands to capture it - an
+    // unusable target grants no extra move, so positions differing only by
+    // it are the same position for repetition (review finding)
+    int epKey = -1;
+    if (s.ep >= 0) {
+        int ef = s.ep % 8, pawnRow = s.wt ? s.ep / 8 + 1 : s.ep / 8 - 1;
+        int pawnCode = s.wt ? PAWN : -PAWN;
+        if (pawnRow >= 0 && pawnRow < 8)
+            for (int df = -1; df <= 1; df += 2) {
+                int f = ef + df;
+                if (f >= 0 && f < 8 && s.b[pawnRow * 8 + f] == pawnCode) { epKey = s.ep; break; }
+            }
+    }
+    k += to_string(epKey);
     return k;
 }
 
@@ -565,18 +579,46 @@ bool ParsePGN(const string& text) {
     // strip tag pairs [ ... ] and { ... } comments, then tokenise
     string body;
     bool inTag = false, inBrace = false;
+    int varDepth = 0;
     for (size_t i = 0; i < text.size(); i++) {
         char ch = text[i];
         if (inTag) { if (ch == ']') inTag = false; continue; }
         if (inBrace) { if (ch == '}') inBrace = false; continue; }
         if (ch == '[') { inTag = true; continue; }
         if (ch == '{') { inBrace = true; continue; }
+        if (ch == '(') { varDepth++; continue; }
+        if (ch == ')') { if (varDepth > 0) varDepth--; continue; }
+        if (varDepth > 0) continue; // v1.41: variation contents are not mainline moves
         if (ch == ';') { while (i < text.size() && text[i] != '\n') i++; continue; }
         body += ch;
     }
+    // v1.41: loading is transactional - snapshot the live game and restore
+    // it whole if the file turns out to be invalid, instead of destroying
+    // the game in progress and leaving a half-import behind (review P1)
+    struct Snap {
+        GameState state; vector<GameState> undoStack;
+        vector<string> positionHistory, moveLog, coordHistory;
+        vector<Move> currentLegal;
+        bool gameOver, started, promoPending, aiPending, aiAfterAnim;
+        bool reviewing, resignArmed, drawOfferPending, clocksOn;
+        string statusText; float aiWait;
+        int selectedFrom, lastMoveFrom, lastMoveTo, reviewPly, lastDrawDeclinePly, activeTc;
+        AnimState anim; CapFlight capFlight;
+    } snap;
+    snap.state = state; snap.undoStack = undoStack;
+    snap.positionHistory = positionHistory; snap.moveLog = moveLog; snap.coordHistory = coordHistory;
+    snap.currentLegal = currentLegal;
+    snap.gameOver = gameOver; snap.started = started; snap.promoPending = promoPending;
+    snap.aiPending = aiPending; snap.aiAfterAnim = aiAfterAnim;
+    snap.reviewing = reviewing; snap.resignArmed = resignArmed; snap.drawOfferPending = drawOfferPending;
+    snap.clocksOn = clocksOn; snap.statusText = statusText; snap.aiWait = aiWait;
+    snap.selectedFrom = selectedFrom; snap.lastMoveFrom = lastMoveFrom; snap.lastMoveTo = lastMoveTo;
+    snap.reviewPly = reviewPly; snap.lastDrawDeclinePly = lastDrawDeclinePly; snap.activeTc = activeTc;
+    snap.anim = anim; snap.capFlight = capFlight;
     Restart();
     stringstream ss(body);
     string tok;
+    string result;
     int applied = 0;
     while (ss >> tok) {
         // skip move numbers like "1." or "3..."
@@ -587,7 +629,7 @@ bool ParsePGN(const string& text) {
             isNum = false; break;
         }
         if (isNum) continue;
-        if (tok == "1-0" || tok == "0-1" || tok == "1/2-1/2" || tok == "*") break;
+        if (tok == "1-0" || tok == "0-1" || tok == "1/2-1/2" || tok == "*") { result = tok; break; }
         if (tok[0] == '$') continue;
         // normalise: zeros castling, drop ( ) variation marks, + # ! ?
         string san;
@@ -610,19 +652,40 @@ bool ParsePGN(const string& text) {
         }
         if (!found) {
             char buf[128];
-            snprintf(buf, sizeof(buf), "PGN load stopped at '%s' after %d moves", san.c_str(), applied);
+            snprintf(buf, sizeof(buf), "PGN load failed at '%s' after %d moves - your game was kept", san.c_str(), applied);
+            state = snap.state; undoStack = snap.undoStack;
+            positionHistory = snap.positionHistory; moveLog = snap.moveLog; coordHistory = snap.coordHistory;
+            currentLegal = snap.currentLegal;
+            gameOver = snap.gameOver; started = snap.started; promoPending = snap.promoPending;
+            aiPending = snap.aiPending; aiAfterAnim = snap.aiAfterAnim;
+            reviewing = snap.reviewing; resignArmed = snap.resignArmed; drawOfferPending = snap.drawOfferPending;
+            clocksOn = snap.clocksOn; aiWait = snap.aiWait;
+            selectedFrom = snap.selectedFrom; lastMoveFrom = snap.lastMoveFrom; lastMoveTo = snap.lastMoveTo;
+            reviewPly = snap.reviewPly; lastDrawDeclinePly = snap.lastDrawDeclinePly; activeTc = snap.activeTc;
+            anim = snap.anim; capFlight = snap.capFlight;
             statusText = buf;
             glutPostRedisplay();
             return false;
         }
     }
+    // v1.41: a PGN that ended by resignation or agreement carries its
+    // result as a token, not a mating position - honour it, so the loaded
+    // game is finished rather than playable-on
+    string outcome;
+    if (!gameOver && (result == "1-0" || result == "0-1" || result == "1/2-1/2")) {
+        gameOver = true;
+        outcome = result == "1-0" ? " - White wins" : result == "0-1" ? " - Black wins" : " - Draw";
+    }
     aiPending = aiEnabled && !gameOver && state.wt == aiPlaysWhite;
     aiWait = 0.0f;
-    char buf[96];
-    snprintf(buf, sizeof(buf), "Loaded %d moves from PGN - %s", applied,
-             gameOver ? statusText.c_str() : (state.wt ? "White to move" : "Black to move"));
-    if (!gameOver) statusText = buf;
-    else { string s = buf; statusText = s; }
+    char buf[128];
+    if (gameOver && outcome.empty())
+        snprintf(buf, sizeof(buf), "Loaded %d moves from PGN - %s", applied, statusText.c_str());
+    else if (gameOver)
+        snprintf(buf, sizeof(buf), "Loaded %d moves from PGN%s", applied, outcome.c_str());
+    else
+        snprintf(buf, sizeof(buf), "Loaded %d moves from PGN - %s", applied, state.wt ? "White to move" : "Black to move");
+    statusText = buf;
     glutPostRedisplay();
     return true;
 }
@@ -985,15 +1048,21 @@ bool RootIteration(int depth, int tolerance, Move& out, int& outScore) {
     if (mv.empty()) return false;
     OrderMoves(state, mv);
     int bestScore = -2000000;
-    vector<Move> best;
+    vector<pair<Move, int> > scored;
     for (size_t i = 0; i < mv.size(); i++) {
         GameState child = state;
         Apply(child, mv[i]);
         int sc = -Search(child, depth - 1, -2000000, 2000000);
         if (searchAborted) return false; // partial iteration - discard it whole
-        if (sc > bestScore + tolerance) { bestScore = sc; best.clear(); best.push_back(mv[i]); }
-        else if (sc >= bestScore - tolerance) { if (sc > bestScore) bestScore = sc; best.push_back(mv[i]); }
+        if (sc > bestScore) bestScore = sc;
+        scored.push_back(make_pair(mv[i], sc));
     }
+    // v1.41: select from the FINAL qualifying set - the old incremental
+    // list kept early candidates that a later, slightly better score had
+    // pushed outside the tolerance band (review finding)
+    vector<Move> best;
+    for (size_t i = 0; i < scored.size(); i++)
+        if (scored[i].second >= bestScore - tolerance) best.push_back(scored[i].first);
     if (best.empty()) return false;
     outScore = bestScore;
     out = best[rand() % best.size()];

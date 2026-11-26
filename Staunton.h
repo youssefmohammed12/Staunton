@@ -367,6 +367,7 @@ void MakeGrassTexture();
 GLuint LoadBmpTexture(const char* path);
 void InitRichRenderer();
 bool RichActive();
+bool RichReady();
 void RichBegin(bool fogOn, float lampX, float lampY, float lampZ);
 void RichEnd();
 void ShaderFlat();

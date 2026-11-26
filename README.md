@@ -73,13 +73,17 @@ On Shadows = High the pieces cast real projected shadows from the scene's light 
    into Code::Blocks' MinGW — `include\GL` into `MinGW\include\GL`,
    `lib\x64\freeglut.lib` into `MinGW\lib`, `bin\x64\freeglut.dll` into
    `MinGW\bin`.
-2. Create an **Empty project** (not the GLUT wizard) and add
-   `Chess_Full_Game.cpp` to it.
+2. Open the included Code::Blocks project, `Staunton.cbp`. (To build
+   without it: create an **Empty project** — not the GLUT wizard — and add
+   the eight source files `main.cpp`, `engine.cpp`, `render.cpp`,
+   `scenes.cpp`, `rich.cpp`, `ui.cpp`, `audio.cpp` and the shared header
+   `Staunton.h`.)
 3. Project → Build options → (project name) → Linker settings → add, in
    this order: `freeglut`, `opengl32`, `glu32`.
-4. Keep the `models/` folder next to the project (it is the working
-   directory when running from the IDE; for a standalone .exe it sits
-   beside the executable, together with `freeglut.dll`).
+4. Keep the asset folders next to the project (they are the working
+   directory when running from the IDE; for a standalone .exe they sit
+   beside the executable, together with `freeglut.dll`): `models/`,
+   `models-hi/`, `models-lo/`, `models-room/`, `textures/`, `sounds/`.
 5. Build & run (F9).
 
 ## Credits
