@@ -1299,62 +1299,6 @@ static void DrawMidnightTemple() {
 }
 static void CastMidnight() { DrawMidnightTemple(); }
 
-// real projected shadows for the scene's dressing (v1.24, generalised
-// v1.27): the piece-shadow stencil technique with the shadow matrix
-// built for the ground plane and depth testing left ON, so a shadow
-// lands only on ground the camera can actually see. The stencil
-// marks are cleared afterwards so the piece pass starts clean.
-static void GroundShadowPass(float planeY, void (*casters)(),
-                             float q1x, float q1z, float q1y,
-                             float q2x, float q2z, float q2y,
-                             float holeX, float holeZ) {
-    float m[16];
-    BuildShadowMatrixY(m, liveLightPos[0], liveLightPos[1], liveLightPos[2], planeY);
-    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_STENCIL_BUFFER_BIT | GL_POLYGON_BIT);
-    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-    glDepthMask(GL_FALSE);
-    glEnable(GL_DEPTH_TEST);
-    glDisable(GL_LIGHTING);
-    glEnable(GL_STENCIL_TEST);
-    glStencilFunc(GL_ALWAYS, 1, 0xff);
-    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-    g_roomShadowPass = true;
-    glPushMatrix();
-        glMultMatrixf(m);
-        casters();
-    glPopMatrix();
-    g_roomShadowPass = false;
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-    glStencilFunc(GL_EQUAL, 1, 0xff);
-    ShaderFlat();
-    glColor4f(0.0f, 0.0f, 0.0f, 0.32f);
-    glEnable(GL_POLYGON_OFFSET_FILL); // pull the darkening toward the camera in depth, so it can never z-fight the ground it lies on
-    glPolygonOffset(-2.0f, -2.0f);
-    glBegin(GL_QUADS); // the ground itself (a frame around the raised surface when it has its own quad: the two must never overlap, or their shared plane z-fights)
-        glNormal3f(0, 1, 0);
-        if (holeX > 0.0f) {
-            glVertex3f(-q1x, q1y, -q1z); glVertex3f(-q1x, q1y, -holeZ); glVertex3f(q1x, q1y, -holeZ); glVertex3f(q1x, q1y, -q1z);
-            glVertex3f(-q1x, q1y, holeZ); glVertex3f(-q1x, q1y, q1z); glVertex3f(q1x, q1y, q1z); glVertex3f(q1x, q1y, holeZ);
-            glVertex3f(-q1x, q1y, -holeZ); glVertex3f(-q1x, q1y, holeZ); glVertex3f(-holeX, q1y, holeZ); glVertex3f(-holeX, q1y, -holeZ);
-            glVertex3f(holeX, q1y, -holeZ); glVertex3f(holeX, q1y, holeZ); glVertex3f(q1x, q1y, holeZ); glVertex3f(q1x, q1y, -holeZ);
-        } else {
-            glVertex3f(-q1x, q1y, -q1z); glVertex3f(-q1x, q1y, q1z);
-            glVertex3f(q1x, q1y, q1z); glVertex3f(q1x, q1y, -q1z);
-        }
-    glEnd();
-    glBegin(GL_QUADS); // the raised surface the board stands on (rug / slab)
-        glNormal3f(0, 1, 0);
-        glVertex3f(-q2x, q2y, -q2z); glVertex3f(-q2x, q2y, q2z);
-        glVertex3f(q2x, q2y, q2z); glVertex3f(q2x, q2y, -q2z);
-    glEnd();
-    ShaderLit();
-    glPopAttrib();
-    glClear(GL_STENCIL_BUFFER_BIT);
-}
-
 // v1.42.3: the Study gets its own stencil pass, split per receiving
 // surface. The shared pass above projects once at ground height and
 // paints that single silhouette onto both the floor and the raised
