@@ -31,8 +31,10 @@
 		</Build>
 		<Compiler>
 			<Add option="-Wall" />
+			<Add option="-pthread" />
 		</Compiler>
 		<Linker>
+			<Add option="-pthread" />
 			<Add library="freeglut" />
 			<Add library="opengl32" />
 			<Add library="glu32" />

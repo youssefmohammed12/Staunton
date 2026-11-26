@@ -4,7 +4,7 @@ Youssef's own game project (NOT the course project). Started 24 Nov 2026 from
 helpy's one-file full chess game, after Youssef said he always wanted to
 develop games and wants to build this into a real game together.
 
-## Current state (v1.41, 26 Nov 2026)
+## Current state (v1.42, 26 Nov 2026)
 
 The game is modular now: eight sources around `Staunton.h`, developed in a
 staging tree and pushed to this repository per version; `DEVLOG.md` is the
@@ -13,10 +13,12 @@ renderers (Classic fixed-function and the Rich GLSL pipeline with cascaded
 PCSS shadow maps), a full rules engine with a three-level AI, PGN save/load,
 clocks, and a complete settings system.
 
+As built: v1.41/v1.41.1/v1.41.2 closed the external correctness review;
+v1.42 moved the AI search to a worker thread with honest clock accounting.
 Next, in order: the GGX material treatment for the Rich renderer (including
-true camera-position reflections), AI search on a worker thread with honest
-clock accounting, measured performance passes on the target GPU, and finally
-the v2.0 standalone packaging (assets resolved relative to the executable).
+true camera-position reflections), measured performance passes on the
+target GPU, a permanent in-repo test target, and finally the v2.0
+standalone packaging (assets resolved relative to the executable).
 
 ## How we work
 - helpy is the builder; Youssef directs features, tests on his laptop, judges.

@@ -54,6 +54,7 @@
 #include <array>
 #include <fstream>
 #include <sstream>
+#include <atomic>
 #include <algorithm>
 #include <cstdlib>
 #include <cstdio>
@@ -235,7 +236,7 @@ extern const int PST_ROOK[64];
 extern const int PST_QUEEN[64];
 extern const int PST_KING[64];
 extern int searchDeadlineMs;
-extern bool searchAborted;
+extern std::atomic<bool> searchAborted;
 extern long searchNodes;
 extern const char* BOOK_LINES[];
 extern float camTheta;
@@ -345,9 +346,17 @@ void OrderMoves(const GameState& s, vector<Move>& mv);
 inline void SearchTick();
 int Quiescence(GameState& s, int alpha, int beta);
 int Search(GameState& s, int depth, int alpha, int beta);
-bool TryBookMove(Move& out);
-bool RootIteration(int depth, int tolerance, Move& out, int& outScore);
-void AIMove();
+bool TryBookMove(const GameState& pos, const string& hist, Move& out);
+bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, int& outScore);
+// AI worker thread (v1.42): the search runs off the main thread on a
+// snapshot; the main thread starts it, services it and applies the move
+void AIThinkStart();
+bool AIThinkBusy();
+void AIThinkService();
+bool AIPendingMove(Move& out, int& msOut);
+void AIPendingConsume();
+void AIInvalidate();
+void AIThinkShutdown();
 void ShowHint();
 void ApplyCinematic();
 void SetTransformations();

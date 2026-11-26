@@ -80,7 +80,9 @@ On Projected, the pieces cast real projected shadows from the scene's light — 
    `scenes.cpp`, `rich.cpp`, `ui.cpp`, `audio.cpp` and the shared header
    `Staunton.h`.)
 3. Project → Build options → (project name) → Linker settings → add, in
-   this order: `freeglut`, `opengl32`, `glu32`.
+   this order: `freeglut`, `opengl32`, `glu32`. Also add `-pthread` to
+   both the compiler and linker options (the included project already
+   sets it) — the AI thinks on a worker thread since v1.42.
 4. Keep the asset folders next to the project (they are the working
    directory when running from the IDE; for a standalone .exe they sit
    beside the executable, together with `freeglut.dll`): `models/`,

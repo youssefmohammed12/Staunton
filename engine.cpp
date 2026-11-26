@@ -1,5 +1,20 @@
 // Staunton - engine.cpp (split from the single-file build in v1.23)
 #include "Staunton.h"
+#include <thread>
+#include <atomic>
+#include <mutex>
+#include <chrono>
+#include <random>
+
+// v1.42: the search measures time on the monotonic clock, not GLUT's -
+// GLUT entry points belong to the main thread, and the AI search now runs
+// on a worker thread
+static int NowMs() {
+    using namespace std::chrono;
+    return (int)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+static std::mt19937 aiRng((unsigned)std::chrono::steady_clock::now().time_since_epoch().count());
+static std::mutex searchMutex; // one search at a time, whichever thread asks
 
 // ----------------------------- game state -----------------------------
 
@@ -409,6 +424,7 @@ void EvaluateEnd() {
 }
 
 void DoMove(const Move& m, bool instant ) {
+    AIInvalidate(); // v1.42: the position is about to change - any AI think in flight is stale
     bool moverWhite = state.wt;
     resignArmed = false;
     if (drawOfferPending && state.wt != drawOfferByWhite) drawOfferPending = false; // moving declines an offer
@@ -491,6 +507,7 @@ void DoMove(const Move& m, bool instant ) {
 }
 
 void Undo() {
+    AIInvalidate();
     if (reviewing) { ExitReview(); glutPostRedisplay(); return; }
     if (undoStack.empty()) return;
     int n = (aiEnabled && undoStack.size() >= 2) ? 2 : 1;
@@ -514,6 +531,7 @@ void Undo() {
 }
 
 void Restart() {
+    AIInvalidate();
     activeTc = tcIndex;
     clocksOn = TC_LIST[tcIndex].base > 0.0f;
     reviewing = false;
@@ -979,10 +997,10 @@ void OrderMoves(const GameState& s, vector<Move>& mv) {
 // deadline - the search unwinds when the budget is spent and the
 // best move of the last COMPLETED depth is played.
 int searchDeadlineMs = 2000000000;
-bool searchAborted = false;
+std::atomic<bool> searchAborted{false};
 long searchNodes = 0;
 inline void SearchTick() {
-    if ((++searchNodes & 1023) == 0 && glutGet(GLUT_ELAPSED_TIME) > searchDeadlineMs)
+    if ((++searchNodes & 1023) == 0 && NowMs() > searchDeadlineMs)
         searchAborted = true;
 }
 
@@ -1048,12 +1066,7 @@ const char* BOOK_LINES[] = {
     "e2e4 e7e5 f2f4 e5f4 g1f3 g7g5 f1c4"
 };
 
-bool TryBookMove(Move& out) {
-    string hist;
-    for (size_t i = 0; i < coordHistory.size(); i++) {
-        if (i) hist += ' ';
-        hist += coordHistory[i];
-    }
+bool TryBookMove(const GameState& pos, const string& hist, Move& out) {
     vector<string> nextMoves;
     int nLines = sizeof(BOOK_LINES) / sizeof(BOOK_LINES[0]);
     for (int li = 0; li < nLines; li++) {
@@ -1065,11 +1078,11 @@ bool TryBookMove(Move& out) {
         }
     }
     if (nextMoves.empty()) return false;
-    string pick = nextMoves[rand() % nextMoves.size()];
+    string pick = nextMoves[aiRng() % nextMoves.size()];
     int from = (pick[1] - '1' >= 0) ? (7 - (pick[1] - '1')) * 8 + (pick[0] - 'a') : -1;
     int to = (7 - (pick[3] - '1')) * 8 + (pick[2] - 'a');
     if (from < 0) return false;
-    vector<Move> legal = LegalMoves(state, state.wt);
+    vector<Move> legal = LegalMoves(pos, pos.wt);
     for (size_t i = 0; i < legal.size(); i++) {
         if (legal[i].from == from && legal[i].to == to && legal[i].promo == 0) {
             out = legal[i];
@@ -1080,15 +1093,15 @@ bool TryBookMove(Move& out) {
 }
 
 // ----------------------------- AI & hint -----------------------------
-bool RootIteration(int depth, int tolerance, Move& out, int& outScore) {
+bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, int& outScore) {
     searchAborted = false;
-    vector<Move> mv = LegalMoves(state, state.wt);
+    vector<Move> mv = LegalMoves(root, root.wt);
     if (mv.empty()) return false;
-    OrderMoves(state, mv);
+    OrderMoves(root, mv);
     int bestScore = -2000000;
     vector<pair<Move, int> > scored;
     for (size_t i = 0; i < mv.size(); i++) {
-        GameState child = state;
+        GameState child = root;
         Apply(child, mv[i]);
         int sc = -Search(child, depth - 1, -2000000, 2000000);
         if (searchAborted) return false; // partial iteration - discard it whole
@@ -1103,29 +1116,36 @@ bool RootIteration(int depth, int tolerance, Move& out, int& outScore) {
         if (scored[i].second >= bestScore - tolerance) best.push_back(scored[i].first);
     if (best.empty()) return false;
     outScore = bestScore;
-    out = best[rand() % best.size()];
+    out = best[aiRng() % best.size()];
     return true;
 }
 
-void AIMove() {
+// v1.42: the AI's move is COMPUTED here, on a snapshot, with no game
+// state touched and nothing applied - safe to run on a worker thread.
+// The search control block is shared with ShowHint, so it runs under
+// searchMutex; only one search exists at any moment.
+static bool ComputeAIMove(const GameState& pos, const string& hist, int level, Move& out, int& msOut) {
+    int t0 = NowMs();
+    std::lock_guard<std::mutex> searchLock(searchMutex);
     Move bookMove;
-    if (TryBookMove(bookMove)) { DoMove(bookMove); return; }
-    vector<Move> mv = LegalMoves(state, state.wt);
-    if (mv.empty()) return;
-    if (aiLevel == 0 && mv.size() > 1 && rand() % 8 == 0) {
-        DoMove(mv[rand() % mv.size()]);
-        return;
+    if (TryBookMove(pos, hist, bookMove)) { out = bookMove; msOut = NowMs() - t0; return true; }
+    vector<Move> mv = LegalMoves(pos, pos.wt);
+    if (mv.empty()) return false;
+    if (level == 0 && mv.size() > 1 && aiRng() % 8 == 0) {
+        out = mv[aiRng() % mv.size()];
+        msOut = NowMs() - t0;
+        return true;
     }
-    int maxDepth = (aiLevel == 0) ? 2 : (aiLevel == 1) ? 3 : 4;
-    int tolerance = (aiLevel == 0) ? 120 : 15;
-    int budgetMs = (aiLevel == 0) ? 300 : (aiLevel == 1) ? 800 : 1500;
+    int maxDepth = (level == 0) ? 2 : (level == 1) ? 3 : 4;
+    int tolerance = (level == 0) ? 120 : 15;
+    int budgetMs = (level == 0) ? 300 : (level == 1) ? 800 : 1500;
     searchNodes = 0;
-    searchDeadlineMs = glutGet(GLUT_ELAPSED_TIME) + budgetMs;
+    searchDeadlineMs = t0 + budgetMs;
     Move chosen = mv[0];
     bool have = false;
     for (int d = 1; d <= maxDepth; d++) {
         Move cand; int candScore = 0;
-        if (RootIteration(d, tolerance, cand, candScore)) {
+        if (RootIteration(pos, d, tolerance, cand, candScore)) {
             chosen = cand;
             have = true;
             if (candScore > 90000) break; // forced mate - stop thinking
@@ -1133,13 +1153,93 @@ void AIMove() {
         if (searchAborted) break;
     }
     searchDeadlineMs = 2000000000;
-    if (have) { DoMove(chosen); return; }
-    OrderMoves(state, mv);
-    DoMove(mv[0]);
+    if (!have) { OrderMoves(pos, mv); chosen = mv[0]; }
+    out = chosen;
+    msOut = NowMs() - t0;
+    return true;
+}
+
+// -------------------- AI worker thread (v1.42) --------------------
+// The worker searches a snapshot of the position; the main thread keeps
+// rendering and ticking clocks, then applies the finished move itself
+// (all GLUT/GL and game-state writes stay on the main thread). Every
+// change to the game bumps aiEpoch, so a result computed for a position
+// that no longer exists is dropped, never played.
+static std::thread aiThread;
+static std::atomic<bool> aiBusy{false}, aiDone{false};
+static Move aiFoundMove;
+static int aiFoundMs = 0, aiFoundEpoch = -1;
+static int aiEpoch = 0;
+static bool aiHeld = false;
+static Move aiHeldMove;
+static int aiHeldMs = 0;
+
+void AIInvalidate() { aiEpoch++; aiHeld = false; }
+
+static string CoordHistoryText() {
+    string hist;
+    for (size_t i = 0; i < coordHistory.size(); i++) {
+        if (i) hist += ' ';
+        hist += coordHistory[i];
+    }
+    return hist;
+}
+
+void AIThinkStart() {
+    if (aiBusy) return;
+    if (aiThread.joinable()) aiThread.join();
+    GameState pos = state;
+    string hist = CoordHistoryText();
+    int level = aiLevel, epoch = aiEpoch;
+    aiDone = false;
+    aiBusy = true;
+    try {
+        aiThread = std::thread([pos, hist, level, epoch]() {
+            Move m; int ms = 0;
+            if (ComputeAIMove(pos, hist, level, m, ms)) {
+                aiFoundMove = m; aiFoundMs = ms; aiFoundEpoch = epoch;
+            } else aiFoundEpoch = -1;
+            aiDone = true;
+        });
+    } catch (...) {
+        // the platform refused a thread: think on the spot rather than never
+        Move m; int ms = 0;
+        if (ComputeAIMove(pos, hist, level, m, ms) && epoch == aiEpoch) {
+            aiHeldMove = m; aiHeldMs = ms; aiHeld = true;
+        }
+        aiBusy = false;
+    }
+}
+
+bool AIThinkBusy() { return aiBusy; }
+
+void AIThinkService() {
+    if (!aiBusy || !aiDone) return;
+    aiThread.join();
+    aiBusy = false;
+    if (aiFoundEpoch == aiEpoch) { aiHeldMove = aiFoundMove; aiHeldMs = aiFoundMs; aiHeld = true; }
+}
+
+bool AIPendingMove(Move& out, int& msOut) {
+    if (!aiHeld) return false;
+    out = aiHeldMove; msOut = aiHeldMs;
+    return true;
+}
+
+void AIPendingConsume() { aiHeld = false; }
+
+void AIThinkShutdown() {
+    searchAborted = true; // the worker unwinds at its next tick check
+    if (aiThread.joinable()) aiThread.join();
+    aiBusy = false;
 }
 
 void ShowHint() {
     if (gameOver || anim.active || promoPending) return;
+    // v1.42: the hint search shares its control block with the AI worker;
+    // if a search is already running, skip rather than corrupt it
+    std::unique_lock<std::mutex> hintLock(searchMutex, std::try_to_lock);
+    if (!hintLock.owns_lock()) return;
     if (aiEnabled && state.wt == aiPlaysWhite) return;
     vector<Move> mv = LegalMoves(state, state.wt);
     if (mv.empty()) return;
@@ -1148,7 +1248,7 @@ void ShowHint() {
     Move best = mv[0];
     searchAborted = false;
     searchNodes = 0;
-    searchDeadlineMs = glutGet(GLUT_ELAPSED_TIME) + 600;
+    searchDeadlineMs = NowMs() + 600;
     for (size_t i = 0; i < mv.size(); i++) {
         GameState child = state;
         Apply(child, mv[i]);

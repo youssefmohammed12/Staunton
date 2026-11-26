@@ -303,7 +303,7 @@ void MenuActivate() {
         case 8: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; break;
         case 9: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; break;
         case 10: controlsReturn = 0; ui = UI_CONTROLS; break;
-        case 11: exit(0); break;
+        case 11: AIThinkShutdown(); exit(0); break;
     }
     glutPostRedisplay();
 }
@@ -321,7 +321,7 @@ void PauseActivate() {
         case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
         case 4: Restart(); paused = false; break;
         case 5: paused = false; ui = UI_MENU; break;
-        case 6: exit(0); break;
+        case 6: AIThinkShutdown(); exit(0); break;
     }
     glutPostRedisplay();
 }
@@ -565,7 +565,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.41.2", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.42", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -1032,8 +1032,14 @@ void OnIdle() {
 
 void OnTimer(int) {
     int now = glutGet(GLUT_ELAPSED_TIME);
-    float dt = (lastTickMs == 0) ? 0.016f : (now - lastTickMs) / 1000.0f;
-    if (dt > 0.1f) dt = 0.1f;
+    float realDt = (lastTickMs == 0) ? 0.016f : (now - lastTickMs) / 1000.0f;
+    float dt = realDt;
+    if (dt > 0.1f) dt = 0.1f; // animation and camera keep the capped step
+    // v1.42: the chess clocks are charged the REAL elapsed time. The old
+    // code charged them the capped dt, so a 1.5 s AI think (which froze
+    // the timer chain) cost the AI only ~0.1 s of clock. A gap over ten
+    // seconds means the process was suspended, not play - it is not charged.
+    float clockDt = realDt > 10.0f ? 0.0f : realDt;
     lastTickMs = now;
 
     {   // camera easing: glide to the target (v1.11.2)
@@ -1062,17 +1068,27 @@ void OnTimer(int) {
     if (promoSpin > 360.0f) promoSpin -= 360.0f;
 
     if (started && !gameOver && !promoPending && !reviewing && clocksOn && ui == UI_GAME && !paused) {
-        if (state.wt) state.wc -= dt; else state.bc -= dt;
+        if (state.wt) state.wc -= clockDt; else state.bc -= clockDt;
         if (state.wc <= 0.0f) { gameOver = true; statusText = "Time - Black wins on time"; Snd(2); }
         if (state.bc <= 0.0f) { gameOver = true; statusText = "Time - White wins on time"; Snd(2); }
     }
+    // v1.42: the AI thinks on its worker thread (engine.cpp). Thinking
+    // starts the moment the turn is owed - overlapping the move animation
+    // and the customary half-second pause - and the finished move is
+    // applied here, on the main thread, once both are done. The frame
+    // loop never blocks on the search.
+    AIThinkService();
     if (aiPending && !reviewing && ui == UI_GAME && !paused) {
         aiWait += dt;
-        if (aiWait >= 0.5f) {
+        Move pendingMove; int pendingMs = 0;
+        bool haveMove = AIPendingMove(pendingMove, pendingMs);
+        if (!haveMove && !AIThinkBusy() && aiEnabled && !gameOver && state.wt == aiPlaysWhite)
+            AIThinkStart();
+        if (haveMove && aiWait >= 0.5f && aiEnabled && !gameOver && state.wt == aiPlaysWhite) {
+            AIPendingConsume();
             aiPending = false;
-            int t0 = glutGet(GLUT_ELAPSED_TIME);
-            AIMove();
-            aiThinkMs = glutGet(GLUT_ELAPSED_TIME) - t0;
+            aiThinkMs = pendingMs;
+            DoMove(pendingMove);
         }
     }
     glutPostRedisplay();
