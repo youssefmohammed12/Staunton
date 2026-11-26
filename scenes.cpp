@@ -1355,12 +1355,70 @@ static void GroundShadowPass(float planeY, void (*casters)(),
     glClear(GL_STENCIL_BUFFER_BIT);
 }
 
+// v1.42.3: the Study gets its own stencil pass, split per receiving
+// surface. The shared pass above projects once at ground height and
+// paints that single silhouette onto both the floor and the raised
+// rug - and under the default GL_LESS depth test its floor-height
+// marks are rejected by the coplanar floor itself (verified by a
+// paint-the-marks test: the pass marked ~0 pixels in Rich, so the
+// Rich Study has had contact shadows only since v1.40). Here each
+// surface runs its own mark-and-darken cycle at its own height: the
+// marking pass uses GL_LEQUAL, so geometry projected exactly onto
+// the drawn surface passes its depth test, while real occluders
+// still reject whatever they cover; the stencil is cleared between
+// surfaces so neither borrows the other's silhouette.
+static void StudyMark(float planeY, void (*casters)()) {
+    float m[16];
+    BuildShadowMatrixY(m, liveLightPos[0], liveLightPos[1], liveLightPos[2], planeY);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL); // coplanar with the receiver: equal depth must pass, or nothing is ever marked
+    glDisable(GL_LIGHTING);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_ALWAYS, 1, 0xff);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    g_roomShadowPass = true;
+    glPushMatrix();
+        glMultMatrixf(m);
+        casters();
+    glPopMatrix();
+    g_roomShadowPass = false;
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+}
+static void StudyDarken(float qx, float qz, float qy) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glStencilFunc(GL_EQUAL, 1, 0xff);
+    ShaderFlat();
+    glColor4f(0.0f, 0.0f, 0.0f, 0.32f);
+    glEnable(GL_POLYGON_OFFSET_FILL); // same pull-toward-camera as the shared pass, so the darkening can never z-fight the surface it lies on
+    glPolygonOffset(-2.0f, -2.0f);
+    glBegin(GL_QUADS);
+        glNormal3f(0, 1, 0);
+        glVertex3f(-qx, qy, -qz); glVertex3f(-qx, qy, qz);
+        glVertex3f(qx, qy, qz); glVertex3f(qx, qy, -qz);
+    glEnd();
+    ShaderLit();
+}
+static void StudyGroundShadowPass() {
+    const float FY = -4.2f;
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_STENCIL_BUFFER_BIT | GL_POLYGON_BIT);
+    StudyMark(FY, CastStudy);              // project at floor height
+    StudyDarken(24.0f, 24.0f, FY + 0.02f); // darken the floor (the part beneath the rug is hidden by the rug itself)
+    glClear(GL_STENCIL_BUFFER_BIT);
+    StudyMark(FY + 0.185f, CastStudy);     // project at rug height
+    StudyDarken(11.8f, 6.9f, FY + 0.185f); // darken the rug, with its own silhouette
+    glPopAttrib();
+    glClear(GL_STENCIL_BUFFER_BIT);
+}
+
 void DrawSceneShadows() {
     if (soloIdx >= 0 || settings.quality != 2) return; // High tier only
     if (StudyMapActive() && !RichActive()) return; // the shadow map serves the Study in Classic; in Rich the stencil pass is the furniture's shadow system (v1.40)
-    if (settings.scene == 1) { // the Study: floor plane, rug on top
-        const float FY = -4.2f;
-        GroundShadowPass(FY, CastStudy, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f, 0.0f, 0.0f);
+    if (settings.scene == 1) { // the Study: floor plane, rug on top - each with its own projection (v1.42.3)
+        StudyGroundShadowPass();
     }
 }
 
