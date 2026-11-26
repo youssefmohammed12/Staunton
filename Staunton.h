@@ -82,6 +82,8 @@ struct Settings {
     bool rich = false; // Rich renderer: per-pixel PBR-ish lighting (Graphics tab, v1.20)
     int sceneshadow = 1; // scene shadow map on/off, its own switch (Graphics tab, v1.33)
     int mapsize = 2048;  // shadow map resolution: 512 / 1024 / 2048 (Graphics tab, v1.33)
+    int studymap = 1;    // v1.44 (S2): in Rich, the Study's furniture shadows come from the shadow map (1) or the v1.42.3 stencil pass (0) - an A/B switch kept until the map passes the owner's motion gate
+    int snapmode = -1;   // v1.44 (S2): texel-snap investigation key: -1 = the config table's policy, 0 = unsnapped, 1 = snapped, 2 = snapped + sub-texel sampling correction
 };
 struct GameState {
     int b[64];
@@ -515,4 +517,4 @@ struct ShadowConfig {
 };
 const ShadowConfig& CurrentShadowCfg();
 
-void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWorld, unsigned int tex2, const float* mat2, float halfWorld2); // v1.37: hand the frame's shadow maps to the Rich shader (v1.39: wide + tight)
+void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWorld, unsigned int tex2, const float* mat2, float halfWorld2, unsigned int rawTex, unsigned int rawTex2, float corrU, float corrV, float corrU2, float corrV2); // v1.44: raw-depth twins + snap corrections for true PCSS // v1.37: hand the frame's shadow maps to the Rich shader (v1.39: wide + tight)

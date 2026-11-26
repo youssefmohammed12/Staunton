@@ -10,6 +10,12 @@
 #ifndef GL_TEXTURE7
 #define GL_TEXTURE7 0x84C7
 #endif
+#ifndef GL_TEXTURE6
+#define GL_TEXTURE6 0x84C6
+#endif
+#ifndef GL_TEXTURE8
+#define GL_TEXTURE8 0x84C8
+#endif
 
 // -------------------- Rich renderer (v1.20) --------------------
 // An opt-in GLSL path for the 3D world: per-pixel lighting, normal
@@ -50,7 +56,8 @@ static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocViewRot = -1, uLocViewT = -1,
              uLocShadowMap = -1, uLocShadow = -1, uLocShTexel = -1, uLocShadowMat = -1,
              uLocShBiasW = -1, uLocShPen = -1, uLocShBlend = -1, uLocShGate = -1,
-             uLocShadowMap2 = -1, uLocShadow2 = -1, uLocShadowMat2 = -1, uLocShBiasW2 = -1, uLocShPen2 = -1;
+             uLocShadowMap2 = -1, uLocShadow2 = -1, uLocShadowMat2 = -1, uLocShBiasW2 = -1, uLocShPen2 = -1,
+             uLocDepthMap = -1, uLocDepthMap2 = -1, uLocShPcss = -1, uLocShDepth = -1, uLocShLight = -1, uLocShHalf = -1, uLocShCorr = -1, uLocShCorr2 = -1;
 GLuint richWhiteTex = 0, richFlatNorTex = 0, richDefArmTex = 0;
 static GLuint richEnvTex = 0, richEnvIrrTex = 0;
 
@@ -82,7 +89,7 @@ static const char* RICH_FS =
     "#version 120\n"
     "uniform sampler2D uTex; uniform sampler2D uNor; uniform sampler2D uArm;\n"
     "uniform sampler2D uEnvMap; uniform sampler2D uEnvIrr;\n"
-    "uniform sampler2DShadow uShadowMap; uniform float uShadow; uniform vec2 uShTexel; uniform float uShPen; uniform sampler2DShadow uShadowMap2; uniform float uShadow2; uniform float uShPen2; uniform vec2 uShBlend; uniform vec2 uShGate;\n"
+    "uniform sampler2DShadow uShadowMap; uniform float uShadow; uniform vec2 uShTexel; uniform float uShPen; uniform sampler2DShadow uShadowMap2; uniform float uShadow2; uniform float uShPen2; uniform vec2 uShBlend; uniform vec2 uShGate; uniform sampler2D uDepthMap; uniform sampler2D uDepthMap2; uniform float uShPcss; uniform vec2 uShDepth; uniform vec2 uShLight; uniform vec2 uShHalf; uniform vec2 uShCorr; uniform vec2 uShCorr2;\n"
     "uniform float uFlat; uniform float uFogOn; uniform float uNorStrength;\n"
     "uniform float uMatte; uniform float uHasNor; uniform float uExpo;\n"
     "uniform float uAmb; uniform float uRough; uniform float uEnvAmt;\n"
@@ -155,43 +162,91 @@ static const char* RICH_FS =
     "        vec3 diff0 = pow(gl_LightSource[0].diffuse.rgb, vec3(2.2));\n"
     "        vec3 amb = pow(gl_LightSource[0].ambient.rgb, vec3(2.2)) * uAmb + diff0 * 0.12;\n"
     "        vec3 col = alb * amb * ao;\n"
-    "        float shf = 1.0;\n"
+        "        float shf = 1.0;\n"
     "        if (uShadow > 0.5 && vShCoord.w > 0.0) {\n"
-    "            float gap = 0.12;\n"
-    "            float probes[5];\n"
-    "            probes[0] = 0.004; probes[1] = 0.012; probes[2] = 0.025; probes[3] = 0.05; probes[4] = 0.09;\n"
-    "            for (int pi = 0; pi < 5; pi++) {\n"
-    "                float pr = vec4(shadow2DProj(uShadowMap, vec4(vShCoord.xy, vShCoord.z - probes[pi] * vShCoord.w, vShCoord.w))).r;\n"
-    "                if (pr > 0.5) { gap = probes[pi]; break; }\n"
-    "            }\n"
     "            vec2 pk[12];\n"
     "            pk[0] = vec2(-0.94, -0.40); pk[1] = vec2(0.94, 0.40); pk[2] = vec2(-0.66, 0.54); pk[3] = vec2(0.66, -0.54);\n"
     "            pk[4] = vec2(-0.28, -0.83); pk[5] = vec2(0.28, 0.83); pk[6] = vec2(-0.10, 0.42); pk[7] = vec2(0.10, -0.42);\n"
     "            pk[8] = vec2(-0.55, -0.11); pk[9] = vec2(0.55, 0.11); pk[10] = vec2(-0.87, 0.29); pk[11] = vec2(0.87, -0.29);\n"
-    "            float pen = clamp(gap * uShPen, 1.0, 9.0);\n"
-    "            float ssum = 0.0;\n"
-    "            for (int ti = 0; ti < 12; ti++)\n"
-    "                ssum += vec4(shadow2DProj(uShadowMap, vec4(vShCoord.xy + pk[ti] * uShTexel * pen * vShCoord.w, vShCoord.z, vShCoord.w))).r;\n"
-    "            shf = ssum / 12.0;\n"
+    "            vec4 shC = vec4(vShCoord.xy + uShCorr * vShCoord.w, vShCoord.z, vShCoord.w);\n"
+    "            if (uShPcss > 0.5) {\n"
+    "                vec2 buv = shC.xy / shC.w;\n"
+    "                float rd = shC.z / shC.w;\n"
+    "                float distR = uShDepth.x + rd * uShDepth.y;\n"
+    "                float eff = (uShLight.y > 0.5) ? uShLight.x * distR : uShLight.x * 2.0;\n"
+    "                vec2 sUv = vec2(clamp(eff * 0.5, 0.05, 4.0) / (2.0 * uShHalf.x));\n"
+    "                float bsum = 0.0; float bcnt = 0.0;\n"
+    "                for (int ti = 0; ti < 12; ti++) {\n"
+    "                    float bd = texture2D(uDepthMap, buv + pk[ti] * sUv).r;\n"
+    "                    if (bd < rd - 0.0008) { bsum += bd; bcnt += 1.0; }\n"
+    "                }\n"
+    "                if (bcnt > 0.5) {\n"
+    "                    float distB = uShDepth.x + (bsum / bcnt) * uShDepth.y;\n"
+    "                    float penW = (uShLight.y > 0.5) ? uShLight.x * (distR - distB) : eff * (distR - distB) / max(distB, 0.001);\n"
+    "                    vec2 pUv = vec2(max(clamp(penW, 0.0, 3.0) / (2.0 * uShHalf.x), uShTexel.x * 0.75));\n"
+    "                    float ssum = 0.0;\n"
+    "                    for (int ti = 0; ti < 12; ti++)\n"
+    "                        ssum += vec4(shadow2DProj(uShadowMap, vec4(shC.xy + pk[ti] * pUv * shC.w, shC.z, shC.w))).r;\n"
+    "                    shf = ssum / 12.0;\n"
+    "                } else shf = 1.0;\n"
+    "            } else {\n"
+    "                float gap = 0.12;\n"
+    "                float probes[5];\n"
+    "                probes[0] = 0.004; probes[1] = 0.012; probes[2] = 0.025; probes[3] = 0.05; probes[4] = 0.09;\n"
+    "                for (int pi = 0; pi < 5; pi++) {\n"
+    "                    float pr = vec4(shadow2DProj(uShadowMap, vec4(shC.xy, shC.z - probes[pi] * shC.w, shC.w))).r;\n"
+    "                    if (pr > 0.5) { gap = probes[pi]; break; }\n"
+    "                }\n"
+    "                float pen = clamp(gap * uShPen, 1.0, 9.0);\n"
+    "                float ssum = 0.0;\n"
+    "                for (int ti = 0; ti < 12; ti++)\n"
+    "                    ssum += vec4(shadow2DProj(uShadowMap, vec4(shC.xy + pk[ti] * uShTexel * pen * shC.w, shC.z, shC.w))).r;\n"
+    "                shf = ssum / 12.0;\n"
+    "            }\n"
     "            if (uShadow2 > 0.5 && vShCoord2.w > 0.0) {\n"
     "                float wb = 1.0 - smoothstep(uShBlend.x, uShBlend.y, length(vWorldPos.xz));\n"
     "                if (wb > 0.001) {\n"
-    "                    float gap2 = 0.12;\n"
-    "                    float probes2[5];\n"
-    "                    probes2[0] = 0.004; probes2[1] = 0.012; probes2[2] = 0.025; probes2[3] = 0.05; probes2[4] = 0.09;\n"
-    "                    for (int pi = 0; pi < 5; pi++) {\n"
-    "                        float pr = vec4(shadow2DProj(uShadowMap2, vec4(vShCoord2.xy, vShCoord2.z - probes2[pi] * vShCoord2.w, vShCoord2.w))).r;\n"
-    "                        if (pr > 0.5) { gap2 = probes2[pi]; break; }\n"
+    "                    vec4 shC2 = vec4(vShCoord2.xy + uShCorr2 * vShCoord2.w, vShCoord2.z, vShCoord2.w);\n"
+    "                    float shf2 = 1.0;\n"
+    "                    if (uShPcss > 0.5) {\n"
+    "                        vec2 buv2 = shC2.xy / shC2.w;\n"
+    "                        float rd2 = shC2.z / shC2.w;\n"
+    "                        float distR2 = uShDepth.x + rd2 * uShDepth.y;\n"
+    "                        float eff2 = (uShLight.y > 0.5) ? uShLight.x * distR2 : uShLight.x * 2.0;\n"
+    "                        vec2 sUv2 = vec2(clamp(eff2 * 0.5, 0.05, 4.0) / (2.0 * uShHalf.y));\n"
+    "                        float bsum2 = 0.0; float bcnt2 = 0.0;\n"
+    "                        for (int ti = 0; ti < 12; ti++) {\n"
+    "                            float bd2 = texture2D(uDepthMap2, buv2 + pk[ti] * sUv2).r;\n"
+    "                            if (bd2 < rd2 - 0.0008) { bsum2 += bd2; bcnt2 += 1.0; }\n"
+    "                        }\n"
+    "                        if (bcnt2 > 0.5) {\n"
+    "                            float distB2 = uShDepth.x + (bsum2 / bcnt2) * uShDepth.y;\n"
+    "                            float penW2 = (uShLight.y > 0.5) ? uShLight.x * (distR2 - distB2) : eff2 * (distR2 - distB2) / max(distB2, 0.001);\n"
+    "                            vec2 pUv2 = vec2(max(clamp(penW2, 0.0, 3.0) / (2.0 * uShHalf.y), uShTexel.x * 0.75));\n"
+    "                            float ssum2 = 0.0;\n"
+    "                            for (int ti = 0; ti < 12; ti++)\n"
+    "                                ssum2 += vec4(shadow2DProj(uShadowMap2, vec4(shC2.xy + pk[ti] * pUv2 * shC2.w, shC2.z, shC2.w))).r;\n"
+    "                            shf2 = ssum2 / 12.0;\n"
+    "                        }\n"
+    "                    } else {\n"
+    "                        float gap2 = 0.12;\n"
+    "                        float probes2[5];\n"
+    "                        probes2[0] = 0.004; probes2[1] = 0.012; probes2[2] = 0.025; probes2[3] = 0.05; probes2[4] = 0.09;\n"
+    "                        for (int pi = 0; pi < 5; pi++) {\n"
+    "                            float pr = vec4(shadow2DProj(uShadowMap2, vec4(shC2.xy, shC2.z - probes2[pi] * shC2.w, shC2.w))).r;\n"
+    "                            if (pr > 0.5) { gap2 = probes2[pi]; break; }\n"
+    "                        }\n"
+    "                        float pen2 = clamp(gap2 * uShPen2, 1.0, 9.0);\n"
+    "                        float ssum2 = 0.0;\n"
+    "                        for (int ti = 0; ti < 12; ti++)\n"
+    "                            ssum2 += vec4(shadow2DProj(uShadowMap2, vec4(shC2.xy + pk[ti] * uShTexel * pen2 * shC2.w, shC2.z, shC2.w))).r;\n"
+    "                        shf2 = ssum2 / 12.0;\n"
     "                    }\n"
-    "                    float pen2 = clamp(gap2 * uShPen2, 1.0, 9.0);\n"
-    "                    float ssum2 = 0.0;\n"
-    "                    for (int ti = 0; ti < 12; ti++)\n"
-    "                        ssum2 += vec4(shadow2DProj(uShadowMap2, vec4(vShCoord2.xy + pk[ti] * uShTexel * pen2 * vShCoord2.w, vShCoord2.z, vShCoord2.w))).r;\n"
-    "                    shf = mix(shf, ssum2 / 12.0, wb);\n"
+    "                    shf = mix(shf, shf2, wb);\n"
     "                }\n"
     "            }\n"
     "        }\n"
-    "        shf = mix(1.0, shf, smoothstep(uShGate.x, uShGate.y, abs(normalize(vWorldN).y)));\n"
+"        shf = mix(1.0, shf, smoothstep(uShGate.x, uShGate.y, abs(normalize(vWorldN).y)));\n"
     "        col += alb * diff0 * ndl * (0.45 + 0.55 * ao) * 1.25 * att0 * shf;\n"
     "        float shin = mix(120.0, 8.0, rough);\n"
     "        float spec = pow(max(dot(N, H), 0.0), shin) * step(0.0, ndl);\n"
@@ -366,6 +421,14 @@ void InitRichRenderer() {
     uLocShPen2 = pGetUniformLocation(richProg, "uShPen2");
     uLocShBlend = pGetUniformLocation(richProg, "uShBlend");
     uLocShGate = pGetUniformLocation(richProg, "uShGate");
+    uLocDepthMap = pGetUniformLocation(richProg, "uDepthMap");
+    uLocDepthMap2 = pGetUniformLocation(richProg, "uDepthMap2");
+    uLocShPcss = pGetUniformLocation(richProg, "uShPcss");
+    uLocShDepth = pGetUniformLocation(richProg, "uShDepth");
+    uLocShLight = pGetUniformLocation(richProg, "uShLight");
+    uLocShHalf = pGetUniformLocation(richProg, "uShHalf");
+    uLocShCorr = pGetUniformLocation(richProg, "uShCorr");
+    uLocShCorr2 = pGetUniformLocation(richProg, "uShCorr2");
     richWhiteTex = RichSolidTex(255, 255, 255);
     richFlatNorTex = RichSolidTex(128, 128, 255);
     richDefArmTex = RichSolidTex(255, 128, 0); // AO 1, roughness 0.5, no metal
@@ -411,11 +474,16 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
         float lum = 0.2126f * dc[0] + 0.7152f * dc[1] + 0.0722f * dc[2];
         pUniform1f(uLocEnvScale, 0.20f + 0.80f * lum);
     }
-    if (pActiveTexture) { pActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE0); } // units 5/7 are the shadow maps' (v1.37/v1.39)
+    if (pActiveTexture) { pActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE0); } // units 5/7 are the shadow maps', 6/8 their raw-depth twins (v1.37/v1.39/v1.44)
     pUniform1i(uLocShadowMap2, 7);
     pUniform1f(uLocShadow2, 0.0f);
     pUniform1i(uLocShadowMap, 5);
     pUniform1f(uLocShadow, 0.0f); // RenderShadowMap turns it on when a map exists
+    pUniform1i(uLocDepthMap, 6);
+    pUniform1i(uLocDepthMap2, 8);
+    pUniform1f(uLocShPcss, 0.0f); // v1.44: PCSS off until RichShadowUpdate confirms the raw-depth twins exist
+    pUniform2f(uLocShCorr, 0.0f, 0.0f);
+    pUniform2f(uLocShCorr2, 0.0f, 0.0f);
     pUniform2f(uLocShBlend, 11.0f, 12.5f); // v1.43: defaults equal the pre-table literals, so scenes that render no map this frame (the Rich Study) sample exactly as before; RichShadowUpdate overwrites them per scene
     pUniform2f(uLocShGate, 0.30f, 0.55f);
     pUniform2f(uLocShTexel, 1.0f / 1024.0f, 1.0f / 1024.0f);
@@ -474,9 +542,9 @@ void RichSetSurface(float matte, float hasNor, float expo) {
 
 // explicit material terms (v1.36): rough >= 0 overrides the ARM/default
 // roughness; envAmt scales the environment reflection (0 = none)
-void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWorld, unsigned int tex2, const float* mat2, float halfWorld2) {
+void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWorld, unsigned int tex2, const float* mat2, float halfWorld2, unsigned int rawTex, unsigned int rawTex2, float corrU, float corrV, float corrU2, float corrV2) {
     if (!richOK || !pUniform1f) return;
-    if (pActiveTexture) { pActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, tex); pActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, tex2); pActiveTexture(GL_TEXTURE0); }
+    if (pActiveTexture) { pActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, tex); pActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, tex2); pActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, rawTex); pActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, rawTex2); pActiveTexture(GL_TEXTURE0); }
     if (pUniformMatrix4fv) { pUniformMatrix4fv(uLocShadowMat, 1, GL_FALSE, mat); pUniformMatrix4fv(uLocShadowMat2, 1, GL_FALSE, mat2); }
     pUniform2f(uLocShTexel, 1.0f / (float)size, 1.0f / (float)size);
     float texelWorld = 2.0f * halfWorld / (float)size;
@@ -488,6 +556,19 @@ void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWo
     float texelWorld2 = 2.0f * halfWorld2 / (float)size;
     pUniform1f(uLocShBiasW2, texelWorld2 * 1.6f);
     pUniform1f(uLocShPen2, cfg.penScale * (halfWorld / halfWorld2)); // the same world softness is more texels on the tight map
+    // v1.44 (S2): true PCSS inputs - the raw-depth twins switch the
+    // shader from the probe heuristic to a real blocker search; the
+    // ortho light projection makes texture depth linear in distance,
+    // so (near, far-near) converts samples to world units exactly.
+    // Finite lights give a radius (the lamp: the drawn bulb, 0.30);
+    // distant lights give tan(angular radius) instead.
+    pUniform1f(uLocShPcss, rawTex != 0 ? 1.0f : 0.0f);
+    pUniform2f(uLocShDepth, cfg.wide.nearP, cfg.wide.farP - cfg.wide.nearP);
+    if (cfg.lightRadius > 0.0f) pUniform2f(uLocShLight, cfg.lightRadius, 0.0f);
+    else pUniform2f(uLocShLight, tanf(cfg.lightAngle), 1.0f);
+    pUniform2f(uLocShHalf, halfWorld, halfWorld2);
+    pUniform2f(uLocShCorr, corrU, corrV);
+    pUniform2f(uLocShCorr2, corrU2, corrV2);
     pUniform1f(uLocShadow, 1.0f);
     pUniform1f(uLocShadow2, 1.0f);
 }

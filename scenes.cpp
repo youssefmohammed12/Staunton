@@ -970,6 +970,8 @@ static void* SMGetProc(const char* name) {
 
 static GLuint smTex = 0, smFbo = 0;
 static GLuint smTex2 = 0, smFbo2 = 0; // v1.39: the tight cascade map (Rich only)
+static GLuint smRawTex = 0, smRawFbo = 0, smRawTex2 = 0, smRawFbo2 = 0; // v1.44: raw-depth twins (compare mode off) - true PCSS reads blocker depths from these
+static bool smRawOK = false;
 static bool smTried = false, smOK = false;
 static int smBuiltSize = 0; // the resolution smTex was built at (v1.33: the map size is a setting)
 static float smPlanes[4][4];
@@ -1026,6 +1028,32 @@ static bool InitShadowMap() {
         glReadBuffer(GL_NONE);
         smOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
     }
+    if (smOK) { // v1.44: raw-depth twins of both maps - same attachment, compare mode OFF and nearest filtering, so the Rich shader can read true blocker depths (a compare-mode texture returns no usable depth when sampled raw; measured in v1.38). A failure here costs PCSS only, never the maps themselves - the probe heuristic remains as the fallback.
+        if (smRawFbo == 0) pGenFramebuffers(1, &smRawFbo);
+        if (smRawFbo2 == 0) pGenFramebuffers(1, &smRawFbo2);
+        smRawOK = true;
+        GLuint* rawTexP[2] = {&smRawTex, &smRawTex2};
+        GLuint rawFboA[2] = {smRawFbo, smRawFbo2};
+        for (int i = 0; i < 2 && smRawOK; i++) {
+            if (*rawTexP[i] != 0) glDeleteTextures(1, rawTexP[i]);
+            glGenTextures(1, rawTexP[i]);
+            glBindTexture(GL_TEXTURE_2D, *rawTexP[i]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+            float rb[4] = {1.0f, 1.0f, 1.0f, 1.0f}; // outside the map reads as far away - never a blocker
+            glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, rb);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+            glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, settings.mapsize, settings.mapsize, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, 0);
+            pBindFramebuffer(GL_FRAMEBUFFER_SM, rawFboA[i]);
+            pFramebufferTexture2D(GL_FRAMEBUFFER_SM, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, *rawTexP[i], 0);
+            glDrawBuffer(GL_NONE);
+            glReadBuffer(GL_NONE);
+            smRawOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
+        }
+    }
     smBuiltSize = settings.mapsize;
     pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -1049,7 +1077,7 @@ static const ShadowConfig SHADOW_CFG[4] = {
     // scene 0 (Classic board scene): no scene map is ever rendered - row unused
     { { 0.0f, 0.0f, 0.0f, false }, { 0.0f, 0.0f, 0.0f, false }, 0.0f, 0.0f, 0.0f, 0.0f, 150.0f, 0.30f, 0.55f },
     // scene 1, the Study - the lamp: a finite light, world radius
-    { { 27.0f, 4.0f, 50.0f, true }, { 12.5f, 4.0f, 50.0f, true }, 11.0f, 12.5f, 0.35f, 0.0f, 150.0f, 0.30f, 0.55f },
+    { { 27.0f, 4.0f, 50.0f, true }, { 12.5f, 4.0f, 50.0f, true }, 11.0f, 12.5f, 0.30f, 0.0f, 150.0f, 0.30f, 0.55f }, // v1.44: lightRadius starts at the drawn bulb's physical radius (glutSolidSphere 0.30); a larger effective emitter only as a documented S2 calibration
     // scene 2, the Garden - the sun: a distant light, angular radius
     { { 20.0f, 10.0f, 56.0f, true }, { 12.5f, 10.0f, 56.0f, true }, 11.0f, 12.5f, 0.0f, 0.010f, 150.0f, 0.30f, 0.55f },
     // scene 3, Midnight - the moon: a distant light, angular radius
@@ -1057,7 +1085,7 @@ static const ShadowConfig SHADOW_CFG[4] = {
 };
 const ShadowConfig& CurrentShadowCfg() { return SHADOW_CFG[settings.scene]; }
 
-static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLuint fbo, float* outM, bool primary) {
+static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLuint fbo, GLuint rawFbo, float* outM, bool primary, float* corrOut) {
     float lx = liveLightPos[0] * 2.0f, ly = liveLightPos[1] * 2.0f, lz = liveLightPos[2] * 2.0f;
     GLint vp[4];
     glGetIntegerv(GL_VIEWPORT, vp);
@@ -1078,10 +1106,22 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
         // lamp or a circling moon otherwise drags every texel boundary
         // across the surfaces and the shadows boil; snapped, the map is
         // stable under small light motion
-        if (mc.snap) {
+        // v1.44: the snap policy is investigable - snapmode forces a mode
+        // (0 off, 1 snap, 2 snap + sub-texel correction); -1 keeps the
+        // config table's policy. Mode 2 records the discarded fraction
+        // (in UV units) so the shader can sample at the true position
+        // while the map's texel content stays stable.
+        int snapEff = settings.snapmode >= 0 ? settings.snapmode : (mc.snap ? 1 : 0);
+        if (corrOut) { corrOut[0] = 0.0f; corrOut[1] = 0.0f; }
+        if (snapEff >= 1) {
             float texelWorld = 2.0f * mc.half / (float)smBuiltSize;
-            V[12] = floorf(V[12] / texelWorld + 0.5f) * texelWorld;
-            V[13] = floorf(V[13] / texelWorld + 0.5f) * texelWorld;
+            float fx = V[12] / texelWorld, fy = V[13] / texelWorld;
+            V[12] = floorf(fx + 0.5f) * texelWorld;
+            V[13] = floorf(fy + 0.5f) * texelWorld;
+            if (snapEff == 2 && corrOut) {
+                corrOut[0] = (fx - floorf(fx + 0.5f)) / (float)smBuiltSize;
+                corrOut[1] = (fy - floorf(fy + 0.5f)) / (float)smBuiltSize;
+            }
             glLoadMatrixf(V);
         }
     }
@@ -1108,6 +1148,20 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     casters();
     g_roomShadowPass = false;
     glPopAttrib();
+    if (rawFbo != 0) { // v1.44: the identical casters from the identical (possibly snapped) viewpoint into the raw-depth twin - the matrices are still loaded, only the target changes
+        pBindFramebuffer(GL_FRAMEBUFFER_SM, rawFbo);
+        glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glDisable(GL_LIGHTING);
+        glDisable(GL_TEXTURE_2D);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(2.0f, 4.0f);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        g_roomShadowPass = true;
+        casters();
+        g_roomShadowPass = false;
+        glPopAttrib();
+    }
     glMatrixMode(GL_MODELVIEW);
     glPopMatrix();
     glMatrixMode(GL_PROJECTION);
@@ -1118,10 +1172,12 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
 }
 
 static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg) {
-    RenderShadowMapEx(casters, cfg.wide, smFbo, smM, true);
+    float corrW[2] = {0.0f, 0.0f}, corrT[2] = {0.0f, 0.0f};
+    bool raw = RichActive() && smRawOK; // v1.44: the raw twins render only for Rich (Classic never samples them)
+    RenderShadowMapEx(casters, cfg.wide, smFbo, raw ? smRawFbo : 0, smM, true, corrW);
     if (RichActive()) { // v1.39: the tight cascade - a second map hugging the board at the same resolution
-        RenderShadowMapEx(casters, cfg.tight, smFbo2, smM2, false);
-        RichShadowUpdate(smTex, smM, smBuiltSize, cfg.wide.half, smTex2, smM2, cfg.tight.half);
+        RenderShadowMapEx(casters, cfg.tight, smFbo2, raw ? smRawFbo2 : 0, smM2, false, corrT);
+        RichShadowUpdate(smTex, smM, smBuiltSize, cfg.wide.half, smTex2, smM2, cfg.tight.half, raw ? smRawTex : 0, raw ? smRawTex2 : 0, corrW[0], corrW[1], corrT[0], corrT[1]);
     }
 }
 
@@ -1220,6 +1276,15 @@ void ApplyBoardShadowMap() {
 
 static bool StudyMapActive() {
     return settings.scene == 1 && settings.sceneshadow == 1 && InitShadowMap(); // v1.33: the map answers to its own switch, not to the piece-shadow and detail tiers; v1.37: Rich renders it too and samples it in the shader
+}
+// v1.44 (unified shadows, S2): in Rich the Study's furniture shadows
+// return to the map - under the design's receiving policy (flats take
+// the map in full, uprights stay slope-gated, contacts stay on) and
+// with the v1.42.3 stencil pass kept one settings key away
+// (studyshadows=0) until the map passes the owner's motion gate.
+// Classic is unchanged: the map serves it whenever it initialises.
+static bool StudyMapServes() {
+    return StudyMapActive() && (!RichActive() || settings.studymap == 1);
 }
 
 static void CastStudy() { DrawStudyFurniture(true); }
@@ -1378,7 +1443,7 @@ static void StudyGroundShadowPass() {
 
 void DrawSceneShadows() {
     if (soloIdx >= 0 || settings.quality != 2) return; // High tier only
-    if (StudyMapActive() && !RichActive()) return; // the shadow map serves the Study in Classic; in Rich the stencil pass is the furniture's shadow system (v1.40)
+    if (StudyMapServes()) return; // the map serves the Study (Classic always; Rich since v1.44 unless studyshadows=0 selects this stencil pass instead)
     if (settings.scene == 1) { // the Study: floor plane, rug on top - each with its own projection (v1.42.3)
         StudyGroundShadowPass();
     }
@@ -1545,7 +1610,7 @@ void DrawScene() {
     if (sc.kind == 0) return;
     if (sc.kind == 1) { // The Study (v1.23): a real room dressed from the Kenney stylised kit - flat colours, no textures to smear
         if (soloIdx >= 0) { DrawSoloStage(); return; }
-        bool useMap = StudyMapActive() && !RichActive(); // v1.40: in Rich the Study's furniture shadows belong to the stencil pass (exact projections, nothing sampled, nothing boils); the map serves the other scenes
+        bool useMap = StudyMapServes(); // v1.44: the map serves the Study in both renderers now (in Rich, unless the owner flips studyshadows=0 back to the stencil A/B path)
         if (useMap) RenderShadowMap(CastStudy, CurrentShadowCfg());
         const float FY = -4.2f;          // the room floor
         const float TT = -0.516f;        // the table top the board rests on
@@ -1578,7 +1643,7 @@ void DrawScene() {
             glLightf(GL_LIGHT1, GL_QUADRATIC_ATTENUATION, 0.011f);
             glEnable(GL_LIGHT1);
         }
-        g_suppressContacts = useMap;
+        g_suppressContacts = useMap && !RichActive(); // v1.44: suppression is the CLASSIC map's job (it replaces the contacts' grounding there); Rich keeps contacts as a permanent layer (design C5) - keying this on useMap alone would silently kill them the moment Rich took the map
         DrawStudyFurniture(false);
         g_suppressContacts = false;
 
