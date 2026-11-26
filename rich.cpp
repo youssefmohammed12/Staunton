@@ -23,8 +23,10 @@ static PFNUSEPROGRAM pUseProgram = 0;
 static PFNGETUNIFORMLOC pGetUniformLocation = 0;
 static PFNUNIFORM1I pUniform1i = 0;
 static PFNUNIFORM1F pUniform1f = 0;
+static PFNUNIFORM2F pUniform2f = 0;
 static PFNUNIFORM3F pUniform3f = 0;
 static PFNUNIFORMMATRIX3FV pUniformMatrix3fv = 0;
+static PFNUNIFORMMATRIX4FV pUniformMatrix4fv = 0;
 PFNACTIVETEX pActiveTexture = 0;
 
 static GLuint richProg = 0;
@@ -35,22 +37,25 @@ static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocMatte = -1, uLocHasNor = -1, uLocExpo = -1,
              uLocAmb = -1, uLocRough = -1, uLocEnvAmt = -1,
              uLocAtten = -1, uLocEnvScale = -1,
-             uLocViewRot = -1, uLocViewT = -1;
+             uLocViewRot = -1, uLocViewT = -1,
+             uLocShadowMap = -1, uLocShadow = -1, uLocShTexel = -1, uLocShadowMat = -1;
 GLuint richWhiteTex = 0, richFlatNorTex = 0, richDefArmTex = 0;
 static GLuint richEnvTex = 0, richEnvIrrTex = 0;
 
 static const char* RICH_VS =
     "#version 120\n"
-    "uniform mat3 uViewInvRot; uniform vec3 uViewT;\n"
+    "uniform mat3 uViewInvRot; uniform vec3 uViewT; uniform mat4 uShadowMat;\n"
     "varying vec3 vN; varying vec3 vEyePos; varying vec2 vUv;\n"
     "varying vec4 vColor; varying float vFogDepth;\n"
     "varying vec3 vWorldN; varying vec3 vWorldPos;\n"
+    "varying vec4 vShCoord;\n"
     "void main() {\n"
     "    vec4 mv = gl_ModelViewMatrix * gl_Vertex;\n"
     "    vEyePos = mv.xyz; vFogDepth = -mv.z;\n"
     "    vN = gl_NormalMatrix * gl_Normal;\n"
     "    vWorldN = uViewInvRot * vN;\n"
     "    vWorldPos = uViewInvRot * (mv.xyz - uViewT);\n"
+    "    vShCoord = uShadowMat * vec4(vWorldPos, 1.0);\n"
     "    vUv = gl_MultiTexCoord0.xy;\n"
     "    vColor = gl_Color;\n"
     "    gl_Position = gl_ProjectionMatrix * mv;\n"
@@ -60,6 +65,7 @@ static const char* RICH_FS =
     "#version 120\n"
     "uniform sampler2D uTex; uniform sampler2D uNor; uniform sampler2D uArm;\n"
     "uniform sampler2D uEnvMap; uniform sampler2D uEnvIrr;\n"
+    "uniform sampler2DShadow uShadowMap; uniform float uShadow; uniform vec2 uShTexel;\n"
     "uniform float uFlat; uniform float uFogOn; uniform float uNorStrength;\n"
     "uniform float uMatte; uniform float uHasNor; uniform float uExpo;\n"
     "uniform float uAmb; uniform float uRough; uniform float uEnvAmt;\n"
@@ -69,6 +75,7 @@ static const char* RICH_FS =
     "varying vec3 vN; varying vec3 vEyePos; varying vec2 vUv;\n"
     "varying vec4 vColor; varying float vFogDepth;\n"
     "varying vec3 vWorldN; varying vec3 vWorldPos;\n"
+    "varying vec4 vShCoord;\n"
     "vec3 PerturbNormal(vec3 N, vec3 p, vec2 uv, vec3 mapN) {\n"
     "    vec3 q0 = dFdx(p); vec3 q1 = dFdy(p);\n"
     "    vec2 st0 = dFdx(uv); vec2 st1 = dFdy(uv);\n"
@@ -130,11 +137,19 @@ static const char* RICH_FS =
     "        vec3 diff0 = pow(gl_LightSource[0].diffuse.rgb, vec3(2.2));\n"
     "        vec3 amb = pow(gl_LightSource[0].ambient.rgb, vec3(2.2)) * uAmb + diff0 * 0.12;\n"
     "        vec3 col = alb * amb * ao;\n"
-    "        col += alb * diff0 * ndl * (0.45 + 0.55 * ao) * 1.25 * att0;\n"
+    "        float shf = 1.0;\n"
+    "        if (uShadow > 0.5 && vShCoord.w > 0.0) {\n"
+    "            float ssum = 0.0;\n"
+    "            for (int si = -1; si <= 1; si++)\n"
+    "                for (int sj = -1; sj <= 1; sj++)\n"
+    "                    ssum += vec4(shadow2DProj(uShadowMap, vec4(vShCoord.xy + vec2(float(si), float(sj)) * uShTexel * vShCoord.w, vShCoord.z, vShCoord.w))).r;\n"
+    "            shf = ssum / 9.0;\n"
+    "        }\n"
+    "        col += alb * diff0 * ndl * (0.45 + 0.55 * ao) * 1.25 * att0 * shf;\n"
     "        float shin = mix(120.0, 8.0, rough);\n"
     "        float spec = pow(max(dot(N, H), 0.0), shin) * step(0.0, ndl);\n"
     "        vec3 specCol = mix(vec3(1.0), alb, metal) * mix(0.30, 1.0, metal);\n"
-    "        col += diff0 * spec * specCol * (1.0 - rough * 0.55) * (1.0 - uMatte * 0.75) * att0;\n"
+    "        col += diff0 * spec * specCol * (1.0 - rough * 0.55) * (1.0 - uMatte * 0.75) * att0 * shf;\n"
     "        vec3 L1v = gl_LightSource[1].position.xyz - vEyePos;\n"
     "        float d1 = length(L1v);\n"
     "        float att1 = 1.0 / (gl_LightSource[1].constantAttenuation + gl_LightSource[1].linearAttenuation * d1 + gl_LightSource[1].quadraticAttenuation * d1 * d1);\n"
@@ -253,8 +268,10 @@ void InitRichRenderer() {
     pGetUniformLocation = (PFNGETUNIFORMLOC)RichGetProc("glGetUniformLocation");
     pUniform1i = (PFNUNIFORM1I)RichGetProc("glUniform1i");
     pUniform1f = (PFNUNIFORM1F)RichGetProc("glUniform1f");
+    pUniform2f = (PFNUNIFORM2F)RichGetProc("glUniform2f");
     pUniform3f = (PFNUNIFORM3F)RichGetProc("glUniform3f");
     pUniformMatrix3fv = (PFNUNIFORMMATRIX3FV)RichGetProc("glUniformMatrix3fv");
+    pUniformMatrix4fv = (PFNUNIFORMMATRIX4FV)RichGetProc("glUniformMatrix4fv");
     pActiveTexture = (PFNACTIVETEX)RichGetProc("glActiveTexture");
     if (!pCreateShader || !pUseProgram || !pActiveTexture) return;
     GLuint vs = RichCompile(GL_VERTEX_SHADER, RICH_VS);
@@ -289,6 +306,10 @@ void InitRichRenderer() {
     uLocViewT = pGetUniformLocation(richProg, "uViewT");
     uLocAtten = pGetUniformLocation(richProg, "uAtten");
     uLocEnvScale = pGetUniformLocation(richProg, "uEnvScale");
+    uLocShadowMap = pGetUniformLocation(richProg, "uShadowMap");
+    uLocShadow = pGetUniformLocation(richProg, "uShadow");
+    uLocShTexel = pGetUniformLocation(richProg, "uShTexel");
+    uLocShadowMat = pGetUniformLocation(richProg, "uShadowMat");
     richWhiteTex = RichSolidTex(255, 255, 255);
     richFlatNorTex = RichSolidTex(128, 128, 255);
     richDefArmTex = RichSolidTex(255, 128, 0); // AO 1, roughness 0.5, no metal
@@ -333,6 +354,10 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
         float lum = 0.2126f * dc[0] + 0.7152f * dc[1] + 0.0722f * dc[2];
         pUniform1f(uLocEnvScale, 0.20f + 0.80f * lum);
     }
+    if (pActiveTexture) { pActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE0); } // unit 5 is the shadow map's (v1.37)
+    pUniform1i(uLocShadowMap, 5);
+    pUniform1f(uLocShadow, 0.0f); // RenderShadowMap turns it on when a map exists
+    pUniform2f(uLocShTexel, 1.0f / 1024.0f, 1.0f / 1024.0f);
     float mv[16];
     glGetFloatv(GL_MODELVIEW_MATRIX, mv);
     {   // the view transform at frame start is a pure orbit (no scale):
@@ -388,6 +413,14 @@ void RichSetSurface(float matte, float hasNor, float expo) {
 
 // explicit material terms (v1.36): rough >= 0 overrides the ARM/default
 // roughness; envAmt scales the environment reflection (0 = none)
+void RichShadowUpdate(unsigned int tex, const float* mat, int size) {
+    if (!richOK || !pUniform1f) return;
+    if (pActiveTexture) { pActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, tex); pActiveTexture(GL_TEXTURE0); }
+    if (pUniformMatrix4fv) pUniformMatrix4fv(uLocShadowMat, 1, GL_FALSE, mat);
+    pUniform2f(uLocShTexel, 1.0f / (float)size, 1.0f / (float)size);
+    pUniform1f(uLocShadow, 1.0f);
+}
+
 void RichSetMaterial(float rough, float envAmt) {
     if (!RichActive()) return;
     pUniform1f(uLocRough, rough);

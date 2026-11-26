@@ -972,6 +972,7 @@ static GLuint smTex = 0, smFbo = 0;
 static bool smTried = false, smOK = false;
 static int smBuiltSize = 0; // the resolution smTex was built at (v1.33: the map size is a setting)
 static float smPlanes[4][4];
+static float smM[16]; // the same matrix, kept whole for the Rich shader (v1.37)
 
 static bool InitShadowMap() {
     if (smOK && smBuiltSize == settings.mapsize) return true;
@@ -1038,6 +1039,7 @@ static void RenderShadowMap(void (*casters)(), float half, float nearP, float fa
     MatMul4(PV, P, V);
     const float bias[16] = {0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 0.5f, 0, 0.5f, 0.5f, 0.5f, 1.0f};
     MatMul4(M, bias, PV);
+    memcpy(smM, M, sizeof(M));
     for (int r = 0; r < 4; r++) {
         smPlanes[r][0] = M[r];
         smPlanes[r][1] = M[r + 4];
@@ -1062,6 +1064,7 @@ static void RenderShadowMap(void (*casters)(), float half, float nearP, float fa
     glMatrixMode(GL_MODELVIEW);
     pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
     glViewport(vp[0], vp[1], vp[2], vp[3]);
+    if (RichActive()) RichShadowUpdate(smTex, smM, smBuiltSize); // v1.37: Rich samples this same map in its shader
 }
 
 static void ShadowMapUnitOff() {
@@ -1158,7 +1161,7 @@ void ApplyBoardShadowMap() {
 }
 
 static bool StudyMapActive() {
-    return settings.scene == 1 && settings.sceneshadow == 1 && !RichActive() && InitShadowMap(); // v1.33: the map answers to its own switch, not to the piece-shadow and detail tiers
+    return settings.scene == 1 && settings.sceneshadow == 1 && InitShadowMap(); // v1.33: the map answers to its own switch, not to the piece-shadow and detail tiers; v1.37: Rich renders it too and samples it in the shader
 }
 
 static void CastStudy() { DrawStudyFurniture(true); }
@@ -1549,12 +1552,12 @@ void DrawScene() {
         }
         ShaderLit();
         glEnable(GL_LIGHTING);
-        if (useMap) { ApplyShadowMap(0.50f, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f); g_boardRecvPending = true; g_boardRecvStrength = 0.50f; }
+        if (useMap && !RichActive()) { ApplyShadowMap(0.50f, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f); g_boardRecvPending = true; g_boardRecvStrength = 0.50f; } // in Rich the shader does this job (v1.37)
         DrawMotes(settings.quality == 2 ? 130 : settings.quality == 1 ? 65 : 0,
                   lx, ly - 1.3f, lz, 3.4f, 2.6f, 3.4f,
                   1.0f, 0.90f, 0.70f, 0.16f, 0.055f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // dust hanging in the lamplight, swaying with the lamp
     } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
-        bool useMap = settings.sceneshadow == 1 && !RichActive() && InitShadowMap();
+        bool useMap = settings.sceneshadow == 1 && InitShadowMap(); // v1.37: Rich included
         if (useMap) RenderShadowMap(CastGarden, 20.0f, 10.0f, 56.0f);
         DrawGardenSky(); // v1.35: a gradient dome instead of the flat clear colour
         { // the sun's glow, sitting at the sun's own fixed direction (v1.35)
@@ -1573,12 +1576,12 @@ void DrawScene() {
             SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.62f, 0.62f, 0.60f);
         }
         DrawGardenDressing(!useMap && settings.sceneshadow == 1); // the decal fallback serves only when scene shadows are wanted but the map is unavailable
-        if (useMap) { ApplyShadowMap(0.52f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.52f; }
+        if (useMap && !RichActive()) { ApplyShadowMap(0.52f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.52f; } // in Rich the shader does this job (v1.37)
         DrawMotes(settings.quality == 2 ? 160 : settings.quality == 1 ? 80 : 0,
                   0, 1.7f, 0, 11.0f, 1.8f, 11.0f,
                   1.0f, 0.95f, 0.75f, 0.13f, 0.06f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // pollen on the air
     } else if (sc.kind == 3) { // Midnight (v1.32): an ancient temple courtyard, shadow-mapped from the circling moon
-        bool useMap = settings.sceneshadow == 1 && !RichActive() && InitShadowMap();
+        bool useMap = settings.sceneshadow == 1 && InitShadowMap(); // v1.37: Rich included
         if (useMap) RenderShadowMap(CastMidnight, 20.0f, 1.0f, 60.0f);
         SceneFloorTex(-70, -70, 70, 70, -0.51f, grainTex != 0 ? grainTex : grassTex, 7.0f, 0.34f, 0.36f, 0.44f); // the courtyard's stone
         if (grainTex != 0) {
@@ -1649,7 +1652,7 @@ void DrawScene() {
             }
         }
         glEnable(GL_LIGHTING);
-        if (useMap) { ApplyShadowMap(0.55f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.55f; }
+        if (useMap && !RichActive()) { ApplyShadowMap(0.55f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.55f; } // in Rich the shader does this job (v1.37)
         DrawMotes(settings.quality == 2 ? 90 : settings.quality == 1 ? 45 : 0,
                   0, 2.3f, 0, 9.0f, 2.4f, 9.0f,
                   0.75f, 0.85f, 1.0f, 0.12f, 0.05f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // dust in the moonlight

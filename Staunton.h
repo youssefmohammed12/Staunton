@@ -128,8 +128,10 @@ typedef void (*PFNUSEPROGRAM)(GLuint);
 typedef GLint (*PFNGETUNIFORMLOC)(GLuint, const char*);
 typedef void (*PFNUNIFORM1I)(GLint, GLint);
 typedef void (*PFNUNIFORM1F)(GLint, GLfloat);
+typedef void (*PFNUNIFORM2F)(GLint, GLfloat, GLfloat);
 typedef void (*PFNUNIFORM3F)(GLint, GLfloat, GLfloat, GLfloat);
 typedef void (*PFNUNIFORMMATRIX3FV)(GLint, GLsizei, GLboolean, const GLfloat*);
+typedef void (*PFNUNIFORMMATRIX4FV)(GLint, GLsizei, GLboolean, const GLfloat*);
 typedef void (*PFNACTIVETEX)(GLenum);
 struct ObjCorner { float px, py, pz, nx, ny, nz, tu, tv; };
 struct ObjCacheHdr { char magic[4]; unsigned ver; long long objSize; long long objMtime; unsigned corners; };
@@ -486,3 +488,4 @@ void BuildShadowMatrixY(float m[16], float lx, float ly, float lz, float planeY)
 void DrawSceneShadows();
 void RichSetSurface(float matte, float hasNor, float expo);
 void RichSetMaterial(float rough, float envAmt);
+void RichShadowUpdate(unsigned int tex, const float* mat, int size); // v1.37: hand the frame's shadow map to the Rich shader
