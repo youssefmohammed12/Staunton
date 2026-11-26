@@ -24,6 +24,7 @@ static PFNGETUNIFORMLOC pGetUniformLocation = 0;
 static PFNUNIFORM1I pUniform1i = 0;
 static PFNUNIFORM1F pUniform1f = 0;
 static PFNUNIFORM3F pUniform3f = 0;
+static PFNUNIFORMMATRIX3FV pUniformMatrix3fv = 0;
 PFNACTIVETEX pActiveTexture = 0;
 
 static GLuint richProg = 0;
@@ -31,11 +32,16 @@ static bool richOK = false;
 static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocFog = -1, uLocUp = -1, uLocLampDir = -1, uLocNorStr = -1,
              uLocEnvMap = -1, uLocEnvIrr = -1, uLocEnvOK = -1, uLocLampW = -1,
-             uLocMatte = -1, uLocHasNor = -1, uLocExpo = -1;
+             uLocMatte = -1, uLocHasNor = -1, uLocExpo = -1,
+             uLocAmb = -1, uLocRough = -1, uLocEnvAmt = -1,
+             uLocAtten = -1, uLocEnvScale = -1,
+             uLocViewRot = -1, uLocViewT = -1;
 GLuint richWhiteTex = 0, richFlatNorTex = 0, richDefArmTex = 0;
 static GLuint richEnvTex = 0, richEnvIrrTex = 0;
 
 static const char* RICH_VS =
+    "#version 120\n"
+    "uniform mat3 uViewInvRot; uniform vec3 uViewT;\n"
     "varying vec3 vN; varying vec3 vEyePos; varying vec2 vUv;\n"
     "varying vec4 vColor; varying float vFogDepth;\n"
     "varying vec3 vWorldN; varying vec3 vWorldPos;\n"
@@ -43,19 +49,21 @@ static const char* RICH_VS =
     "    vec4 mv = gl_ModelViewMatrix * gl_Vertex;\n"
     "    vEyePos = mv.xyz; vFogDepth = -mv.z;\n"
     "    vN = gl_NormalMatrix * gl_Normal;\n"
-    "    mat3 Rt = transpose(mat3(gl_ModelViewMatrix));\n"
-    "    vWorldN = Rt * vN;\n"
-    "    vWorldPos = Rt * mv.xyz - Rt * vec3(gl_ModelViewMatrix[3]);\n"
+    "    vWorldN = uViewInvRot * vN;\n"
+    "    vWorldPos = uViewInvRot * (mv.xyz - uViewT);\n"
     "    vUv = gl_MultiTexCoord0.xy;\n"
     "    vColor = gl_Color;\n"
     "    gl_Position = gl_ProjectionMatrix * mv;\n"
     "}\n";
 
 static const char* RICH_FS =
+    "#version 120\n"
     "uniform sampler2D uTex; uniform sampler2D uNor; uniform sampler2D uArm;\n"
     "uniform sampler2D uEnvMap; uniform sampler2D uEnvIrr;\n"
     "uniform float uFlat; uniform float uFogOn; uniform float uNorStrength;\n"
     "uniform float uMatte; uniform float uHasNor; uniform float uExpo;\n"
+    "uniform float uAmb; uniform float uRough; uniform float uEnvAmt;\n"
+    "uniform float uAtten; uniform float uEnvScale;\n"
     "uniform float uEnvOK;\n"
     "uniform vec3 uUpEye; uniform vec3 uLampDirEye; uniform vec3 uLampDirW;\n"
     "varying vec3 vN; varying vec3 vEyePos; varying vec2 vUv;\n"
@@ -79,16 +87,11 @@ static const char* RICH_FS =
     "    return vec2(atan(d.z, d.x) * 0.15915494 + 0.5,\n"
     "                acos(clamp(d.y, -1.0, 1.0)) * 0.31830989);\n"
     "}\n"
-    "vec3 EnvIrradiance(vec3 wN) {\n"
-    "    if (uEnvOK < 0.5) return vec3(0.30, 0.26, 0.20);\n"
-    "    vec3 c = texture2D(uEnvIrr, EnvUV(normalize(wN))).rgb;\n"
-    "    return pow(c, vec3(2.2)) * 2.6;\n"
-    "}\n"
     "vec3 EnvReflect(vec3 wR, vec3 Reye, float rough) {\n"
     "    if (uEnvOK < 0.5) return EnvColor(Reye);\n"
     "    float er = rough * 0.7 + 0.3;\n"
     "    vec3 c = texture2D(uEnvMap, EnvUV(normalize(wR)), er * er * 6.0).rgb;\n"
-    "    vec3 e = pow(c, vec3(2.2)) * 3.0;\n"
+    "    vec3 e = pow(c, vec3(2.2)) * 1.6;\n"
     "    float lobe = pow(max(dot(normalize(wR), uLampDirW), 0.0), 24.0);\n"
     "    return e + vec3(1.0, 0.85, 0.60) * lobe * 1.2;\n"
     "}\n"
@@ -110,38 +113,41 @@ static const char* RICH_FS =
     "        if (uHasNor > 0.5 && dot(mapN, mapN) > 0.001) N = PerturbNormal(N, vEyePos, vUv, normalize(mapN));\n"
     "        vec4 arm = texture2D(uArm, vUv);\n"
     "        float ao = mix(0.35, 1.0, arm.r);\n"
-    "        float rough = uMatte > 0.5 ? 0.92 : clamp(arm.g, 0.05, 1.0);\n"
+    "        float rough = uMatte > 0.5 ? 0.92 : (uRough >= 0.0 ? uRough : clamp(arm.g, 0.05, 1.0));\n"
     "        float metal = arm.b;\n"
     "        vec3 alb = pow(texture2D(uTex, vUv).rgb * vColor.rgb, vec3(2.2));\n"
     "        vec3 V = normalize(-vEyePos);\n"
     "        vec3 Lp = gl_LightSource[0].position.xyz;\n"
-    "        vec3 L = normalize(Lp - vEyePos);\n"
+    "        vec3 Lv = Lp - vEyePos;\n"
+    "        float ld = length(Lv);\n"
+    "        vec3 L = Lv / max(ld, 0.001);\n"
+    "        float att0 = 1.0 / (1.0 + uAtten * ld);\n"
     "        vec3 H = normalize(L + V);\n"
     "        float ndl = max(dot(N, L), 0.0);\n"
     "        vec3 wN = normalize(vWorldN);\n"
     "        vec3 wV = normalize(-vWorldPos);\n"
     "        vec3 wR = reflect(-wV, wN);\n"
-    "        vec3 irr = EnvIrradiance(wN);\n"
-    "        if (uMatte > 0.5) irr = vec3(dot(irr, vec3(0.3333))); // neutral ambient: no photo tint on flat colours\n"
-    "        vec3 col = alb * (gl_LightSource[0].ambient.rgb * 0.30 + irr * 0.65 + vec3(0.10)) * ao;\n"
-    "        col += alb * gl_LightSource[0].diffuse.rgb * ndl * (0.45 + 0.55 * ao) * 1.25;\n"
+    "        vec3 diff0 = pow(gl_LightSource[0].diffuse.rgb, vec3(2.2));\n"
+    "        vec3 amb = pow(gl_LightSource[0].ambient.rgb, vec3(2.2)) * uAmb + diff0 * 0.12;\n"
+    "        vec3 col = alb * amb * ao;\n"
+    "        col += alb * diff0 * ndl * (0.45 + 0.55 * ao) * 1.25 * att0;\n"
     "        float shin = mix(120.0, 8.0, rough);\n"
     "        float spec = pow(max(dot(N, H), 0.0), shin) * step(0.0, ndl);\n"
     "        vec3 specCol = mix(vec3(1.0), alb, metal) * mix(0.30, 1.0, metal);\n"
-    "        col += gl_LightSource[0].diffuse.rgb * spec * specCol * (1.0 - rough * 0.55) * (1.0 - uMatte * 0.75);\n"
+    "        col += diff0 * spec * specCol * (1.0 - rough * 0.55) * (1.0 - uMatte * 0.75) * att0;\n"
     "        vec3 L1v = gl_LightSource[1].position.xyz - vEyePos;\n"
     "        float d1 = length(L1v);\n"
     "        float att1 = 1.0 / (gl_LightSource[1].constantAttenuation + gl_LightSource[1].linearAttenuation * d1 + gl_LightSource[1].quadraticAttenuation * d1 * d1);\n"
     "        vec3 L1 = L1v / max(d1, 0.001);\n"
     "        float ndl1 = max(dot(N, L1), 0.0);\n"
-    "        col += alb * gl_LightSource[1].diffuse.rgb * ndl1 * att1 * (0.45 + 0.55 * ao) * 1.25;\n"
+    "        col += alb * pow(gl_LightSource[1].diffuse.rgb, vec3(2.2)) * ndl1 * att1 * (0.45 + 0.55 * ao) * 1.25;\n"
     "        vec3 H1 = normalize(L1 + V);\n"
     "        float spec1 = pow(max(dot(N, H1), 0.0), shin) * step(0.0, ndl1);\n"
-    "        col += gl_LightSource[1].diffuse.rgb * spec1 * specCol * att1 * (1.0 - rough * 0.55) * (1.0 - uMatte * 0.75);\n"
+    "        col += pow(gl_LightSource[1].diffuse.rgb, vec3(2.2)) * spec1 * specCol * att1 * (1.0 - rough * 0.55) * (1.0 - uMatte * 0.75);\n"
     "        vec3 R = reflect(-V, N);\n"
     "        float fres = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);\n"
     "        col += EnvReflect(wR, R, rough) * mix(fres, 1.0, metal) * mix(vec3(1.0), alb, metal)\n"
-    "             * (1.0 - rough * rough) * ao * (1.0 - uMatte) * 0.40; // env kept only where it earns it, and reduced (v1.25)\n"
+    "             * (1.0 - rough * rough) * ao * (1.0 - uMatte) * uEnvAmt * uEnvScale;\n"
     "        if (uFogOn > 0.5) {\n"
     "            float f = 1.0 - exp(-gl_Fog.density * gl_Fog.density * vFogDepth * vFogDepth);\n"
     "            col = mix(col, pow(gl_Fog.color.rgb, vec3(2.2)), clamp(f, 0.0, 1.0));\n"
@@ -248,6 +254,7 @@ void InitRichRenderer() {
     pUniform1i = (PFNUNIFORM1I)RichGetProc("glUniform1i");
     pUniform1f = (PFNUNIFORM1F)RichGetProc("glUniform1f");
     pUniform3f = (PFNUNIFORM3F)RichGetProc("glUniform3f");
+    pUniformMatrix3fv = (PFNUNIFORMMATRIX3FV)RichGetProc("glUniformMatrix3fv");
     pActiveTexture = (PFNACTIVETEX)RichGetProc("glActiveTexture");
     if (!pCreateShader || !pUseProgram || !pActiveTexture) return;
     GLuint vs = RichCompile(GL_VERTEX_SHADER, RICH_VS);
@@ -275,6 +282,13 @@ void InitRichRenderer() {
     uLocMatte = pGetUniformLocation(richProg, "uMatte");
     uLocHasNor = pGetUniformLocation(richProg, "uHasNor");
     uLocExpo = pGetUniformLocation(richProg, "uExpo");
+    uLocAmb = pGetUniformLocation(richProg, "uAmb");
+    uLocRough = pGetUniformLocation(richProg, "uRough");
+    uLocEnvAmt = pGetUniformLocation(richProg, "uEnvAmt");
+    uLocViewRot = pGetUniformLocation(richProg, "uViewInvRot");
+    uLocViewT = pGetUniformLocation(richProg, "uViewT");
+    uLocAtten = pGetUniformLocation(richProg, "uAtten");
+    uLocEnvScale = pGetUniformLocation(richProg, "uEnvScale");
     richWhiteTex = RichSolidTex(255, 255, 255);
     richFlatNorTex = RichSolidTex(128, 128, 255);
     richDefArmTex = RichSolidTex(255, 128, 0); // AO 1, roughness 0.5, no metal
@@ -303,11 +317,31 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     pUniform1f(uLocFlat, 0.0f);
     pUniform1f(uLocFog, fogOn ? 1.0f : 0.0f);
     pUniform1f(uLocNorStr, 1.0f);
-    pUniform1f(uLocMatte, 0.0f);
+    pUniform1f(uLocMatte, 1.0f); // v1.36: the world is matte by default; gloss is opt-in (the board and pieces ask for it)
     pUniform1f(uLocHasNor, 0.0f);
-    pUniform1f(uLocExpo, 1.6f);
+    pUniform1f(uLocExpo, 1.30f);
+    pUniform1f(uLocAmb, 1.15f); // ambient gain on the scene's OWN light ambient (v1.36: the HDRI no longer lights the room)
+    pUniform1f(uLocRough, -1.0f);
+    pUniform1f(uLocEnvAmt, 0.0f); // no photo reflection unless a surface opts in
+    {   // v1.36: falloff and reflection strength follow the scene's own
+        // light - an intimate lamp pools, a moon stays faint, a sun carries
+        static const float attenByScene[4] = {0.030f, 0.045f, 0.010f, 0.055f};
+        int sc = settings.scene < 0 ? 0 : (settings.scene > 3 ? 3 : settings.scene);
+        pUniform1f(uLocAtten, attenByScene[sc]);
+        float dc[4] = {0.4f, 0.4f, 0.4f, 1.0f};
+        glGetLightfv(GL_LIGHT0, GL_DIFFUSE, dc);
+        float lum = 0.2126f * dc[0] + 0.7152f * dc[1] + 0.0722f * dc[2];
+        pUniform1f(uLocEnvScale, 0.20f + 0.80f * lum);
+    }
     float mv[16];
     glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+    {   // the view transform at frame start is a pure orbit (no scale):
+        // its inverse rotation takes eye-space normals/positions back to
+        // world space exactly, whatever the model transforms do (v1.36)
+        float inv[9] = {mv[0], mv[4], mv[8], mv[1], mv[5], mv[9], mv[2], mv[6], mv[10]};
+        if (pUniformMatrix3fv) pUniformMatrix3fv(uLocViewRot, 1, GL_FALSE, inv);
+        pUniform3f(uLocViewT, mv[12], mv[13], mv[14]);
+    }
     // world up and the lamp direction, carried into eye space
     float ux = mv[1], uy = mv[5], uz = mv[9];
     float ul = sqrtf(ux * ux + uy * uy + uz * uz);
@@ -350,6 +384,14 @@ void RichSetSurface(float matte, float hasNor, float expo) {
     pUniform1f(uLocMatte, matte);
     pUniform1f(uLocHasNor, hasNor);
     pUniform1f(uLocExpo, expo);
+}
+
+// explicit material terms (v1.36): rough >= 0 overrides the ARM/default
+// roughness; envAmt scales the environment reflection (0 = none)
+void RichSetMaterial(float rough, float envAmt) {
+    if (!RichActive()) return;
+    pUniform1f(uLocRough, rough);
+    pUniform1f(uLocEnvAmt, envAmt);
 }
 
 // unit-0 white: for draws that are plain colour in the fixed path

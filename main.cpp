@@ -321,6 +321,8 @@ void OnDisplay() {
     glMaterialfv(GL_FRONT, GL_SPECULAR, defSpec);
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
 
+    RichSetSurface(0.0f, 0.0f, 1.30f); // the board, frame and pieces are the game's lacquer (v1.36)
+    RichSetMaterial(0.38f, 0.5f);
     DrawFrame();
     DrawBoard();
     ApplyBoardShadowMap(); // the scene's shadow map, continued onto the board top (flagged by DrawScene)

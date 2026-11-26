@@ -227,7 +227,7 @@ void DrawRoomModel(const RoomModel& m) {
             // v1.25: a group with no maps of its own is a flat-colour
             // material - matte surface terms; a real normal map is
             // the only thing that may perturb the normal
-            RichSetSurface(g.tex == 0 ? 1.0f : 0.0f, g.texNor != 0 ? 1.0f : 0.0f, 1.6f);
+            RichSetSurface(1.0f, g.texNor != 0 ? 1.0f : 0.0f, 1.45f); // v1.36: every room model is kit now - matte, always
             // unit 0 diffuse (white when the group has none), unit 1
             // normal map, unit 2 ARM - defaults stand in for any map
             // the material does not ship
@@ -257,7 +257,7 @@ void DrawRoomModel(const RoomModel& m) {
         }
         glCallList(g.list);
     }
-    if (rich) RichSetSurface(0.0f, 0.0f, 1.6f); // later draws (board, pieces) get the defaults
+    if (rich) { RichSetSurface(1.0f, 0.0f, 1.30f); RichSetMaterial(-1.0f, 0.0f); } // back to the matte default; the board opts into lacquer itself
     glDisable(GL_TEXTURE_2D);
 }
 
