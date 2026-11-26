@@ -488,4 +488,4 @@ void BuildShadowMatrixY(float m[16], float lx, float ly, float lz, float planeY)
 void DrawSceneShadows();
 void RichSetSurface(float matte, float hasNor, float expo);
 void RichSetMaterial(float rough, float envAmt);
-void RichShadowUpdate(unsigned int tex, const float* mat, int size); // v1.37: hand the frame's shadow map to the Rich shader
+void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWorld); // v1.37: hand the frame's shadow map to the Rich shader

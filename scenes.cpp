@@ -1064,7 +1064,7 @@ static void RenderShadowMap(void (*casters)(), float half, float nearP, float fa
     glMatrixMode(GL_MODELVIEW);
     pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
     glViewport(vp[0], vp[1], vp[2], vp[3]);
-    if (RichActive()) RichShadowUpdate(smTex, smM, smBuiltSize); // v1.37: Rich samples this same map in its shader
+    if (RichActive()) RichShadowUpdate(smTex, smM, smBuiltSize, half); // v1.37: Rich samples this same map in its shader; v1.38: half sizes the bias and penumbra
 }
 
 static void ShadowMapUnitOff() {
@@ -1181,6 +1181,8 @@ static void DrawTempleColumn(float x, float z, float shaftH, bool broken) {
         glTranslatef(x, G + 0.5f, z);
         glRotatef(-90.0f, 1, 0, 0);
         gluCylinder(q, 0.86, 0.74, shaftH, 14, 1);
+        glTranslatef(0, 0, shaftH);
+        gluDisk(q, 0.0, 0.74, 14, 1); // v1.38: cap the shaft - gluCylinder is open-ended, and the broken column's stub showed a hollow tube
     glPopMatrix();
     if (!broken) {
         glPushMatrix();
@@ -1243,6 +1245,9 @@ static void DrawMidnightTemple() {
             glRotatef(35.0f, 0, 1, 0);
             glRotatef(90.0f, 1, 0, 0);
             gluCylinder(q2, 0.82, 0.82, 2.4, 14, 1);
+            gluDisk(q2, 0.0, 0.82, 14, 1); // v1.38: cap the far end (it read as an open tube from above)
+            glTranslatef(0, 0, 2.4f);
+            gluDisk(q2, 0.0, 0.82, 14, 1); // and the near end
         glPopMatrix();
     }
     if (props) { // rubble
