@@ -695,8 +695,8 @@ void ComputeLiveScene(LiveScene& L) {
     }
     float t = glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
     if (sc.kind == 1) { // The Study: a hanging lamp's gentle sway
-        L.lightPos[0] += 0.45f * sinf(t * 0.8976f);
-        L.lightPos[2] += 0.30f * sinf(t * 0.8976f + 1.3f);
+        L.lightPos[0] += 0.45f * sinf(t * 0.34f); // v1.34.1: the sway slowed ~2.6x (period 7s -> ~18s) - at game speed the moving shadows read as a distraction; the swing itself stays
+        L.lightPos[2] += 0.30f * sinf(t * 0.34f + 1.3f);
     } else if (sc.kind == 2) { // The Garden: the sun stays fixed at the scene's angle. A moving sun made every projected shadow sweep and shimmer (hard stencil edges, no filtering); a fixed sun keeps the shadows rock steady.
     } else if (sc.kind == 3) { // Midnight: the moon's slow circle
         float a = t * 0.02618f; // 2pi / 240 s

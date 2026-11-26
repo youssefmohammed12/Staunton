@@ -813,3 +813,7 @@ Rich path renders the new room without artifacts.
 - Tunings: the Study gets warm dust hanging in the lamplight (130 motes in a volume centred on the lamp, so the cloud sways with it); the Garden gets pale-gold pollen across the lawn (160); Midnight gets sparse blue-white dust over the courtyard (90). Counts halve at Medium detail and switch off at Low.
 - The Study's bulb gains a glow: a soft additive halo at the light's exact position (the moon-halo trick at lamp scale), so the light reads as a source.
 - Verification: builds clean on Linux and Windows; capture diffs against v1.33 are one-directional brightening at mote scale in both the Study and Midnight (hundreds of pixels, no darkening beyond the moon's own motion), and the scene renders unchanged around them.
+
+## v1.34.1 - The Study lamp sways slower
+
+- Play feedback: at its original period (~7 s) the hanging lamp's swing kept pulling the eye during games. The sway's angular speed drops from 0.90 to 0.34 rad/s (period ~18 s); the amplitude is unchanged, and the lighting, the shadow map and the dust cloud all follow the same light position, so everything stays in step.
