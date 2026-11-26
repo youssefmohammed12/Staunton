@@ -344,7 +344,7 @@ void OnDisplay() {
     RichSetMaterial(0.85f, 0.10f); // the board top: satin - a flat expanse turns the lacquer's reflection into a sheen band at grazing angles
     DrawBoard();
     ApplyBoardShadowMap(); // the scene's shadow map, continued onto the board top (flagged by DrawScene)
-    if (settings.shadows == 2) DrawProjectedShadows();
+    if (settings.shadows == 2 && !PiecesCastIntoMap()) DrawProjectedShadows(); // v1.45 (S3): in Rich the pieces cast into the shadow map instead - never both, or every piece shadow doubles
 
     RichSetMaterial(0.38f, 0.5f); // the pieces keep the full lacquer
     for (int sq = 0; sq < 64; sq++) {
@@ -431,7 +431,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.44.1");
+    glutCreateWindow("Chess - Staunton v1.45");
     glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);

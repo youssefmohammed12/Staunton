@@ -430,6 +430,8 @@ void ComputeLiveScene(LiveScene& L);
 void BuildShadowMatrix(float m[16], float lx, float ly, float lz);
 void CastOneShadow(const float m[16], int code, float wx, float wz, float scale, float yOff);
 void DrawShadowCasters(const float m[16], bool includeTrays);
+void DrawMapCasters(); // v1.45 (S3): the pieces drawn as true 3D casters for the Rich shadow maps, placement identical to the visible draw
+bool PiecesCastIntoMap(); // v1.45 (S3): Rich + Projected piece shadows + a working map - the pieces cast into the map and the stencil piece pass stands down
 void DrawProjectedShadows();
 void OnDisplay();
 void Text(float x, float y, const string& s, void* font, float r, float g, float b);

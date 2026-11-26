@@ -1074,8 +1074,8 @@ static void MatMul4(float out[16], const float a[16], const float b[16]) {
 // live. lightRadius/lightAngle are placeholders until true PCSS (S2+)
 // reads them; penScale/gate/blend already feed the shader below.
 static const ShadowConfig SHADOW_CFG[4] = {
-    // scene 0 (Classic board scene): no scene map is ever rendered - row unused
-    { { 0.0f, 0.0f, 0.0f, false }, { 0.0f, 0.0f, 0.0f, false }, 0.0f, 0.0f, 0.0f, 0.0f, 150.0f, 0.30f, 0.55f },
+    // scene 0 (Classic board scene): no dressing - but since v1.45 (S3) a board-only map serves Rich piece shadows here (the S3 scene-0 decision: a valid board-only configuration, both cascades the same frustum); a distant light with a small angular radius
+    { { 13.0f, 4.0f, 42.0f, true }, { 13.0f, 4.0f, 42.0f, true }, 11.0f, 12.5f, 0.0f, 0.020f, 150.0f, 0.30f, 0.55f },
     // scene 1, the Study - the lamp: a finite light, world radius
     { { 27.0f, 4.0f, 50.0f, true }, { 12.5f, 4.0f, 50.0f, true }, 11.0f, 12.5f, 0.30f, 0.0f, 150.0f, 0.30f, 0.55f }, // v1.44: lightRadius starts at the drawn bulb's physical radius (glutSolidSphere 0.30); a larger effective emitter only as a documented S2 calibration
     // scene 2, the Garden - the sun: a distant light, angular radius
@@ -1286,6 +1286,26 @@ static bool StudyMapActive() {
 // Classic is unchanged: the map serves it whenever it initialises.
 static bool StudyMapServes() {
     return StudyMapActive() && (!RichActive() || settings.studymap == 1);
+}
+
+// v1.45 (unified shadows, S3): the pieces join the Rich shadow maps. The two
+// shadow settings keep their separate meanings (design section 5.3): scene
+// shadows switch the DRESSING casters, the piece setting (Projected) switches
+// the PIECE casters - neither turns the other on. Classic never takes this
+// path: its piece shadows stay on the stencil pass, permanently.
+bool PiecesCastIntoMap() {
+    return RichActive() && settings.shadows == 2 && soloIdx < 0 && InitShadowMap();
+}
+static void (*g_dressingCasters)() = nullptr;
+static bool g_dressingOn = false;
+static void CastUnified() {
+    if (g_dressingOn && g_dressingCasters) g_dressingCasters();
+    if (PiecesCastIntoMap()) DrawMapCasters();
+}
+static void RenderSceneMap(void (*dressing)(), bool dressingOn, const ShadowConfig& cfg) {
+    g_dressingCasters = dressing;
+    g_dressingOn = dressingOn;
+    RenderShadowMap(CastUnified, cfg);
 }
 
 static void CastStudy() { DrawStudyFurniture(true); }
@@ -1608,11 +1628,14 @@ static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, fl
 
 void DrawScene() {
     const SceneDef& sc = SCENES[settings.scene];
-    if (sc.kind == 0) return;
+    if (sc.kind == 0) { // v1.45 (S3): no dressing to cast - but Rich piece shadows still need their board-only map (row 0 of the table)
+        if (PiecesCastIntoMap()) RenderSceneMap(nullptr, false, CurrentShadowCfg());
+        return;
+    }
     if (sc.kind == 1) { // The Study (v1.23): a real room dressed from the Kenney stylised kit - flat colours, no textures to smear
         if (soloIdx >= 0) { DrawSoloStage(); return; }
         bool useMap = StudyMapServes(); // v1.44: the map serves the Study in both renderers now (in Rich, unless the owner flips studyshadows=0 back to the stencil A/B path)
-        if (useMap) RenderShadowMap(CastStudy, CurrentShadowCfg());
+        if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastStudy, useMap, CurrentShadowCfg()); // v1.45: the map also renders when only the pieces need it (scene shadows off, Projected on) - dressing casters then stay out
         const float FY = -4.2f;          // the room floor
         const float TT = -0.516f;        // the table top the board rests on
         float lx = liveLightPos[0], ly = liveLightPos[1], lz = liveLightPos[2];
@@ -1689,7 +1712,7 @@ void DrawScene() {
                   1.0f, 0.90f, 0.70f, 0.16f, 0.055f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // dust hanging in the lamplight, swaying with the lamp
     } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
         bool useMap = settings.sceneshadow == 1 && InitShadowMap(); // v1.37: Rich included
-        if (useMap) RenderShadowMap(CastGarden, CurrentShadowCfg());
+        if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastGarden, useMap, CurrentShadowCfg()); // v1.45 (S3): pieces join this map too
         DrawGardenSky(); // v1.35: a gradient dome instead of the flat clear colour
         { // the sun's glow, sitting at the sun's own fixed direction (v1.35)
             float sl = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]);
@@ -1713,7 +1736,7 @@ void DrawScene() {
                   1.0f, 0.95f, 0.75f, 0.13f, 0.06f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // pollen on the air
     } else if (sc.kind == 3) { // Midnight (v1.32): an ancient temple courtyard, shadow-mapped from the circling moon
         bool useMap = settings.sceneshadow == 1 && InitShadowMap(); // v1.37: Rich included
-        if (useMap) RenderShadowMap(CastMidnight, CurrentShadowCfg());
+        if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastMidnight, useMap, CurrentShadowCfg()); // v1.45 (S3): pieces join this map too
         SceneFloorTex(-70, -70, 70, 70, -0.51f, grainTex != 0 ? grainTex : grassTex, 7.0f, 0.34f, 0.36f, 0.44f); // the courtyard's stone
         if (grainTex != 0) {
             glEnable(GL_TEXTURE_2D);
