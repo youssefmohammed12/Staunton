@@ -210,6 +210,7 @@ void LoadRoomModels() {
 // when set, DrawRoomModel renders silhouettes only (display lists,
 // no material state) - the furniture shadow pass (v1.24)
 bool g_roomShadowPass = false;
+float g_roomTint[3] = {1.0f, 1.0f, 1.0f}; // multiplied into room-model colours; a scene may grade its dressing (Midnight's night grade)
 
 // draws a room model with its per-material textures; the caller sets
 // the transform (translate/rotate/scale) before calling
@@ -238,10 +239,10 @@ void DrawRoomModel(const RoomModel& m) {
             if (g.tex != 0) {
                 glEnable(GL_TEXTURE_2D);
                 glBindTexture(GL_TEXTURE_2D, g.tex);
-                glColor3f(1.0f, 1.0f, 1.0f);
+                glColor3f(g_roomTint[0], g_roomTint[1], g_roomTint[2]);
             } else {
                 glBindTexture(GL_TEXTURE_2D, richWhiteTex);
-                glColor3f(g.kd[0], g.kd[1], g.kd[2]);
+                glColor3f(g.kd[0] * g_roomTint[0], g.kd[1] * g_roomTint[1], g.kd[2] * g_roomTint[2]);
             }
             glCallList(g.list);
             continue;
@@ -249,10 +250,10 @@ void DrawRoomModel(const RoomModel& m) {
         if (g.tex != 0) {
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, g.tex);
-            glColor3f(1.0f, 1.0f, 1.0f);
+            glColor3f(g_roomTint[0], g_roomTint[1], g_roomTint[2]);
         } else {
             glDisable(GL_TEXTURE_2D);
-            glColor3f(g.kd[0], g.kd[1], g.kd[2]);
+            glColor3f(g.kd[0] * g_roomTint[0], g.kd[1] * g_roomTint[1], g.kd[2] * g_roomTint[2]);
         }
         glCallList(g.list);
     }
@@ -391,7 +392,7 @@ const SceneDef SCENES[4] = {
     {"Classic",   {1.00f, 1.00f, 1.00f}, {5.0f, 10.0f, 5.0f},  {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {1.00f, 1.00f, 1.00f}, 0.0f,   0},
     {"The Study", {0.10f, 0.07f, 0.05f}, {3.5f, 6.5f, 2.5f},   {1.00f, 0.85f, 0.62f}, {0.22f, 0.16f, 0.10f}, {0.10f, 0.07f, 0.05f}, 0.016f, 1},
     {"The Garden",{0.62f, 0.78f, 0.92f}, {8.0f, 14.0f, 4.0f},  {1.00f, 1.00f, 0.97f}, {0.36f, 0.36f, 0.33f}, {0.62f, 0.78f, 0.92f}, 0.007f, 2},
-    {"Midnight",  {0.03f, 0.04f, 0.08f}, {-6.0f, 9.0f, -3.0f}, {0.65f, 0.75f, 1.00f}, {0.10f, 0.12f, 0.20f}, {0.03f, 0.04f, 0.08f}, 0.020f, 3},
+    {"Midnight",  {0.03f, 0.04f, 0.08f}, {-6.0f, 9.0f, -3.0f}, {0.65f, 0.75f, 1.00f}, {0.10f, 0.12f, 0.20f}, {0.03f, 0.04f, 0.08f}, 0.015f, 3} // fog 0.020 -> 0.015 in the v1.31 remake: the tree ring needs a visible stage,
 };
 const int SCENE_COUNT = 4;
 
@@ -1131,6 +1132,46 @@ static bool StudyMapActive() {
 static void CastStudy() { DrawStudyFurniture(true); }
 static void CastGarden() { DrawGardenModels(); }
 
+// Midnight's dressing (v1.31): the Nature Kit read as night silhouettes - a
+// tall tree ring and a broken hedge ring around a dark clearing. One list for
+// the lit pass and the shadow-map caster pass, tier-aware like the Garden's.
+static void DrawMidnightModels() {
+    const float G = -0.51f; // the clearing
+    const bool dressing = settings.quality >= 1;
+    const bool props = settings.quality == 2;
+    // the ring sits close in: Midnight's fog (0.020) swallows everything
+    // past ~20 units, so the dressing lives inside the clear zone, the way
+    // the old cypresses did at radius 9-14
+    int trees = settings.quality == 0 ? 6 : 10;
+    for (int i = 0; i < trees; i++) {
+        float a = (i / (float)trees) * 6.28318f + ((i * 37) % 10) * 0.03f;
+        float r = 13.0f + ((i * 53) % 5) * 0.7f;
+        float sc = 5.6f + ((i * 29) % 16) / 10.0f;
+        PlaceRoomModelC((i % 3 == 2) ? rmGTree2 : rmGTree, r * cosf(a), G, r * sinf(a), (float)((i * 47) % 360), sc);
+    }
+    if (dressing) {
+        for (int i = 0; i < 9; i++) {
+            if (i == 4) continue; // a gap in the ring
+            float a = (i / 9.0f) * 6.28318f + 0.2f;
+            PlaceRoomModelC(rmGBushLg, 11.0f * cosf(a), G, 11.0f * sinf(a), (float)((i * 61) % 360), 4.4f + ((i * 31) % 8) / 10.0f);
+        }
+        for (int i = 0; i < 4; i++) {
+            float a = 0.8f + i * 1.7f;
+            PlaceRoomModelC(rmGBush, 9.8f * cosf(a), G, 9.8f * sinf(a), (float)((i * 83) % 360), 3.2f);
+        }
+    }
+    if (props) {
+        PlaceRoomModelC(rmGRock, 8.8f, G, -5.5f, 40.0f, 1.6f);
+        PlaceRoomModelC(rmGRock, -7.5f, G, 7.2f, 190.0f, 1.3f);
+        for (int i = 0; i < 12; i++) {
+            float a = ((i * 97) % 628) / 100.0f;
+            float r = 8.2f + ((i * 41) % 30) / 10.0f;
+            PlaceRoomModelC(rmGGrass, r * cosf(a), G, r * sinf(a), (float)((i * 59) % 360), 1.5f);
+        }
+    }
+}
+static void CastMidnight() { DrawMidnightModels(); }
+
 // real projected shadows for the scene's dressing (v1.24, generalised
 // v1.27): the piece-shadow stencil technique with the shadow matrix
 // built for the ground plane and depth testing left ON, so a shadow
@@ -1255,9 +1296,10 @@ void DrawScene() {
         }
         DrawGardenDressing(!useMap && settings.shadows > 0);
         if (useMap) ApplyShadowMap(0.52f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f);
-    } else if (sc.kind == 3) { // Midnight: plank floor in the dark, cypresses, stars and the moon itself
-        GLuint floorTex = (boardTex != 0) ? boardTex : woodDarkTex;
-        SceneFloorTex(-70, -70, 70, 70, -0.51f, floorTex, 6.0f, 0.15f, 0.16f, 0.21f);
+    } else if (sc.kind == 3) { // Midnight (v1.31): a moonlit clearing in a ring of kit trees, shadow-mapped from the circling moon
+        bool useMap = settings.shadows > 0 && !RichActive() && InitShadowMap();
+        if (useMap) RenderShadowMap(CastMidnight, 20.0f, 1.0f, 60.0f);
+        SceneFloorTex(-70, -70, 70, 70, -0.51f, grassTex, 5.0f, 0.55f, 0.65f, 0.85f);
         if (grainTex != 0) {
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, grainTex);
@@ -1266,15 +1308,9 @@ void DrawScene() {
         } else {
             SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.10f, 0.11f, 0.14f);
         }
-        const float cp[5][3] = {{-11, -9, 5.2f}, {12, -8, 6.0f}, {-13, 7, 4.4f}, {10, 10, 5.4f}, {0, -14, 4.8f}};
-        for (int i = 0; i < 5; i++) {
-            glColor3f(0.035f, 0.06f, 0.05f);
-            glPushMatrix();
-                glTranslatef(cp[i][0], -0.51f, cp[i][1]);
-                glRotatef(-90.0f, 1, 0, 0);
-                glutSolidCone(0.85, cp[i][2], 12, 4);
-            glPopMatrix();
-        }
+        g_roomTint[0] = 0.36f; g_roomTint[1] = 0.46f; g_roomTint[2] = 0.36f; // the kit's day colours graded down for night; the blue comes from the moonlight itself (the oak's foliage Kd is a bright teal (0.16, 0.79, 0.67) - a blue-leaning tint pushes it to pure blue)
+        DrawMidnightModels();
+        g_roomTint[0] = 1.0f; g_roomTint[1] = 1.0f; g_roomTint[2] = 1.0f;
         glDisable(GL_LIGHTING);
         glColor3f(0.90f, 0.93f, 1.0f);
         glPointSize(1.6f);
@@ -1287,12 +1323,29 @@ void DrawScene() {
             }
         glEnd();
         float ml = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]);
+        float mx = liveLightPos[0] / ml * 52, my = liveLightPos[1] / ml * 52, mz = liveLightPos[2] / ml * 52;
         glColor3f(0.90f, 0.94f, 1.0f);
         glPushMatrix();
-            glTranslatef(liveLightPos[0] / ml * 52, liveLightPos[1] / ml * 52, liveLightPos[2] / ml * 52);
+            glTranslatef(mx, my, mz);
             glutSolidSphere(2.3, 20, 14);
         glPopMatrix();
+        { // the moon's halo: one camera-facing fan, alpha falling to the rim
+            float m[16]; glGetFloatv(GL_MODELVIEW_MATRIX, m);
+            float rx = m[0], ry = m[4], rz = m[8], ux = m[1], uy = m[5], uz = m[9];
+            glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE); glDepthMask(GL_FALSE);
+            glBegin(GL_TRIANGLE_FAN);
+                glColor4f(0.72f, 0.80f, 1.0f, 0.32f);
+                glVertex3f(mx, my, mz);
+                glColor4f(0.72f, 0.80f, 1.0f, 0.0f);
+                for (int i = 0; i <= 24; i++) {
+                    float a = i / 24.0f * 6.28318f, ca = cosf(a) * 11.0f, sa = sinf(a) * 11.0f;
+                    glVertex3f(mx + rx * ca + ux * sa, my + ry * ca + uy * sa, mz + rz * ca + uz * sa);
+                }
+            glEnd();
+            glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+        }
         glEnable(GL_LIGHTING);
+        if (useMap) ApplyShadowMap(0.55f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f);
     }
 }
 
