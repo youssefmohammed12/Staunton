@@ -1,6 +1,6 @@
 # Staunton
 
-A complete 3D chess game in a single C++ file — full rules, a built-in
+A complete 3D chess game in C++ (eight source files around a shared header) — full rules, a built-in
 engine opponent, and real Staunton piece models rendered with OpenGL/GLUT.
 
 Personal project by Youssef Mohamed. Private for now.
@@ -33,11 +33,12 @@ Personal project by Youssef Mohamed. Private for now.
   and theme there; a Controls screen presents every key; Esc pauses;
   quiet composed music loops in the background (M toggles it).
 - **Settings (v1.7)** — music and effects volume separately, shadow
-  quality (Off/Low/High), piece animation on/off and camera speed,
+  piece shadows (Off/Blob/Projected) and scene shadows on/off,
+  piece animation on/off and camera speed,
   from a Settings screen in the menu and the pause menu. Saved to
   `settings.txt` beside the game and reloaded at startup.
 
-On Shadows = High the pieces cast real projected shadows from the scene's light — and the light moves: the Garden's sun arcs across the sky, Midnight's moon circles, the Study's lamp sways. Four scenes (Classic, The Study, The Garden, Midnight) set the room, light and mood around the board — pick one in Settings or press B in game.
+On Projected, the pieces cast real projected shadows from the scene's light — and the light moves: the Garden's sun arcs across the sky, Midnight's moon circles, the Study's lamp sways. Four scenes (Classic, The Study, The Garden, Midnight) set the room, light and mood around the board — pick one in Settings (B also cycles the scene while reviewing a game).
 
 ## Controls
 

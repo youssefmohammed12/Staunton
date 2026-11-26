@@ -126,7 +126,15 @@ string PositionKey(const GameState& s) {
         if (pawnRow >= 0 && pawnRow < 8)
             for (int df = -1; df <= 1; df += 2) {
                 int f = ef + df;
-                if (f >= 0 && f < 8 && s.b[pawnRow * 8 + f] == pawnCode) { epKey = s.ep; break; }
+                if (f < 0 || f >= 8 || s.b[pawnRow * 8 + f] != pawnCode) continue;
+                // v1.41.1: presence is not enough - the capture must be
+                // legal. The rare pinned case (both pawns leaving the
+                // rank/file exposes the king) grants no extra move, so
+                // play the capture on a scratch copy and test the king
+                Move m; m.from = pawnRow * 8 + f; m.to = s.ep; m.promo = 0;
+                m.isEP = true; m.isCastleK = false; m.isCastleQ = false;
+                GameState child = s; Apply(child, m);
+                if (!InCheck(child, s.wt)) { epKey = s.ep; break; }
             }
     }
     k += to_string(epKey);
@@ -580,6 +588,7 @@ bool ParsePGN(const string& text) {
     string body;
     bool inTag = false, inBrace = false;
     int varDepth = 0;
+    bool malformed = false;
     for (size_t i = 0; i < text.size(); i++) {
         char ch = text[i];
         if (inTag) { if (ch == ']') inTag = false; continue; }
@@ -587,10 +596,21 @@ bool ParsePGN(const string& text) {
         if (ch == '[') { inTag = true; continue; }
         if (ch == '{') { inBrace = true; continue; }
         if (ch == '(') { varDepth++; continue; }
-        if (ch == ')') { if (varDepth > 0) varDepth--; continue; }
+        if (ch == ')') { if (varDepth > 0) varDepth--; else malformed = true; continue; }
         if (varDepth > 0) continue; // v1.41: variation contents are not mainline moves
         if (ch == ';') { while (i < text.size() && text[i] != '\n') i++; continue; }
+        if (ch == ']' || ch == '}') { malformed = true; continue; } // a closer with nothing open
         body += ch;
+    }
+    // v1.41.1: the structure must balance. An unclosed tag, comment or
+    // variation (or a stray closer) makes the file malformed - reject it
+    // here, before Restart(), so a truncated PGN can never replace the
+    // live game with a partial import (re-check finding #1)
+    if (inTag || inBrace || varDepth > 0) malformed = true;
+    if (malformed) {
+        statusText = "PGN load failed - the file is malformed (unbalanced brackets) - your game was kept";
+        glutPostRedisplay();
+        return false;
     }
     // v1.41: loading is transactional - snapshot the live game and restore
     // it whole if the file turns out to be invalid, instead of destroying
@@ -601,7 +621,8 @@ bool ParsePGN(const string& text) {
         vector<Move> currentLegal;
         bool gameOver, started, promoPending, aiPending, aiAfterAnim;
         bool reviewing, resignArmed, drawOfferPending, clocksOn;
-        string statusText; float aiWait;
+        string statusText, hintText; float aiWait;
+        int hintFrom, hintTo;
         int selectedFrom, lastMoveFrom, lastMoveTo, reviewPly, lastDrawDeclinePly, activeTc;
         AnimState anim; CapFlight capFlight;
     } snap;
@@ -615,6 +636,7 @@ bool ParsePGN(const string& text) {
     snap.selectedFrom = selectedFrom; snap.lastMoveFrom = lastMoveFrom; snap.lastMoveTo = lastMoveTo;
     snap.reviewPly = reviewPly; snap.lastDrawDeclinePly = lastDrawDeclinePly; snap.activeTc = activeTc;
     snap.anim = anim; snap.capFlight = capFlight;
+    snap.hintFrom = hintFrom; snap.hintTo = hintTo; snap.hintText = hintText;
     Restart();
     stringstream ss(body);
     string tok;
@@ -663,6 +685,7 @@ bool ParsePGN(const string& text) {
             selectedFrom = snap.selectedFrom; lastMoveFrom = snap.lastMoveFrom; lastMoveTo = snap.lastMoveTo;
             reviewPly = snap.reviewPly; lastDrawDeclinePly = snap.lastDrawDeclinePly; activeTc = snap.activeTc;
             anim = snap.anim; capFlight = snap.capFlight;
+            hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintText = snap.hintText;
             statusText = buf;
             glutPostRedisplay();
             return false;
@@ -820,6 +843,8 @@ void GameOverParts(string& title, string& sub) {
     else if (statusText.rfind("Time", 0) == 0) { title = whiteWins ? "White wins" : "Black wins"; sub = "on time"; }
     else if (statusText.find("resigned") != string::npos) { title = whiteWins ? "White wins" : "Black wins"; sub = "by resignation"; }
     else if (statusText.rfind("Draw", 0) == 0 && statusText.size() > 7) { title = "Draw"; sub = statusText.substr(7); }
+    else if (statusText.find("from PGN") != string::npos && statusText.find(" wins") != string::npos) { title = whiteWins ? "White wins" : "Black wins"; sub = "final result imported from PGN"; }
+    else if (statusText.find("from PGN") != string::npos && statusText.find("Draw") != string::npos) { title = "Draw"; sub = "final result imported from PGN"; }
     else { title = "Game over"; sub = statusText; }
 }
 
