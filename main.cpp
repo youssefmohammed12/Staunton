@@ -210,11 +210,12 @@ Settings settings;
 void SaveSettings() {
     FILE* f = fopen("settings.txt", "w");
     if (!f) return;
-    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\n",
+    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
-            settings.cine ? 1 : 0, settings.rich ? 1 : 0);
+            settings.cine ? 1 : 0, settings.rich ? 1 : 0,
+            settings.sceneshadow ? 1 : 0, settings.mapsize);
     fclose(f);
 }
 
@@ -236,6 +237,8 @@ void LoadSettings() {
         else if (sscanf(line, "panel=%d", &v) == 1) settings.panel = (v != 0);
         else if (sscanf(line, "cine=%d", &v) == 1) settings.cine = (v != 0);
         else if (sscanf(line, "rich=%d", &v) == 1) settings.rich = (v != 0);
+        else if (sscanf(line, "sceneshadow=%d", &v) == 1) settings.sceneshadow = (v != 0) ? 1 : 0;
+        else if (sscanf(line, "mapsize=%d", &v) == 1) settings.mapsize = (v <= 512) ? 512 : (v <= 1024) ? 1024 : 2048;
     }
     fclose(f);
 }
@@ -312,7 +315,7 @@ void OnDisplay() {
     RichBegin(sc.fogDensity > 0.0f, LS.lightPos[0], LS.lightPos[1], LS.lightPos[2]);
     DrawScene();
     if (soloIdx >= 0) { RichEnd(); return; } // solo stage: no board, no pieces
-    if (settings.shadows == 2) DrawSceneShadows(); // the scene dressing casts on the ground (v1.24/v1.27)
+    if (settings.shadows == 2 || settings.sceneshadow == 1) DrawSceneShadows(); // the scene dressing casts on the ground (v1.24/v1.27; the stencil pass is the map's fallback, so scene shadows alone can call it too, v1.33)
     float defSpec[4] = {0.4f, 0.4f, 0.4f, 1.0f};
     glMaterialfv(GL_FRONT, GL_SPECULAR, defSpec);
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);

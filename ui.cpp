@@ -360,18 +360,47 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 8;
+const int GRAPHICS_ROWS = 11;
+
+// The preset architecture (v1.33): a preset is just a named bundle of
+// the four tier options under it. The label is computed live - the
+// moment any option diverges from every bundle, the preset reads
+// Custom. {shadows, sceneshadow, detail, mapsize index}
+static const int PRESET_VALS[3][4] = { {1, 0, 0, 0}, {2, 1, 1, 1}, {2, 1, 2, 2} };
+static const int PRESET_MAPSIZE[3] = {512, 1024, 2048};
+
+static int MapSizeIdx() { return settings.mapsize <= 512 ? 0 : settings.mapsize <= 1024 ? 1 : 2; }
+
+static int CurrentPreset() { // 0 Low, 1 Medium, 2 High, -1 Custom
+    int cur[4] = {settings.shadows, settings.sceneshadow, settings.quality, MapSizeIdx()};
+    for (int p = 0; p < 3; p++) {
+        bool match = true;
+        for (int k = 0; k < 4; k++) if (cur[k] != PRESET_VALS[p][k]) match = false;
+        if (match) return p;
+    }
+    return -1;
+}
+
+static void ApplyPreset(int p) {
+    settings.shadows = PRESET_VALS[p][0];
+    settings.sceneshadow = PRESET_VALS[p][1];
+    settings.quality = PRESET_VALS[p][2];
+    settings.mapsize = PRESET_MAPSIZE[PRESET_VALS[p][3]];
+}
 
 string GraphicsRowLabel(int i) {
     switch (i) {
-        case 0: return string("Shadows: ") + (settings.shadows == 0 ? "Off" : settings.shadows == 1 ? "Low" : "High");
-        case 1: return string("Piece animation: ") + (settings.anim ? "On" : "Off");
-        case 2: return string("Quality: ") + (settings.quality == 0 ? "Low" : settings.quality == 1 ? "Medium" : "High");
-        case 3: return string("Performance overlay: ") + (settings.perf ? "On" : "Off");
-        case 4: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
-        case 5: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
-        case 6: return string("Renderer: ") + (settings.rich ? "Rich (Beta)" : "Classic");
-        case 7: return "Back";
+        case 0: { int p = CurrentPreset(); return string("Preset: ") + (p == 0 ? "Low" : p == 1 ? "Medium" : p == 2 ? "High" : "Custom"); }
+        case 1: return string("Shadows: ") + (settings.shadows == 0 ? "Off" : settings.shadows == 1 ? "Blob" : "Projected");
+        case 2: return string("Scene shadows: ") + (settings.sceneshadow ? "On" : "Off");
+        case 3: return string("Scene detail: ") + (settings.quality == 0 ? "Low" : settings.quality == 1 ? "Medium" : "High");
+        case 4: return string("Shadow map: ") + to_string(settings.mapsize);
+        case 5: return string("Piece animation: ") + (settings.anim ? "On" : "Off");
+        case 6: return string("Performance overlay: ") + (settings.perf ? "On" : "Off");
+        case 7: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
+        case 8: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
+        case 9: return string("Renderer: ") + (settings.rich ? "Rich (Beta)" : "Classic");
+        case 10: return "Back";
     }
     return "";
 }
@@ -384,13 +413,16 @@ void GraphicsBack() {
 void GraphicsAdjust(int dir) {
     arrowPopRow = graphicsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     switch (graphicsSel) {
-        case 0: settings.shadows = (settings.shadows + dir + 3) % 3; break;
-        case 1: if (dir != 0) settings.anim = !settings.anim; break;
-        case 2: settings.quality = (settings.quality + dir + 3) % 3; break;
-        case 3: if (dir != 0) settings.perf = !settings.perf; break;
-        case 4: if (dir != 0) ToggleFullscreen(); break;
-        case 5: if (dir != 0) { settings.cine = !settings.cine; ApplyCinematic(); } break;
-        case 6: if (dir != 0) settings.rich = !settings.rich; break;
+        case 0: { int p = CurrentPreset(); int np = (p < 0) ? (dir > 0 ? 0 : 2) : (p + dir + 3) % 3; ApplyPreset(np); break; }
+        case 1: settings.shadows = (settings.shadows + dir + 3) % 3; break;
+        case 2: if (dir != 0) settings.sceneshadow = settings.sceneshadow ? 0 : 1; break;
+        case 3: settings.quality = (settings.quality + dir + 3) % 3; break;
+        case 4: settings.mapsize = PRESET_MAPSIZE[(MapSizeIdx() + dir + 3) % 3]; break;
+        case 5: if (dir != 0) settings.anim = !settings.anim; break;
+        case 6: if (dir != 0) settings.perf = !settings.perf; break;
+        case 7: if (dir != 0) ToggleFullscreen(); break;
+        case 8: if (dir != 0) { settings.cine = !settings.cine; ApplyCinematic(); } break;
+        case 9: if (dir != 0) settings.rich = !settings.rich; break;
     }
     SaveSettings();
     EnsureTiersForSettings();

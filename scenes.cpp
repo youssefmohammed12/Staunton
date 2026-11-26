@@ -966,19 +966,25 @@ static void* SMGetProc(const char* name) {
 #endif
 }
 
-static const int SM_SIZE = 2048;
 static GLuint smTex = 0, smFbo = 0;
 static bool smTried = false, smOK = false;
+static int smBuiltSize = 0; // the resolution smTex was built at (v1.33: the map size is a setting)
 static float smPlanes[4][4];
 
 static bool InitShadowMap() {
-    if (smTried) return smOK;
-    smTried = true;
-    pGenFramebuffers = (PFNGENFBO)SMGetProc("glGenFramebuffers");
-    pBindFramebuffer = (PFNBINDFBO)SMGetProc("glBindFramebuffer");
-    pFramebufferTexture2D = (PFNFBOTEX)SMGetProc("glFramebufferTexture2D");
-    pCheckFramebufferStatus = (PFNCHECKFBO)SMGetProc("glCheckFramebufferStatus");
-    if (!pGenFramebuffers || !pBindFramebuffer || !pFramebufferTexture2D || !pCheckFramebufferStatus || !pActiveTexture) return false;
+    if (smOK && smBuiltSize == settings.mapsize) return true;
+    if (smTried && !smOK && smBuiltSize == settings.mapsize) return false; // failed at this size before
+    if (!smTried) {
+        smTried = true;
+        pGenFramebuffers = (PFNGENFBO)SMGetProc("glGenFramebuffers");
+        pBindFramebuffer = (PFNBINDFBO)SMGetProc("glBindFramebuffer");
+        pFramebufferTexture2D = (PFNFBOTEX)SMGetProc("glFramebufferTexture2D");
+        pCheckFramebufferStatus = (PFNCHECKFBO)SMGetProc("glCheckFramebufferStatus");
+        if (!pGenFramebuffers || !pBindFramebuffer || !pFramebufferTexture2D || !pCheckFramebufferStatus || !pActiveTexture) return false;
+        pGenFramebuffers(1, &smFbo);
+    }
+    if (!pGenFramebuffers) return false;
+    if (smTex != 0) glDeleteTextures(1, &smTex); // a size change rebuilds the depth texture on the same FBO
     glGenTextures(1, &smTex);
     glBindTexture(GL_TEXTURE_2D, smTex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -989,13 +995,13 @@ static bool InitShadowMap() {
     glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
     glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, SM_SIZE, SM_SIZE, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, 0);
-    pGenFramebuffers(1, &smFbo);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, settings.mapsize, settings.mapsize, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, 0);
     pBindFramebuffer(GL_FRAMEBUFFER_SM, smFbo);
     pFramebufferTexture2D(GL_FRAMEBUFFER_SM, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, smTex, 0);
     glDrawBuffer(GL_NONE);
     glReadBuffer(GL_NONE);
     smOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
+    smBuiltSize = settings.mapsize;
     pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
     glBindTexture(GL_TEXTURE_2D, 0);
     return smOK;
@@ -1015,7 +1021,7 @@ static void RenderShadowMap(void (*casters)(), float half, float nearP, float fa
     GLint vp[4];
     glGetIntegerv(GL_VIEWPORT, vp);
     pBindFramebuffer(GL_FRAMEBUFFER_SM, smFbo);
-    glViewport(0, 0, SM_SIZE, SM_SIZE);
+    glViewport(0, 0, smBuiltSize, smBuiltSize);
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
     glLoadIdentity();
@@ -1150,7 +1156,7 @@ void ApplyBoardShadowMap() {
 }
 
 static bool StudyMapActive() {
-    return settings.scene == 1 && settings.shadows == 2 && settings.quality >= 1 && !RichActive() && InitShadowMap();
+    return settings.scene == 1 && settings.sceneshadow == 1 && !RichActive() && InitShadowMap(); // v1.33: the map answers to its own switch, not to the piece-shadow and detail tiers
 }
 
 static void CastStudy() { DrawStudyFurniture(true); }
@@ -1336,7 +1342,7 @@ void DrawScene() {
         glEnable(GL_LIGHTING);
         if (useMap) { ApplyShadowMap(0.50f, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f); g_boardRecvPending = true; g_boardRecvStrength = 0.50f; }
     } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
-        bool useMap = settings.shadows > 0 && !RichActive() && InitShadowMap();
+        bool useMap = settings.sceneshadow == 1 && !RichActive() && InitShadowMap();
         if (useMap) RenderShadowMap(CastGarden, 20.0f, 10.0f, 56.0f);
         SceneFloorTex(-70, -70, 70, 70, -0.51f, grassTex, 5.0f, 1.0f, 1.0f, 1.0f);
         if (grainTex != 0) {
@@ -1347,10 +1353,10 @@ void DrawScene() {
         } else {
             SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.62f, 0.62f, 0.60f);
         }
-        DrawGardenDressing(!useMap && settings.shadows > 0);
+        DrawGardenDressing(!useMap && settings.sceneshadow == 1); // the decal fallback serves only when scene shadows are wanted but the map is unavailable
         if (useMap) { ApplyShadowMap(0.52f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.52f; }
     } else if (sc.kind == 3) { // Midnight (v1.32): an ancient temple courtyard, shadow-mapped from the circling moon
-        bool useMap = settings.shadows > 0 && !RichActive() && InitShadowMap();
+        bool useMap = settings.sceneshadow == 1 && !RichActive() && InitShadowMap();
         if (useMap) RenderShadowMap(CastMidnight, 20.0f, 1.0f, 60.0f);
         SceneFloorTex(-70, -70, 70, 70, -0.51f, grainTex != 0 ? grainTex : grassTex, 7.0f, 0.34f, 0.36f, 0.44f); // the courtyard's stone
         if (grainTex != 0) {

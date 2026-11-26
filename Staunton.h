@@ -79,6 +79,8 @@ struct Settings {
     bool panel = true; // info side plate expanded (Tab toggles, v1.17.1)
     bool cine = false; // cinematic camera (Graphics tab / V, v1.18)
     bool rich = false; // Rich renderer: per-pixel PBR-ish lighting (Graphics tab, v1.20)
+    int sceneshadow = 1; // scene shadow map on/off, its own switch (Graphics tab, v1.33)
+    int mapsize = 2048;  // shadow map resolution: 512 / 1024 / 2048 (Graphics tab, v1.33)
 };
 struct GameState {
     int b[64];
