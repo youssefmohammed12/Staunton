@@ -1058,6 +1058,15 @@ static void RenderShadowMapEx(void (*casters)(), float half, float nearP, float 
     float P[16], V[16], PV[16], M[16];
     glGetFloatv(GL_PROJECTION_MATRIX, P);
     glGetFloatv(GL_MODELVIEW_MATRIX, V);
+    {   // v1.40: snap the light's view to the map's texel grid - a swaying
+        // lamp or a circling moon otherwise drags every texel boundary
+        // across the surfaces and the shadows boil; snapped, the map is
+        // stable under small light motion
+        float texelWorld = 2.0f * half / (float)smBuiltSize;
+        V[12] = floorf(V[12] / texelWorld + 0.5f) * texelWorld;
+        V[13] = floorf(V[13] / texelWorld + 0.5f) * texelWorld;
+        glLoadMatrixf(V);
+    }
     MatMul4(PV, P, V);
     const float bias[16] = {0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 0.5f, 0, 0.5f, 0.5f, 0.5f, 1.0f};
     MatMul4(M, bias, PV);
@@ -1348,7 +1357,7 @@ static void GroundShadowPass(float planeY, void (*casters)(),
 
 void DrawSceneShadows() {
     if (soloIdx >= 0 || settings.quality != 2) return; // High tier only
-    if (StudyMapActive()) return; // the shadow map serves the Study now; the stencil pass is its fallback
+    if (StudyMapActive() && !RichActive()) return; // the shadow map serves the Study in Classic; in Rich the stencil pass is the furniture's shadow system (v1.40)
     if (settings.scene == 1) { // the Study: floor plane, rug on top
         const float FY = -4.2f;
         GroundShadowPass(FY, CastStudy, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f, 0.0f, 0.0f);
@@ -1516,7 +1525,7 @@ void DrawScene() {
     if (sc.kind == 0) return;
     if (sc.kind == 1) { // The Study (v1.23): a real room dressed from the Kenney stylised kit - flat colours, no textures to smear
         if (soloIdx >= 0) { DrawSoloStage(); return; }
-        bool useMap = StudyMapActive();
+        bool useMap = StudyMapActive() && !RichActive(); // v1.40: in Rich the Study's furniture shadows belong to the stencil pass (exact projections, nothing sampled, nothing boils); the map serves the other scenes
         if (useMap) RenderShadowMap(CastStudy, 27.0f, 4.0f, 50.0f);
         const float FY = -4.2f;          // the room floor
         const float TT = -0.516f;        // the table top the board rests on
