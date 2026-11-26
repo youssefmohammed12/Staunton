@@ -776,3 +776,8 @@ Rich path renders the new room without artifacts.
 
 - The shadow-map system is generalised (per-scene casters, frustum and receiver quads; one 2048 map serves both scenes) and now serves the Study: at Shadows = Projected and Medium quality or better, the furniture's shadows come from the map, rendered each frame from the live lamp position, so they still sway with the lamp. The contact quads are suppressed in map mode so nothing is shaded twice. The stencil ground pass remains as the fallback for when shadow mapping is unavailable or Rich mode is on, and the Garden's mapping is unchanged in behaviour.
 - Verification: builds clean on Linux and Windows; capture diffs confirm the Study's map darkens the floor against the unmapped render and that the shadows move with the lamp's sway; the Garden renders as before.
+
+## v1.30.1 - Study: a static anchor under the board table
+
+- In shadow-map mode the board table's contact pool stays on at reduced strength (0.12 against the usual 0.18) while every other contact remains suppressed. The map's cast shadow of the tall table slides roughly 1.5x the lamp's sway across the rug; with no static shade beneath it the table read as unsteady. The still pool anchors it, and the cast shadow moves around the anchor. All other behaviour is unchanged.
+- Verification: builds clean on Linux and Windows; the mapped render darkens against the shadowless render and the scene is otherwise identical.

@@ -683,7 +683,11 @@ void DrawStudyFurniture(bool shadows) {
         PlaceRoomModel(rmKTable, -2.94f, FY,  2.95f, 0, 7.0f, tsy, 13.1f);
         PlaceRoomModel(rmKTable,  2.94f, FY,  2.95f, 0, 7.0f, tsy, 13.1f);
     }
-    if (!shadows) ContactShadow(0, 0, FY + 0.045f, 12.8f, 12.8f, lx, lz, 0.18f * ca);
+    if (!shadows) { // the board table's grounding pool; in shadow-map mode it stays on, fainter, as a static anchor while the map's cast shadow moves around it (v1.30.1)
+        bool saveSuppress = g_suppressContacts; g_suppressContacts = false;
+        ContactShadow(0, 0, FY + 0.045f, 12.8f, 12.8f, lx, lz, (saveSuppress ? 0.12f : 0.18f) * ca);
+        g_suppressContacts = saveSuppress;
+    }
     // the players' armchairs on the two playing sides, slightly angled
     PlaceRoomModelC(rmKLounge, -1.2f, FY, 9.6f, -10.0f, 8.75f);
     PlaceRoomModelC(rmKLounge, 1.2f, FY, -9.6f, 170.0f, 8.75f);
