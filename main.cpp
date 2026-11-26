@@ -321,13 +321,15 @@ void OnDisplay() {
     glMaterialfv(GL_FRONT, GL_SPECULAR, defSpec);
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
 
-    RichSetSurface(0.0f, 0.0f, 1.30f); // the board, frame and pieces are the game's lacquer (v1.36)
-    RichSetMaterial(0.38f, 0.5f);
+    RichSetSurface(0.0f, 0.0f, 1.30f); // frame, board and pieces each get their own material (v1.36, split v1.36.2)
+    RichSetMaterial(0.38f, 0.35f); // the frame: lacquer, its reflection softened
     DrawFrame();
+    RichSetMaterial(0.85f, 0.10f); // the board top: satin - a flat expanse turns the lacquer's reflection into a sheen band at grazing angles
     DrawBoard();
     ApplyBoardShadowMap(); // the scene's shadow map, continued onto the board top (flagged by DrawScene)
     if (settings.shadows == 2) DrawProjectedShadows();
 
+    RichSetMaterial(0.38f, 0.5f); // the pieces keep the full lacquer
     for (int sq = 0; sq < 64; sq++) {
         if (state.b[sq] == 0) continue;
         if (anim.active && sq == anim.to) continue;
