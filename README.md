@@ -32,7 +32,7 @@ Personal project by Youssef Mohamed. Private for now.
   orbiting board: pick the mode, difficulty, your colour, time control
   and theme there; a Controls screen presents every key; Esc pauses;
   quiet composed music loops in the background (M toggles it).
-- **Settings (v1.7)** — music and effects volume separately, shadow
+- **Settings (v1.7)** — music and effects volume separately,
   piece shadows (Off/Blob/Projected) and scene shadows on/off,
   piece animation on/off and camera speed,
   from a Settings screen in the menu and the pause menu. Saved to

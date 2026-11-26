@@ -593,12 +593,15 @@ bool ParsePGN(const string& text) {
         char ch = text[i];
         if (inTag) { if (ch == ']') inTag = false; continue; }
         if (inBrace) { if (ch == '}') inBrace = false; continue; }
+        // v1.41.2: a ';' comment runs to end-of-line and is recognised
+        // BEFORE any structural character, inside variations too - its
+        // contents (brackets included) must never touch the depth counter
+        if (ch == ';') { while (i < text.size() && text[i] != '\n') i++; continue; }
         if (ch == '[') { inTag = true; continue; }
         if (ch == '{') { inBrace = true; continue; }
         if (ch == '(') { varDepth++; continue; }
         if (ch == ')') { if (varDepth > 0) varDepth--; else malformed = true; continue; }
         if (varDepth > 0) continue; // v1.41: variation contents are not mainline moves
-        if (ch == ';') { while (i < text.size() && text[i] != '\n') i++; continue; }
         if (ch == ']' || ch == '}') { malformed = true; continue; } // a closer with nothing open
         body += ch;
     }
@@ -838,13 +841,23 @@ void OfferDraw() {
 
 void GameOverParts(string& title, string& sub) {
     bool whiteWins = statusText.find("White wins") != string::npos;
-    if (statusText.rfind("Checkmate", 0) == 0) { title = whiteWins ? "White wins" : "Black wins"; sub = "by checkmate"; }
-    else if (statusText.rfind("Stalemate", 0) == 0) { title = "Draw"; sub = "by stalemate"; }
-    else if (statusText.rfind("Time", 0) == 0) { title = whiteWins ? "White wins" : "Black wins"; sub = "on time"; }
-    else if (statusText.find("resigned") != string::npos) { title = whiteWins ? "White wins" : "Black wins"; sub = "by resignation"; }
-    else if (statusText.rfind("Draw", 0) == 0 && statusText.size() > 7) { title = "Draw"; sub = statusText.substr(7); }
-    else if (statusText.find("from PGN") != string::npos && statusText.find(" wins") != string::npos) { title = whiteWins ? "White wins" : "Black wins"; sub = "final result imported from PGN"; }
-    else if (statusText.find("from PGN") != string::npos && statusText.find("Draw") != string::npos) { title = "Draw"; sub = "final result imported from PGN"; }
+    bool imported = statusText.find("from PGN") != string::npos;
+    // v1.41.2: an imported finished game carries the loader's prefix
+    // ("Loaded N moves from PGN - "); judge the ending by what follows it,
+    // so a mate or stalemate reached on the board keeps its real reason
+    // instead of collapsing into the generic imported-result line
+    string s = statusText;
+    if (imported) {
+        size_t p = s.find("from PGN - ");
+        if (p != string::npos) s = s.substr(p + 11);
+    }
+    if (s.rfind("Checkmate", 0) == 0) { title = whiteWins ? "White wins" : "Black wins"; sub = "by checkmate"; }
+    else if (s.rfind("Stalemate", 0) == 0) { title = "Draw"; sub = "by stalemate"; }
+    else if (s.rfind("Time", 0) == 0) { title = whiteWins ? "White wins" : "Black wins"; sub = "on time"; }
+    else if (s.find("resigned") != string::npos) { title = whiteWins ? "White wins" : "Black wins"; sub = "by resignation"; }
+    else if (s.rfind("Draw", 0) == 0 && s.size() > 7) { title = "Draw"; sub = s.substr(7); }
+    else if (imported && s.find(" wins") != string::npos) { title = whiteWins ? "White wins" : "Black wins"; sub = "final result imported from PGN"; }
+    else if (imported && s.find("Draw") != string::npos) { title = "Draw"; sub = "final result imported from PGN"; }
     else { title = "Game over"; sub = statusText; }
 }
 
