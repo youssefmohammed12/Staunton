@@ -9,9 +9,9 @@
 // v1.42: the search measures time on the monotonic clock, not GLUT's -
 // GLUT entry points belong to the main thread, and the AI search now runs
 // on a worker thread
-static int NowMs() {
+static long long NowMs() {
     using namespace std::chrono;
-    return (int)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    return (long long)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 static std::mt19937 aiRng((unsigned)std::chrono::steady_clock::now().time_since_epoch().count());
 static std::mutex searchMutex; // one search at a time, whichever thread asks
@@ -996,11 +996,12 @@ void OrderMoves(const GameState& s, vector<Move>& mv) {
 // think-time budget (v1.12.2): iterative deepening under a hard
 // deadline - the search unwinds when the budget is spent and the
 // best move of the last COMPLETED depth is played.
-int searchDeadlineMs = 2000000000;
+long long searchDeadlineMs = 4000000000000LL;
 std::atomic<bool> searchAborted{false};
+std::atomic<bool> searchCancel{false}; // v1.42.1: set only by shutdown, never reset by a search
 long searchNodes = 0;
 inline void SearchTick() {
-    if ((++searchNodes & 1023) == 0 && NowMs() > searchDeadlineMs)
+    if ((++searchNodes & 1023) == 0 && (searchCancel || NowMs() > searchDeadlineMs))
         searchAborted = true;
 }
 
@@ -1094,7 +1095,6 @@ bool TryBookMove(const GameState& pos, const string& hist, Move& out) {
 
 // ----------------------------- AI & hint -----------------------------
 bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, int& outScore) {
-    searchAborted = false;
     vector<Move> mv = LegalMoves(root, root.wt);
     if (mv.empty()) return false;
     OrderMoves(root, mv);
@@ -1125,15 +1125,16 @@ bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, i
 // The search control block is shared with ShowHint, so it runs under
 // searchMutex; only one search exists at any moment.
 static bool ComputeAIMove(const GameState& pos, const string& hist, int level, Move& out, int& msOut) {
-    int t0 = NowMs();
+    long long t0 = NowMs();
     std::lock_guard<std::mutex> searchLock(searchMutex);
+    searchAborted = false; // v1.42.1: reset once, here - a shutdown arriving mid-search is never undone by an iteration
     Move bookMove;
-    if (TryBookMove(pos, hist, bookMove)) { out = bookMove; msOut = NowMs() - t0; return true; }
+    if (TryBookMove(pos, hist, bookMove)) { out = bookMove; msOut = (int)(NowMs() - t0); return true; }
     vector<Move> mv = LegalMoves(pos, pos.wt);
     if (mv.empty()) return false;
     if (level == 0 && mv.size() > 1 && aiRng() % 8 == 0) {
         out = mv[aiRng() % mv.size()];
-        msOut = NowMs() - t0;
+        msOut = (int)(NowMs() - t0);
         return true;
     }
     int maxDepth = (level == 0) ? 2 : (level == 1) ? 3 : 4;
@@ -1152,10 +1153,10 @@ static bool ComputeAIMove(const GameState& pos, const string& hist, int level, M
         }
         if (searchAborted) break;
     }
-    searchDeadlineMs = 2000000000;
+    searchDeadlineMs = 4000000000000LL;
     if (!have) { OrderMoves(pos, mv); chosen = mv[0]; }
     out = chosen;
-    msOut = NowMs() - t0;
+    msOut = (int)(NowMs() - t0);
     return true;
 }
 
@@ -1229,7 +1230,8 @@ bool AIPendingMove(Move& out, int& msOut) {
 void AIPendingConsume() { aiHeld = false; }
 
 void AIThinkShutdown() {
-    searchAborted = true; // the worker unwinds at its next tick check
+    searchCancel = true; // dedicated flag: nothing in the search ever clears it
+    searchAborted = true;
     if (aiThread.joinable()) aiThread.join();
     aiBusy = false;
 }
@@ -1256,7 +1258,7 @@ void ShowHint() {
         if (searchAborted) break;
         if (sc > bestScore) { bestScore = sc; best = mv[i]; }
     }
-    searchDeadlineMs = 2000000000;
+    searchDeadlineMs = 4000000000000LL;
     hintFrom = best.from;
     hintTo = best.to;
     hintText = "Hint: " + Notation(state, best, mv);

@@ -1,4 +1,5 @@
 #include "Staunton.h"
+#include <GL/freeglut_ext.h> // glutCloseFunc (v1.42.1)
 
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
@@ -414,7 +415,8 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.42");
+    glutCreateWindow("Chess - Staunton v1.42.1");
+    glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);

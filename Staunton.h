@@ -235,7 +235,7 @@ extern const int PST_BISHOP[64];
 extern const int PST_ROOK[64];
 extern const int PST_QUEEN[64];
 extern const int PST_KING[64];
-extern int searchDeadlineMs;
+extern long long searchDeadlineMs;
 extern std::atomic<bool> searchAborted;
 extern long searchNodes;
 extern const char* BOOK_LINES[];

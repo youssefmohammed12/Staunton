@@ -565,7 +565,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.42", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.42.1", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 
@@ -1078,12 +1078,18 @@ void OnTimer(int) {
     // applied here, on the main thread, once both are done. The frame
     // loop never blocks on the search.
     AIThinkService();
+    // v1.42.1: the think starts when the turn is OWED (aiAfterAnim counts),
+    // so the search genuinely overlaps the opponent's move animation; only
+    // the APPLICATION of the move waits for the animation and the pause
+    if (!reviewing && ui == UI_GAME && !paused && aiEnabled && !gameOver && state.wt == aiPlaysWhite
+        && (aiPending || aiAfterAnim)) {
+        Move pm; int pms = 0;
+        if (!AIPendingMove(pm, pms) && !AIThinkBusy()) AIThinkStart();
+    }
     if (aiPending && !reviewing && ui == UI_GAME && !paused) {
         aiWait += dt;
         Move pendingMove; int pendingMs = 0;
         bool haveMove = AIPendingMove(pendingMove, pendingMs);
-        if (!haveMove && !AIThinkBusy() && aiEnabled && !gameOver && state.wt == aiPlaysWhite)
-            AIThinkStart();
         if (haveMove && aiWait >= 0.5f && aiEnabled && !gameOver && state.wt == aiPlaysWhite) {
             AIPendingConsume();
             aiPending = false;
