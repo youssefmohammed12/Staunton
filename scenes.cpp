@@ -1296,6 +1296,58 @@ void DrawSceneShadows() {
     }
 }
 
+// -------------------- drifting motes (v1.34) --------------------
+// One soft-particle system for every scene's air: dust in the Study's
+// lamplight, pollen over the Garden, dust in the Midnight moonlight.
+// Camera-facing triangle fans with a fading rim - no textures, no
+// extensions - so the Rich renderer inherits them unchanged.
+static float MoteRand(int i, int k) {
+    float v = sinf(i * 127.1f + k * 311.7f) * 43758.5453f;
+    return v - floorf(v);
+}
+
+static void DrawMotes(int count, float cx, float cy, float cz,
+                      float hx, float hy, float hz,
+                      float r, float g, float b, float alpha, float size, float t) {
+    if (count <= 0) return;
+    float m[16]; glGetFloatv(GL_MODELVIEW_MATRIX, m);
+    float rx = m[0], ry = m[4], rz = m[8], ux = m[1], uy = m[5], uz = m[9];
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_TEXTURE_2D);
+    ShaderFlat();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glDepthMask(GL_FALSE);
+    glBegin(GL_TRIANGLES);
+    for (int i = 0; i < count; i++) {
+        float bx = (MoteRand(i, 1) * 2.0f - 1.0f) * hx;
+        float by = (MoteRand(i, 2) * 2.0f - 1.0f) * hy;
+        float bz = (MoteRand(i, 3) * 2.0f - 1.0f) * hz;
+        float ph = MoteRand(i, 4) * 6.28318f;
+        float span = hx * 2.0f; // drift with the air, wrapping inside the volume
+        float dx = bx + t * (0.10f + MoteRand(i, 5) * 0.15f);
+        dx = dx - floorf((dx + hx) / span) * span;
+        float x = cx + dx;
+        float y = cy + by + sinf(t * 0.35f + ph) * 0.28f;
+        float z = cz + bz + cosf(t * 0.22f + ph * 1.7f) * 0.22f;
+        float tw = 0.55f + 0.45f * sinf(t * (0.4f + MoteRand(i, 6) * 0.5f) + ph * 3.0f);
+        float edge = (1.0f - fabsf(by) / hy) * 0.6f + 0.4f; // fade toward the volume's ceiling and floor
+        float a = alpha * tw * edge;
+        float sz = size * (0.7f + MoteRand(i, 7) * 0.6f);
+        for (int k = 0; k < 6; k++) {
+            float a1 = k / 6.0f * 6.28318f, a2 = (k + 1) / 6.0f * 6.28318f;
+            glColor4f(r, g, b, a);
+            glVertex3f(x, y, z);
+            glColor4f(r, g, b, 0.0f);
+            glVertex3f(x + (rx * cosf(a1) + ux * sinf(a1)) * sz, y + (ry * cosf(a1) + uy * sinf(a1)) * sz, z + (rz * cosf(a1) + uz * sinf(a1)) * sz);
+            glVertex3f(x + (rx * cosf(a2) + ux * sinf(a2)) * sz, y + (ry * cosf(a2) + uy * sinf(a2)) * sz, z + (rz * cosf(a2) + uz * sinf(a2)) * sz);
+        }
+    }
+    glEnd();
+    glPopAttrib();
+}
+
 void DrawScene() {
     const SceneDef& sc = SCENES[settings.scene];
     if (sc.kind == 0) return;
@@ -1338,9 +1390,27 @@ void DrawScene() {
             glTranslatef(lx, ly, lz);
             glutSolidSphere(0.30, 14, 10);
         glPopMatrix();
+        { // the bulb's glow (v1.34): a soft halo at the light's own position, the moon-halo trick at lamp scale, so the light reads as a source
+            float m[16]; glGetFloatv(GL_MODELVIEW_MATRIX, m);
+            float rx = m[0], ry = m[4], rz = m[8], ux = m[1], uy = m[5], uz = m[9];
+            glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE); glDepthMask(GL_FALSE);
+            glBegin(GL_TRIANGLE_FAN);
+                glColor4f(1.0f, 0.86f, 0.58f, 0.20f);
+                glVertex3f(lx, ly, lz);
+                glColor4f(1.0f, 0.86f, 0.58f, 0.0f);
+                for (int i = 0; i <= 20; i++) {
+                    float a = i / 20.0f * 6.28318f, ca = cosf(a) * 1.7f, sa = sinf(a) * 1.7f;
+                    glVertex3f(lx + rx * ca + ux * sa, ly + ry * ca + uy * sa, lz + rz * ca + uz * sa);
+                }
+            glEnd();
+            glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+        }
         ShaderLit();
         glEnable(GL_LIGHTING);
         if (useMap) { ApplyShadowMap(0.50f, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f); g_boardRecvPending = true; g_boardRecvStrength = 0.50f; }
+        DrawMotes(settings.quality == 2 ? 130 : settings.quality == 1 ? 65 : 0,
+                  lx, ly - 1.3f, lz, 3.4f, 2.6f, 3.4f,
+                  1.0f, 0.90f, 0.70f, 0.16f, 0.055f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // dust hanging in the lamplight, swaying with the lamp
     } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
         bool useMap = settings.sceneshadow == 1 && !RichActive() && InitShadowMap();
         if (useMap) RenderShadowMap(CastGarden, 20.0f, 10.0f, 56.0f);
@@ -1355,6 +1425,9 @@ void DrawScene() {
         }
         DrawGardenDressing(!useMap && settings.sceneshadow == 1); // the decal fallback serves only when scene shadows are wanted but the map is unavailable
         if (useMap) { ApplyShadowMap(0.52f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.52f; }
+        DrawMotes(settings.quality == 2 ? 160 : settings.quality == 1 ? 80 : 0,
+                  0, 1.7f, 0, 11.0f, 1.8f, 11.0f,
+                  1.0f, 0.95f, 0.75f, 0.13f, 0.06f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // pollen on the air
     } else if (sc.kind == 3) { // Midnight (v1.32): an ancient temple courtyard, shadow-mapped from the circling moon
         bool useMap = settings.sceneshadow == 1 && !RichActive() && InitShadowMap();
         if (useMap) RenderShadowMap(CastMidnight, 20.0f, 1.0f, 60.0f);
@@ -1403,6 +1476,9 @@ void DrawScene() {
         }
         glEnable(GL_LIGHTING);
         if (useMap) { ApplyShadowMap(0.55f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.55f; }
+        DrawMotes(settings.quality == 2 ? 90 : settings.quality == 1 ? 45 : 0,
+                  0, 2.3f, 0, 9.0f, 2.4f, 9.0f,
+                  0.75f, 0.85f, 1.0f, 0.12f, 0.05f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // dust in the moonlight
     }
 }
 
