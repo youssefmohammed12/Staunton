@@ -302,6 +302,7 @@ void OnDisplay() {
     glLightfv(GL_LIGHT0, GL_DIFFUSE, lightCol);
     float lightAmb[4] = {LS.amb[0], LS.amb[1], LS.amb[2], 1.0f};
     glLightfv(GL_LIGHT0, GL_AMBIENT, lightAmb);
+    glDisable(GL_LIGHT1); // off by default every frame; the Study's floor lamp enables it for itself (v1.35)
     if (sc.fogDensity > 0.0f) {
         float fogCol[4] = {LS.fogCol[0], LS.fogCol[1], LS.fogCol[2], 1.0f};
         glEnable(GL_FOG);

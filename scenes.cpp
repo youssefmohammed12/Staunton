@@ -795,6 +795,8 @@ static void PlantShadow(float x, float z, float r, float h, float strength) {
 // the Garden's dressing (v1.27): Kenney Nature Kit models on the
 // lawn - one list for the render and the ground shadow pass, the
 // same pattern as the Study furniture
+static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, float s, float phase); // defined with the scene helpers below (v1.35)
+
 static void DrawGardenModels() {
     const float G = -0.51f; // the lawn
     const bool dressing = settings.quality >= 1;
@@ -811,12 +813,12 @@ static void DrawGardenModels() {
             PlaceRoomModelC(rmGBushLg, x, G, z, (float)((i * 71 + side * 31) % 180), sc);
         }
     }
-    // five trees: oaks and defaults mixed, at the old tree spots and the back corners
-    PlaceRoomModelC(rmGTree, -10.5f, G, -8.5f, 20.0f, 5.2f);
-    PlaceRoomModelC(rmGTree, 10.5f, G, -8.5f, 140.0f, 4.7f);
-    PlaceRoomModelC(rmGTree2, -11.0f, G, 11.0f, 75.0f, 3.9f);
-    PlaceRoomModelC(rmGTree, 11.5f, G, 10.8f, 260.0f, 4.9f);
-    PlaceRoomModelC(rmGTree2, 0.0f, G, -10.3f, 310.0f, 3.1f);
+    // five trees: oaks and defaults mixed, at the old tree spots and the back corners - swaying gently since v1.35
+    PlaceTreeSway(rmGTree, -10.5f, -8.5f, 20.0f, 5.2f, 0.0f);
+    PlaceTreeSway(rmGTree, 10.5f, -8.5f, 140.0f, 4.7f, 1.9f);
+    PlaceTreeSway(rmGTree2, -11.0f, 11.0f, 75.0f, 3.9f, 3.7f);
+    PlaceTreeSway(rmGTree, 11.5f, 10.8f, 260.0f, 4.9f, 5.3f);
+    PlaceTreeSway(rmGTree2, 0.0f, -10.3f, 310.0f, 3.1f, 2.6f);
     if (dressing) {
         // spiky accent bushes at the slab corners
         PlaceRoomModelC(rmGBush, -7.6f, G, -6.4f, 15.0f, 3.4f);
@@ -1195,6 +1197,22 @@ static void StoneBeam(float x, float y, float z, float yawDeg) {
     glPopMatrix();
 }
 
+// a brazier's stone (v1.35): plinth, stem and bowl in the temple's
+// grey - pure lit geometry, so it also casts in the moon shadow pass;
+// the fire itself is drawn with the scene's glow effects, never here
+static void DrawBrazierStone(float x, float z) {
+    const float G = -0.51f;
+    SceneBox(x, G + 0.25f, z, 1.6f, 0.5f, 1.6f, 0.42f, 0.41f, 0.47f);
+    SceneBox(x, G + 0.95f, z, 0.85f, 0.9f, 0.85f, 0.45f, 0.44f, 0.50f);
+    static GLUquadric* qb = gluNewQuadric();
+    glColor3f(0.38f, 0.37f, 0.44f);
+    glPushMatrix();
+        glTranslatef(x, G + 1.40f, z);
+        glRotatef(-90.0f, 1, 0, 0);
+        gluCylinder(qb, 0.55, 1.05, 0.5, 16, 1);
+    glPopMatrix();
+}
+
 static void DrawMidnightTemple() {
     const float G = -0.51f;
     const bool full = settings.quality >= 1;
@@ -1208,6 +1226,8 @@ static void DrawMidnightTemple() {
         DrawTempleColumn(10.8f * cosf(a), 10.8f * sinf(a), broken ? 2.6f : 5.8f, broken); // the ring sits close: at 13.5 the columns left the default camera's frame and only a floating shaft segment showed
     }
     if (full) {
+        DrawBrazierStone(-8.1f, -3.6f); // two fire bowls flanking the board's far side (v1.35) - the near side sits outside the playing camera's frame
+        DrawBrazierStone(8.1f, -3.6f);
         StoneBeam(-3.9f, G + 7.8f, -9.8f, 23.0f); // architrave across the back columns
         StoneBeam(3.9f, G + 7.8f, -9.8f, -23.0f);
         // the broken column's capital, on the ground beside it
@@ -1348,6 +1368,109 @@ static void DrawMotes(int count, float cx, float cy, float cz,
     glPopAttrib();
 }
 
+// a camera-facing additive glow fan (v1.35): the moon-halo trick as a
+// shared helper - bulb halos, the sun, brazier flames all draw with it
+static void GlowFan(float x, float y, float z, float radius, float r, float g, float b, float alpha) {
+    float m[16]; glGetFloatv(GL_MODELVIEW_MATRIX, m);
+    float rx = m[0], ry = m[4], rz = m[8], ux = m[1], uy = m[5], uz = m[9];
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_TEXTURE_2D);
+    ShaderFlat();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glDepthMask(GL_FALSE);
+    glBegin(GL_TRIANGLE_FAN);
+        glColor4f(r, g, b, alpha);
+        glVertex3f(x, y, z);
+        glColor4f(r, g, b, 0.0f);
+        for (int i = 0; i <= 20; i++) {
+            float a = i / 20.0f * 6.28318f, ca = cosf(a) * radius, sa = sinf(a) * radius;
+            glVertex3f(x + rx * ca + ux * sa, y + ry * ca + uy * sa, z + rz * ca + uz * sa);
+        }
+    glEnd();
+    glPopAttrib();
+    ShaderLit();
+}
+
+// a soft additive pool of light lying on a horizontal surface (v1.35):
+// the bright twin of the soft shadows - one fan, alpha gone at the rim
+static void PoolFan(float cx, float cz, float y, float radius, float r, float g, float b, float alpha) {
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_TEXTURE_2D);
+    ShaderFlat();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1.0f, -1.0f);
+    glBegin(GL_TRIANGLE_FAN);
+        glColor4f(r, g, b, alpha);
+        glNormal3f(0, 1, 0);
+        glVertex3f(cx, y, cz);
+        glColor4f(r, g, b, 0.0f);
+        for (int i = 0; i <= 24; i++) {
+            float a = i / 24.0f * 6.28318f;
+            glVertex3f(cx + cosf(a) * radius, y, cz + sinf(a) * radius);
+        }
+    glEnd();
+    glPopAttrib();
+    ShaderLit();
+}
+
+// the Garden's sky (v1.35): a gradient dome - warm at the horizon,
+// deep blue at the zenith - vertex colours only, drawn before the
+// world with depth writing off, so the lawn and hedges overdraw it
+static void DrawGardenSky() {
+    glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_FOG);
+    glDepthMask(GL_FALSE);
+    ShaderFlat();
+    const float R = 60.0f;
+    const int NA = 24, NE = 6;
+    static const float stops[7][4] = { // elevation fraction, r, g, b
+        {0.00f, 0.96f, 0.83f, 0.62f},
+        {0.06f, 0.83f, 0.82f, 0.78f},
+        {0.18f, 0.62f, 0.78f, 0.92f},
+        {0.40f, 0.47f, 0.68f, 0.90f},
+        {0.65f, 0.36f, 0.58f, 0.88f},
+        {0.85f, 0.30f, 0.52f, 0.87f},
+        {1.00f, 0.28f, 0.50f, 0.86f}};
+    for (int e = 0; e < NE; e++) {
+        float y0 = stops[e][0] * R, y1 = stops[e + 1][0] * R;
+        float r0 = sqrtf(R * R - y0 * y0), r1 = sqrtf(R * R - y1 * y1);
+        glBegin(GL_TRIANGLE_STRIP);
+        for (int i = 0; i <= NA; i++) {
+            float a = i / (float)NA * 6.28318f, ca = cosf(a), sa = sinf(a);
+            glColor3f(stops[e][1], stops[e][2], stops[e][3]);
+            glVertex3f(r0 * ca, y0 - 2.0f, r0 * sa);
+            glColor3f(stops[e + 1][1], stops[e + 1][2], stops[e + 1][3]);
+            glVertex3f(r1 * ca, y1 - 2.0f, r1 * sa);
+        }
+        glEnd();
+    }
+    glPopAttrib();
+    ShaderLit();
+}
+
+// a Garden tree with a breath of wind in it (v1.35): a sub-half-degree
+// tilt around its own base, phased per tree; the shadow passes call
+// the same placement, so a tree's shadow sways with the tree
+static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, float s, float phase) {
+    float t = glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
+    float tx = 0.38f * sinf(t * 0.55f + phase);
+    float tz = 0.30f * sinf(t * 0.42f + phase * 1.7f + 1.1f);
+    glPushMatrix();
+        glTranslatef(x, -0.51f, z);
+        glRotatef(tx, 1, 0, 0);
+        glRotatef(tz, 0, 0, 1);
+        PlaceRoomModelC(m, 0, 0, 0, yawDeg, s);
+    glPopMatrix();
+}
+
 void DrawScene() {
     const SceneDef& sc = SCENES[settings.scene];
     if (sc.kind == 0) return;
@@ -1372,6 +1495,20 @@ void DrawScene() {
         TexBox(0, FY + 1.1f, 23.85f, 48, 2.2f, 0.3f, 8, 1);
         TexBox(-23.85f, FY + 1.1f, 0, 0.3f, 2.2f, 48, 8, 1);
         TexBox(23.85f, FY + 1.1f, 0, 0.3f, 2.2f, 48, 8, 1);
+        if (settings.quality >= 1) { // the reading corner's floor lamp is a real second light (v1.35): warm and short-reached - at the chair it is strong, at the board 30 units away it has faded to nothing. Set before the furniture draws so they catch it; main() disables LIGHT1 every frame, so no other scene can inherit it
+            float l1p[4] = {-21.5f, FY + 7.6f, 20.8f, 1.0f};
+            glLightfv(GL_LIGHT1, GL_POSITION, l1p);
+            float l1d[4] = {1.0f, 0.72f, 0.42f, 1.0f};
+            glLightfv(GL_LIGHT1, GL_DIFFUSE, l1d);
+            float l1s[4] = {0.50f, 0.38f, 0.22f, 1.0f};
+            glLightfv(GL_LIGHT1, GL_SPECULAR, l1s);
+            float l1z[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            glLightfv(GL_LIGHT1, GL_AMBIENT, l1z); // no ambient: a light's ambient is not distance-faded in this pipeline and would lift the whole room
+            glLightf(GL_LIGHT1, GL_CONSTANT_ATTENUATION, 1.0f);
+            glLightf(GL_LIGHT1, GL_LINEAR_ATTENUATION, 0.055f);
+            glLightf(GL_LIGHT1, GL_QUADRATIC_ATTENUATION, 0.011f);
+            glEnable(GL_LIGHT1);
+        }
         g_suppressContacts = useMap;
         DrawStudyFurniture(false);
         g_suppressContacts = false;
@@ -1405,6 +1542,10 @@ void DrawScene() {
             glEnd();
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
+        if (settings.quality >= 1) { // the floor lamp's own glow, and the pool it throws on the floorboards (v1.35): the floor is a single quad, so per-vertex light could never pool on it - the decal is the pool, while the real GL_LIGHT1 above lights the chair, table and lamp themselves
+            GlowFan(-21.5f, FY + 7.6f, 20.8f, 1.15f, 1.0f, 0.80f, 0.50f, 0.17f);
+            PoolFan(-21.5f, 20.8f, FY + 0.03f, 6.8f, 1.0f, 0.72f, 0.40f, 0.10f);
+        }
         ShaderLit();
         glEnable(GL_LIGHTING);
         if (useMap) { ApplyShadowMap(0.50f, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f); g_boardRecvPending = true; g_boardRecvStrength = 0.50f; }
@@ -1414,6 +1555,13 @@ void DrawScene() {
     } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
         bool useMap = settings.sceneshadow == 1 && !RichActive() && InitShadowMap();
         if (useMap) RenderShadowMap(CastGarden, 20.0f, 10.0f, 56.0f);
+        DrawGardenSky(); // v1.35: a gradient dome instead of the flat clear colour
+        { // the sun's glow, sitting at the sun's own fixed direction (v1.35)
+            float sl = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]);
+            float sx = liveLightPos[0] / sl * 58, sy = liveLightPos[1] / sl * 58, sz = liveLightPos[2] / sl * 58;
+            GlowFan(sx, sy, sz, 15.0f, 1.0f, 0.92f, 0.72f, 0.28f);
+            GlowFan(sx, sy, sz, 6.0f, 1.0f, 0.97f, 0.85f, 0.35f);
+        }
         SceneFloorTex(-70, -70, 70, 70, -0.51f, grassTex, 5.0f, 1.0f, 1.0f, 1.0f);
         if (grainTex != 0) {
             glEnable(GL_TEXTURE_2D);
@@ -1473,6 +1621,31 @@ void DrawScene() {
                 }
             glEnd();
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+        }
+        if (settings.quality >= 1) { // the braziers' fire (v1.35): a coal heart, two nested glow fans breathing on a shared flicker, a warm pool on the stone, and a few rising embers - all sprite work, so Rich inherits every bit of it
+            float bt = glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
+            const float bx[2] = {-8.1f, 8.1f};
+            for (int i = 0; i < 2; i++) {
+                float ph = i * 2.4f;
+                float fl = 0.82f + 0.28f * sinf(bt * 11.0f + ph) * sinf(bt * 5.3f + ph * 1.7f);
+                glDisable(GL_LIGHTING);
+                ShaderFlat();
+                glBegin(GL_TRIANGLE_FAN); // the coal bed: bright heart, dark rim
+                    glColor3f(1.0f, 0.45f, 0.13f);
+                    glVertex3f(bx[i], -0.51f + 1.88f, -3.6f);
+                    glColor3f(0.25f, 0.08f, 0.02f);
+                    for (int k = 0; k <= 16; k++) {
+                        float a = k / 16.0f * 6.28318f;
+                        glVertex3f(bx[i] + cosf(a) * 0.92f, -0.51f + 1.88f, -3.6f + sinf(a) * 0.92f);
+                    }
+                glEnd();
+                ShaderLit();
+                GlowFan(bx[i], -0.51f + 2.20f, -3.6f, 1.7f, 1.0f, 0.55f, 0.18f, 0.20f * fl);
+                GlowFan(bx[i], -0.51f + 2.55f, -3.6f, 0.85f, 1.0f, 0.78f, 0.42f, 0.36f * fl);
+                PoolFan(bx[i], -3.6f, -0.51f + 0.02f, 4.6f, 1.0f, 0.60f, 0.25f, 0.11f * fl);
+                DrawMotes(7, bx[i], -0.51f + 2.7f, -3.6f, 0.45f, 0.8f, 0.45f,
+                          1.0f, 0.62f, 0.25f, 0.50f, 0.05f, bt); // embers
+            }
         }
         glEnable(GL_LIGHTING);
         if (useMap) { ApplyShadowMap(0.55f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.55f; }
