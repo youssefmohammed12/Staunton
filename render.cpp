@@ -834,6 +834,7 @@ void DrawProjectedShadows() {
     }
 
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glEnable(GL_DEPTH_TEST); // the darkening must respect what stands in front of the board - with depth off it bled through the temple columns (and any furniture) as piece-shaped marks
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     float shY = (settings.quality == 2) ? 0.016f : 0.004f; // ride on top of the bevelled tiles

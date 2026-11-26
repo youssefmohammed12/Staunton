@@ -319,6 +319,7 @@ void OnDisplay() {
 
     DrawFrame();
     DrawBoard();
+    ApplyBoardShadowMap(); // the scene's shadow map, continued onto the board top (flagged by DrawScene)
     if (settings.shadows == 2) DrawProjectedShadows();
 
     for (int sq = 0; sq < 64; sq++) {

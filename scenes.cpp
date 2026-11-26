@@ -1072,7 +1072,7 @@ static void ShadowMapUnitOff() {
 // result as a greyscale and a multiply blend, so the shade darkens
 // what is already drawn by exactly the shadow strength - the
 // texture chain alone cannot multiply by a remapped compare value
-static void ApplyShadowMap(float strength, float q1x, float q1z, float q1y, float q2x, float q2z, float q2y) {
+static void ShadowMapBegin(float strength) {
     pActiveTexture(GL_TEXTURE1);
     glEnable(GL_TEXTURE_2D);
     glBindTexture(GL_TEXTURE_2D, smTex);
@@ -1109,20 +1109,44 @@ static void ApplyShadowMap(float strength, float q1x, float q1z, float q1y, floa
     glDepthFunc(GL_LEQUAL);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(-2.0f, -2.0f);
-    glBegin(GL_QUADS); // the ground
+}
+
+static void ShadowMapQuad(float qx, float qz, float qy) {
+    glBegin(GL_QUADS);
         glNormal3f(0, 1, 0);
-        glVertex3f(-q1x, q1y, -q1z); glVertex3f(-q1x, q1y, q1z);
-        glVertex3f(q1x, q1y, q1z); glVertex3f(q1x, q1y, -q1z);
+        glVertex3f(-qx, qy, -qz); glVertex3f(-qx, qy, qz);
+        glVertex3f(qx, qy, qz); glVertex3f(qx, qy, -qz);
     glEnd();
-    glBegin(GL_QUADS); // the raised surface (slab / rug)
-        glNormal3f(0, 1, 0);
-        glVertex3f(-q2x, q2y, -q2z); glVertex3f(-q2x, q2y, q2z);
-        glVertex3f(q2x, q2y, q2z); glVertex3f(q2x, q2y, -q2z);
-    glEnd();
+}
+
+static void ShadowMapEnd() {
     glPopAttrib();
     ShadowMapUnitOff();
     ShaderLit();
     glEnable(GL_LIGHTING);
+}
+
+static void ApplyShadowMap(float strength, float q1x, float q1z, float q1y, float q2x, float q2z, float q2y) {
+    ShadowMapBegin(strength);
+    ShadowMapQuad(q1x, q1z, q1y); // the ground
+    ShadowMapQuad(q2x, q2z, q2y); // the raised surface (slab / rug)
+    ShadowMapEnd();
+}
+
+// The board is a receiver too, but it is drawn AFTER the scene, so
+// its quad cannot live in ApplyShadowMap - the tiles would paint
+// over it. The scene branches flag it; the frame loop calls this
+// right after DrawBoard. One board-top plane at y 0.02 clears the
+// tiles (0.012), the rails (-0.01) and the lip (0.007).
+static bool g_boardRecvPending = false;
+static float g_boardRecvStrength = 0.5f;
+
+void ApplyBoardShadowMap() {
+    if (!g_boardRecvPending) return;
+    g_boardRecvPending = false;
+    ShadowMapBegin(g_boardRecvStrength);
+    ShadowMapQuad(5.3f, 4.6f, 0.02f);
+    ShadowMapEnd();
 }
 
 static bool StudyMapActive() {
@@ -1310,7 +1334,7 @@ void DrawScene() {
         glPopMatrix();
         ShaderLit();
         glEnable(GL_LIGHTING);
-        if (useMap) ApplyShadowMap(0.50f, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f);
+        if (useMap) { ApplyShadowMap(0.50f, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f); g_boardRecvPending = true; g_boardRecvStrength = 0.50f; }
     } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
         bool useMap = settings.shadows > 0 && !RichActive() && InitShadowMap();
         if (useMap) RenderShadowMap(CastGarden, 20.0f, 10.0f, 56.0f);
@@ -1324,7 +1348,7 @@ void DrawScene() {
             SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.62f, 0.62f, 0.60f);
         }
         DrawGardenDressing(!useMap && settings.shadows > 0);
-        if (useMap) ApplyShadowMap(0.52f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f);
+        if (useMap) { ApplyShadowMap(0.52f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.52f; }
     } else if (sc.kind == 3) { // Midnight (v1.32): an ancient temple courtyard, shadow-mapped from the circling moon
         bool useMap = settings.shadows > 0 && !RichActive() && InitShadowMap();
         if (useMap) RenderShadowMap(CastMidnight, 20.0f, 1.0f, 60.0f);
@@ -1372,7 +1396,7 @@ void DrawScene() {
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
         glEnable(GL_LIGHTING);
-        if (useMap) ApplyShadowMap(0.55f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f);
+        if (useMap) { ApplyShadowMap(0.55f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.55f; }
     }
 }
 

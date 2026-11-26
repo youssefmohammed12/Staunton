@@ -396,6 +396,7 @@ void TexBox(float cx, float cy, float cz, float sx, float sy, float sz, float ur
 void SceneFloorTex(float x0, float z0, float x1, float z1, float y, GLuint tex, float rep, float r, float g, float b);
 void DrawSoloStage();
 void DrawScene();
+void ApplyBoardShadowMap();
 void DrawFrame();
 void MarkerQuad(float cx, float cz, float half, float y, float r, float g, float b, float a);
 void MarkerDisc(float cx, float cz, float rad, float y, float r, float g, float b, float a);
