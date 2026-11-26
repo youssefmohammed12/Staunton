@@ -227,7 +227,7 @@ void DrawRoomModel(const RoomModel& m) {
             // v1.25: a group with no maps of its own is a flat-colour
             // material - matte surface terms; a real normal map is
             // the only thing that may perturb the normal
-            RichSetSurface(1.0f, g.texNor != 0 ? 1.0f : 0.0f, 1.45f); // v1.36: every room model is kit now - matte, always
+            RichSetSurface(1.0f, g.texNor != 0 ? 1.0f : 0.0f, 1.30f); // v1.36: every room model is kit now - matte, always
             // unit 0 diffuse (white when the group has none), unit 1
             // normal map, unit 2 ARM - defaults stand in for any map
             // the material does not ship
@@ -1366,6 +1366,7 @@ static void DrawMotes(int count, float cx, float cy, float cz,
     }
     glEnd();
     glPopAttrib();
+    ShaderLit(); // v1.36.1: the flat flag is a shader uniform, not GL state - glPopAttrib does not restore it, and leaving it set made every later lit draw (the board frame first) render as flat colour in Rich
 }
 
 // a camera-facing additive glow fan (v1.35): the moon-halo trick as a
