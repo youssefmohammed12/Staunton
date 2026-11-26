@@ -1132,45 +1132,74 @@ static bool StudyMapActive() {
 static void CastStudy() { DrawStudyFurniture(true); }
 static void CastGarden() { DrawGardenModels(); }
 
-// Midnight's dressing (v1.31): the Nature Kit read as night silhouettes - a
-// tall tree ring and a broken hedge ring around a dark clearing. One list for
-// the lit pass and the shadow-map caster pass, tier-aware like the Garden's.
-static void DrawMidnightModels() {
-    const float G = -0.51f; // the clearing
-    const bool dressing = settings.quality >= 1;
-    const bool props = settings.quality == 2;
-    // the ring sits close in: Midnight's fog (0.020) swallows everything
-    // past ~20 units, so the dressing lives inside the clear zone, the way
-    // the old cypresses did at radius 9-14
-    int trees = settings.quality == 0 ? 6 : 10;
-    for (int i = 0; i < trees; i++) {
-        float a = (i / (float)trees) * 6.28318f + ((i * 37) % 10) * 0.03f;
-        float r = 13.0f + ((i * 53) % 5) * 0.7f;
-        float sc = 5.6f + ((i * 29) % 16) / 10.0f;
-        PlaceRoomModelC((i % 3 == 2) ? rmGTree2 : rmGTree, r * cosf(a), G, r * sinf(a), (float)((i * 47) % 360), sc);
-    }
-    if (dressing) {
-        for (int i = 0; i < 9; i++) {
-            if (i == 4) continue; // a gap in the ring
-            float a = (i / 9.0f) * 6.28318f + 0.2f;
-            PlaceRoomModelC(rmGBushLg, 11.0f * cosf(a), G, 11.0f * sinf(a), (float)((i * 61) % 360), 4.4f + ((i * 31) % 8) / 10.0f);
-        }
-        for (int i = 0; i < 4; i++) {
-            float a = 0.8f + i * 1.7f;
-            PlaceRoomModelC(rmGBush, 9.8f * cosf(a), G, 9.8f * sinf(a), (float)((i * 83) % 360), 3.2f);
-        }
-    }
-    if (props) {
-        PlaceRoomModelC(rmGRock, 8.8f, G, -5.5f, 40.0f, 1.6f);
-        PlaceRoomModelC(rmGRock, -7.5f, G, 7.2f, 190.0f, 1.3f);
-        for (int i = 0; i < 12; i++) {
-            float a = ((i * 97) % 628) / 100.0f;
-            float r = 8.2f + ((i * 41) % 30) / 10.0f;
-            PlaceRoomModelC(rmGGrass, r * cosf(a), G, r * sinf(a), (float)((i * 59) % 360), 1.5f);
-        }
+// Midnight's dressing (v1.32): an ancient temple courtyard - a ring of
+// stone columns around the board, architrave beams across the back,
+// one broken column and its fallen pieces. Hand-built hard geometry in
+// flat stone tones (the engine's proven strength), one list for the lit
+// pass and the shadow-map caster pass, tier-aware.
+static void DrawTempleColumn(float x, float z, float shaftH, bool broken) {
+    const float G = -0.51f;
+    static GLUquadric* q = gluNewQuadric();
+    SceneBox(x, G + 0.25f, z, 1.7f, 0.5f, 1.7f, 0.46f, 0.45f, 0.50f); // plinth
+    glColor3f(0.40f, 0.39f, 0.45f); // shaft
+    glPushMatrix();
+        glTranslatef(x, G + 0.5f, z);
+        glRotatef(-90.0f, 1, 0, 0);
+        gluCylinder(q, 0.86, 0.74, shaftH, 14, 1);
+    glPopMatrix();
+    if (!broken) {
+        glPushMatrix();
+            glTranslatef(x, G + 0.5f + shaftH, z);
+            glRotatef(-90.0f, 1, 0, 0);
+            gluCylinder(q, 0.74, 1.06, 0.75, 14, 1); // capital flare
+        glPopMatrix();
+        SceneBox(x, G + 0.5f + shaftH + 0.75f + 0.18f, z, 1.95f, 0.36f, 1.95f, 0.46f, 0.45f, 0.50f); // abacus
     }
 }
-static void CastMidnight() { DrawMidnightModels(); }
+
+static void StoneBeam(float x, float y, float z, float yawDeg) {
+    glPushMatrix();
+        glTranslatef(x, y, z);
+        glRotatef(yawDeg, 0, 1, 0);
+        SceneBox(0, 0, 0, 8.8f, 0.8f, 1.5f, 0.44f, 0.43f, 0.48f);
+    glPopMatrix();
+}
+
+static void DrawMidnightTemple() {
+    const float G = -0.51f;
+    const bool full = settings.quality >= 1;
+    const bool props = settings.quality == 2;
+    glPushAttrib(GL_ENABLE_BIT);
+    glDisable(GL_TEXTURE_2D);
+    int ncol = settings.quality == 0 ? 6 : 8;
+    for (int i = 0; i < ncol; i++) {
+        float a = i * (6.28318f / ncol);
+        bool broken = (i == 2);
+        DrawTempleColumn(10.8f * cosf(a), 10.8f * sinf(a), broken ? 2.6f : 5.8f, broken); // the ring sits close: at 13.5 the columns left the default camera's frame and only a floating shaft segment showed
+    }
+    if (full) {
+        StoneBeam(-3.9f, G + 7.8f, -9.8f, 23.0f); // architrave across the back columns
+        StoneBeam(3.9f, G + 7.8f, -9.8f, -23.0f);
+        // the broken column's capital, on the ground beside it
+        SceneBox(-2.4f, G + 0.55f, 10.2f, 1.6f, 1.1f, 1.6f, 0.44f, 0.43f, 0.48f);
+        // a fallen column drum
+        static GLUquadric* q2 = gluNewQuadric();
+        glColor3f(0.40f, 0.39f, 0.45f);
+        glPushMatrix();
+            glTranslatef(7.2f, G + 0.82f, -5.2f);
+            glRotatef(35.0f, 0, 1, 0);
+            glRotatef(90.0f, 1, 0, 0);
+            gluCylinder(q2, 0.82, 0.82, 2.4, 14, 1);
+        glPopMatrix();
+    }
+    if (props) { // rubble
+        SceneBox(-8.2f, G + 0.3f, -3.4f, 1.3f, 0.6f, 0.9f, 0.42f, 0.41f, 0.46f);
+        SceneBox(5.2f, G + 0.22f, 7.8f, 0.9f, 0.44f, 0.8f, 0.42f, 0.41f, 0.46f);
+        SceneBox(-5.6f, G + 0.18f, 7.4f, 0.7f, 0.36f, 0.7f, 0.38f, 0.37f, 0.42f);
+    }
+    glPopAttrib();
+}
+static void CastMidnight() { DrawMidnightTemple(); }
 
 // real projected shadows for the scene's dressing (v1.24, generalised
 // v1.27): the piece-shadow stencil technique with the shadow matrix
@@ -1296,10 +1325,10 @@ void DrawScene() {
         }
         DrawGardenDressing(!useMap && settings.shadows > 0);
         if (useMap) ApplyShadowMap(0.52f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f);
-    } else if (sc.kind == 3) { // Midnight (v1.31): a moonlit clearing in a ring of kit trees, shadow-mapped from the circling moon
+    } else if (sc.kind == 3) { // Midnight (v1.32): an ancient temple courtyard, shadow-mapped from the circling moon
         bool useMap = settings.shadows > 0 && !RichActive() && InitShadowMap();
         if (useMap) RenderShadowMap(CastMidnight, 20.0f, 1.0f, 60.0f);
-        SceneFloorTex(-70, -70, 70, 70, -0.51f, grassTex, 5.0f, 0.55f, 0.65f, 0.85f);
+        SceneFloorTex(-70, -70, 70, 70, -0.51f, grainTex != 0 ? grainTex : grassTex, 7.0f, 0.34f, 0.36f, 0.44f); // the courtyard's stone
         if (grainTex != 0) {
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, grainTex);
@@ -1308,9 +1337,7 @@ void DrawScene() {
         } else {
             SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.10f, 0.11f, 0.14f);
         }
-        g_roomTint[0] = 0.36f; g_roomTint[1] = 0.46f; g_roomTint[2] = 0.36f; // the kit's day colours graded down for night; the blue comes from the moonlight itself (the oak's foliage Kd is a bright teal (0.16, 0.79, 0.67) - a blue-leaning tint pushes it to pure blue)
-        DrawMidnightModels();
-        g_roomTint[0] = 1.0f; g_roomTint[1] = 1.0f; g_roomTint[2] = 1.0f;
+        DrawMidnightTemple();
         glDisable(GL_LIGHTING);
         glColor3f(0.90f, 0.93f, 1.0f);
         glPointSize(1.6f);
