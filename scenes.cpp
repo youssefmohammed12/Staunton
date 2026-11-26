@@ -739,7 +739,7 @@ void DrawStudyFurniture(bool shadows) {
     if (!shadows) ContactShadow(-18.8f, 17.8f, FY + 0.045f, 2.4f, 2.4f, lx, lz, 0.18f * ca);
     }
     // book rows where they belong: on the coffee table and the desk
-    if (dressing) PlaceRoomModelC(rmKBooks, 16.9f, FY + 1.84f, -1.7f, 100.0f, 10.8f);
+    if (dressing) PlaceRoomModelC(rmKBooks, 16.9f, FY + 1.84f, -0.6f, 100.0f, 10.8f); // v1.39: at z=-1.7 the stack overhung the table's end by ~0.4 (measured against the kit bounds); -0.6 sits fully on the top
     if (dressing) PlaceRoomModelC(rmKBooks, -21.2f, FY + 3.8f, -5.4f, 262.0f, 10.8f);
 }
 
@@ -969,10 +969,12 @@ static void* SMGetProc(const char* name) {
 }
 
 static GLuint smTex = 0, smFbo = 0;
+static GLuint smTex2 = 0, smFbo2 = 0; // v1.39: the tight cascade map (Rich only)
 static bool smTried = false, smOK = false;
 static int smBuiltSize = 0; // the resolution smTex was built at (v1.33: the map size is a setting)
 static float smPlanes[4][4];
 static float smM[16]; // the same matrix, kept whole for the Rich shader (v1.37)
+static float smM2[16]; // the tight map's matrix (v1.39)
 
 static bool InitShadowMap() {
     if (smOK && smBuiltSize == settings.mapsize) return true;
@@ -987,6 +989,7 @@ static bool InitShadowMap() {
         pGenFramebuffers(1, &smFbo);
     }
     if (!pGenFramebuffers) return false;
+    if (smFbo2 == 0) pGenFramebuffers(1, &smFbo2);
     if (smTex != 0) glDeleteTextures(1, &smTex); // a size change rebuilds the depth texture on the same FBO
     glGenTextures(1, &smTex);
     glBindTexture(GL_TEXTURE_2D, smTex);
@@ -1004,6 +1007,25 @@ static bool InitShadowMap() {
     glDrawBuffer(GL_NONE);
     glReadBuffer(GL_NONE);
     smOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
+    if (smOK) { // v1.39: the tight map - same size and format, its own FBO
+        if (smTex2 != 0) glDeleteTextures(1, &smTex2);
+        glGenTextures(1, &smTex2);
+        glBindTexture(GL_TEXTURE_2D, smTex2);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+        float border2[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border2);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
+        glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, settings.mapsize, settings.mapsize, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, 0);
+        pBindFramebuffer(GL_FRAMEBUFFER_SM, smFbo2);
+        pFramebufferTexture2D(GL_FRAMEBUFFER_SM, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, smTex2, 0);
+        glDrawBuffer(GL_NONE);
+        glReadBuffer(GL_NONE);
+        smOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
+    }
     smBuiltSize = settings.mapsize;
     pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -1019,11 +1041,11 @@ static void MatMul4(float out[16], const float a[16], const float b[16]) {
         }
 }
 
-static void RenderShadowMap(void (*casters)(), float half, float nearP, float farP) {
+static void RenderShadowMapEx(void (*casters)(), float half, float nearP, float farP, GLuint fbo, float* outM, bool primary) {
     float lx = liveLightPos[0] * 2.0f, ly = liveLightPos[1] * 2.0f, lz = liveLightPos[2] * 2.0f;
     GLint vp[4];
     glGetIntegerv(GL_VIEWPORT, vp);
-    pBindFramebuffer(GL_FRAMEBUFFER_SM, smFbo);
+    pBindFramebuffer(GL_FRAMEBUFFER_SM, fbo);
     glViewport(0, 0, smBuiltSize, smBuiltSize);
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
@@ -1039,12 +1061,14 @@ static void RenderShadowMap(void (*casters)(), float half, float nearP, float fa
     MatMul4(PV, P, V);
     const float bias[16] = {0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 0.5f, 0, 0.5f, 0.5f, 0.5f, 1.0f};
     MatMul4(M, bias, PV);
-    memcpy(smM, M, sizeof(M));
-    for (int r = 0; r < 4; r++) {
-        smPlanes[r][0] = M[r];
-        smPlanes[r][1] = M[r + 4];
-        smPlanes[r][2] = M[r + 8];
-        smPlanes[r][3] = M[r + 12];
+    memcpy(outM, M, sizeof(M));
+    if (primary) { // Classic's texgen planes track the wide map only
+        for (int r = 0; r < 4; r++) {
+            smPlanes[r][0] = M[r];
+            smPlanes[r][1] = M[r + 4];
+            smPlanes[r][2] = M[r + 8];
+            smPlanes[r][3] = M[r + 12];
+        }
     }
     glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT);
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -1064,7 +1088,14 @@ static void RenderShadowMap(void (*casters)(), float half, float nearP, float fa
     glMatrixMode(GL_MODELVIEW);
     pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
     glViewport(vp[0], vp[1], vp[2], vp[3]);
-    if (RichActive()) RichShadowUpdate(smTex, smM, smBuiltSize, half); // v1.37: Rich samples this same map in its shader; v1.38: half sizes the bias and penumbra
+}
+
+static void RenderShadowMap(void (*casters)(), float half, float nearP, float farP) {
+    RenderShadowMapEx(casters, half, nearP, farP, smFbo, smM, true);
+    if (RichActive()) { // v1.39: the tight cascade - a second map hugging the board (half 12.5) at the same resolution
+        RenderShadowMapEx(casters, 12.5f, nearP, farP, smFbo2, smM2, false);
+        RichShadowUpdate(smTex, smM, smBuiltSize, half, smTex2, smM2, 12.5f);
+    }
 }
 
 static void ShadowMapUnitOff() {
