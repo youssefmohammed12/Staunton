@@ -181,9 +181,10 @@ void DrawHUD() {
     }
 
     if (settings.perf && !reviewing) {
-        char pb[96];
-        if (aiThinkMs >= 0) snprintf(pb, sizeof(pb), "FPS %.0f - worst frame %d ms - AI think %.2f s", perfFps, perfWorstShown, aiThinkMs / 1000.0f);
-        else snprintf(pb, sizeof(pb), "FPS %.0f - worst frame %d ms", perfFps, perfWorstShown);
+        char pb[192];
+        static const char* renderer = (const char*)glGetString(GL_RENDERER); // v1.42.2: name the GPU the game actually got, so a wrong-card launch is visible at a glance
+        if (aiThinkMs >= 0) snprintf(pb, sizeof(pb), "FPS %.0f - worst frame %d ms - AI think %.2f s - %s", perfFps, perfWorstShown, aiThinkMs / 1000.0f, renderer ? renderer : "?");
+        else snprintf(pb, sizeof(pb), "FPS %.0f - worst frame %d ms - %s", perfFps, perfWorstShown, renderer ? renderer : "?");
         int tw = (int)glutBitmapLength(small, (const unsigned char*)pb);
         Text(winW - tw - 12, 46, pb, small, 0.35f, 0.85f, 0.45f);
     }
@@ -565,7 +566,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.42.1", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.42.2", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 

@@ -1,6 +1,20 @@
 #include "Staunton.h"
 #include <GL/freeglut_ext.h> // glutCloseFunc (v1.42.1)
 
+// v1.42.2: on hybrid-GPU laptops (integrated + discrete graphics), ask
+// the driver for the discrete card. These two exported symbols are the
+// vendors' documented hints - NVIDIA's NvOptimusEnablement and AMD's
+// AmdPowerXpressRequestHighPerformance. The driver reads them from the
+// .exe before any window exists and creates the OpenGL context on the
+// high-performance GPU. Without them the game can land on the integrated
+// GPU and crawl - the 1-FPS problem first diagnosed in v1.12, until now
+// fixable only by hand in Windows' per-app graphics settings (a setting
+// that resets when Windows is reinstalled or the .exe moves).
+#ifdef _WIN32
+extern "C" __declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+extern "C" __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+#endif
+
 // =====================================================================
 //  CHESS — a complete game in one file (built by helpy for Youssef)
 //  v1.17 "Light, not paint": the board markers change language
@@ -415,7 +429,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.42.1");
+    glutCreateWindow("Chess - Staunton v1.42.2");
     glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
