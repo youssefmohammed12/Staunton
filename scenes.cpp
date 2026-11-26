@@ -1177,7 +1177,8 @@ static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg) {
     RenderShadowMapEx(casters, cfg.wide, smFbo, raw ? smRawFbo : 0, smM, true, corrW);
     if (RichActive()) { // v1.39: the tight cascade - a second map hugging the board at the same resolution
         RenderShadowMapEx(casters, cfg.tight, smFbo2, raw ? smRawFbo2 : 0, smM2, false, corrT);
-        RichShadowUpdate(smTex, smM, smBuiltSize, cfg.wide.half, smTex2, smM2, cfg.tight.half, raw ? smRawTex : 0, raw ? smRawTex2 : 0, corrW[0], corrW[1], corrT[0], corrT[1]);
+        float lightDist = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]); // v1.44.1: the shadow camera sits at twice the light position, so map depths are offset by exactly this much from the true light
+        RichShadowUpdate(smTex, smM, smBuiltSize, cfg.wide.half, smTex2, smM2, cfg.tight.half, raw ? smRawTex : 0, raw ? smRawTex2 : 0, corrW[0], corrW[1], corrT[0], corrT[1], lightDist);
     }
 }
 

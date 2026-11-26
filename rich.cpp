@@ -57,7 +57,7 @@ static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocShadowMap = -1, uLocShadow = -1, uLocShTexel = -1, uLocShadowMat = -1,
              uLocShBiasW = -1, uLocShPen = -1, uLocShBlend = -1, uLocShGate = -1,
              uLocShadowMap2 = -1, uLocShadow2 = -1, uLocShadowMat2 = -1, uLocShBiasW2 = -1, uLocShPen2 = -1,
-             uLocDepthMap = -1, uLocDepthMap2 = -1, uLocShPcss = -1, uLocShDepth = -1, uLocShLight = -1, uLocShHalf = -1, uLocShCorr = -1, uLocShCorr2 = -1;
+             uLocDepthMap = -1, uLocDepthMap2 = -1, uLocShPcss = -1, uLocShDepth = -1, uLocShLight = -1, uLocShHalf = -1, uLocShCorr = -1, uLocShCorr2 = -1, uLocShLightDist = -1;
 GLuint richWhiteTex = 0, richFlatNorTex = 0, richDefArmTex = 0;
 static GLuint richEnvTex = 0, richEnvIrrTex = 0;
 
@@ -89,7 +89,7 @@ static const char* RICH_FS =
     "#version 120\n"
     "uniform sampler2D uTex; uniform sampler2D uNor; uniform sampler2D uArm;\n"
     "uniform sampler2D uEnvMap; uniform sampler2D uEnvIrr;\n"
-    "uniform sampler2DShadow uShadowMap; uniform float uShadow; uniform vec2 uShTexel; uniform float uShPen; uniform sampler2DShadow uShadowMap2; uniform float uShadow2; uniform float uShPen2; uniform vec2 uShBlend; uniform vec2 uShGate; uniform sampler2D uDepthMap; uniform sampler2D uDepthMap2; uniform float uShPcss; uniform vec2 uShDepth; uniform vec2 uShLight; uniform vec2 uShHalf; uniform vec2 uShCorr; uniform vec2 uShCorr2;\n"
+    "uniform sampler2DShadow uShadowMap; uniform float uShadow; uniform vec2 uShTexel; uniform float uShPen; uniform sampler2DShadow uShadowMap2; uniform float uShadow2; uniform float uShPen2; uniform vec2 uShBlend; uniform vec2 uShGate; uniform sampler2D uDepthMap; uniform sampler2D uDepthMap2; uniform float uShPcss; uniform vec2 uShDepth; uniform vec2 uShLight; uniform vec2 uShHalf; uniform vec2 uShCorr; uniform vec2 uShCorr2; uniform float uShLightDist;\n"
     "uniform float uFlat; uniform float uFogOn; uniform float uNorStrength;\n"
     "uniform float uMatte; uniform float uHasNor; uniform float uExpo;\n"
     "uniform float uAmb; uniform float uRough; uniform float uEnvAmt;\n"
@@ -172,17 +172,17 @@ static const char* RICH_FS =
     "            if (uShPcss > 0.5) {\n"
     "                vec2 buv = shC.xy / shC.w;\n"
     "                float rd = shC.z / shC.w;\n"
-    "                float distR = uShDepth.x + rd * uShDepth.y;\n"
-    "                float eff = (uShLight.y > 0.5) ? uShLight.x * distR : uShLight.x * 2.0;\n"
-    "                vec2 sUv = vec2(clamp(eff * 0.5, 0.05, 4.0) / (2.0 * uShHalf.x));\n"
+    "                float distR = uShDepth.x + rd * uShDepth.y - uShLightDist;\n"
+    "                float lightDiam = (uShLight.y > 0.5) ? uShLight.x * distR * 2.0 : uShLight.x * 2.0;\n"
+    "                vec2 sUv = vec2(clamp(lightDiam * 0.5, 0.05, 4.0) / (2.0 * uShHalf.x));\n"
     "                float bsum = 0.0; float bcnt = 0.0;\n"
     "                for (int ti = 0; ti < 12; ti++) {\n"
     "                    float bd = texture2D(uDepthMap, buv + pk[ti] * sUv).r;\n"
     "                    if (bd < rd - 0.0008) { bsum += bd; bcnt += 1.0; }\n"
     "                }\n"
     "                if (bcnt > 0.5) {\n"
-    "                    float distB = uShDepth.x + (bsum / bcnt) * uShDepth.y;\n"
-    "                    float penW = (uShLight.y > 0.5) ? uShLight.x * (distR - distB) : eff * (distR - distB) / max(distB, 0.001);\n"
+    "                    float distB = uShDepth.x + (bsum / bcnt) * uShDepth.y - uShLightDist;\n"
+    "                    float penW = (uShLight.y > 0.5) ? uShLight.x * (distR - distB) : lightDiam * (distR - distB) / max(distB, 0.25);\n"
     "                    vec2 pUv = vec2(max(clamp(penW, 0.0, 3.0) / (2.0 * uShHalf.x), uShTexel.x * 0.75));\n"
     "                    float ssum = 0.0;\n"
     "                    for (int ti = 0; ti < 12; ti++)\n"
@@ -211,17 +211,17 @@ static const char* RICH_FS =
     "                    if (uShPcss > 0.5) {\n"
     "                        vec2 buv2 = shC2.xy / shC2.w;\n"
     "                        float rd2 = shC2.z / shC2.w;\n"
-    "                        float distR2 = uShDepth.x + rd2 * uShDepth.y;\n"
-    "                        float eff2 = (uShLight.y > 0.5) ? uShLight.x * distR2 : uShLight.x * 2.0;\n"
-    "                        vec2 sUv2 = vec2(clamp(eff2 * 0.5, 0.05, 4.0) / (2.0 * uShHalf.y));\n"
+    "                        float distR2 = uShDepth.x + rd2 * uShDepth.y - uShLightDist;\n"
+    "                        float lightDiam2 = (uShLight.y > 0.5) ? uShLight.x * distR2 * 2.0 : uShLight.x * 2.0;\n"
+    "                        vec2 sUv2 = vec2(clamp(lightDiam2 * 0.5, 0.05, 4.0) / (2.0 * uShHalf.y));\n"
     "                        float bsum2 = 0.0; float bcnt2 = 0.0;\n"
     "                        for (int ti = 0; ti < 12; ti++) {\n"
     "                            float bd2 = texture2D(uDepthMap2, buv2 + pk[ti] * sUv2).r;\n"
     "                            if (bd2 < rd2 - 0.0008) { bsum2 += bd2; bcnt2 += 1.0; }\n"
     "                        }\n"
     "                        if (bcnt2 > 0.5) {\n"
-    "                            float distB2 = uShDepth.x + (bsum2 / bcnt2) * uShDepth.y;\n"
-    "                            float penW2 = (uShLight.y > 0.5) ? uShLight.x * (distR2 - distB2) : eff2 * (distR2 - distB2) / max(distB2, 0.001);\n"
+    "                            float distB2 = uShDepth.x + (bsum2 / bcnt2) * uShDepth.y - uShLightDist;\n"
+    "                            float penW2 = (uShLight.y > 0.5) ? uShLight.x * (distR2 - distB2) : lightDiam2 * (distR2 - distB2) / max(distB2, 0.25);\n"
     "                            vec2 pUv2 = vec2(max(clamp(penW2, 0.0, 3.0) / (2.0 * uShHalf.y), uShTexel.x * 0.75));\n"
     "                            float ssum2 = 0.0;\n"
     "                            for (int ti = 0; ti < 12; ti++)\n"
@@ -429,6 +429,7 @@ void InitRichRenderer() {
     uLocShHalf = pGetUniformLocation(richProg, "uShHalf");
     uLocShCorr = pGetUniformLocation(richProg, "uShCorr");
     uLocShCorr2 = pGetUniformLocation(richProg, "uShCorr2");
+    uLocShLightDist = pGetUniformLocation(richProg, "uShLightDist");
     richWhiteTex = RichSolidTex(255, 255, 255);
     richFlatNorTex = RichSolidTex(128, 128, 255);
     richDefArmTex = RichSolidTex(255, 128, 0); // AO 1, roughness 0.5, no metal
@@ -484,6 +485,7 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     pUniform1f(uLocShPcss, 0.0f); // v1.44: PCSS off until RichShadowUpdate confirms the raw-depth twins exist
     pUniform2f(uLocShCorr, 0.0f, 0.0f);
     pUniform2f(uLocShCorr2, 0.0f, 0.0f);
+    pUniform1f(uLocShLightDist, 0.0f);
     pUniform2f(uLocShBlend, 11.0f, 12.5f); // v1.43: defaults equal the pre-table literals, so scenes that render no map this frame (the Rich Study) sample exactly as before; RichShadowUpdate overwrites them per scene
     pUniform2f(uLocShGate, 0.30f, 0.55f);
     pUniform2f(uLocShTexel, 1.0f / 1024.0f, 1.0f / 1024.0f);
@@ -542,7 +544,7 @@ void RichSetSurface(float matte, float hasNor, float expo) {
 
 // explicit material terms (v1.36): rough >= 0 overrides the ARM/default
 // roughness; envAmt scales the environment reflection (0 = none)
-void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWorld, unsigned int tex2, const float* mat2, float halfWorld2, unsigned int rawTex, unsigned int rawTex2, float corrU, float corrV, float corrU2, float corrV2) {
+void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWorld, unsigned int tex2, const float* mat2, float halfWorld2, unsigned int rawTex, unsigned int rawTex2, float corrU, float corrV, float corrU2, float corrV2, float lightDist) {
     if (!richOK || !pUniform1f) return;
     if (pActiveTexture) { pActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, tex); pActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, tex2); pActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, rawTex); pActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, rawTex2); pActiveTexture(GL_TEXTURE0); }
     if (pUniformMatrix4fv) { pUniformMatrix4fv(uLocShadowMat, 1, GL_FALSE, mat); pUniformMatrix4fv(uLocShadowMat2, 1, GL_FALSE, mat2); }
@@ -569,6 +571,7 @@ void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWo
     pUniform2f(uLocShHalf, halfWorld, halfWorld2);
     pUniform2f(uLocShCorr, corrU, corrV);
     pUniform2f(uLocShCorr2, corrU2, corrV2);
+    pUniform1f(uLocShLightDist, lightDist); // v1.44.1: PCSS distances are measured from the actual light - the shadow camera sits at twice its position, so raw map depths are offset by exactly this amount (review finding)
     pUniform1f(uLocShadow, 1.0f);
     pUniform1f(uLocShadow2, 1.0f);
 }

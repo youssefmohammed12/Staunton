@@ -517,4 +517,4 @@ struct ShadowConfig {
 };
 const ShadowConfig& CurrentShadowCfg();
 
-void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWorld, unsigned int tex2, const float* mat2, float halfWorld2, unsigned int rawTex, unsigned int rawTex2, float corrU, float corrV, float corrU2, float corrV2); // v1.44: raw-depth twins + snap corrections for true PCSS // v1.37: hand the frame's shadow maps to the Rich shader (v1.39: wide + tight)
+void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWorld, unsigned int tex2, const float* mat2, float halfWorld2, unsigned int rawTex, unsigned int rawTex2, float corrU, float corrV, float corrU2, float corrV2, float lightDist); // v1.44: raw-depth twins + snap corrections for true PCSS; v1.44.1: the true light distance, so PCSS distances are measured from the actual light, not the doubled shadow camera // v1.37: hand the frame's shadow maps to the Rich shader (v1.39: wide + tight)
