@@ -1,6 +1,13 @@
 // Staunton - rich.cpp (split from the single-file build in v1.23)
 #include "Staunton.h"
 
+// v1.37.1: the Code::Blocks MinGW headers stop at GL_TEXTURE4 - guard the
+// unit-5 token the same way v1.29.1 guarded the tex-env tokens (a clean
+// cross-compile here does not prove his build; his headers are older)
+#ifndef GL_TEXTURE5
+#define GL_TEXTURE5 0x84C5
+#endif
+
 // -------------------- Rich renderer (v1.20) --------------------
 // An opt-in GLSL path for the 3D world: per-pixel lighting, normal
 // mapping (derivative cotangent frame - no tangents needed), and
