@@ -49,7 +49,7 @@ static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocAtten = -1, uLocEnvScale = -1,
              uLocViewRot = -1, uLocViewT = -1,
              uLocShadowMap = -1, uLocShadow = -1, uLocShTexel = -1, uLocShadowMat = -1,
-             uLocShBiasW = -1, uLocShPen = -1,
+             uLocShBiasW = -1, uLocShPen = -1, uLocShBlend = -1, uLocShGate = -1,
              uLocShadowMap2 = -1, uLocShadow2 = -1, uLocShadowMat2 = -1, uLocShBiasW2 = -1, uLocShPen2 = -1;
 GLuint richWhiteTex = 0, richFlatNorTex = 0, richDefArmTex = 0;
 static GLuint richEnvTex = 0, richEnvIrrTex = 0;
@@ -82,7 +82,7 @@ static const char* RICH_FS =
     "#version 120\n"
     "uniform sampler2D uTex; uniform sampler2D uNor; uniform sampler2D uArm;\n"
     "uniform sampler2D uEnvMap; uniform sampler2D uEnvIrr;\n"
-    "uniform sampler2DShadow uShadowMap; uniform float uShadow; uniform vec2 uShTexel; uniform float uShPen; uniform sampler2DShadow uShadowMap2; uniform float uShadow2; uniform float uShPen2;\n"
+    "uniform sampler2DShadow uShadowMap; uniform float uShadow; uniform vec2 uShTexel; uniform float uShPen; uniform sampler2DShadow uShadowMap2; uniform float uShadow2; uniform float uShPen2; uniform vec2 uShBlend; uniform vec2 uShGate;\n"
     "uniform float uFlat; uniform float uFogOn; uniform float uNorStrength;\n"
     "uniform float uMatte; uniform float uHasNor; uniform float uExpo;\n"
     "uniform float uAmb; uniform float uRough; uniform float uEnvAmt;\n"
@@ -174,7 +174,7 @@ static const char* RICH_FS =
     "                ssum += vec4(shadow2DProj(uShadowMap, vec4(vShCoord.xy + pk[ti] * uShTexel * pen * vShCoord.w, vShCoord.z, vShCoord.w))).r;\n"
     "            shf = ssum / 12.0;\n"
     "            if (uShadow2 > 0.5 && vShCoord2.w > 0.0) {\n"
-    "                float wb = 1.0 - smoothstep(11.0, 12.5, length(vWorldPos.xz));\n"
+    "                float wb = 1.0 - smoothstep(uShBlend.x, uShBlend.y, length(vWorldPos.xz));\n"
     "                if (wb > 0.001) {\n"
     "                    float gap2 = 0.12;\n"
     "                    float probes2[5];\n"
@@ -191,7 +191,7 @@ static const char* RICH_FS =
     "                }\n"
     "            }\n"
     "        }\n"
-    "        shf = mix(1.0, shf, smoothstep(0.30, 0.55, abs(normalize(vWorldN).y)));\n"
+    "        shf = mix(1.0, shf, smoothstep(uShGate.x, uShGate.y, abs(normalize(vWorldN).y)));\n"
     "        col += alb * diff0 * ndl * (0.45 + 0.55 * ao) * 1.25 * att0 * shf;\n"
     "        float shin = mix(120.0, 8.0, rough);\n"
     "        float spec = pow(max(dot(N, H), 0.0), shin) * step(0.0, ndl);\n"
@@ -364,6 +364,8 @@ void InitRichRenderer() {
     uLocShadowMat2 = pGetUniformLocation(richProg, "uShadowMat2");
     uLocShBiasW2 = pGetUniformLocation(richProg, "uShBiasW2");
     uLocShPen2 = pGetUniformLocation(richProg, "uShPen2");
+    uLocShBlend = pGetUniformLocation(richProg, "uShBlend");
+    uLocShGate = pGetUniformLocation(richProg, "uShGate");
     richWhiteTex = RichSolidTex(255, 255, 255);
     richFlatNorTex = RichSolidTex(128, 128, 255);
     richDefArmTex = RichSolidTex(255, 128, 0); // AO 1, roughness 0.5, no metal
@@ -414,6 +416,8 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     pUniform1f(uLocShadow2, 0.0f);
     pUniform1i(uLocShadowMap, 5);
     pUniform1f(uLocShadow, 0.0f); // RenderShadowMap turns it on when a map exists
+    pUniform2f(uLocShBlend, 11.0f, 12.5f); // v1.43: defaults equal the pre-table literals, so scenes that render no map this frame (the Rich Study) sample exactly as before; RichShadowUpdate overwrites them per scene
+    pUniform2f(uLocShGate, 0.30f, 0.55f);
     pUniform2f(uLocShTexel, 1.0f / 1024.0f, 1.0f / 1024.0f);
     float mv[16];
     glGetFloatv(GL_MODELVIEW_MATRIX, mv);
@@ -477,10 +481,13 @@ void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWo
     pUniform2f(uLocShTexel, 1.0f / (float)size, 1.0f / (float)size);
     float texelWorld = 2.0f * halfWorld / (float)size;
     pUniform1f(uLocShBiasW, texelWorld * 1.6f); // normal-offset bias base, ~1.6 texels, slope-scaled in the vertex shader (v1.38/v1.39)
-    pUniform1f(uLocShPen, 150.0f); // penumbra growth per unit of blocker gap (v1.38 PCSS)
+    const ShadowConfig& cfg = CurrentShadowCfg(); // v1.43: the table feeds the shader now (values unchanged in S1)
+    pUniform1f(uLocShPen, cfg.penScale); // penumbra growth per unit of blocker gap (v1.38 heuristic; true PCSS reads lightRadius/lightAngle from S2)
+    pUniform2f(uLocShBlend, cfg.blendStart, cfg.blendEnd);
+    pUniform2f(uLocShGate, cfg.gateLo, cfg.gateHi);
     float texelWorld2 = 2.0f * halfWorld2 / (float)size;
     pUniform1f(uLocShBiasW2, texelWorld2 * 1.6f);
-    pUniform1f(uLocShPen2, 150.0f * (halfWorld / halfWorld2)); // the same world softness is more texels on the tight map
+    pUniform1f(uLocShPen2, cfg.penScale * (halfWorld / halfWorld2)); // the same world softness is more texels on the tight map
     pUniform1f(uLocShadow, 1.0f);
     pUniform1f(uLocShadow2, 1.0f);
 }

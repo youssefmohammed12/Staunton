@@ -498,4 +498,21 @@ void BuildShadowMatrixY(float m[16], float lx, float ly, float lz, float planeY)
 void DrawSceneShadows();
 void RichSetSurface(float matte, float hasNor, float expo);
 void RichSetMaterial(float rough, float envAmt);
+// v1.43 (unified shadow system, S1): per-scene shadow configuration.
+// Every shadow constant that used to be hard-coded at its call site -
+// frustums, the tight cascade, the blend band, the penumbra growth,
+// the receiving slope gate - lives in one table in scenes.cpp, so the
+// stages that follow tune a system instead of hunting literals.
+// Classic's legacy parameters are NOT in this table and never move.
+struct ShadowMapConfig { float half, nearP, farP; bool snap; };
+struct ShadowConfig {
+    ShadowMapConfig wide, tight;   // the scene map; the Rich-only board cascade
+    float blendStart, blendEnd;    // cascade blend band (world units from centre)
+    float lightRadius;             // finite light (the lamp): world-units source radius - read by true PCSS from S2
+    float lightAngle;              // distant light (sun, moon): angular radius, radians - read by true PCSS from S2
+    float penScale;                // penumbra growth per unit of blocker gap
+    float gateLo, gateHi;          // receiving slope-gate band on |N.y|
+};
+const ShadowConfig& CurrentShadowCfg();
+
 void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWorld, unsigned int tex2, const float* mat2, float halfWorld2); // v1.37: hand the frame's shadow maps to the Rich shader (v1.39: wide + tight)

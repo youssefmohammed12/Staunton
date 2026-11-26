@@ -1041,7 +1041,23 @@ static void MatMul4(float out[16], const float a[16], const float b[16]) {
         }
 }
 
-static void RenderShadowMapEx(void (*casters)(), float half, float nearP, float farP, GLuint fbo, float* outM, bool primary) {
+// the table itself: values are exactly the pre-v1.43 hard-coded
+// constants, so S1 changes no picture - it changes where the numbers
+// live. lightRadius/lightAngle are placeholders until true PCSS (S2+)
+// reads them; penScale/gate/blend already feed the shader below.
+static const ShadowConfig SHADOW_CFG[4] = {
+    // scene 0 (Classic board scene): no scene map is ever rendered - row unused
+    { { 0.0f, 0.0f, 0.0f, false }, { 0.0f, 0.0f, 0.0f, false }, 0.0f, 0.0f, 0.0f, 0.0f, 150.0f, 0.30f, 0.55f },
+    // scene 1, the Study - the lamp: a finite light, world radius
+    { { 27.0f, 4.0f, 50.0f, true }, { 12.5f, 4.0f, 50.0f, true }, 11.0f, 12.5f, 0.35f, 0.0f, 150.0f, 0.30f, 0.55f },
+    // scene 2, the Garden - the sun: a distant light, angular radius
+    { { 20.0f, 10.0f, 56.0f, true }, { 12.5f, 10.0f, 56.0f, true }, 11.0f, 12.5f, 0.0f, 0.010f, 150.0f, 0.30f, 0.55f },
+    // scene 3, Midnight - the moon: a distant light, angular radius
+    { { 20.0f, 1.0f, 60.0f, true }, { 12.5f, 1.0f, 60.0f, true }, 11.0f, 12.5f, 0.0f, 0.006f, 150.0f, 0.30f, 0.55f },
+};
+const ShadowConfig& CurrentShadowCfg() { return SHADOW_CFG[settings.scene]; }
+
+static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLuint fbo, float* outM, bool primary) {
     float lx = liveLightPos[0] * 2.0f, ly = liveLightPos[1] * 2.0f, lz = liveLightPos[2] * 2.0f;
     GLint vp[4];
     glGetIntegerv(GL_VIEWPORT, vp);
@@ -1050,7 +1066,7 @@ static void RenderShadowMapEx(void (*casters)(), float half, float nearP, float 
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
     glLoadIdentity();
-    glOrtho(-half, half, -half, half, nearP, farP);
+    glOrtho(-mc.half, mc.half, -mc.half, mc.half, mc.nearP, mc.farP);
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
     glLoadIdentity();
@@ -1062,10 +1078,12 @@ static void RenderShadowMapEx(void (*casters)(), float half, float nearP, float 
         // lamp or a circling moon otherwise drags every texel boundary
         // across the surfaces and the shadows boil; snapped, the map is
         // stable under small light motion
-        float texelWorld = 2.0f * half / (float)smBuiltSize;
-        V[12] = floorf(V[12] / texelWorld + 0.5f) * texelWorld;
-        V[13] = floorf(V[13] / texelWorld + 0.5f) * texelWorld;
-        glLoadMatrixf(V);
+        if (mc.snap) {
+            float texelWorld = 2.0f * mc.half / (float)smBuiltSize;
+            V[12] = floorf(V[12] / texelWorld + 0.5f) * texelWorld;
+            V[13] = floorf(V[13] / texelWorld + 0.5f) * texelWorld;
+            glLoadMatrixf(V);
+        }
     }
     MatMul4(PV, P, V);
     const float bias[16] = {0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 0.5f, 0, 0.5f, 0.5f, 0.5f, 1.0f};
@@ -1099,11 +1117,11 @@ static void RenderShadowMapEx(void (*casters)(), float half, float nearP, float 
     glViewport(vp[0], vp[1], vp[2], vp[3]);
 }
 
-static void RenderShadowMap(void (*casters)(), float half, float nearP, float farP) {
-    RenderShadowMapEx(casters, half, nearP, farP, smFbo, smM, true);
-    if (RichActive()) { // v1.39: the tight cascade - a second map hugging the board (half 12.5) at the same resolution
-        RenderShadowMapEx(casters, 12.5f, nearP, farP, smFbo2, smM2, false);
-        RichShadowUpdate(smTex, smM, smBuiltSize, half, smTex2, smM2, 12.5f);
+static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg) {
+    RenderShadowMapEx(casters, cfg.wide, smFbo, smM, true);
+    if (RichActive()) { // v1.39: the tight cascade - a second map hugging the board at the same resolution
+        RenderShadowMapEx(casters, cfg.tight, smFbo2, smM2, false);
+        RichShadowUpdate(smTex, smM, smBuiltSize, cfg.wide.half, smTex2, smM2, cfg.tight.half);
     }
 }
 
@@ -1528,7 +1546,7 @@ void DrawScene() {
     if (sc.kind == 1) { // The Study (v1.23): a real room dressed from the Kenney stylised kit - flat colours, no textures to smear
         if (soloIdx >= 0) { DrawSoloStage(); return; }
         bool useMap = StudyMapActive() && !RichActive(); // v1.40: in Rich the Study's furniture shadows belong to the stencil pass (exact projections, nothing sampled, nothing boils); the map serves the other scenes
-        if (useMap) RenderShadowMap(CastStudy, 27.0f, 4.0f, 50.0f);
+        if (useMap) RenderShadowMap(CastStudy, CurrentShadowCfg());
         const float FY = -4.2f;          // the room floor
         const float TT = -0.516f;        // the table top the board rests on
         float lx = liveLightPos[0], ly = liveLightPos[1], lz = liveLightPos[2];
@@ -1605,7 +1623,7 @@ void DrawScene() {
                   1.0f, 0.90f, 0.70f, 0.16f, 0.055f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // dust hanging in the lamplight, swaying with the lamp
     } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
         bool useMap = settings.sceneshadow == 1 && InitShadowMap(); // v1.37: Rich included
-        if (useMap) RenderShadowMap(CastGarden, 20.0f, 10.0f, 56.0f);
+        if (useMap) RenderShadowMap(CastGarden, CurrentShadowCfg());
         DrawGardenSky(); // v1.35: a gradient dome instead of the flat clear colour
         { // the sun's glow, sitting at the sun's own fixed direction (v1.35)
             float sl = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]);
@@ -1629,7 +1647,7 @@ void DrawScene() {
                   1.0f, 0.95f, 0.75f, 0.13f, 0.06f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // pollen on the air
     } else if (sc.kind == 3) { // Midnight (v1.32): an ancient temple courtyard, shadow-mapped from the circling moon
         bool useMap = settings.sceneshadow == 1 && InitShadowMap(); // v1.37: Rich included
-        if (useMap) RenderShadowMap(CastMidnight, 20.0f, 1.0f, 60.0f);
+        if (useMap) RenderShadowMap(CastMidnight, CurrentShadowCfg());
         SceneFloorTex(-70, -70, 70, 70, -0.51f, grainTex != 0 ? grainTex : grassTex, 7.0f, 0.34f, 0.36f, 0.44f); // the courtyard's stone
         if (grainTex != 0) {
             glEnable(GL_TEXTURE_2D);
