@@ -1294,3 +1294,39 @@ Two findings shaped the final build:
   per-scene table in the atten/IBL pattern; scene 0's knee starts at
   its plateau so the white void stays clean. Bloom amount 0.55
   unchanged; Study A/B measures 41,631 px differing, max delta 35.
+
+## v1.64.1 — Review follow-up (v1.64 stage review)
+
+Four corrections, no behaviour redesign:
+
+- Windows build fix: GL_FRAMEBUFFER_COMPLETE was used in rich.cpp
+  but only defined in scenes.cpp; the builder's Linux headers define
+  it globally, which masked the omission - the owner's MinGW build
+  failed on it. It is now #ifndef-defined in rich.cpp with the rest
+  of the post token block (0x8CD5, same value as scenes.cpp).
+- The composite's vignette used smoothstep(1.0, 0.35, d) - reversed
+  edges are undefined in GLSL 1.20. It is now the algebraically
+  identical 1.0 - smoothstep(0.35, 1.0, d), defined on every driver.
+  Captures: scene 0 pixel-identical to v1.64; the Study differs in
+  2 pixels by 1 unit in one channel (float rounding between the two
+  forms), nothing visible.
+- PostComposite no longer pushes GL_COLOR_BUFFER_BIT: the push runs
+  with the HDR FBO bound and the pop after binding the default
+  framebuffer, and that group carries GL_DRAW_BUFFER - restoring
+  the FBO's GL_COLOR_ATTACHMENT0 selection onto the default
+  framebuffer is the cross-FBO hazard the review flagged. The
+  function modifies no state in that group. State drill (temporary,
+  removed): GL_DRAW_BUFFER 0x8CE0 (attachment) before, 0x0405
+  (GL_BACK) after, glGetError 0.
+- The bloom-knee comment claimed full extraction at each scene's
+  peak; it now records the measured truth: extraction at peak is
+  S0 0%, Study 40%, Garden 28%, Midnight 83%, with 0.00% / 4.14% /
+  3.44% / 2.12% of pixels above the lower knee. Partial extraction
+  is the restraint; the values are unchanged, pending the owner's
+  Quadro verdict.
+
+Tracked separately, before v2.0 (the review's candidate): the world
+shader's view vector wV = normalize(-vWorldPos) treats the origin
+as the camera - at the board centre that normalises a near-zero
+vector, a strong candidate for the 36 pre-existing NaN texels. The
+post chain's sanitisation contains it meanwhile.

@@ -1133,6 +1133,9 @@ void RichSetMaterial(float rough, float envAmt) {
 #ifndef GL_SAMPLES
 #define GL_SAMPLES 0x80A9
 #endif
+#ifndef GL_FRAMEBUFFER_COMPLETE
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#endif
 
 typedef void (*PFNPOSTGENFBO)(GLsizei, GLuint*);
 typedef void (*PFNPOSTBINDFBO)(GLenum, GLuint);
@@ -1204,6 +1207,12 @@ static const char* POST_BLUR_FS =
     "    gl_FragColor = vec4(c, 1.0);\n"
     "}\n";
 
+// v1.64.1: the vignette falloff is written 1.0 - smoothstep(0.35, 1.0, d).
+// The reversed-edge form smoothstep(1.0, 0.35, d) is undefined in
+// GLSL 1.20 (results are undefined when edge0 >= edge1) - it happened
+// to evaluate as this same curve on llvmpipe, but a conforming driver
+// owes nothing. Same shape: full strength at the centre, corners at
+// 1.0 - uVig (0.70 at the shipped 0.30).
 static const char* POST_COMP_FS =
     "#version 120\n"
     "uniform sampler2D uHdr; uniform sampler2D uBloom;\n"
@@ -1216,7 +1225,7 @@ static const char* POST_COMP_FS =
     "    c = ACES(c * uExpo);\n"
     "    c = pow(c, vec3(1.0 / 2.2));\n"
     "    float d = distance(vUv, vec2(0.5)) * 1.41421;\n" // 0 at the centre, 1 at the corners
-    "    float vig = mix(1.0, smoothstep(1.0, 0.35, d), uVig);\n"
+    "    float vig = mix(1.0, 1.0 - smoothstep(0.35, 1.0, d), uVig);\n"
     "    gl_FragColor = vec4(c * vig, 1.0);\n"
     "}\n";
 
@@ -1406,7 +1415,17 @@ void PostComposite() {
     g_postBound = false;
     int w = postW, h = postH;
     int bw = w / 4 < 1 ? 1 : w / 4, bh = h / 4 < 1 ? 1 : h / 4;
-    glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT | GL_VIEWPORT_BIT | GL_TEXTURE_BIT);
+    // v1.64.1: GL_COLOR_BUFFER_BIT is deliberately NOT in this mask. The
+    // push happens with the HDR FBO bound and the pop after binding the
+    // default framebuffer; COLOR_BUFFER_BIT carries GL_DRAW_BUFFER,
+    // whose saved value (GL_COLOR_ATTACHMENT0, an FBO name) is not a
+    // valid draw buffer for the default framebuffer - restoring it
+    // across the switch is the cross-FBO PushAttrib hazard NVIDIA's
+    // EXT_framebuffer_object notes describe. Nothing in this function
+    // modifies draw/read-buffer, blend or colour-mask state, so there
+    // is nothing in that group it needs back; framebuffer and texture
+    // bindings are restored explicitly below.
+    glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_VIEWPORT_BIT | GL_TEXTURE_BIT);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_LIGHTING);
     glDisable(GL_FOG);
@@ -1425,9 +1444,13 @@ void PostComposite() {
         // whole backdrop). The Study peaks at 0.607 (the lamp), the Garden
         // at 0.973 (sun/sky peaks, max channel 1.156), Midnight at 0.595
         // (moon/flames). Each knee sits just below its scene's designed
-        // glow source and reaches full extraction at its peak, so roughly
-        // the brightest ~1% blooms and broad lit areas stay clean. Subject
-        // to the owner's look verdict, like the v1.62 IBL gains.
+        // glow source. Extraction is PARTIAL by design (v1.64.1 comment
+        // correction - the peaks sit below the upper knee, so nothing
+        // reaches full extraction): at each scene's measured peak the
+        // factor is S0 0%, Study 40%, Garden 28%, Midnight 83%, and the
+        // share of pixels above the lower knee is 0.00% / 4.14% / 3.44% /
+        // 2.12%. That partial extraction IS the restraint. Subject to the
+        // owner's look verdict, like the v1.62 IBL gains.
         static const float bloomKneeByScene[4][2] = {
             {1.00f, 1.60f}, {0.42f, 0.85f}, {0.80f, 1.30f}, {0.30f, 0.70f}};
         int sc = settings.scene < 0 ? 0 : (settings.scene > 3 ? 3 : settings.scene);
