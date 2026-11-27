@@ -229,12 +229,12 @@ void SaveSettings() {
     // a torn file behind for the next start to half-read
     FILE* f = fopen("settings.txt.tmp", "w");
     if (!f) return;
-    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\n",
+    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight);
+            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap);
     // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
     // a failed fprintf meant fclose never ran and the handle leaked. The
     // file is closed unconditionally, and the publish is a checked
@@ -278,6 +278,7 @@ void LoadSettings() {
         else if (sscanf(line, "snapmode=%d", &v) == 1) settings.snapmode = max(-1, min(2, v));
         else if (sscanf(line, "perftiming=%d", &v) == 1) settings.perftiming = (v != 0) ? 1 : 0;
         else if (sscanf(line, "culltight=%d", &v) == 1) settings.culltight = (v != 0) ? 1 : 0;
+        else if (sscanf(line, "fpscap=%d", &v) == 1) settings.fpscap = v < 0 ? 0 : v > 2 ? 2 : v; // v1.63
     }
     fclose(f);
 }
@@ -402,6 +403,28 @@ void PerfFrameTick() {
 }
 
 void DisplayAll() {
+    // v1.63: the frame-rate cap (Graphics: 60 / 120 / Unlimited). The
+    // 16 ms logic timer is not the only source of redisplays - mouse
+    // motion during a camera drag posts its own, one per event - so
+    // the render rate used to run as fast as events arrived while the
+    // camera moved, however idle the game was at 62. The draw is now
+    // gated on a schedule: a redisplay before the next due time is
+    // dropped (the previous frame stays on screen) and the due time
+    // advances by the cap interval per drawn frame, so the rate
+    // averages at the cap without fighting the timer's own jitter.
+    // Logic is untouched: OnTimer still ticks every 16 ms, so
+    // animation, clocks and camera easing keep their pace, and the
+    // FPS meter counts drawn frames only. Intervals use the game's
+    // own timing quanta (16 ms, 8 ms). Solo mode bypasses the gate -
+    // it steps frames deliberately.
+    if (settings.fpscap != 2 && soloIdx < 0) {
+        static int nextDrawMs = 0;
+        int interval = settings.fpscap == 1 ? 8 : 16;
+        int nowMs = glutGet(GLUT_ELAPSED_TIME);
+        if (nextDrawMs != 0 && nowMs < nextDrawMs) return;
+        nextDrawMs += interval;
+        if (nextDrawMs <= nowMs) nextDrawMs = nowMs + interval; // fell behind (a stall, an AI think): resync - never burst to catch up
+    }
     PerfFrameTick();
     OnDisplay();
     if (ui == UI_MENU) DrawMenu();
@@ -430,7 +453,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.62.1");
+    glutCreateWindow("Chess - Staunton v1.63");
     glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);

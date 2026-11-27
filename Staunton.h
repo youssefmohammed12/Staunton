@@ -85,6 +85,7 @@ struct Settings {
     int studymap = 1;    // v1.44 (S2): in Rich, the Study's furniture shadows come from the shadow map (1) or the v1.42.3 stencil pass (0) - an A/B switch kept until the map passes the owner's motion gate
     int snapmode = -1;   // v1.44 (S2): texel-snap investigation key: -1 = the config table's policy, 0 = unsnapped, 1 = snapped, 2 = snapped + sub-texel sampling correction
     int perftiming = 0;  // v1.48.1: per-pass GPU profiler gate (settings.txt only, no menu row): 0 = off - every profiler entry point returns on this one test and no timer query is ever issued
+    int fpscap = 0;      // v1.63: frame-rate cap: 0 = 60, 1 = 120, 2 = unlimited (Graphics tab). The render gate lives in DisplayAll; the 16 ms logic timer is not the only redisplay source (mouse motion posts its own), so without a gate the rate runs away while the camera moves
     int culltight = 0;   // v1.49: tight-cascade caster culling (a Graphics option since v1.50.1, unlabelled in v1.55): 0 = off (the default) - the tight map receives every caster, exactly as before; 1 = casters certainly outside the tight frustum are skipped in the tight passes only. Pixel-identical either way; it only avoids drawing what the tight map cannot see
     // v1.55: the scene-0 shadow-map cache (v1.50) is no longer a setting - it is simply how scene 0 renders, so its field is gone; the v1.54 quantised shadow camera was rejected at its motion gate and is removed entirely
 };

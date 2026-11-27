@@ -370,6 +370,17 @@ static GLuint RichUploadTexBytes(const vector<unsigned char>& rgb, int w, int h)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+    // v1.62.2: a texture name is not an upload - verify the storage
+    // actually landed (level-0 dimensions as requested, no GL error)
+    // before the caller treats the texture as available. On failure
+    // the name is deleted and 0 returned, so uIblOK simply stays off.
+    GLint tw = 0, th = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
+    if (tw != w || th != h || glGetError() != GL_NO_ERROR) {
+        glDeleteTextures(1, &tex);
+        return 0;
+    }
     return tex;
 }
 
