@@ -27,7 +27,7 @@ GLUquadric* gQuad;
 void SetTransformations() {
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
-    gluPerspective(45.0, (double)winW / (double)winH, 0.1, 100.0);
+    gluPerspective(45.0, (double)winW / (double)(winH < 1 ? 1 : winH), 0.1, 100.0); // v1.61 (audit): zero-height guard
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
     float phi = camPhi * 3.14159f / 180.0f;
@@ -381,6 +381,7 @@ const char* ScanInt(const char* p, int& out) {
 }
 
 bool ParseObjFast(const char* path, vector<ObjCorner>& out) {
+    out.clear(); // v1.61 (audit): the parser owns the output - a caller recovering from a failed cache load must never see stale or partial entries appended to
     FILE* f = fopen(path, "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
@@ -455,35 +456,54 @@ bool ParseObjFast(const char* path, vector<ObjCorner>& out) {
 
 
 bool LoadObjCache(const char* path, vector<ObjCorner>& out) {
+    // v1.61 (audit): load into a temporary and publish only on a complete,
+    // size-validated read. The old code resized the caller's vector from
+    // the header before reading, so a truncated cache left partial entries
+    // behind - and the fallback parse then appended valid geometry after
+    // them, corrupting the display list even though the OBJ was fine.
     struct stat st;
     if (stat(path, &st) != 0) return false;
     string cp = string(path) + ".bin";
+    struct stat cst;
+    if (stat(cp.c_str(), &cst) != 0) return false;
     FILE* f = fopen(cp.c_str(), "rb");
     if (!f) return false;
     ObjCacheHdr h;
-    bool ok = fread(&h, sizeof(h), 1, f) == 1 && memcmp(h.magic, "STNC", 4) == 0 && h.ver == 1
-              && h.objSize == (long long)st.st_size && h.objMtime == (long long)st.st_mtime && h.corners > 0;
+    bool ok = fread(&h, sizeof(h), 1, f) == 1 && memcmp(h.magic, "STNC", 4) == 0 && h.ver == 2
+              && h.recSize == (unsigned)sizeof(ObjCorner)
+              && h.objSize == (long long)st.st_size && h.objMtime == (long long)st.st_mtime && h.corners > 0
+              && (long long)cst.st_size == (long long)sizeof(h) + (long long)h.corners * (long long)sizeof(ObjCorner);
+    vector<ObjCorner> tmp;
     if (ok) {
-        out.resize(h.corners);
-        ok = fread(out.data(), sizeof(ObjCorner), h.corners, f) == h.corners;
+        tmp.resize(h.corners);
+        ok = fread(tmp.data(), sizeof(ObjCorner), h.corners, f) == h.corners;
     }
     fclose(f);
-    return ok;
+    if (!ok) return false;
+    out.swap(tmp);
+    return true;
 }
 
 void SaveObjCache(const char* path, const vector<ObjCorner>& corners) {
     struct stat st;
     if (stat(path, &st) != 0 || corners.empty()) return;
     string cp = string(path) + ".bin";
-    FILE* f = fopen(cp.c_str(), "wb");
+    string tp = cp + ".tmp";
+    FILE* f = fopen(tp.c_str(), "wb");
     if (!f) return;
     ObjCacheHdr h;
-    memcpy(h.magic, "STNC", 4); h.ver = 1;
+    memcpy(h.magic, "STNC", 4); h.ver = 2;
     h.objSize = (long long)st.st_size; h.objMtime = (long long)st.st_mtime;
     h.corners = (unsigned)corners.size();
-    fwrite(&h, sizeof(h), 1, f);
-    fwrite(corners.data(), sizeof(ObjCorner), corners.size(), f);
-    fclose(f);
+    h.recSize = (unsigned)sizeof(ObjCorner);
+    bool ok = fwrite(&h, sizeof(h), 1, f) == 1
+              && fwrite(corners.data(), sizeof(ObjCorner), corners.size(), f) == corners.size();
+    if (fclose(f) != 0) ok = false;
+    // v1.61 (audit): publish atomically - a crash mid-write must leave the
+    // previous cache (or none), never a torn file at the final path
+    if (!ok) { remove(tp.c_str()); return; }
+    remove(cp.c_str());
+    rename(tp.c_str(), cp.c_str());
 }
 
 bool LoadObjAsList(const char* path, GLuint list) {
@@ -755,6 +775,22 @@ void CastOneShadow(const float m[16], int code, float wx, float wz, float scale,
     glPopMatrix();
 }
 
+// v1.61 (audit): the capture flight's pose - the eased position, scale
+// and height of the captured piece between its square and its tray
+// slot. One implementation shared by the visible pass and the stencil
+// casters: the shadow now follows the same path as the piece itself,
+// where the casters previously held the shadow at the capture square
+// for part of the flight and then jumped it to the tray.
+static void CapFlightPose(float& x, float& z, float& scale, float& y) {
+    float ft = capFlight.t > 1.0f ? 1.0f : capFlight.t;
+    float fe = ft < 0.18f ? 0.0f : (ft - 0.18f) / 0.82f;
+    fe = fe * fe * (3.0f - 2.0f * fe);
+    y = sinf(fe * 3.14159f) * 0.85f;
+    scale = 1.0f - 0.4f * fe;
+    x = capFlight.sx + (capFlight.tx - capFlight.sx) * fe;
+    z = capFlight.sz + (capFlight.tz - capFlight.sz) * fe;
+}
+
 void DrawShadowCasters(const float m[16], bool includeTrays) {
     for (int sq = 0; sq < 64; sq++) {
         if (state.b[sq] == 0) continue;
@@ -765,8 +801,6 @@ void DrawShadowCasters(const float m[16], bool includeTrays) {
     if (anim.active) {
         float t = anim.t > 1.0f ? 1.0f : anim.t;
         float e = t * t * (3.0f - 2.0f * t);
-        if (anim.capturedCode != 0 && anim.capturedSq != anim.to && t < 0.8f)
-            CastOneShadow(m, anim.capturedCode, anim.capturedSq % 8 - 4 + 0.5f, anim.capturedSq / 8 - 4 + 0.5f, 1.0f, 0.0f);
         float fx = anim.from % 8 - 4 + 0.5f, fz = anim.from / 8 - 4 + 0.5f;
         float tx = anim.to % 8 - 4 + 0.5f, tz = anim.to / 8 - 4 + 0.5f;
         float y = sin(3.14159f * t) * anim.hop;
@@ -777,6 +811,11 @@ void DrawShadowCasters(const float m[16], bool includeTrays) {
             CastOneShadow(m, anim.rookCode, rfx + (rtx - rfx) * e, rz, 1.0f, sin(3.14159f * t) * 0.15f);
         }
     }
+    if (capFlight.active) {   // v1.61 (audit): the captured piece's shadow rides the flight, at the shared pose
+        float px, pz, ps, py;
+        CapFlightPose(px, pz, ps, py);
+        CastOneShadow(m, capFlight.code, px, pz, ps, py);
+    }
     if (includeTrays) {   // captured trays - same layout as DrawCapturedTrays
         const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
         int curW[7] = {0}, curB[7] = {0};
@@ -786,9 +825,13 @@ void DrawShadowCasters(const float m[16], bool includeTrays) {
         }
         int missW[7], missB[7];
         for (int t = 1; t < 7; t++) { missW[t] = initCount[t] - curW[t]; missB[t] = initCount[t] - curB[t]; }
-        if (anim.active && anim.capturedCode != 0) {
-            if (anim.capturedCode > 0) { if (missW[anim.capturedCode] > 0) missW[anim.capturedCode]--; }
-            else { int tc = -anim.capturedCode; if (missB[tc] > 0) missB[tc]--; }
+        // v1.61 (audit): the flying piece leaves the tray for the whole
+        // flight - the same condition DrawCapturedTrays uses. The old
+        // test keyed on the move animation, which ends before the
+        // flight does, so the tray shadow appeared mid-flight.
+        if (capFlight.active) {
+            if (capFlight.code > 0) { if (missW[capFlight.code] > 0) missW[capFlight.code]--; }
+            else { int tc = -capFlight.code; if (missB[tc] > 0) missB[tc]--; }
         }
         int totalB = 0, totalW = 0;
         for (int t = 1; t <= 5; t++) { totalB += missB[t]; totalW += missW[t]; }
@@ -836,13 +879,9 @@ if (anim.active) {
 }
 
 if (capFlight.active) {
-    float ft = capFlight.t > 1.0f ? 1.0f : capFlight.t;
-    float fe = ft < 0.18f ? 0.0f : (ft - 0.18f) / 0.82f;
-    fe = fe * fe * (3.0f - 2.0f * fe);
-    float fy = sinf(fe * 3.14159f) * 0.85f;
-    float fs = 1.0f - 0.4f * fe;
-    DrawPieceWorld(capFlight.code, capFlight.sx + (capFlight.tx - capFlight.sx) * fe,
-                   capFlight.sz + (capFlight.tz - capFlight.sz) * fe, fs, fy);
+    float px, pz, ps, py;
+    CapFlightPose(px, pz, ps, py); // v1.61: shared with the stencil casters
+    DrawPieceWorld(capFlight.code, px, pz, ps, py);
 }
 
 DrawCapturedTrays();

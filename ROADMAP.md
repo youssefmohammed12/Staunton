@@ -4,21 +4,38 @@ Youssef's own game project (NOT the course project). Started 24 Nov 2026 from
 helpy's one-file full chess game, after Youssef said he always wanted to
 develop games and wants to build this into a real game together.
 
-## Current state (v1.42, 26 Nov 2026)
+## Current state (v1.61, 27 Nov 2026)
 
-The game is modular now: eight sources around `Staunton.h`, developed in a
+The game is modular: eight sources around `Staunton.h`, developed in a
 staging tree and pushed to this repository per version; `DEVLOG.md` is the
 authoritative history. Four scenes (Classic, Study, Garden, Midnight), two
 renderers (Classic fixed-function and the Rich GLSL pipeline with cascaded
 PCSS shadow maps), a full rules engine with a three-level AI, PGN save/load,
 clocks, and a complete settings system.
 
-As built: v1.41/v1.41.1/v1.41.2 closed the external correctness review;
-v1.42 moved the AI search to a worker thread with honest clock accounting.
-Next, in order: the GGX material treatment for the Rich renderer (including
-true camera-position reflections), measured performance passes on the
-target GPU, a permanent in-repo test target, and finally the v2.0
-standalone packaging (assets resolved relative to the executable).
+Since v1.45: the unified shadow programme finished (S4/S5, quality-tier
+wiring), the in-game test system shipped (v1.51–v1.53, two suites), and the
+scene-0 shadow cache landed (v1.50). The Study shadow-cache quantisation
+experiment (v1.54) was measured, prototyped and rejected on the owner's
+motion verdict, closing the performance investigation: Rich High's GPU cost
+is its feature bundle (tight cascade, high-detail pieces, High-only props,
+inlaid board), not a defect. v1.56–v1.59 gave every Graphics option a plain
+description plus visual-impact / performance-cost meters, corrected through
+ChatGPT's review rounds. v1.60 brought whole-shader GGX to the Rich
+renderer (true GGX-prefiltered environment, Karis fit, per-light diffuse
+energy split, synthetic lamp lobes removed) — source-reviewed by ChatGPT
+and accepted by the owner. v1.61 is ChatGPT's full-code-audit batch in one
+push: OBJ cache recovery, undo ply selection, captured-piece stencil
+shadows, compact PGN move numbers, search termination and draw
+recognition, WAV hardening, atomic settings/cache writes, the zero-height
+window guard, an env-asset source fingerprint, Rich init validation and
+cleanup, and a permanent headless engine test target (`engine_tests.cpp`,
+41 checks, no window needed).
+
+Next: the v2.0 packaging (standalone .exe; assets resolved relative to
+the executable). After that, the first post-v2.0 candidate is online play
+with a friend — host-and-join between two players, moves-only
+synchronisation, no server, accounts or matchmaking.
 
 ## How we work
 - helpy is the builder; Youssef directs features, tests on his laptop, judges.

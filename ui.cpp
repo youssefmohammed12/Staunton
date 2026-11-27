@@ -1629,7 +1629,11 @@ void OnTimer(int) {
 }
 
 void OnReshape(int w, int h) {
-    winW = w; winH = h;
+    // v1.61 (audit): a minimised window can report a zero height on some
+    // window systems - never let a zero reach the projection's aspect
+    // division (SetTransformations also guards, defence in depth)
+    winW = w < 1 ? 1 : w;
+    winH = h < 1 ? 1 : h;
     glViewport(0, 0, w, h);
 }
 

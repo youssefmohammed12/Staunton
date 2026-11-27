@@ -139,8 +139,10 @@ typedef void (*PFNUNIFORM3F)(GLint, GLfloat, GLfloat, GLfloat);
 typedef void (*PFNUNIFORMMATRIX3FV)(GLint, GLsizei, GLboolean, const GLfloat*);
 typedef void (*PFNUNIFORMMATRIX4FV)(GLint, GLsizei, GLboolean, const GLfloat*);
 typedef void (*PFNACTIVETEX)(GLenum);
+typedef void (*PFNDELETESHADER)(GLuint);   // v1.61: init-failure cleanup
+typedef void (*PFNDELETEPROGRAM)(GLuint);  // v1.61
 struct ObjCorner { float px, py, pz, nx, ny, nz, tu, tv; };
-struct ObjCacheHdr { char magic[4]; unsigned ver; long long objSize; long long objMtime; unsigned corners; };
+struct ObjCacheHdr { char magic[4]; unsigned ver; long long objSize; long long objMtime; unsigned corners; unsigned recSize; }; // v1.61 (audit): recSize = sizeof(ObjCorner) at write time, so a cache written by a build with a different record layout is rejected instead of silently misread; ver bumped to 2 for the new field
 struct RoomGroup { GLuint list; GLuint tex; GLuint texNor; GLuint texArm; float kd[3]; };
 struct RoomModel { vector<RoomGroup> groups; bool ok; float h; float minY; float cx; float cz; float bc[3]; float br; }; // v1.49: bc/br = the local bounding sphere (centre + radius) from the parsed extents, for tight-cascade caster culling
 struct SceneDef {

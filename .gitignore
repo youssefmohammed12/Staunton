@@ -14,3 +14,7 @@ desktop.ini
 # Staunton runtime files
 *.obj.bin
 settings.txt
+game.pgn
+perftiming.log
+test-results.txt
+test-results-integration.txt
