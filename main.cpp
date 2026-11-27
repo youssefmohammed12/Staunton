@@ -414,14 +414,18 @@ void DisplayAll() {
     // averages at the cap without fighting the timer's own jitter.
     // Logic is untouched: OnTimer still ticks every 16 ms, so
     // animation, clocks and camera easing keep their pace, and the
-    // FPS meter counts drawn frames only. Intervals use the game's
-    // own timing quanta (16 ms, 8 ms). Solo mode bypasses the gate -
-    // it steps frames deliberately.
+    // FPS meter counts drawn frames only. Solo mode bypasses the
+    // gate - it steps frames deliberately.
+    // v1.63.1: the intervals are the true fractional ones (1000/60,
+    // 1000/120 ms) on a double accumulator - v1.63's whole-millisecond
+    // 16/8 ms intervals actually capped at 62.5/125, not the advertised
+    // 60/120 (review). Frame gaps now alternate between the adjacent
+    // whole milliseconds (16/17, 8/9) and average exactly on target.
     if (settings.fpscap != 2 && soloIdx < 0) {
-        static int nextDrawMs = 0;
-        int interval = settings.fpscap == 1 ? 8 : 16;
-        int nowMs = glutGet(GLUT_ELAPSED_TIME);
-        if (nextDrawMs != 0 && nowMs < nextDrawMs) return;
+        static double nextDrawMs = 0.0;
+        double interval = settings.fpscap == 1 ? 1000.0 / 120.0 : 1000.0 / 60.0;
+        double nowMs = (double)glutGet(GLUT_ELAPSED_TIME);
+        if (nextDrawMs != 0.0 && nowMs < nextDrawMs) return;
         nextDrawMs += interval;
         if (nextDrawMs <= nowMs) nextDrawMs = nowMs + interval; // fell behind (a stall, an AI think): resync - never burst to catch up
     }
@@ -453,7 +457,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.63");
+    glutCreateWindow("Chess - Staunton v1.63.1");
     glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);

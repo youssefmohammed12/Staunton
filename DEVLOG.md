@@ -1204,3 +1204,33 @@ The v1.52 review found two state-restoration defects in the test driver, both re
 - The owner's report: frames sit at ~62 idle but jump far higher while the camera moves. Diagnosis: the 16 ms logic timer was never the only redisplay source - mouse motion posts its own redisplay per event, so during a drag the render rate ran as fast as events arrived. DisplayAll now gates drawing on a schedule (a redisplay before the due time is dropped; the due time advances by the cap interval per drawn frame; a stall resyncs instead of bursting). Logic is untouched - OnTimer still ticks at 16 ms, so animation, clocks and camera easing keep their pace at every cap value; the FPS meter now counts drawn frames only.
 - New Graphics row "Frame rate" (60 default / 120 / Unlimited), persisted as fpscap. The Graphics page returns to a 31 px row pitch to fit 13 rows above the explanation text (draw and hit-testing agree).
 - Verification: the gate arithmetic was exercised on simulated post streams (125/s and 500/s mouse floods cap to exactly 62.5 and 125 draws/s; the 62/s timer stream passes unstarved; no catch-up burst after a 1.5 s stall); the game runs normally at all three caps; the Graphics page renders with the new row and the loaded value. The burst itself is a Windows input-rate phenomenon - the Linux VM's event loop paces posts at the timer rate, so it is proven by the stream simulation plus the single-display-callback path, not reproduced live here.
+
+## v1.63.1 — True 60/120 intervals + honest 120 wording (review fix)
+
+ChatGPT's v1.63 review passed the architecture and the Quadro test
+but caught the numbers: the gate's whole-millisecond intervals
+(16 ms, 8 ms) cap at 62.5/125, not the advertised 60/120 - and the
+builder's own gate test had printed exactly that. Both points stand.
+
+- DisplayAll gate: the accumulator is now a double and the intervals
+  are the true fractional ones (1000.0/60, 1000.0/120 ms). Frame gaps
+  alternate between the adjacent whole milliseconds (16/17, 8/9) and
+  average exactly on target. Architecture unchanged: same central
+  gate, same stall resync (no catch-up bursts), solo bypass, logic
+  timer untouched, meter counts drawn frames.
+- Focused re-test of the verbatim new gate logic on simulated
+  streams: cap 60 turns 500/s and 125/s post streams into exactly
+  60.00 draws/s, and - new with the fractional interval - also caps
+  the 62/s timer stream to exactly 60.00/s over a 60 s run (v1.63
+  passed it through at 62.1). Cap 120 turns 500/s into exactly
+  120.00/s and passes the 62/s stream whole. Unlimited unchanged.
+  Min draw gap at cap 60 is 16 ms, so no two draws land closer than
+  the old quantum.
+- Graphics text for 120 corrected per the same review: camera easing
+  runs inside OnTimer at 16 ms at every cap value, so 120 adds draws
+  during fast input, not camera updates. The text now says so
+  instead of promising smoother camera motion.
+- Builds clean (main/ui/rich). One honest note: the idle rate on a
+  60 Hz vsync display will still READ about 60 either way - the
+  visible change is the true ceiling during input bursts and the
+  exact long-run average, not a different idle number.
