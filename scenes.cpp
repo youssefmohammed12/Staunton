@@ -973,13 +973,20 @@ static GLuint smTex2 = 0, smFbo2 = 0; // v1.39: the tight cascade map (Rich only
 static GLuint smRawTex = 0, smRawFbo = 0, smRawTex2 = 0, smRawFbo2 = 0; // v1.44: raw-depth twins (compare mode off) - true PCSS reads blocker depths from these
 static bool smRawOK = false;
 static bool smTried = false, smOK = false;
+static bool smTightOK = false; // v1.47: the tight map's own verdict - its failure no longer condemns the wide map (audit finding C)
 static int smBuiltSize = 0; // the resolution smTex was built at (v1.33: the map size is a setting)
 static float smPlanes[4][4];
 static float smM[16]; // the same matrix, kept whole for the Rich shader (v1.37)
 static float smM2[16]; // the tight map's matrix (v1.39)
 
 static bool InitShadowMap() {
-    if (smOK && smBuiltSize == settings.mapsize) return true;
+    // v1.47 (design 5.9; audit findings A+C): the Rich-only resources are
+    // allocated only for the modes that use them - the tight cascade is a
+    // Rich High-tier resource, the raw-depth twins serve PCSS at Medium
+    // and up, and Classic needs the wide map alone.
+    bool needTight = RichActive() && settings.quality == 2;
+    bool needRaw = RichActive() && settings.quality >= 1;
+    if (smOK && smBuiltSize == settings.mapsize && (!needTight || smTightOK) && (!needRaw || smRawOK)) return true;
     if (smTried && !smOK && smBuiltSize == settings.mapsize) return false; // failed at this size before
     if (!smTried) {
         smTried = true;
@@ -1009,7 +1016,8 @@ static bool InitShadowMap() {
     glDrawBuffer(GL_NONE);
     glReadBuffer(GL_NONE);
     smOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
-    if (smOK) { // v1.39: the tight map - same size and format, its own FBO
+    smTightOK = false;
+    if (smOK && needTight) { // v1.39: the tight map - same size and format, its own FBO. v1.47: Rich High only, and the verdict is its own (smTightOK) - a tight failure costs the tight cascade, never the wide map
         if (smTex2 != 0) glDeleteTextures(1, &smTex2);
         glGenTextures(1, &smTex2);
         glBindTexture(GL_TEXTURE_2D, smTex2);
@@ -1026,15 +1034,17 @@ static bool InitShadowMap() {
         pFramebufferTexture2D(GL_FRAMEBUFFER_SM, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, smTex2, 0);
         glDrawBuffer(GL_NONE);
         glReadBuffer(GL_NONE);
-        smOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
+        smTightOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
     }
-    if (smOK) { // v1.44: raw-depth twins of both maps - same attachment, compare mode OFF and nearest filtering, so the Rich shader can read true blocker depths (a compare-mode texture returns no usable depth when sampled raw; measured in v1.38). A failure here costs PCSS only, never the maps themselves - the probe heuristic remains as the fallback.
+    if (!needRaw) smRawOK = false;
+    if (smOK && needRaw) { // v1.44: raw-depth twins of both maps - same attachment, compare mode OFF and nearest filtering, so the Rich shader can read true blocker depths (a compare-mode texture returns no usable depth when sampled raw; measured in v1.38). A failure here costs PCSS only, never the maps themselves - the probe heuristic remains as the fallback.
         if (smRawFbo == 0) pGenFramebuffers(1, &smRawFbo);
         if (smRawFbo2 == 0) pGenFramebuffers(1, &smRawFbo2);
         smRawOK = true;
         GLuint* rawTexP[2] = {&smRawTex, &smRawTex2};
         GLuint rawFboA[2] = {smRawFbo, smRawFbo2};
-        for (int i = 0; i < 2 && smRawOK; i++) {
+        int rawCount = smTightOK ? 2 : 1; // v1.47: no tight map, no tight twin
+        for (int i = 0; i < rawCount && smRawOK; i++) {
             if (*rawTexP[i] != 0) glDeleteTextures(1, rawTexP[i]);
             glGenTextures(1, rawTexP[i]);
             glBindTexture(GL_TEXTURE_2D, *rawTexP[i]);
@@ -1173,12 +1183,19 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
 
 static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg) {
     float corrW[2] = {0.0f, 0.0f}, corrT[2] = {0.0f, 0.0f};
-    bool raw = RichActive() && smRawOK; // v1.44: the raw twins render only for Rich (Classic never samples them)
+    // v1.47 (design 5.9, audit finding A): the Rich tier policy - Low runs
+    // the probe heuristic on the wide map alone (no raw twins rendered),
+    // Medium runs true PCSS on the wide map alone, High adds the tight
+    // cascade. Below High the shader is handed the wide map as its own
+    // second cascade, which makes the cascade blend a no-op.
+    bool rich = RichActive();
+    bool useTight = rich && settings.quality == 2 && smTightOK;
+    bool raw = rich && settings.quality >= 1 && smRawOK; // v1.44: the raw twins render only for Rich (Classic never samples them)
     RenderShadowMapEx(casters, cfg.wide, smFbo, raw ? smRawFbo : 0, smM, true, corrW);
-    if (RichActive()) { // v1.39: the tight cascade - a second map hugging the board at the same resolution
-        RenderShadowMapEx(casters, cfg.tight, smFbo2, raw ? smRawFbo2 : 0, smM2, false, corrT);
+    if (rich) {
+        if (useTight) RenderShadowMapEx(casters, cfg.tight, smFbo2, raw ? smRawFbo2 : 0, smM2, false, corrT); // v1.39: the tight cascade - a second map hugging the board at the same resolution
         float lightDist = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]); // v1.44.1: the shadow camera sits at twice the light position, so map depths are offset by exactly this much from the true light
-        RichShadowUpdate(smTex, smM, smBuiltSize, cfg.wide.half, smTex2, smM2, cfg.tight.half, raw ? smRawTex : 0, raw ? smRawTex2 : 0, corrW[0], corrW[1], corrT[0], corrT[1], lightDist);
+        RichShadowUpdate(smTex, smM, smBuiltSize, cfg.wide.half, useTight ? smTex2 : smTex, useTight ? smM2 : smM, useTight ? cfg.tight.half : cfg.wide.half, raw ? smRawTex : 0, (raw && useTight) ? smRawTex2 : (raw ? smRawTex : 0), corrW[0], corrW[1], useTight ? corrT[0] : corrW[0], useTight ? corrT[1] : corrW[1], lightDist);
     }
 }
 
@@ -1403,6 +1420,14 @@ static void DrawMidnightTemple() {
 }
 static void CastMidnight() { DrawMidnightTemple(); }
 
+static void DrawMidnightSoftShadows() { // v1.47 (audit finding B): the Midnight counterpart of the Garden's decal fallback - one slipped ellipse per column, tracking the circling moon through liveLightPos, so the temple keeps ground shadows when the map cannot initialise
+    int ncol = settings.quality == 0 ? 6 : 8;
+    for (int i = 0; i < ncol; i++) {
+        float a = i * (6.28318f / ncol);
+        PlantShadow(10.8f * cosf(a), 10.8f * sinf(a), 0.95f, (i == 2) ? 2.6f : 5.8f, 0.40f);
+    }
+}
+
 // v1.42.3: the Study gets its own stencil pass, split per receiving
 // surface. The shared pass above projects once at ground height and
 // paints that single silhouette onto both the floor and the raised
@@ -1463,7 +1488,7 @@ static void StudyGroundShadowPass() {
 }
 
 void DrawSceneShadows() {
-    if (soloIdx >= 0 || settings.quality != 2) return; // High tier only
+    if (soloIdx >= 0) return; // v1.47 (audit finding B): every tier - the High-only gate left Medium with no Study furniture shadows at all when the map could not initialise
     if (StudyMapServes()) return; // the map serves the Study (Classic always; Rich since v1.44 unless studyshadows=0 selects this stencil pass instead)
     if (settings.scene == 1) { // the Study: floor plane, rug on top - each with its own projection (v1.42.3)
         StudyGroundShadowPass();
@@ -1749,6 +1774,7 @@ void DrawScene() {
             SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.10f, 0.11f, 0.14f);
         }
         DrawMidnightTemple();
+        if (!useMap && settings.sceneshadow == 1) DrawMidnightSoftShadows(); // v1.47: the decal fallback serves only when scene shadows are wanted but the map is unavailable
         glDisable(GL_LIGHTING);
         glColor3f(0.90f, 0.93f, 1.0f);
         glPointSize(1.6f);

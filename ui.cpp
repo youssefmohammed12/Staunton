@@ -392,7 +392,7 @@ static void ApplyPreset(int p) {
 string GraphicsRowLabel(int i) {
     switch (i) {
         case 0: { int p = CurrentPreset(); return string("Preset: ") + (p == 0 ? "Low" : p == 1 ? "Medium" : p == 2 ? "High" : "Custom"); }
-        case 1: return string("Shadows: ") + (settings.shadows == 0 ? "Off" : settings.shadows == 1 ? "Blob" : "Projected");
+        case 1: return string("Piece shadows: ") + (settings.shadows == 0 ? "Off" : settings.shadows == 1 ? "Blob" : "Projected");
         case 2: return string("Scene shadows: ") + (settings.sceneshadow ? "On" : "Off");
         case 3: return string("Scene detail: ") + (settings.quality == 0 ? "Low" : settings.quality == 1 ? "Medium" : "High");
         case 4: return string("Shadow map: ") + to_string(settings.mapsize);
@@ -566,7 +566,7 @@ void DrawMenu() {
     if (!menuStatus.empty())
         TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
     TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.46", small, 0.40f, 0.42f, 0.38f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.47", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
 }
 

@@ -401,7 +401,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.46");
+    glutCreateWindow("Chess - Staunton v1.47");
     glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
@@ -411,6 +411,7 @@ void InitGraphics(int argc, char** argv) {
 
     gQuad = gluNewQuadric();
     gluQuadricNormals(gQuad, GLU_SMOOTH);
+    LoadSettings(); // v1.47 (audit finding D): settings first - LoadModels selects model tiers from them, and the saved preferences must exist before that choice is made
     LoadModels();
     MakeWoodTexture(woodLightTex, 0.98f, 0.93f, 0.82f, 0.90f, 0.80f, 0.62f);
     MakeWoodTexture(woodDarkTex, 0.30f, 0.20f, 0.12f, 0.11f, 0.07f, 0.04f);
@@ -436,7 +437,6 @@ void InitGraphics(int argc, char** argv) {
     glMaterialfv(GL_FRONT, GL_SPECULAR, specular);
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
 
-    LoadSettings();
     if (settings.fullscreen) { fullscreenOn = true; glutFullScreen(); }
     Restart();
     MusicStart();
