@@ -1108,75 +1108,54 @@ static const ShadowConfig SHADOW_CFG[4] = {
 };
 const ShadowConfig& CurrentShadowCfg() { return SHADOW_CFG[settings.scene]; }
 
-// ---------------- per-pass GPU profiler (v1.48.1) ----------------
+// ---------------- per-pass profiler (v1.48.3: CPU timing) ----------------
 // Built for the S5 follow-up the Quadro measurements demanded: the tier
 // totals said the tight-cascade package costs ~34 GPU points, but not
 // which of its parts (map rendering, raw-depth generation, sampling) is
-// the heavy one. GL_TIMESTAMP marker pairs bracket the four shadow-map
-// sub-passes inside RenderShadowMapEx and the two visible-draw segments
-// in OnDisplay (PT_SCENE covers DrawScene including the map passes;
-// PT_POST covers the fallbacks, board and pieces). Timestamps are points
-// in the command stream, so the segments may nest where begin/end
-// queries could not. Results are harvested PT_RING frames later without
-// ever blocking on the GPU, averaged over a window of harvested frames,
-// and reported to stdout and perftiming.log. Gated by
-// settings.perftiming: at 0 every entry point returns on that single
-// test, no query object is created and no marker is issued.
-#ifndef GL_TIMESTAMP
-#define GL_TIMESTAMP 0x8E28
+// the heavy one. The same segments are bracketed as before: the four
+// shadow-map sub-passes inside RenderShadowMapEx, the scene draw
+// (PT_SCENE, map passes included) and the post-scene stretch (PT_POST:
+// fallbacks, frame, board, pieces) in OnDisplay.
+//
+// v1.48.1/v1.48.2 measured with GL timer queries - and on the owner's
+// Quadro that path produced no output at all, across two different
+// harvest designs, while working under the builder's software renderer.
+// The technique class was therefore replaced rather than patched a
+// third time: this version times the segments on the CPU wall clock,
+// with a glFinish at both ends of each segment so the measured span
+// covers the segment's GPU work COMPLETING, not merely its submission.
+// The finishes serialise the pipeline, so the absolute frame cost
+// inflates while profiling runs - but every segment pays the same sync
+// tax, and the split between passes (the question this exists to
+// answer) is preserved. No GL extension is involved, so there is
+// nothing for a driver to withhold. Gated by settings.perftiming
+// exactly as before: at 0 every entry point returns on that single
+// test and no finish, timestamp or file write ever happens.
+#ifdef _WIN32
+static double PTNowMs() {
+    static LARGE_INTEGER freq = {0};
+    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * 1000.0 / (double)freq.QuadPart;
+}
+#else
+static double PTNowMs() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
+}
 #endif
-#ifndef GL_QUERY_RESULT
-#define GL_QUERY_RESULT 0x8866
-#endif
-#ifndef GL_QUERY_RESULT_AVAILABLE
-#define GL_QUERY_RESULT_AVAILABLE 0x8864
-#endif
-typedef void (*PFNGENQUERIES)(GLsizei, GLuint*);
-typedef void (*PFNQUERYCOUNTER)(GLuint, GLenum);
-typedef void (*PFNGETQUERYOBJIV)(GLuint, GLenum, GLint*);
-typedef void (*PFNGETQUERYOBJUI64V)(GLuint, GLenum, unsigned long long*);
-static PFNGENQUERIES pGenQueries = 0;
-static PFNQUERYCOUNTER pQueryCounter = 0;
-static PFNGETQUERYOBJIV pGetQueryObjectiv = 0;
-static PFNGETQUERYOBJUI64V pGetQueryObjectui64v = 0;
-static const int PT_RING = 8;
-static const int PT_WINDOW = 120; // harvested frames per report (~2 s at 60 FPS)
-static bool ptReady = false, ptDead = false;
-static GLuint ptQ[PT_RING][PT_COUNT][2];
-static bool ptUsed[PT_RING][PT_COUNT];
-static GLuint ptTail[PT_RING];
-static int ptSlot = 0; // the slot this frame's markers write into
-static int ptRead = 0;  // the oldest slot not yet harvested - harvests are DEFERRED, never dropped for being unready (v1.48.2: a queued real GPU can sit more than a few frames behind submission, and v1.48.1's drop-on-unavailable discarded every result on the owner's Quadro while the synchronous software renderer harvested fine)
+static const int PT_WINDOW = 120; // frames per report (~2 s at 60 FPS)
+static bool ptAlive = false;
+static double ptT0[PT_COUNT];
 static double ptSum[PT_COUNT];
 static long ptCnt[PT_COUNT];
 static int ptFrames = 0;
 
-static bool PTInit() {
-    if (ptReady) return true;
-    if (ptDead) return false;
-    pGenQueries = (PFNGENQUERIES)SMGetProc("glGenQueries");
-    pQueryCounter = (PFNQUERYCOUNTER)SMGetProc("glQueryCounter");
-    pGetQueryObjectiv = (PFNGETQUERYOBJIV)SMGetProc("glGetQueryObjectiv");
-    pGetQueryObjectui64v = (PFNGETQUERYOBJUI64V)SMGetProc("glGetQueryObjectui64v");
-    if (!pGenQueries || !pQueryCounter || !pGetQueryObjectiv || !pGetQueryObjectui64v) {
-        ptDead = true;
-        printf("[perftiming] timer queries unavailable - profiler disabled\n");
-        fflush(stdout);
-        FILE* lf = fopen("perftiming.log", "a"); // v1.48.2: the failure must be visible in the folder too, not only on a console the owner may never see
-        if (lf) { fputs("[perftiming] timer queries unavailable - profiler disabled\n", lf); fclose(lf); }
-        return false;
-    }
-    for (int s = 0; s < PT_RING; s++) {
-        ptTail[s] = 0;
-        for (int p = 0; p < PT_COUNT; p++) { pGenQueries(2, ptQ[s][p]); ptUsed[s][p] = false; }
-    }
-    ptReady = true;
-    return true;
-}
-
 static void PTReport() {
     double ms[PT_COUNT];
-    for (int p = 0; p < PT_COUNT; p++) ms[p] = ptCnt[p] ? ptSum[p] / (double)ptCnt[p] / 1.0e6 : -1.0;
+    for (int p = 0; p < PT_COUNT; p++) ms[p] = ptCnt[p] ? ptSum[p] / (double)ptCnt[p] : -1.0;
     char line[512];
     snprintf(line, sizeof(line), "[perftiming] scene=%d renderer=%s quality=%d mapsize=%d frames=%d\n",
              settings.scene, RichActive() ? "Rich" : "Classic", settings.quality, settings.mapsize, ptFrames);
@@ -1206,56 +1185,32 @@ static void PTReport() {
 
 void PerfTimerFrameBegin() {
     if (settings.perftiming == 0) return;
-    if (!PTInit()) return;
-    // v1.48.2: harvest in issue order from the oldest unharvested slot,
-    // and STOP at the first slot whose results are not ready yet - its
-    // data stays in place and is retried next frame. v1.48.1 instead
-    // dropped any slot that was not ready on its single revisit, which
-    // on a real GPU with frames queued ahead of execution discarded
-    // every result and no report was ever written.
-    while (ptRead != ptSlot) {
-        int s = ptRead;
-        bool any = false;
-        for (int p = 0; p < PT_COUNT; p++) if (ptUsed[s][p]) { any = true; break; }
-        if (any && ptTail[s] != 0) {
-            GLint avail = 0;
-            pGetQueryObjectiv(ptTail[s], GL_QUERY_RESULT_AVAILABLE, &avail);
-            if (!avail) break; // the GPU has not reached this frame yet - defer, do not drop
-            for (int p = 0; p < PT_COUNT; p++) {
-                if (!ptUsed[s][p]) continue;
-                unsigned long long t0 = 0, t1 = 0;
-                pGetQueryObjectui64v(ptQ[s][p][0], GL_QUERY_RESULT, &t0);
-                pGetQueryObjectui64v(ptQ[s][p][1], GL_QUERY_RESULT, &t1);
-                if (t1 >= t0 && t1 - t0 < 1000000000ULL) { ptSum[p] += (double)(t1 - t0); ptCnt[p]++; } // >1 s: a mismatched pair (interrupted frame), not a measurement - the ceiling must stay above any honest segment, software renderers included
-            }
-            ptFrames++;
-        }
-        for (int p = 0; p < PT_COUNT; p++) ptUsed[s][p] = false;
-        ptTail[s] = 0;
-        ptRead = (ptRead + 1) % PT_RING;
+    if (!ptAlive) { // the proof-of-life line: if this reaches the log, the gate, the settings load and the frame loop are all confirmed working on the machine under test - whatever happens later is the timing path's own story
+        ptAlive = true;
+        FILE* lf = fopen("perftiming.log", "a");
+        if (lf) { fputs("[perftiming] profiler active (CPU timing, glFinish-bracketed)\n", lf); fclose(lf); }
+        printf("[perftiming] profiler active (CPU timing, glFinish-bracketed)\n");
+        fflush(stdout);
     }
     if (ptFrames >= PT_WINDOW) PTReport();
 }
 
-static void PTMark(int pass, int which) {
-    if (settings.perftiming == 0 || !ptReady) return;
-    pQueryCounter(ptQ[ptSlot][pass][which], GL_TIMESTAMP);
-    if (which == 0) ptUsed[ptSlot][pass] = true;
-    ptTail[ptSlot] = ptQ[ptSlot][pass][which];
+void PerfTimerBegin(int pass) {
+    if (settings.perftiming == 0) return;
+    glFinish(); // drain everything submitted so far: the span that follows is this segment's own work
+    ptT0[pass] = PTNowMs();
 }
-void PerfTimerBegin(int pass) { PTMark(pass, 0); }
-void PerfTimerEnd(int pass) { PTMark(pass, 1); }
+void PerfTimerEnd(int pass) {
+    if (settings.perftiming == 0) return;
+    glFinish(); // wait for this segment's work to complete on the GPU
+    double dt = PTNowMs() - ptT0[pass];
+    if (dt >= 0.0 && dt < 1000.0) { ptSum[pass] += dt; ptCnt[pass]++; } // >=1 s: an interrupted frame, not a measurement
+}
 
 void PerfTimerFrameEnd() {
-    if (settings.perftiming == 0 || !ptReady) return;
-    ptSlot = (ptSlot + 1) % PT_RING;
-    if (ptSlot == ptRead) { // v1.48.2: the write ring has lapped the harvester (GPU lag beyond the whole ring) - surrender the oldest unharvested slot rather than overwrite live queries; bounded loss, the harvester keeps moving
-        for (int p = 0; p < PT_COUNT; p++) ptUsed[ptRead][p] = false;
-        ptTail[ptRead] = 0;
-        ptRead = (ptRead + 1) % PT_RING;
-    }
+    if (settings.perftiming == 0) return;
+    ptFrames++;
 }
-
 static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLuint fbo, GLuint rawFbo, float* outM, bool primary, float* corrOut) {
     float lx = liveLightPos[0] * 2.0f, ly = liveLightPos[1] * 2.0f, lz = liveLightPos[2] * 2.0f;
     GLint vp[4];
