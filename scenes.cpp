@@ -1614,8 +1614,9 @@ static void DrawGardenSky() {
 // a Garden tree with a breath of wind in it (v1.35): a sub-half-degree
 // tilt around its own base, phased per tree; the shadow passes call
 // the same placement, so a tree's shadow sways with the tree
+static float g_swayT = 0.0f; // v1.46 (S4): the frame's sway time, captured once in DrawScene - every caster pass and the visible draw share it, so the compare map, the raw map and the second cascade can never hold different tree poses (the S2 review's animated-caster point)
 static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, float s, float phase) {
-    float t = glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
+    float t = g_swayT;
     float tx = 0.38f * sinf(t * 0.55f + phase);
     float tz = 0.30f * sinf(t * 0.42f + phase * 1.7f + 1.1f);
     glPushMatrix();
@@ -1627,6 +1628,7 @@ static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, fl
 }
 
 void DrawScene() {
+    g_swayT = glutGet(GLUT_ELAPSED_TIME) / 1000.0f; // v1.46 (S4): one sway time for the whole frame
     const SceneDef& sc = SCENES[settings.scene];
     if (sc.kind == 0) { // v1.45 (S3): no dressing to cast - but Rich piece shadows still need their board-only map (row 0 of the table)
         if (PiecesCastIntoMap()) RenderSceneMap(nullptr, false, CurrentShadowCfg());
