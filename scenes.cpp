@@ -1033,6 +1033,32 @@ static float smPlanes[4][4];
 static float smM[16]; // the same matrix, kept whole for the Rich shader (v1.37)
 static float smM2[16]; // the tight map's matrix (v1.39)
 
+// v1.50: scene-0 shadow-map caching (S5 step 3; plan + review in the v1.50
+// folder). The map resources above are SHARED by every scene, so a cached
+// scene-0 map can be silently overwritten by another scene's render, or
+// destroyed by a resource rebuild, while the board that produced it never
+// changes. Two generation counters make both events visible to the cache:
+// g_smWriteGen is bumped by every actual render into the shared textures
+// (in RenderShadowMap, on the render path only - a cache hit must not
+// invalidate itself), and g_smResGen by every InitShadowMap rebuild.
+static unsigned long long g_smWriteGen = 0;
+static unsigned long long g_smResGen = 0;
+// The cache record: everything the cached scene-0 map is a function of.
+// The board is compared EXACTLY (all 64 entries) - the captured trays are
+// derived from the board counts inside DrawCapturedTrays, so the snapshot
+// covers them; there is no separate captured-piece state to track. The
+// matrix, sampling corrections, light distance and light position are
+// kept whole because RichBegin zeroes the shader's shadow state every
+// frame and smM itself is shared - on a hit, RichShadowUpdate is re-run
+// from these copies, never from the live globals.
+static bool g_c0Valid = false;
+static int g_c0Board[64];
+static int g_c0Quality = -1, g_c0Shadows = -1, g_c0Mapsize = 0, g_c0Snapmode = -2, g_c0BuiltSize = 0;
+static unsigned long long g_c0WriteGen = 0, g_c0ResGen = 0;
+static float g_c0Mat[16], g_c0Corr[2], g_c0LightDist = 0.0f, g_c0LightPos[3];
+// Per profiler window; printed by PTReport when non-zero (64-bit, as v1.49.1).
+static unsigned long long g_c0Hits = 0, g_c0MissFirst = 0, g_c0MissBoard = 0, g_c0MissAnim = 0, g_c0MissConfig = 0, g_c0MissOver = 0, g_c0MissRes = 0;
+
 static bool InitShadowMap() {
     // v1.47 (design 5.9; audit findings A+C): the Rich-only resources are
     // allocated only for the modes that use them - the tight cascade is a
@@ -1129,6 +1155,7 @@ static bool InitShadowMap() {
             smRawOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
         }
     }
+    g_smResGen++; // v1.50: the rebuild path replaced texture contents (or deleted them) - any cached map recorded against the old resources is void
     smBuiltSize = settings.mapsize;
     smCfgTight = needTight; smCfgRaw = needRaw; // v1.47.1: record the attempted configuration, whatever the outcome
     pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
@@ -1235,6 +1262,17 @@ static void PTReport() {
         printf("%s", seg);
         if (lf) fputs(seg, lf);
         g_cullTested = 0; g_cullSkipped = 0;
+    }
+    {
+        unsigned long long c0Miss = g_c0MissFirst + g_c0MissBoard + g_c0MissAnim + g_c0MissConfig + g_c0MissOver + g_c0MissRes;
+        if (g_c0Hits > 0 || c0Miss > 0) { // v1.50: the scene-0 cache's own account, with the invalidation reason for every miss - a stale shadow is tracked down by WHY the cache missed, not by hit counts alone
+            char seg2[224];
+            snprintf(seg2, sizeof(seg2), "  scene0 cache: hits %llu miss %llu (first %llu board %llu anim %llu config %llu overwritten %llu resource %llu)\n",
+                     g_c0Hits, c0Miss, g_c0MissFirst, g_c0MissBoard, g_c0MissAnim, g_c0MissConfig, g_c0MissOver, g_c0MissRes);
+            printf("%s", seg2);
+            if (lf) fputs(seg2, lf);
+            g_c0Hits = 0; g_c0MissFirst = 0; g_c0MissBoard = 0; g_c0MissAnim = 0; g_c0MissConfig = 0; g_c0MissOver = 0; g_c0MissRes = 0;
+        }
     }
     fflush(stdout);
     if (lf) fclose(lf);
@@ -1364,7 +1402,7 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     g_cullArmed = false; // v1.49: disarmed before any visible drawing can happen
 }
 
-static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg) {
+static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg, bool cacheable) {
     float corrW[2] = {0.0f, 0.0f}, corrT[2] = {0.0f, 0.0f};
     // v1.47 (design 5.9, audit finding A): the Rich tier policy - Low runs
     // the probe heuristic on the wide map alone (no raw twins rendered),
@@ -1374,11 +1412,54 @@ static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg) {
     bool rich = RichActive();
     bool useTight = rich && settings.quality == 2 && smTightOK && cfg.tight.half < cfg.wide.half; // v1.48 (S5): scene 0's identical cascades render once - the shader receives the wide map as its own second cascade, as below High
     bool raw = rich && settings.quality >= 1 && smRawOK; // v1.44: the raw twins render only for Rich (Classic never samples them)
+    // v1.50: the scene-0 cache decision. Only the kind==0 caller passes
+    // cacheable, and only in Rich - Classic scene 0 has no map to cache.
+    // The transient check runs BEFORE the board comparison on purpose:
+    // the board already shows a move's destination while its piece is
+    // still travelling, and capFlight (0.6 s) outlives anim (<= 0.45 s),
+    // so the animation flags are the operative invalidation during play.
+    bool cacheOn = cacheable && rich && settings.cachemap0 == 1;
+    bool transient = anim.active || capFlight.active;
+    if (cacheOn) {
+        int miss = -1; // 0 first, 1 board, 2 anim, 3 config, 4 overwritten, 5 resource
+        if (!g_c0Valid) miss = 0;
+        else if (transient) miss = 2;
+        else if (memcmp(g_c0Board, state.b, sizeof(g_c0Board)) != 0) miss = 1;
+        else if (g_c0Quality != settings.quality || g_c0Shadows != settings.shadows || g_c0Mapsize != settings.mapsize || g_c0Snapmode != settings.snapmode || g_c0BuiltSize != smBuiltSize
+                 || g_c0LightPos[0] != liveLightPos[0] || g_c0LightPos[1] != liveLightPos[1] || g_c0LightPos[2] != liveLightPos[2]) miss = 3;
+        else if (g_c0WriteGen != g_smWriteGen) miss = 4;
+        else if (g_c0ResGen != g_smResGen || smTex == 0 || (raw && smRawTex == 0)) miss = 5;
+        if (miss < 0) { // a hit: skip BOTH depth renders, but the shader state is still re-activated from the cached copies - RichBegin zeroed it this frame, and smM may since have been overwritten by another scene
+            g_c0Hits++;
+            RichShadowUpdate(smTex, g_c0Mat, g_c0BuiltSize, cfg.wide.half, smTex, g_c0Mat, cfg.wide.half, raw ? smRawTex : 0, raw ? smRawTex : 0, g_c0Corr[0], g_c0Corr[1], g_c0Corr[0], g_c0Corr[1], g_c0LightDist);
+            return;
+        }
+        switch (miss) {
+            case 0: g_c0MissFirst++; break;
+            case 1: g_c0MissBoard++; break;
+            case 2: g_c0MissAnim++; break;
+            case 3: g_c0MissConfig++; break;
+            case 4: g_c0MissOver++; break;
+            default: g_c0MissRes++; break;
+        }
+        if (transient) g_c0Valid = false; // a mid-flight render is never recorded - its moving piece hangs in the air, and no later frame may be served it
+    }
+    g_smWriteGen++; // v1.50: an actual render into the shared textures follows - every cached map recorded earlier is now stale, this scene's included
     RenderShadowMapEx(casters, cfg.wide, smFbo, raw ? smRawFbo : 0, smM, true, corrW);
     if (rich) {
         if (useTight) RenderShadowMapEx(casters, cfg.tight, smFbo2, raw ? smRawFbo2 : 0, smM2, false, corrT); // v1.39: the tight cascade - a second map hugging the board at the same resolution
         float lightDist = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]); // v1.44.1: the shadow camera sits at twice the light position, so map depths are offset by exactly this much from the true light
         RichShadowUpdate(smTex, smM, smBuiltSize, cfg.wide.half, useTight ? smTex2 : smTex, useTight ? smM2 : smM, useTight ? cfg.tight.half : cfg.wide.half, raw ? smRawTex : 0, (raw && useTight) ? smRawTex2 : (raw ? smRawTex : 0), corrW[0], corrW[1], useTight ? corrT[0] : corrW[0], useTight ? corrT[1] : corrW[1], lightDist);
+        if (cacheOn && !transient) { // v1.50: record the map just rendered, with everything it is a function of
+            memcpy(g_c0Board, state.b, sizeof(g_c0Board));
+            g_c0Quality = settings.quality; g_c0Shadows = settings.shadows; g_c0Mapsize = settings.mapsize; g_c0Snapmode = settings.snapmode; g_c0BuiltSize = smBuiltSize;
+            g_c0WriteGen = g_smWriteGen; g_c0ResGen = g_smResGen;
+            memcpy(g_c0Mat, smM, sizeof(g_c0Mat));
+            g_c0Corr[0] = corrW[0]; g_c0Corr[1] = corrW[1];
+            g_c0LightDist = lightDist;
+            g_c0LightPos[0] = liveLightPos[0]; g_c0LightPos[1] = liveLightPos[1]; g_c0LightPos[2] = liveLightPos[2];
+            g_c0Valid = true;
+        }
     }
 }
 
@@ -1502,10 +1583,10 @@ static void CastUnified() {
     if (g_dressingOn && g_dressingCasters) g_dressingCasters();
     if (PiecesCastIntoMap()) DrawVisiblePieceSet(); // the same placement sequence the visible draw uses (v1.45.1) - the pieces, drawn into the map
 }
-static void RenderSceneMap(void (*dressing)(), bool dressingOn, const ShadowConfig& cfg) {
+static void RenderSceneMap(void (*dressing)(), bool dressingOn, const ShadowConfig& cfg, bool cacheable = false) {
     g_dressingCasters = dressing;
     g_dressingOn = dressingOn;
-    RenderShadowMap(CastUnified, cfg);
+    RenderShadowMap(CastUnified, cfg, cacheable);
 }
 
 static void CastStudy() { DrawStudyFurniture(true); }
@@ -1839,7 +1920,7 @@ void DrawScene() {
     g_swayT = glutGet(GLUT_ELAPSED_TIME) / 1000.0f; // v1.46 (S4): one sway time for the whole frame
     const SceneDef& sc = SCENES[settings.scene];
     if (sc.kind == 0) { // v1.45 (S3): no dressing to cast - but Rich piece shadows still need their board-only map (row 0 of the table)
-        if (PiecesCastIntoMap()) RenderSceneMap(nullptr, false, CurrentShadowCfg());
+        if (PiecesCastIntoMap()) RenderSceneMap(nullptr, false, CurrentShadowCfg(), true); // v1.50: the one cacheable caller - scene 0's map is pieces-only under a static light
         return;
     }
     if (sc.kind == 1) { // The Study (v1.23): a real room dressed from the Kenney stylised kit - flat colours, no textures to smear

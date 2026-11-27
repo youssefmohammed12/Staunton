@@ -86,6 +86,7 @@ struct Settings {
     int snapmode = -1;   // v1.44 (S2): texel-snap investigation key: -1 = the config table's policy, 0 = unsnapped, 1 = snapped, 2 = snapped + sub-texel sampling correction
     int perftiming = 0;  // v1.48.1: per-pass GPU profiler gate (settings.txt only, no menu row): 0 = off - every profiler entry point returns on this one test and no timer query is ever issued
     int culltight = 0;   // v1.49: tight-cascade caster culling (settings.txt only): 0 = off (the default until the owner's motion gate passes) - the tight map receives every caster, exactly as before; 1 = casters certainly outside the tight frustum are skipped in the tight passes only
+    int cachemap0 = 0;   // v1.50: scene-0 shadow-map caching (settings.txt only): 0 = off (the default until the owner's play gate passes) - scene 0 re-renders its piece map every frame, exactly as before; 1 = a cached map whose board snapshot, settings and texture generations still match is reused, and only the Rich shader state is re-activated
 };
 struct GameState {
     int b[64];
