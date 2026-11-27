@@ -120,7 +120,7 @@ struct CapFlight {
 };
 struct TimeControl { const char* name; float base; float inc; };
 struct Theme { const char* name; float light[3]; float dark[3]; float frame[3]; float coord[3]; };
-enum UiState { UI_MENU, UI_CONTROLS, UI_GAME, UI_SETTINGS, UI_GRAPHICS };
+enum UiState { UI_MENU, UI_CONTROLS, UI_GAME, UI_SETTINGS, UI_GRAPHICS, UI_TESTS }; // v1.51: UI_TESTS added
 typedef GLuint (*PFNCREATESHADER)(GLenum);
 typedef void (*PFNSHADERSOURCE)(GLuint, GLsizei, const char* const*, const GLint*);
 typedef void (*PFNCOMPILESHADER)(GLuint);
@@ -196,6 +196,11 @@ extern bool aiAfterAnim;
 extern float aiWait;
 extern AnimState anim;
 extern CapFlight capFlight;
+extern unsigned long long g_c0HitsTotal, g_c0MissTotal; // v1.50.1: scene-0 cache session totals (scenes.cpp), read by the perf overlay
+extern int g_c0LastMiss; // v1.50.1: the latest cache-miss reason code, -1 = none yet
+extern unsigned long long g_c0MissWhy[6]; // v1.51: cumulative per-reason cache misses (scenes.cpp) - the self-test driver's evidence
+extern unsigned long long g_cullTestedTotal, g_cullSkippedTotal; // v1.51: culling session totals (scenes.cpp), read by the Tests screen
+extern unsigned long long g_smWritesTotal; // v1.51: total renders into the shared shadow textures (scenes.cpp) - the test driver's proof another scene overwrote them
 extern float promoSpin;
 extern int lastTickMs;
 extern void OnTimer(int);
@@ -229,6 +234,8 @@ extern int settingsSel;
 extern int settingsReturn;
 extern int graphicsSel;
 extern int graphicsReturn;
+extern int testsSel;    // v1.51
+extern int testsReturn; // v1.51
 extern int arrowPopRow;
 extern int arrowPopDir;
 extern int arrowPopStartMs;
@@ -328,6 +335,8 @@ bool InsufficientMaterial(const GameState& s);
 string Notation(const GameState& s, const Move& m, const vector<Move>& legal);
 void EvaluateEnd();
 void DoMove(const Move& m, bool instant = false);
+void GameSnapshotSave();    // v1.51: full game snapshot/restore for the self-test driver - the field set mirrors ParsePGN's
+bool GameSnapshotRestore(); // v1.51
 void Undo();
 void Restart();
 string GameResult();
@@ -474,6 +483,7 @@ void DrawMenu();
 void DrawControls();
 void DrawSettings();
 void DrawGraphics();
+void DrawTests(); // v1.51
 void DrawPause();
 int SquareAtPixel(int x, int y);
 void PickSquare(int x, int y);

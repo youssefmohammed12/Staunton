@@ -187,6 +187,20 @@ void DrawHUD() {
         else snprintf(pb, sizeof(pb), "FPS %.0f - worst frame %d ms - %s", perfFps, perfWorstShown, renderer ? renderer : "?");
         int tw = (int)glutBitmapLength(small, (const unsigned char*)pb);
         Text(winW - tw - 12, 46, pb, small, 0.35f, 0.85f, 0.45f);
+        if (settings.scene == 0) { // v1.50.1: the cache readout, live under the FPS line - the play test is watched here, not in a log file
+            char cb[128];
+            if (settings.cachemap0 == 1) {
+                static const char* why[6] = {"first", "board", "anim", "config", "overwritten", "resource"};
+                if (g_c0LastMiss >= 0) snprintf(cb, sizeof(cb), "scene0 cache: hits %llu - miss %llu - last miss: %s", g_c0HitsTotal, g_c0MissTotal, why[g_c0LastMiss]);
+                else snprintf(cb, sizeof(cb), "scene0 cache: hits %llu - miss %llu", g_c0HitsTotal, g_c0MissTotal);
+                int tw2 = (int)glutBitmapLength(small, (const unsigned char*)cb);
+                Text(winW - tw2 - 12, 28, cb, small, 0.35f, 0.85f, 0.45f);
+            } else {
+                const char* off = "scene0 cache: off";
+                int tw2 = (int)glutBitmapLength(small, (const unsigned char*)off);
+                Text(winW - tw2 - 12, 28, off, small, 0.45f, 0.55f, 0.48f);
+            }
+        }
     }
     if (gameOver && !reviewing) {
         string title, sub;
@@ -246,8 +260,8 @@ void DrawPromoPicker() {
 }
 
 // ----------------------------- v1.6: menu, controls, pause -----------------------------
-const int MENU_ROWS = 12;
-const int PAUSE_ROWS = 7;
+const int MENU_ROWS = 13; // v1.51: + Tests
+const int PAUSE_ROWS = 8; // v1.51: + Tests
 
 bool MenuRowIsSetting(int i) { return i >= 3 && i <= 7; }
 
@@ -263,8 +277,9 @@ string MenuRowLabel(int i) {
         case 7: return string("Scene: ") + SCENES[settings.scene].name;
         case 8: return "Settings";
         case 9: return "Graphics";
-        case 10: return "Controls";
-        case 11: return "Quit";
+        case 10: return "Tests";
+        case 11: return "Controls";
+        case 12: return "Quit";
     }
     return "";
 }
@@ -303,14 +318,15 @@ void MenuActivate() {
         case 3: case 4: case 5: case 6: case 7: MenuAdjust(1); break;
         case 8: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; break;
         case 9: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; break;
-        case 10: controlsReturn = 0; ui = UI_CONTROLS; break;
-        case 11: AIThinkShutdown(); exit(0); break;
+        case 10: testsReturn = 0; testsSel = 0; ui = UI_TESTS; break; // v1.51
+        case 11: controlsReturn = 0; ui = UI_CONTROLS; break;
+        case 12: AIThinkShutdown(); exit(0); break;
     }
     glutPostRedisplay();
 }
 
 string PauseRowLabel(int i) {
-    const char* L[PAUSE_ROWS] = {"Resume", "Settings", "Graphics", "Controls", "Restart game", "Main menu", "Quit"};
+    const char* L[PAUSE_ROWS] = {"Resume", "Settings", "Graphics", "Tests", "Controls", "Restart game", "Main menu", "Quit"}; // v1.51: Tests inserted
     return L[i];
 }
 
@@ -319,10 +335,11 @@ void PauseActivate() {
         case 0: paused = false; break;
         case 1: settingsReturn = 1; settingsSel = 0; ui = UI_SETTINGS; break;
         case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; break;
-        case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
-        case 4: Restart(); paused = false; break;
-        case 5: paused = false; ui = UI_MENU; break;
-        case 6: AIThinkShutdown(); exit(0); break;
+        case 3: testsReturn = 1; testsSel = 0; ui = UI_TESTS; break; // v1.51
+        case 4: controlsReturn = 1; ui = UI_CONTROLS; break;
+        case 5: Restart(); paused = false; break;
+        case 6: paused = false; ui = UI_MENU; break;
+        case 7: AIThinkShutdown(); exit(0); break;
     }
     glutPostRedisplay();
 }
@@ -361,7 +378,7 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 11;
+const int GRAPHICS_ROWS = 14; // v1.50.1: + the three test switches (timing log, tight culling, scene-0 cache) - they were settings.txt-only, which made every owner test a file-editing exercise
 
 // The preset architecture (v1.33): a preset is just a named bundle of
 // the four tier options under it. The label is computed live - the
@@ -401,7 +418,10 @@ string GraphicsRowLabel(int i) {
         case 7: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
         case 8: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
         case 9: return string("Renderer: ") + (settings.rich ? (RichReady() ? "Rich (Beta)" : "Rich (unavailable - Classic)") : "Classic"); // v1.41: the label follows the renderer actually in use, not just the setting
-        case 10: return "Back";
+        case 10: return string("Timing log (test): ") + (settings.perftiming ? "On" : "Off"); // v1.50.1: the test switches, in the menu at last
+        case 11: return string("Tight culling (test): ") + (settings.culltight ? "On" : "Off");
+        case 12: return string("Scene-0 map cache (test): ") + (settings.cachemap0 ? "On" : "Off");
+        case 13: return "Back";
     }
     return "";
 }
@@ -424,6 +444,9 @@ void GraphicsAdjust(int dir) {
         case 7: if (dir != 0) ToggleFullscreen(); break;
         case 8: if (dir != 0) { settings.cine = !settings.cine; ApplyCinematic(); } break;
         case 9: if (dir != 0) settings.rich = !settings.rich; break;
+        case 10: if (dir != 0) settings.perftiming = settings.perftiming ? 0 : 1; break; // v1.50.1
+        case 11: if (dir != 0) settings.culltight = settings.culltight ? 0 : 1; break;
+        case 12: if (dir != 0) settings.cachemap0 = settings.cachemap0 ? 0 : 1; break;
     }
     SaveSettings();
     EnsureTiersForSettings();
@@ -441,6 +464,7 @@ void SettingsActivate() {
 }
 
 float SettingsTopY() { return winH * 0.62f; }
+float GraphicsTopY() { return winH * 0.70f; } // v1.50.1: with 14 rows the graphics list no longer fits under the shared settings top in a small window, so it starts higher; the settings list keeps its own top
 float MenuTopY() { return winH * 0.56f; }
 float PauseTopY() { return winH / 2.0f + 55; }
 
@@ -635,7 +659,7 @@ void DrawGraphics() {
     BeginOverlay();
     Veil(0.62f);
     StrokeTextCentered(winW / 2.0f, winH * 0.76f, "GRAPHICS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
-    float topY = SettingsTopY();
+    float topY = GraphicsTopY(); // v1.50.1
     for (int i = 0; i < GRAPHICS_ROWS; i++) {
         float y = topY - i * 34;
         string label = GraphicsRowLabel(i);
@@ -650,6 +674,263 @@ void DrawGraphics() {
     }
     TextCentered(winW / 2.0f, 28, "Left / Right to change a setting - saved automatically", small, 0.55f, 0.57f, 0.53f);
     TextCentered(winW / 2.0f, 10, "Esc to go back", small, 0.40f, 0.42f, 0.38f);
+    EndOverlay();
+}
+
+// ----------------------------- v1.51: Tests screen + self-test driver -----------------------------
+// The manual protocol this replaces: edit settings.txt with the game
+// closed, play a scripted sequence by hand, dig counters out of
+// perftiming.log and paste them back. Here the game tests itself: the
+// driver plays real moves through the engine's own DoMove/Undo in a
+// scratch game (the owner's game is snapshotted first and restored at
+// the end), watches the shadow cache's cumulative counters, and puts a
+// PASS/FAIL per check on this screen. Future systems add their checks
+// to the same script instead of inventing a new ritual.
+
+struct TestResult { string name; int verdict; string detail; }; // verdict: 1 pass, 2 fail, 3 skip
+static vector<TestResult> g_testResults;
+static bool g_testRunning = false;
+static bool g_testFileOk = false;
+static string g_testNow; // the step in flight, shown live
+
+static float TestsRunY() { return winH * 0.66f; }
+static float TestsBackY() { return TestsRunY() - 255.0f; } // the results area reserves a fixed seven lines, so draw and mouse always agree
+
+static int TestsRowAt(int mx, int my) {
+    int hy = winH - my;
+    if (mx < winW / 2 - 190 || mx > winW / 2 + 190) return -1;
+    float runY = TestsRunY();
+    if (hy >= runY - 9 && hy <= runY + 24) return 0;
+    float backY = TestsBackY();
+    if (hy >= backY - 9 && hy <= backY + 24) return 1;
+    return -1;
+}
+
+static void TestRecord(const string& name, int verdict, const string& detail) {
+    TestResult r; r.name = name; r.verdict = verdict; r.detail = detail;
+    g_testResults.push_back(r);
+}
+
+// --- the driver ---
+enum TdPhase { TD_NONE, TD_WAIT_SETTLE, TD_AWAY, TD_DONE };
+static TdPhase g_tdPhase = TD_NONE;
+static int g_tdStep = -1;
+static float g_tdT = 0;
+static int g_tdFrames = 0;
+static bool g_settleSeen = false;
+static unsigned long long g_baseHits = 0, g_settleHits = 0, g_settleDecisions = 0, g_baseWhy[6] = {0, 0, 0, 0, 0, 0};
+static unsigned long long g_prevHits = 0;
+static bool g_flightViolation = false;
+static int g_savedScene = 0, g_savedShadows = 2, g_savedCache = 0, g_savedSceneShadow = 1;
+static bool g_savedAnim = true, g_savedAi = false, g_savedPaused = false;
+static unsigned long long g_baseWrites = 0;
+
+static bool TestSettled() { return !anim.active && !capFlight.active; }
+
+static bool TestPlayMove(int from, int to) {
+    vector<Move> legal = LegalMoves(state, state.wt);
+    for (size_t i = 0; i < legal.size(); i++)
+        if (legal[i].from == from && legal[i].to == to) { DoMove(legal[i], false); return true; }
+    return false;
+}
+
+static void TestFinish() {
+    settings.scene = g_savedScene; settings.shadows = g_savedShadows;
+    settings.cachemap0 = g_savedCache; settings.anim = g_savedAnim; settings.sceneshadow = g_savedSceneShadow;
+    SaveSettings();
+    GameSnapshotRestore();
+    aiEnabled = g_savedAi; paused = g_savedPaused;
+    FILE* f = fopen("test-results.txt", "w"); // the one file to paste back if a check ever fails
+    g_testFileOk = (f != NULL);
+    if (f) {
+        int passed = 0;
+        for (size_t i = 0; i < g_testResults.size(); i++) if (g_testResults[i].verdict == 1) passed++;
+        fprintf(f, "Staunton self-tests - %d of %d checks passed\n", passed, (int)g_testResults.size());
+        for (size_t i = 0; i < g_testResults.size(); i++) {
+            const TestResult& r = g_testResults[i];
+            fprintf(f, "%s  %s%s%s\n", r.verdict == 1 ? "PASS" : r.verdict == 2 ? "FAIL" : "SKIP", r.name.c_str(),
+                    r.detail.empty() ? "" : " - ", r.detail.c_str());
+        }
+        fclose(f);
+    }
+    g_testRunning = false; g_tdPhase = TD_DONE; g_testNow.clear();
+    glutPostRedisplay();
+}
+
+static void TestBeginStep(int step);
+
+static void TestEvaluate(int step) {
+    bool hitsGrew = g_c0HitsTotal > g_settleHits + 3; // the cache is serving again, not merely re-rendered once
+    switch (step) {
+        case 0:
+            if (g_c0HitsTotal >= g_baseHits + 5 && g_c0MissTotal > 0) TestRecord("Cache engages in scene 0 and serves hits", 1, "");
+            else TestRecord("Cache engages in scene 0 and serves hits", 2, "hits did not accumulate");
+            TestBeginStep(1); break;
+        case 1:
+            if (g_c0MissWhy[2] <= g_baseWhy[2]) TestRecord("A move invalidates the cache", 2, "no anim invalidation during the move");
+            else if (!hitsGrew) TestRecord("A move invalidates the cache", 2, "no hits served after the move");
+            else TestRecord("A move invalidates the cache", 1, "");
+            TestBeginStep(2); break;
+        case 2:
+            TestBeginStep(3); break; // the silent setup move carries no verdict
+        case 3:
+            if (g_flightViolation) TestRecord("No cached frame is served while a capture flies", 2, "a hit landed during the flight");
+            else if (g_c0MissWhy[2] <= g_baseWhy[2]) TestRecord("No cached frame is served while a capture flies", 2, "no anim invalidation during the capture");
+            else if (!hitsGrew) TestRecord("No cached frame is served while a capture flies", 2, "no hits served after the capture");
+            else TestRecord("No cached frame is served while a capture flies", 1, "");
+            TestBeginStep(4); break;
+        case 4:
+            if (g_c0MissWhy[1] <= g_baseWhy[1]) TestRecord("Undo invalidates the cache", 2, "no board invalidation after undo");
+            else if (!hitsGrew) TestRecord("Undo invalidates the cache", 2, "no hits served after undo");
+            else TestRecord("Undo invalidates the cache", 1, "");
+            TestBeginStep(5); break;
+        case 5:
+            if (g_c0MissWhy[4] <= g_baseWhy[4]) TestRecord("A scene switch overwrites the cache", 2, "no overwrite after the round-trip");
+            else if (!hitsGrew) TestRecord("A scene switch overwrites the cache", 2, "no hits served after returning");
+            else TestRecord("A scene switch overwrites the cache", 1, "");
+            TestFinish(); break;
+    }
+}
+
+static void TestBeginStep(int step) {
+    g_tdStep = step; g_tdT = 0; g_tdFrames = 0; g_settleSeen = false;
+    g_baseHits = g_c0HitsTotal;
+    for (int i = 0; i < 6; i++) g_baseWhy[i] = g_c0MissWhy[i];
+    switch (step) {
+        case 0: g_testNow = "Cache engages in scene 0"; g_tdPhase = TD_WAIT_SETTLE; break;
+        case 1: g_testNow = "A move invalidates the cache";
+            if (!TestPlayMove(52, 36)) { TestRecord("A move invalidates the cache", 2, "e2-e4 was not legal"); TestBeginStep(2); return; } // e2 -> e4 (squares: row 0 is rank 8, so e2 = 6*8+4)
+            g_tdPhase = TD_WAIT_SETTLE; break;
+        case 2: g_testNow = "Setting up a capture";
+            if (!TestPlayMove(11, 27)) { TestRecord("Capture setup", 2, "d7-d5 was not legal"); TestFinish(); return; } // d7 -> d5
+            g_tdPhase = TD_WAIT_SETTLE; break;
+        case 3: g_testNow = "A capture flies to the tray";
+            g_flightViolation = false;
+            if (!TestPlayMove(36, 27)) { TestRecord("No cached frame is served while a capture flies", 2, "e4xd5 was not legal"); TestBeginStep(4); return; } // e4 captures on d5
+            g_tdPhase = TD_WAIT_SETTLE; break;
+        case 4: g_testNow = "Undo invalidates the cache";
+            Undo(); Undo(); // the capture and d5, back to just after e4 - instant, so the board reason is the one that must fire
+            g_tdPhase = TD_WAIT_SETTLE; break;
+        case 5: g_testNow = "A scene switch overwrites the cache";
+            g_baseWrites = g_smWritesTotal;
+            settings.scene = 1; // the Study renders into the same shared textures
+            g_tdPhase = TD_AWAY; break;
+        default: TestFinish(); break;
+    }
+}
+
+static void TestDriverStart() {
+    if (g_testRunning) return;
+    g_testResults.clear(); g_testFileOk = false; g_flightViolation = false;
+    if (!settings.rich || !RichReady()) {
+        TestRecord("Shadow-cache tests", 3, "need the Rich renderer - switch it on in Graphics");
+        glutPostRedisplay();
+        return;
+    }
+    g_savedScene = settings.scene; g_savedShadows = settings.shadows; g_savedCache = settings.cachemap0;
+    g_savedSceneShadow = settings.sceneshadow;
+    g_savedAnim = settings.anim; g_savedAi = aiEnabled; g_savedPaused = paused;
+    GameSnapshotSave();
+    settings.scene = 0; settings.shadows = 2; settings.anim = true; settings.cachemap0 = 1; settings.sceneshadow = 1; // sceneshadow on so the Study really renders its map during the scene-switch step
+    StartGame(false); // a fresh two-player scratch game - sets ui = UI_GAME...
+    ui = UI_TESTS;    // ...but the sequence is watched from this screen
+    g_testRunning = true;
+    g_prevHits = g_c0HitsTotal;
+    TestBeginStep(0);
+    glutPostRedisplay();
+}
+
+static void TestDriverTick(float dt) {
+    if (!g_testRunning) return;
+    // The standing invariant, sampled every tick: while any piece is in
+    // flight the cache must never serve a hit. The tick advances the
+    // animations, so the state sampled here is the state the next frame
+    // renders with - the check is aligned with the render, not near it.
+    if ((anim.active || capFlight.active) && g_c0HitsTotal > g_prevHits) g_flightViolation = true;
+    g_prevHits = g_c0HitsTotal;
+    g_tdT += dt; g_tdFrames++;
+    if (g_tdT > 25.0f) { // no step may hang the screen: fail it and hand the game back
+        if (g_tdStep == 2) TestRecord("Capture setup", 2, "timed out");
+        else TestRecord(g_testNow, 2, "timed out");
+        TestFinish();
+        return;
+    }
+    switch (g_tdPhase) {
+        case TD_WAIT_SETTLE:
+            if (TestSettled()) {
+                // The settle window is counted in rendered frames (cache
+                // decisions), not ticks - on a slow renderer ticks run far
+                // ahead of frames, and the checks below are about frames.
+                if (!g_settleSeen) { g_settleSeen = true; g_settleHits = g_c0HitsTotal; g_settleDecisions = g_c0HitsTotal + g_c0MissTotal; }
+                else if ((g_c0HitsTotal + g_c0MissTotal) - g_settleDecisions >= 8) TestEvaluate(g_tdStep);
+            }
+            break;
+        case TD_AWAY:
+            if (g_smWritesTotal > g_baseWrites + 1) { // the Study has really rendered into the shared textures at least twice - counted in writes, not ticks, so a slow renderer cannot fake it
+                settings.scene = 0;
+                g_settleSeen = false; g_tdFrames = 0;
+                g_tdPhase = TD_WAIT_SETTLE;
+            }
+            break;
+        default: break;
+    }
+}
+
+void TestsBack() {
+    if (g_testRunning) return; // a run is short and takes over the board - it always finishes first
+    ui = (testsReturn == 1) ? UI_GAME : UI_MENU;
+    glutPostRedisplay();
+}
+
+void TestsActivate() {
+    if (g_testRunning) return;
+    if (testsSel == 0) TestDriverStart();
+    else TestsBack();
+}
+
+void DrawTests() {
+    void* big = GLUT_BITMAP_HELVETICA_18;
+    void* small = GLUT_BITMAP_HELVETICA_12;
+    BeginOverlay();
+    Veil(0.62f);
+    StrokeTextCentered(winW / 2.0f, winH * 0.76f, "TESTS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
+    float runY = TestsRunY();
+    string runLabel = g_testRunning ? "Running tests..." : (g_testResults.empty() ? "Run shadow-cache tests" : "Run shadow-cache tests again");
+    if (!g_testRunning && testsSel == 0) { RowBar(winW / 2.0f, runY); TextCentered(winW / 2.0f, runY, runLabel, big, 1.0f, 0.98f, 0.92f); }
+    else TextCentered(winW / 2.0f, runY, runLabel, big, 0.72f, 0.74f, 0.70f);
+    char buf[224];
+    static const char* why[6] = {"first", "board", "anim", "config", "overwritten", "resource"};
+    if (settings.cachemap0 == 1)
+        snprintf(buf, sizeof(buf), "Scene-0 cache: on - hits %llu - misses %llu%s%s", g_c0HitsTotal, g_c0MissTotal,
+                 g_c0LastMiss >= 0 ? " - last miss: " : "", g_c0LastMiss >= 0 ? why[g_c0LastMiss] : "");
+    else snprintf(buf, sizeof(buf), "Scene-0 cache: off (switch it on in Graphics)");
+    TextCentered(winW / 2.0f, runY - 44, buf, small, 0.62f, 0.66f, 0.60f);
+    if (settings.culltight == 1)
+        snprintf(buf, sizeof(buf), "Tight culling: on - tested %llu - skipped %llu (%d%%)", g_cullTestedTotal, g_cullSkippedTotal,
+                 g_cullTestedTotal ? (int)(100 * g_cullSkippedTotal / g_cullTestedTotal) : 0);
+    else snprintf(buf, sizeof(buf), "Tight culling: off (switch it on in Graphics)");
+    TextCentered(winW / 2.0f, runY - 62, buf, small, 0.62f, 0.66f, 0.60f);
+    float y = runY - 98;
+    if (g_testRunning) { TextCentered(winW / 2.0f, y, string("Now: ") + g_testNow + " ...", small, 0.88f, 0.88f, 0.84f); y -= 19; }
+    for (size_t i = 0; i < g_testResults.size(); i++) {
+        const TestResult& r = g_testResults[i];
+        string line = string(r.verdict == 1 ? "PASS  " : r.verdict == 2 ? "FAIL  " : "SKIP  ") + r.name;
+        if (!r.detail.empty()) line += " - " + r.detail;
+        if (r.verdict == 1) TextCentered(winW / 2.0f, y, line, small, 0.45f, 0.90f, 0.50f);
+        else if (r.verdict == 2) TextCentered(winW / 2.0f, y, line, small, 0.95f, 0.50f, 0.45f);
+        else TextCentered(winW / 2.0f, y, line, small, 0.62f, 0.66f, 0.60f);
+        y -= 19;
+    }
+    if (!g_testRunning && !g_testResults.empty()) {
+        int passed = 0;
+        for (size_t i = 0; i < g_testResults.size(); i++) if (g_testResults[i].verdict == 1) passed++;
+        snprintf(buf, sizeof(buf), "%d of %d checks passed%s", passed, (int)g_testResults.size(), g_testFileOk ? " - saved to test-results.txt" : "");
+        TextCentered(winW / 2.0f, y - 6, buf, small, 0.88f, 0.88f, 0.84f);
+    }
+    float backY = TestsBackY();
+    if (!g_testRunning && testsSel == 1) { RowBar(winW / 2.0f, backY); TextCentered(winW / 2.0f, backY, "Back", big, 1.0f, 0.98f, 0.92f); }
+    else TextCentered(winW / 2.0f, backY, "Back", big, 0.72f, 0.74f, 0.70f);
+    TextCentered(winW / 2.0f, 28, g_testRunning ? "The game is playing itself behind this panel - please wait" : "Enter to choose - Esc to go back", small, 0.55f, 0.57f, 0.53f);
     EndOverlay();
 }
 
@@ -791,7 +1072,7 @@ void OnMouse(int button, int state_, int x, int y) {
             }
             if (ui == UI_GRAPHICS) {
                 int r;
-                if (RowAt(x, y, SettingsTopY(), GRAPHICS_ROWS, r)) {
+                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r)) {
                     graphicsSel = r;
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
                     else {
@@ -801,6 +1082,12 @@ void OnMouse(int button, int state_, int x, int y) {
                         else if (fabsf((float)x - rc) <= 26) GraphicsAdjust(1);
                     }
                 }
+                leftDown = false; dragging = false;
+                return;
+            }
+            if (ui == UI_TESTS) { // v1.51
+                int r = TestsRowAt(x, y);
+                if (r >= 0) { testsSel = r; TestsActivate(); }
                 leftDown = false; dragging = false;
                 return;
             }
@@ -842,8 +1129,11 @@ void OnPassiveMotion(int x, int y) {
         if (r != pauseSel) { pauseSel = r; glutPostRedisplay(); }
     } else if (ui == UI_SETTINGS && RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
         if (r != settingsSel) { settingsSel = r; glutPostRedisplay(); }
-    } else if (ui == UI_GRAPHICS && RowAt(x, y, SettingsTopY(), GRAPHICS_ROWS, r)) {
+    } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r)) {
         if (r != graphicsSel) { graphicsSel = r; glutPostRedisplay(); }
+    } else if (ui == UI_TESTS) { // v1.51
+        int r = TestsRowAt(x, y);
+        if (r >= 0 && r != testsSel) { testsSel = r; glutPostRedisplay(); }
     }
     if (ui == UI_GAME && !paused) {
         int sq = SquareAtPixel(x, y);
@@ -886,6 +1176,11 @@ void OnKeyboard(unsigned char key, int, int) {
     if (ui == UI_GRAPHICS) {
         if (key == 27) GraphicsBack();
         else if (key == 13 || key == ' ') GraphicsActivate();
+        return;
+    }
+    if (ui == UI_TESTS) { // v1.51
+        if (key == 27) TestsBack();
+        else if (key == 13 || key == ' ') TestsActivate();
         return;
     }
     if (key == 27) {
@@ -996,6 +1291,11 @@ void OnSpecial(int key, int, int) {
         glutPostRedisplay();
         return;
     }
+    if (ui == UI_TESTS) { // v1.51: two rows - either arrow toggles between them
+        if (key == GLUT_KEY_UP || key == GLUT_KEY_DOWN) testsSel = (testsSel + 1) % 2;
+        glutPostRedisplay();
+        return;
+    }
     if (ui != UI_GAME) return;
     if (key == GLUT_KEY_LEFT) ReviewStep(-1);
     else if (key == GLUT_KEY_RIGHT) ReviewStep(1);
@@ -1065,6 +1365,7 @@ void OnTimer(int) {
         if (capFlight.t >= 1.0f) capFlight.active = false;
         glutPostRedisplay();
     }
+    TestDriverTick(dt); // v1.51: the self-test driver observes the animation state this tick just settled
     promoSpin += dt * 50.0f;
     if (promoSpin > 360.0f) promoSpin -= 360.0f;
 

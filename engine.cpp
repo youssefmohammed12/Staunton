@@ -99,6 +99,8 @@ int settingsSel = 0;
 int settingsReturn = 0; // 0 = main menu, 1 = pause
 int graphicsSel = 0;    // graphics tab state (functions live below)
 int graphicsReturn = 0; // 0 = main menu, 1 = pause
+int testsSel = 0;       // v1.51: Tests screen state (functions in ui.cpp)
+int testsReturn = 0;    // 0 = main menu, 1 = pause
 int arrowPopRow = -1, arrowPopDir = 0, arrowPopStartMs = 0;
 bool playAsBlack = false;
 string menuStatus;
@@ -740,6 +742,59 @@ bool LoadPGN() {
     stringstream ss;
     ss << in.rdbuf();
     return ParsePGN(ss.str());
+}
+
+// ----------------------------- v1.51: full game snapshot -----------------------------
+// The self-test driver plays real moves in a scratch game and hands the
+// owner's game back untouched afterwards. The snapshot field set mirrors
+// ParsePGN's exactly - it is the proven list of everything a game in
+// progress consists of.
+namespace {
+struct GameSnap {
+    GameState state; vector<GameState> undoStack;
+    vector<string> positionHistory, moveLog, coordHistory;
+    vector<Move> currentLegal;
+    bool gameOver, started, promoPending, aiPending, aiAfterAnim;
+    bool reviewing, resignArmed, drawOfferPending, clocksOn;
+    string statusText, hintText; float aiWait;
+    int hintFrom, hintTo;
+    int selectedFrom, lastMoveFrom, lastMoveTo, reviewPly, lastDrawDeclinePly, activeTc;
+    AnimState anim; CapFlight capFlight;
+};
+GameSnap g_gameSnap;
+bool g_gameSnapValid = false;
+}
+
+void GameSnapshotSave() {
+    g_gameSnap.state = state; g_gameSnap.undoStack = undoStack;
+    g_gameSnap.positionHistory = positionHistory; g_gameSnap.moveLog = moveLog; g_gameSnap.coordHistory = coordHistory;
+    g_gameSnap.currentLegal = currentLegal;
+    g_gameSnap.gameOver = gameOver; g_gameSnap.started = started; g_gameSnap.promoPending = promoPending;
+    g_gameSnap.aiPending = aiPending; g_gameSnap.aiAfterAnim = aiAfterAnim;
+    g_gameSnap.reviewing = reviewing; g_gameSnap.resignArmed = resignArmed; g_gameSnap.drawOfferPending = drawOfferPending;
+    g_gameSnap.clocksOn = clocksOn; g_gameSnap.statusText = statusText; g_gameSnap.aiWait = aiWait;
+    g_gameSnap.selectedFrom = selectedFrom; g_gameSnap.lastMoveFrom = lastMoveFrom; g_gameSnap.lastMoveTo = lastMoveTo;
+    g_gameSnap.reviewPly = reviewPly; g_gameSnap.lastDrawDeclinePly = lastDrawDeclinePly; g_gameSnap.activeTc = activeTc;
+    g_gameSnap.anim = anim; g_gameSnap.capFlight = capFlight;
+    g_gameSnap.hintFrom = hintFrom; g_gameSnap.hintTo = hintTo; g_gameSnap.hintText = hintText;
+    g_gameSnapValid = true;
+}
+
+bool GameSnapshotRestore() {
+    if (!g_gameSnapValid) return false;
+    state = g_gameSnap.state; undoStack = g_gameSnap.undoStack;
+    positionHistory = g_gameSnap.positionHistory; moveLog = g_gameSnap.moveLog; coordHistory = g_gameSnap.coordHistory;
+    currentLegal = g_gameSnap.currentLegal;
+    gameOver = g_gameSnap.gameOver; started = g_gameSnap.started; promoPending = g_gameSnap.promoPending;
+    aiPending = g_gameSnap.aiPending; aiAfterAnim = g_gameSnap.aiAfterAnim;
+    reviewing = g_gameSnap.reviewing; resignArmed = g_gameSnap.resignArmed; drawOfferPending = g_gameSnap.drawOfferPending;
+    clocksOn = g_gameSnap.clocksOn; statusText = g_gameSnap.statusText; aiWait = g_gameSnap.aiWait;
+    selectedFrom = g_gameSnap.selectedFrom; lastMoveFrom = g_gameSnap.lastMoveFrom; lastMoveTo = g_gameSnap.lastMoveTo;
+    reviewPly = g_gameSnap.reviewPly; lastDrawDeclinePly = g_gameSnap.lastDrawDeclinePly; activeTc = g_gameSnap.activeTc;
+    anim = g_gameSnap.anim; capFlight = g_gameSnap.capFlight;
+    hintFrom = g_gameSnap.hintFrom; hintTo = g_gameSnap.hintTo; hintText = g_gameSnap.hintText;
+    glutPostRedisplay();
+    return true;
 }
 
 // ----------------------------- review / step-through -----------------------------

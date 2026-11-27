@@ -425,6 +425,7 @@ static bool g_cullArmed = false;
 static float g_cullHalf = 0.0f, g_cullNear = 0.0f, g_cullFar = 0.0f;
 static const float CULL_PAD = 0.5f; // world units of safety on every face - about 41 tight-map texels at 2048
 static unsigned long long g_cullTested = 0, g_cullSkipped = 0; // per profiler window; printed by PTReport when non-zero. v1.49.1 (review note): explicitly 64-bit - a 32-bit long (Windows) reset only by the profiler report could overflow across a very long profiler-off session with culling enabled; the width makes the question moot
+unsigned long long g_cullTestedTotal = 0, g_cullSkippedTotal = 0; // v1.51: session totals for the Tests screen - the window pair above resets at every PTReport, these never do
 
 static bool CullSkipLocal(const float localC[3], float localR) {
     if (!g_cullArmed || localR <= 0.0f) return false;
@@ -437,11 +438,11 @@ static bool CullSkipLocal(const float localC[3], float localR) {
     float sy = sqrtf(mv[4] * mv[4] + mv[5] * mv[5] + mv[6] * mv[6]);
     float sz = sqrtf(mv[8] * mv[8] + mv[9] * mv[9] + mv[10] * mv[10]);
     float r = localR * (sx > sy ? (sx > sz ? sx : sz) : (sy > sz ? sy : sz)); // the largest axis scale - a sphere stays a bound under non-uniform scale. v1.49.1 (review note, documented assumption): the largest basis-column length equals the maximum stretch only while the transformed basis stays orthogonal - true for every current placement path (rotations, uniform scales, and the Study tables' non-uniform scale, which has no non-uniformly scaled parent). A future nested non-uniform scale followed by another rotation would introduce shear and could make this bound underestimate; that path would need an operator-norm-safe scale bound instead
-    g_cullTested++;
+    g_cullTested++; g_cullTestedTotal++; // v1.51: the total follows the window counter
     float h = g_cullHalf + CULL_PAD;
     bool out = (cx - r > h) || (cx + r < -h) || (cy - r > h) || (cy + r < -h)
             || (cz - r > -g_cullNear + CULL_PAD) || (cz + r < -g_cullFar - CULL_PAD); // view space: visible z runs [-far, -near]
-    if (out) g_cullSkipped++;
+    if (out) { g_cullSkipped++; g_cullSkippedTotal++; }
     return out;
 }
 
@@ -1042,6 +1043,7 @@ static float smM2[16]; // the tight map's matrix (v1.39)
 // (in RenderShadowMap, on the render path only - a cache hit must not
 // invalidate itself), and g_smResGen by every InitShadowMap rebuild.
 static unsigned long long g_smWriteGen = 0;
+unsigned long long g_smWritesTotal = 0; // v1.51: the same count, readable outside this file - the self-test driver waits on it to know another scene has really rendered into the shared textures
 static unsigned long long g_smResGen = 0;
 // The cache record: everything the cached scene-0 map is a function of.
 // The board is compared EXACTLY (all 64 entries) - the captured trays are
@@ -1058,6 +1060,11 @@ static unsigned long long g_c0WriteGen = 0, g_c0ResGen = 0;
 static float g_c0Mat[16], g_c0Corr[2], g_c0LightDist = 0.0f, g_c0LightPos[3];
 // Per profiler window; printed by PTReport when non-zero (64-bit, as v1.49.1).
 static unsigned long long g_c0Hits = 0, g_c0MissFirst = 0, g_c0MissBoard = 0, g_c0MissAnim = 0, g_c0MissConfig = 0, g_c0MissOver = 0, g_c0MissRes = 0;
+// v1.50.1: session totals + the latest miss reason, for the perf overlay -
+// the window counters above reset at every PTReport, the overlay must not.
+unsigned long long g_c0HitsTotal = 0, g_c0MissTotal = 0;
+int g_c0LastMiss = -1; // 0 first, 1 board, 2 anim, 3 config, 4 overwritten, 5 resource; -1 = no miss yet
+unsigned long long g_c0MissWhy[6] = {0, 0, 0, 0, 0, 0}; // v1.51: cumulative per-reason counts - the self-test driver's evidence (same reason codes)
 
 static bool InitShadowMap() {
     // v1.47 (design 5.9; audit findings A+C): the Rich-only resources are
@@ -1430,7 +1437,7 @@ static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg, bool cac
         else if (g_c0WriteGen != g_smWriteGen) miss = 4;
         else if (g_c0ResGen != g_smResGen || smTex == 0 || (raw && smRawTex == 0)) miss = 5;
         if (miss < 0) { // a hit: skip BOTH depth renders, but the shader state is still re-activated from the cached copies - RichBegin zeroed it this frame, and smM may since have been overwritten by another scene
-            g_c0Hits++;
+            g_c0Hits++; g_c0HitsTotal++; // v1.50.1: the overlay total follows the window counter
             RichShadowUpdate(smTex, g_c0Mat, g_c0BuiltSize, cfg.wide.half, smTex, g_c0Mat, cfg.wide.half, raw ? smRawTex : 0, raw ? smRawTex : 0, g_c0Corr[0], g_c0Corr[1], g_c0Corr[0], g_c0Corr[1], g_c0LightDist);
             return;
         }
@@ -1442,9 +1449,10 @@ static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg, bool cac
             case 4: g_c0MissOver++; break;
             default: g_c0MissRes++; break;
         }
+        g_c0MissTotal++; g_c0LastMiss = miss; g_c0MissWhy[miss]++; // v1.50.1: the overlay's account of the same decision; v1.51: and the per-reason cumulative
         if (transient) g_c0Valid = false; // a mid-flight render is never recorded - its moving piece hangs in the air, and no later frame may be served it
     }
-    g_smWriteGen++; // v1.50: an actual render into the shared textures follows - every cached map recorded earlier is now stale, this scene's included
+    g_smWriteGen++; g_smWritesTotal++; // v1.50: an actual render into the shared textures follows - every cached map recorded earlier is now stale, this scene's included; v1.51: the total follows for the test driver
     RenderShadowMapEx(casters, cfg.wide, smFbo, raw ? smRawFbo : 0, smM, true, corrW);
     if (rich) {
         if (useTight) RenderShadowMapEx(casters, cfg.tight, smFbo2, raw ? smRawFbo2 : 0, smM2, false, corrT); // v1.39: the tight cascade - a second map hugging the board at the same resolution
