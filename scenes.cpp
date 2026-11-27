@@ -975,6 +975,7 @@ static bool smRawOK = false;
 static bool smTried = false, smOK = false;
 static bool smTightOK = false; // v1.47: the tight map's own verdict - its failure no longer condemns the wide map (audit finding C)
 static int smBuiltSize = 0; // the resolution smTex was built at (v1.33: the map size is a setting)
+static bool smCfgTight = false, smCfgRaw = false; // v1.47.1: the configuration the current resource state was ATTEMPTED for - success or failure, the answer is settled until the configuration changes (v1.47 review finding)
 static float smPlanes[4][4];
 static float smM[16]; // the same matrix, kept whole for the Rich shader (v1.37)
 static float smM2[16]; // the tight map's matrix (v1.39)
@@ -986,8 +987,14 @@ static bool InitShadowMap() {
     // and up, and Classic needs the wide map alone.
     bool needTight = RichActive() && settings.quality == 2;
     bool needRaw = RichActive() && settings.quality >= 1;
-    if (smOK && smBuiltSize == settings.mapsize && (!needTight || smTightOK) && (!needRaw || smRawOK)) return true;
-    if (smTried && !smOK && smBuiltSize == settings.mapsize) return false; // failed at this size before
+    // v1.47.1: the early return keys on the attempted configuration, not on
+    // success. v1.47 required every optional resource to have succeeded, so
+    // a failed tight framebuffer or raw twin - with the wide map healthy -
+    // fell through and rebuilt everything on every frame.
+    if (smBuiltSize == settings.mapsize && smCfgTight == needTight && smCfgRaw == needRaw) {
+        if (smOK) return true;     // built for this configuration; an optional resource that failed stays failed - its fallback is already wired
+        if (smTried) return false; // the wide map itself failed for this configuration - settled until the configuration changes
+    }
     if (!smTried) {
         smTried = true;
         pGenFramebuffers = (PFNGENFBO)SMGetProc("glGenFramebuffers");
@@ -998,6 +1005,11 @@ static bool InitShadowMap() {
         pGenFramebuffers(1, &smFbo);
     }
     if (!pGenFramebuffers) return false;
+    // v1.47.1: a downgrade at the same resolution releases what the new
+    // mode does not use, instead of holding it until the next resize
+    if (!needTight && smTex2 != 0) { glDeleteTextures(1, &smTex2); smTex2 = 0; smTightOK = false; }
+    if (!needTight && smRawTex2 != 0) { glDeleteTextures(1, &smRawTex2); smRawTex2 = 0; }
+    if (!needRaw && smRawTex != 0) { glDeleteTextures(1, &smRawTex); smRawTex = 0; smRawOK = false; }
     if (smFbo2 == 0) pGenFramebuffers(1, &smFbo2);
     if (smTex != 0) glDeleteTextures(1, &smTex); // a size change rebuilds the depth texture on the same FBO
     glGenTextures(1, &smTex);
@@ -1065,6 +1077,7 @@ static bool InitShadowMap() {
         }
     }
     smBuiltSize = settings.mapsize;
+    smCfgTight = needTight; smCfgRaw = needRaw; // v1.47.1: record the attempted configuration, whatever the outcome
     pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
     glBindTexture(GL_TEXTURE_2D, 0);
     return smOK;
