@@ -807,43 +807,45 @@ void DrawShadowCasters(const float m[16], bool includeTrays) {
     }
 }
 
-// v1.45 (unified shadows, S3): the pieces as TRUE 3D casters for the Rich
-// shadow maps. The placement mirrors the visible draw in OnDisplay exactly -
-// same squares skipped during an animation, same eased interpolation and hop,
-// same castling rook, same captured trays - because a map shadow that disagrees
-// with the visible piece is worse than a soft one. One deliberate difference
-// from the stencil caster above: the capture flight is included (it is real
-// geometry in the air; the stencil pass omits it, the map need not).
-void DrawMapCasters() {
-    for (int sq = 0; sq < 64; sq++) {
-        if (state.b[sq] == 0) continue;
-        if (anim.active && sq == anim.to) continue;
-        if (anim.active && anim.castle && sq == anim.rookTo) continue;
-        DrawPieceAt(state.b[sq], sq / 8, sq % 8);
+// v1.45.1 (S3 review follow-up): THE piece-placement sequence - the static
+// pieces, the moving piece, the castling rook, the capture flight and the
+// captured trays, exactly as they appear on screen. It exists exactly once:
+// OnDisplay calls it to draw the pieces, and the Rich shadow-map casters call
+// it to draw them into the map. The design's shared-transform requirement
+// (section 5.2) is structural, not a convention - a future change to easing,
+// hop or flight height cannot update one pass and forget the other.
+void DrawVisiblePieceSet() {
+for (int sq = 0; sq < 64; sq++) {
+    if (state.b[sq] == 0) continue;
+    if (anim.active && sq == anim.to) continue;
+    if (anim.active && anim.castle && sq == anim.rookTo) continue;
+    DrawPieceAt(state.b[sq], sq / 8, sq % 8);
+}
+if (anim.active) {
+    float t = anim.t > 1.0f ? 1.0f : anim.t;
+    float e = t * t * (3.0f - 2.0f * t);
+    float fx = anim.from % 8 - 4 + 0.5f, fz = anim.from / 8 - 4 + 0.5f;
+    float tx = anim.to % 8 - 4 + 0.5f, tz = anim.to / 8 - 4 + 0.5f;
+    float y = sin(3.14159f * t) * anim.hop;
+    DrawPieceWorld(anim.code, fx + (tx - fx) * e, fz + (tz - fz) * e, 1.0f, y);
+    if (anim.castle) {
+        float rfx = anim.rookFrom % 8 - 4 + 0.5f, rz = anim.rookFrom / 8 - 4 + 0.5f;
+        float rtx = anim.rookTo % 8 - 4 + 0.5f;
+        DrawPieceWorld(anim.rookCode, rfx + (rtx - rfx) * e, rz, 1.0f, sin(3.14159f * t) * 0.15f);
     }
-    if (anim.active) {
-        float t = anim.t > 1.0f ? 1.0f : anim.t;
-        float e = t * t * (3.0f - 2.0f * t);
-        float fx = anim.from % 8 - 4 + 0.5f, fz = anim.from / 8 - 4 + 0.5f;
-        float tx = anim.to % 8 - 4 + 0.5f, tz = anim.to / 8 - 4 + 0.5f;
-        float y = sin(3.14159f * t) * anim.hop;
-        DrawPieceWorld(anim.code, fx + (tx - fx) * e, fz + (tz - fz) * e, 1.0f, y);
-        if (anim.castle) {
-            float rfx = anim.rookFrom % 8 - 4 + 0.5f, rz = anim.rookFrom / 8 - 4 + 0.5f;
-            float rtx = anim.rookTo % 8 - 4 + 0.5f;
-            DrawPieceWorld(anim.rookCode, rfx + (rtx - rfx) * e, rz, 1.0f, sin(3.14159f * t) * 0.15f);
-        }
-    }
-    if (capFlight.active) {
-        float ft = capFlight.t > 1.0f ? 1.0f : capFlight.t;
-        float fe = ft < 0.18f ? 0.0f : (ft - 0.18f) / 0.82f;
-        fe = fe * fe * (3.0f - 2.0f * fe);
-        float fy = sinf(fe * 3.14159f) * 0.85f;
-        float fs = 1.0f - 0.4f * fe;
-        DrawPieceWorld(capFlight.code, capFlight.sx + (capFlight.tx - capFlight.sx) * fe,
-                       capFlight.sz + (capFlight.tz - capFlight.sz) * fe, fs, fy);
-    }
-    DrawCapturedTrays();
+}
+
+if (capFlight.active) {
+    float ft = capFlight.t > 1.0f ? 1.0f : capFlight.t;
+    float fe = ft < 0.18f ? 0.0f : (ft - 0.18f) / 0.82f;
+    fe = fe * fe * (3.0f - 2.0f * fe);
+    float fy = sinf(fe * 3.14159f) * 0.85f;
+    float fs = 1.0f - 0.4f * fe;
+    DrawPieceWorld(capFlight.code, capFlight.sx + (capFlight.tx - capFlight.sx) * fe,
+                   capFlight.sz + (capFlight.tz - capFlight.sz) * fe, fs, fy);
+}
+
+DrawCapturedTrays();
 }
 
 void DrawProjectedShadows() {

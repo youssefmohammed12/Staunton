@@ -1300,7 +1300,7 @@ static void (*g_dressingCasters)() = nullptr;
 static bool g_dressingOn = false;
 static void CastUnified() {
     if (g_dressingOn && g_dressingCasters) g_dressingCasters();
-    if (PiecesCastIntoMap()) DrawMapCasters();
+    if (PiecesCastIntoMap()) DrawVisiblePieceSet(); // the same placement sequence the visible draw uses (v1.45.1) - the pieces, drawn into the map
 }
 static void RenderSceneMap(void (*dressing)(), bool dressingOn, const ShadowConfig& cfg) {
     g_dressingCasters = dressing;

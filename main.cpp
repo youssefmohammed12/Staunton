@@ -347,37 +347,7 @@ void OnDisplay() {
     if (settings.shadows == 2 && !PiecesCastIntoMap()) DrawProjectedShadows(); // v1.45 (S3): in Rich the pieces cast into the shadow map instead - never both, or every piece shadow doubles
 
     RichSetMaterial(0.38f, 0.5f); // the pieces keep the full lacquer
-    for (int sq = 0; sq < 64; sq++) {
-        if (state.b[sq] == 0) continue;
-        if (anim.active && sq == anim.to) continue;
-        if (anim.active && anim.castle && sq == anim.rookTo) continue;
-        DrawPieceAt(state.b[sq], sq / 8, sq % 8);
-    }
-    if (anim.active) {
-        float t = anim.t > 1.0f ? 1.0f : anim.t;
-        float e = t * t * (3.0f - 2.0f * t);
-        float fx = anim.from % 8 - 4 + 0.5f, fz = anim.from / 8 - 4 + 0.5f;
-        float tx = anim.to % 8 - 4 + 0.5f, tz = anim.to / 8 - 4 + 0.5f;
-        float y = sin(3.14159f * t) * anim.hop;
-        DrawPieceWorld(anim.code, fx + (tx - fx) * e, fz + (tz - fz) * e, 1.0f, y);
-        if (anim.castle) {
-            float rfx = anim.rookFrom % 8 - 4 + 0.5f, rz = anim.rookFrom / 8 - 4 + 0.5f;
-            float rtx = anim.rookTo % 8 - 4 + 0.5f;
-            DrawPieceWorld(anim.rookCode, rfx + (rtx - rfx) * e, rz, 1.0f, sin(3.14159f * t) * 0.15f);
-        }
-    }
-
-    if (capFlight.active) {
-        float ft = capFlight.t > 1.0f ? 1.0f : capFlight.t;
-        float fe = ft < 0.18f ? 0.0f : (ft - 0.18f) / 0.82f;
-        fe = fe * fe * (3.0f - 2.0f * fe);
-        float fy = sinf(fe * 3.14159f) * 0.85f;
-        float fs = 1.0f - 0.4f * fe;
-        DrawPieceWorld(capFlight.code, capFlight.sx + (capFlight.tx - capFlight.sx) * fe,
-                       capFlight.sz + (capFlight.tz - capFlight.sz) * fe, fs, fy);
-    }
-
-    DrawCapturedTrays();
+    DrawVisiblePieceSet(); // v1.45.1: the piece placement lives in ONE shared function (render.cpp) - the visible draw and the shadow-map casters both call it, so a shadow can never drift from its piece
     RichEnd();
     glDisable(GL_TEXTURE_2D);
     DrawCoordinates();
@@ -431,7 +401,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.45");
+    glutCreateWindow("Chess - Staunton v1.45.1");
     glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
