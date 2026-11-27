@@ -415,35 +415,89 @@ string GraphicsRowLabel(int i) {
     return "";
 }
 
-// v1.55: every option explains itself, the way modern games do - what it
-// changes on screen, and what it costs. Shown under the list for the
-// selected row. The numbers are the owner's Quadro measurements (27 Nov).
-static void GraphicsRowDesc(int i, const char*& l1, const char*& l2) {
-    l1 = ""; l2 = "";
+// v1.56 (was v1.55's two text lines): every option explains itself the way
+// modern games do - one plain sentence for the value actually selected,
+// plus Visual impact and Performance cost as five-block meters. The levels
+// are relative and machine-independent on purpose (the v1.55 text quoted
+// one GPU's percentages, which say nothing on any other machine): they are
+// grounded in the 27 Nov measurements - frozen-frame pixel diffs for the
+// visual side, pass accounting + clean profiler splits + the owner's
+// Quadro readings for the cost side (experiments/impact/results.md).
+// vis/cost run 0..5 and describe what the CURRENT value delivers and
+// costs; vis = -1 hides the meters (a Custom preset is a mix of the four
+// options below and cannot be rated as one thing). note qualifies a
+// zero or flat cost where a bare "none" would mislead.
+static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const char*& note) {
+    text = ""; note = ""; vis = -1; cost = 0;
     switch (i) {
-        case 0: l1 = "Sets Piece shadows, Scene shadows, Scene detail and Shadow map in one go.";
-                l2 = "High is the full look. The cost lives in those four - Scene detail is the biggest."; break;
-        case 1: l1 = "How the pieces shadow the board. Projected uses the real shadow maps; Blob is a soft dark disc.";
-                l2 = "Cost: Projected shares the shadow-map work; Blob and Off are cheaper."; break;
-        case 2: l1 = "Shadows cast by the room, furniture and scenery, drawn into the same shadow maps.";
-                l2 = "Cost: moderate - turning it off removes casters from every map pass."; break;
-        case 3: l1 = "High adds the close-up shadow cascade, high-detail pieces, extra props and the inlaid board.";
-                l2 = "Cost: the biggest single lever - about 51% GPU on High vs 22% on Medium on the test machine."; break;
-        case 4: l1 = "Resolution of the shadow maps. Higher means crisper shadow edges.";
-                l2 = "Cost: small - lowering it barely moved GPU use on the test machine."; break;
-        case 5: l1 = "Pieces glide to their new square instead of jumping.";
-                l2 = "Cost: none measurable - same rendering, just moved over a few frames."; break;
-        case 6: l1 = "An on-screen readout of frame rate and frame times, for spotting hitches.";
-                l2 = "Cost: negligible - it only reads counters."; break;
-        case 7: l1 = "Runs the game fullscreen instead of in a window.";
-                l2 = "Cost: none by itself - though a larger picture means more pixels to shade."; break;
-        case 8: l1 = "Slow automatic camera drift on the menu screens.";
-                l2 = "Cost: none in game - presentation only."; break;
-        case 9: l1 = "Rich: soft PCSS shadows and lit materials. Classic: the original flat renderer.";
-                l2 = "Cost: Rich at High detail is about 51% GPU vs about 11% for Classic on the test machine."; break;
-        case 10: l1 = "Skips pieces and furniture that cannot appear in the close-up shadow map. The picture is identical.";
-                 l2 = "Cost: none - it only avoids drawing what that map cannot see; some machines save a little."; break;
+        case 0: { int p = CurrentPreset();
+            if (p < 0) { text = "Your own mix of the four options below."; break; }
+            text = "Sets Piece shadows, Scene shadows, Scene detail and Shadow map in one go.";
+            if (p == 2) { vis = 4; cost = 5; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; }
+            break; }
+        case 1:
+            if (settings.shadows == 2) { text = "Pieces cast real shadows from the light, soft at the edges."; vis = 2; cost = 2; }
+            else if (settings.shadows == 1) { text = "A soft dark disc under each piece instead of a real shadow."; vis = 1; cost = 1; }
+            else { text = "Pieces cast no shadow on the board."; vis = 0; cost = 0; note = "None"; }
+            break;
+        case 2:
+            if (settings.sceneshadow) { text = "The room, furniture and scenery cast shadows too."; vis = 2; cost = 3; }
+            else { text = "Only the pieces cast shadows - the room stays unshadowed."; vis = 0; cost = 0; note = "None"; }
+            break;
+        case 3:
+            if (settings.quality == 2) { text = "Close-up shadows, high-detail pieces, full room dressing and the inlaid board."; vis = 4; cost = 5; }
+            else if (settings.quality == 1) { text = "No close-up shadow pass, simpler pieces and a plainer room."; vis = 3; cost = 2; }
+            else { text = "One shadow pass and the simplest models throughout."; vis = 2; cost = 1; }
+            break;
+        case 4:
+            if (settings.mapsize >= 2048) { text = "The sharpest shadow edges."; vis = 2; cost = 2; }
+            else if (settings.mapsize >= 1024) { text = "Softer shadow edges."; vis = 2; cost = 2; }
+            else { text = "The softest shadow edges - shadows look faint and blurry."; vis = 1; cost = 2; }
+            break;
+        case 5:
+            if (settings.anim) { text = "Pieces glide to their new square instead of jumping."; vis = 2; cost = 0; note = "None"; }
+            else { text = "Pieces jump straight to their new square."; vis = 0; cost = 0; note = "None"; }
+            break;
+        case 6:
+            if (settings.perf) { text = "Shows the frame rate and frame times on screen."; vis = 0; cost = 0; note = "Negligible"; }
+            else { text = "The frame-rate readout is hidden."; vis = 0; cost = 0; note = "Negligible"; }
+            break;
+        case 7:
+            if (fullscreenOn) { text = "Plays on the whole screen."; vis = 0; cost = 0; note = "Follows your screen size"; }
+            else { text = "Plays in a window."; vis = 0; cost = 0; note = "Follows your screen size"; }
+            break;
+        case 8:
+            if (settings.cine) { text = "The camera drifts slowly on its own in the menus."; vis = 0; cost = 0; note = "Menus only"; }
+            else { text = "The menu camera stays where you leave it."; vis = 0; cost = 0; note = "Menus only"; }
+            break;
+        case 9:
+            if (settings.rich) { text = "Soft shadows and lit materials - the full modern look."; vis = 5; cost = 4; }
+            else { text = "The original flat look - simple shading, no soft shadows."; vis = 5; cost = 1; }
+            break;
+        case 10:
+            if (settings.culltight) { text = "Skips drawing what the close-up shadow map cannot see. The picture does not change."; vis = 0; cost = 0; note = "None - can only help"; }
+            else { text = "Everything is drawn into every shadow map, seen or not."; vis = 0; cost = 0; }
+            break;
     }
+}
+
+// v1.56: one impact meter - a label over five blocks, filled per level,
+// in the menu's gold. note (when given) sits beside the blocks.
+static void DrawMeter(float cx, float y, const char* label, int level, const char* note, void* font) {
+    TextCentered(cx, y + 17, label, font, 0.55f, 0.57f, 0.53f);
+    float x0 = cx - 50;
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBegin(GL_QUADS);
+    for (int b = 0; b < 5; b++) {
+        float bx = x0 + b * 21;
+        if (b < level) glColor4f(0.85f, 0.66f, 0.30f, 0.95f);
+        else glColor4f(0.42f, 0.44f, 0.40f, 0.35f);
+        glVertex2f(bx, y); glVertex2f(bx + 16, y); glVertex2f(bx + 16, y + 9); glVertex2f(bx, y + 9);
+    }
+    glEnd();
+    glDisable(GL_BLEND);
+    if (note && note[0]) Text(cx + 60, y + 1, note, font, 0.60f, 0.63f, 0.57f);
 }
 
 void GraphicsBack() {
@@ -609,7 +663,7 @@ void DrawMenu() {
         TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
     else
         TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.55", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
+    TextCentered(winW / 2.0f, 10, "Staunton v1.56", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
     EndOverlay();
 }
 
@@ -691,11 +745,15 @@ void DrawGraphics() {
             TextCentered(winW / 2.0f, y, label, big, 0.72f, 0.74f, 0.70f);
         }
     }
-    { // v1.55: the selected option explains itself under the list
-        const char *d1, *d2;
-        GraphicsRowDesc(graphicsSel, d1, d2);
-        if (d1[0]) TextCentered(winW / 2.0f, 82, d1, small, 0.78f, 0.80f, 0.74f);
-        if (d2[0]) TextCentered(winW / 2.0f, 64, d2, small, 0.60f, 0.63f, 0.57f);
+    { // v1.56: the selected option explains itself under the list - one plain sentence, then the two impact meters
+        const char *dt, *dnote;
+        int dvis, dcost;
+        GraphicsRowDesc(graphicsSel, dt, dvis, dcost, dnote);
+        if (dt[0]) TextCentered(winW / 2.0f, 88, dt, small, 0.78f, 0.80f, 0.74f);
+        if (dvis >= 0) {
+            DrawMeter(winW / 2.0f - 118, 50, "VISUAL IMPACT", dvis, "", small);
+            DrawMeter(winW / 2.0f + 118, 50, "PERFORMANCE COST", dcost, dnote, small);
+        }
     }
     TextCentered(winW / 2.0f, 28, "Left / Right to change a setting - saved automatically", small, 0.55f, 0.57f, 0.53f);
     TextCentered(winW / 2.0f, 10, "Esc to go back", small, 0.40f, 0.42f, 0.38f);
