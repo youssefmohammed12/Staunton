@@ -187,19 +187,13 @@ void DrawHUD() {
         else snprintf(pb, sizeof(pb), "FPS %.0f - worst frame %d ms - %s", perfFps, perfWorstShown, renderer ? renderer : "?");
         int tw = (int)glutBitmapLength(small, (const unsigned char*)pb);
         Text(winW - tw - 12, 46, pb, small, 0.35f, 0.85f, 0.45f);
-        if (settings.scene == 0) { // v1.50.1: the cache readout, live under the FPS line - the play test is watched here, not in a log file
+        if (settings.scene == 0) { // v1.50.1: the cache readout, live under the FPS line - the play test is watched here, not in a log file; v1.55: the cache is always on in scene 0, so the readout always shows its counters
             char cb[128];
-            if (settings.cachemap0 == 1) {
-                static const char* why[6] = {"first", "board", "anim", "config", "overwritten", "resource"};
-                if (g_c0LastMiss >= 0) snprintf(cb, sizeof(cb), "scene0 cache: hits %llu - miss %llu - last miss: %s", g_c0HitsTotal, g_c0MissTotal, why[g_c0LastMiss]);
-                else snprintf(cb, sizeof(cb), "scene0 cache: hits %llu - miss %llu", g_c0HitsTotal, g_c0MissTotal);
-                int tw2 = (int)glutBitmapLength(small, (const unsigned char*)cb);
-                Text(winW - tw2 - 12, 28, cb, small, 0.35f, 0.85f, 0.45f);
-            } else {
-                const char* off = "scene0 cache: off";
-                int tw2 = (int)glutBitmapLength(small, (const unsigned char*)off);
-                Text(winW - tw2 - 12, 28, off, small, 0.45f, 0.55f, 0.48f);
-            }
+            static const char* why[6] = {"first", "board", "anim", "config", "overwritten", "resource"};
+            if (g_c0LastMiss >= 0) snprintf(cb, sizeof(cb), "scene0 cache: hits %llu - miss %llu - last miss: %s", g_c0HitsTotal, g_c0MissTotal, why[g_c0LastMiss]);
+            else snprintf(cb, sizeof(cb), "scene0 cache: hits %llu - miss %llu", g_c0HitsTotal, g_c0MissTotal);
+            int tw2 = (int)glutBitmapLength(small, (const unsigned char*)cb);
+            Text(winW - tw2 - 12, 28, cb, small, 0.35f, 0.85f, 0.45f);
         }
     }
     if (gameOver && !reviewing) {
@@ -260,8 +254,8 @@ void DrawPromoPicker() {
 }
 
 // ----------------------------- v1.6: menu, controls, pause -----------------------------
-const int MENU_ROWS = 13; // v1.51: + Tests
-const int PAUSE_ROWS = 8; // v1.51: + Tests
+const int MENU_ROWS = 12; // v1.51: + Tests; v1.55: the Tests entry is hidden again - the suites stay in the code, dormant, until a future feature needs them
+const int PAUSE_ROWS = 7; // v1.51: + Tests; v1.55: hidden with the main menu's entry
 
 bool MenuRowIsSetting(int i) { return i >= 3 && i <= 7; }
 
@@ -277,9 +271,8 @@ string MenuRowLabel(int i) {
         case 7: return string("Scene: ") + SCENES[settings.scene].name;
         case 8: return "Settings";
         case 9: return "Graphics";
-        case 10: return "Tests";
-        case 11: return "Controls";
-        case 12: return "Quit";
+        case 10: return "Controls";
+        case 11: return "Quit";
     }
     return "";
 }
@@ -318,15 +311,14 @@ void MenuActivate() {
         case 3: case 4: case 5: case 6: case 7: MenuAdjust(1); break;
         case 8: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; break;
         case 9: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; break;
-        case 10: testsReturn = 0; testsSel = 0; ui = UI_TESTS; break; // v1.51
-        case 11: controlsReturn = 0; ui = UI_CONTROLS; break;
-        case 12: AIThinkShutdown(); exit(0); break;
+        case 10: controlsReturn = 0; ui = UI_CONTROLS; break;
+        case 11: AIThinkShutdown(); exit(0); break;
     }
     glutPostRedisplay();
 }
 
 string PauseRowLabel(int i) {
-    const char* L[PAUSE_ROWS] = {"Resume", "Settings", "Graphics", "Tests", "Controls", "Restart game", "Main menu", "Quit"}; // v1.51: Tests inserted
+    const char* L[PAUSE_ROWS] = {"Resume", "Settings", "Graphics", "Controls", "Restart game", "Main menu", "Quit"}; // v1.51: Tests inserted; v1.55: removed again (the suites stay in the code, dormant)
     return L[i];
 }
 
@@ -335,11 +327,10 @@ void PauseActivate() {
         case 0: paused = false; break;
         case 1: settingsReturn = 1; settingsSel = 0; ui = UI_SETTINGS; break;
         case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; break;
-        case 3: testsReturn = 1; testsSel = 0; ui = UI_TESTS; break; // v1.51
-        case 4: controlsReturn = 1; ui = UI_CONTROLS; break;
-        case 5: Restart(); paused = false; break;
-        case 6: paused = false; ui = UI_MENU; break;
-        case 7: AIThinkShutdown(); exit(0); break;
+        case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
+        case 4: Restart(); paused = false; break;
+        case 5: paused = false; ui = UI_MENU; break;
+        case 6: AIThinkShutdown(); exit(0); break;
     }
     glutPostRedisplay();
 }
@@ -378,7 +369,7 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 15; // v1.50.1: + the three test switches (timing log, tight culling, scene-0 cache) - they were settings.txt-only, which made every owner test a file-editing exercise; v1.54: + the Study Shadow Camera Grid row, and the list tightens to 31 px spacing (the menu's v1.52 density) so all 15 rows fit the default window
+const int GRAPHICS_ROWS = 12; // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. 12 rows at the original 34 px, with room below for each option's explanation
 
 // The preset architecture (v1.33): a preset is just a named bundle of
 // the four tier options under it. The label is computed live - the
@@ -418,13 +409,41 @@ string GraphicsRowLabel(int i) {
         case 7: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
         case 8: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
         case 9: return string("Renderer: ") + (settings.rich ? (RichReady() ? "Rich (Beta)" : "Rich (unavailable - Classic)") : "Classic"); // v1.41: the label follows the renderer actually in use, not just the setting
-        case 10: return string("Timing log (test): ") + (settings.perftiming ? "On" : "Off"); // v1.50.1: the test switches, in the menu at last
-        case 11: return string("Tight culling (test): ") + (settings.culltight ? "On" : "Off");
-        case 12: return string("Scene-0 map cache (test): ") + (settings.cachemap0 ? "On" : "Off");
-        case 13: return string("Study Shadow Camera Grid (test): ") + (settings.quantgrid == 1 ? "0.05" : settings.quantgrid == 2 ? "0.10" : settings.quantgrid == 3 ? "0.20" : "Off"); // v1.54: Rich Study only - quantises the shadow camera so its transform can repeat; the motion gate decides whether it stays
-        case 14: return "Back";
+        case 10: return string("Tight culling: ") + (settings.culltight ? "On" : "Off"); // v1.55: an ordinary option now - no test label
+        case 11: return "Back";
     }
     return "";
+}
+
+// v1.55: every option explains itself, the way modern games do - what it
+// changes on screen, and what it costs. Shown under the list for the
+// selected row. The numbers are the owner's Quadro measurements (27 Nov).
+static void GraphicsRowDesc(int i, const char*& l1, const char*& l2) {
+    l1 = ""; l2 = "";
+    switch (i) {
+        case 0: l1 = "Sets Piece shadows, Scene shadows, Scene detail and Shadow map in one go.";
+                l2 = "High is the full look. The cost lives in those four - Scene detail is the biggest."; break;
+        case 1: l1 = "How the pieces shadow the board. Projected uses the real shadow maps; Blob is a soft dark disc.";
+                l2 = "Cost: Projected shares the shadow-map work; Blob and Off are cheaper."; break;
+        case 2: l1 = "Shadows cast by the room, furniture and scenery, drawn into the same shadow maps.";
+                l2 = "Cost: moderate - turning it off removes casters from every map pass."; break;
+        case 3: l1 = "High adds the close-up shadow cascade, high-detail pieces, extra props and the inlaid board.";
+                l2 = "Cost: the biggest single lever - about 51% GPU on High vs 22% on Medium on the test machine."; break;
+        case 4: l1 = "Resolution of the shadow maps. Higher means crisper shadow edges.";
+                l2 = "Cost: small - lowering it barely moved GPU use on the test machine."; break;
+        case 5: l1 = "Pieces glide to their new square instead of jumping.";
+                l2 = "Cost: none measurable - same rendering, just moved over a few frames."; break;
+        case 6: l1 = "An on-screen readout of frame rate and frame times, for spotting hitches.";
+                l2 = "Cost: negligible - it only reads counters."; break;
+        case 7: l1 = "Runs the game fullscreen instead of in a window.";
+                l2 = "Cost: none by itself - though a larger picture means more pixels to shade."; break;
+        case 8: l1 = "Slow automatic camera drift on the menu screens.";
+                l2 = "Cost: none in game - presentation only."; break;
+        case 9: l1 = "Rich: soft PCSS shadows and lit materials. Classic: the original flat renderer.";
+                l2 = "Cost: Rich at High detail is about 51% GPU vs about 11% for Classic on the test machine."; break;
+        case 10: l1 = "Skips pieces and furniture that cannot appear in the close-up shadow map. The picture is identical.";
+                 l2 = "Cost: none - it only avoids drawing what that map cannot see; some machines save a little."; break;
+    }
 }
 
 void GraphicsBack() {
@@ -445,10 +464,7 @@ void GraphicsAdjust(int dir) {
         case 7: if (dir != 0) ToggleFullscreen(); break;
         case 8: if (dir != 0) { settings.cine = !settings.cine; ApplyCinematic(); } break;
         case 9: if (dir != 0) settings.rich = !settings.rich; break;
-        case 10: if (dir != 0) settings.perftiming = settings.perftiming ? 0 : 1; break; // v1.50.1
-        case 11: if (dir != 0) settings.culltight = settings.culltight ? 0 : 1; break;
-        case 12: if (dir != 0) settings.cachemap0 = settings.cachemap0 ? 0 : 1; break;
-        case 13: settings.quantgrid = (settings.quantgrid + dir + 4) % 4; break; // v1.54: Off / 0.05 / 0.10 / 0.20
+        case 10: if (dir != 0) settings.culltight = settings.culltight ? 0 : 1; break;
     }
     SaveSettings();
     EnsureTiersForSettings();
@@ -593,7 +609,7 @@ void DrawMenu() {
         TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
     else
         TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.54", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
+    TextCentered(winW / 2.0f, 10, "Staunton v1.55", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
     EndOverlay();
 }
 
@@ -664,7 +680,7 @@ void DrawGraphics() {
     StrokeTextCentered(winW / 2.0f, winH * 0.76f, "GRAPHICS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
     float topY = GraphicsTopY(); // v1.50.1
     for (int i = 0; i < GRAPHICS_ROWS; i++) {
-        float y = topY - i * 31; // v1.54: 31 px (was 34) so 15 rows fit above the footer at the default window height
+        float y = topY - i * 34; // v1.55: back to 34 px - 12 rows again, with the explanation text below the list
         string label = GraphicsRowLabel(i);
         if (i < GRAPHICS_ROWS - 1) {
             DrawSettingRow(winW / 2.0f, y, label, i == graphicsSel, i, big);
@@ -674,6 +690,12 @@ void DrawGraphics() {
         } else {
             TextCentered(winW / 2.0f, y, label, big, 0.72f, 0.74f, 0.70f);
         }
+    }
+    { // v1.55: the selected option explains itself under the list
+        const char *d1, *d2;
+        GraphicsRowDesc(graphicsSel, d1, d2);
+        if (d1[0]) TextCentered(winW / 2.0f, 82, d1, small, 0.78f, 0.80f, 0.74f);
+        if (d2[0]) TextCentered(winW / 2.0f, 64, d2, small, 0.60f, 0.63f, 0.57f);
     }
     TextCentered(winW / 2.0f, 28, "Left / Right to change a setting - saved automatically", small, 0.55f, 0.57f, 0.53f);
     TextCentered(winW / 2.0f, 10, "Esc to go back", small, 0.40f, 0.42f, 0.38f);
@@ -726,7 +748,7 @@ static int g_tdFrames = 0;
 static int g_tdSettleQuota = 8; // rendered decisions to wait for after settling - verdict steps want 8, silent setup moves 2
 static bool g_settleSeen = false;
 static unsigned long long g_baseHits = 0, g_baseMiss = 0, g_baseViol = 0, g_settleHits = 0, g_settleDecisions = 0, g_baseWhy[6] = {0, 0, 0, 0, 0, 0};
-static int g_savedScene = 0, g_savedShadows = 2, g_savedCache = 0, g_savedSceneShadow = 1;
+static int g_savedScene = 0, g_savedShadows = 2, g_savedSceneShadow = 1; // v1.55: no g_savedCache - the scene-0 cache is always on, there is nothing to save or force
 static bool g_savedAnim = true, g_savedAi = false, g_savedPaused = false;
 static float g_savedCam[6] = {0, 0, 0, 0, 0, 0}; // v1.53 (review): theta/phi/dist, current + target - the integration suite's camera step moves the view, and the owner's angle must come back exactly
 static string g_testFileName = "test-results.txt"; // v1.53: per-suite since the integration suite arrived - the two runs no longer overwrite each other
@@ -756,7 +778,7 @@ static void TestVerdictFlight(const string& name) {
 
 static void TestFinish() { // the single exit for every run - completion, timeout and abort all land here, so every restore lives here too
     settings.scene = g_savedScene; settings.shadows = g_savedShadows;
-    settings.cachemap0 = g_savedCache; settings.anim = g_savedAnim; settings.sceneshadow = g_savedSceneShadow;
+    settings.anim = g_savedAnim; settings.sceneshadow = g_savedSceneShadow;
     SaveSettings();
     GameSnapshotRestore();
     aiEnabled = g_savedAi; paused = g_savedPaused;
@@ -939,13 +961,13 @@ static void TestDriverStart(int suite) {
         glutPostRedisplay();
         return;
     }
-    g_savedScene = settings.scene; g_savedShadows = settings.shadows; g_savedCache = settings.cachemap0;
+    g_savedScene = settings.scene; g_savedShadows = settings.shadows;
     g_savedSceneShadow = settings.sceneshadow;
     g_savedAnim = settings.anim; g_savedAi = aiEnabled; g_savedPaused = paused;
     g_savedCam[0] = camTheta; g_savedCam[1] = camPhi; g_savedCam[2] = camDist;
     g_savedCam[3] = camThetaT; g_savedCam[4] = camPhiT; g_savedCam[5] = camDistT;
     GameSnapshotSave();
-    settings.scene = 0; settings.shadows = 2; settings.anim = true; settings.cachemap0 = 1; settings.sceneshadow = 1; // sceneshadow on so the Study really renders its map during the scene-switch step
+    settings.scene = 0; settings.shadows = 2; settings.anim = true; settings.sceneshadow = 1; // sceneshadow on so the Study really renders its map during the scene-switch step (the scene-0 cache needs no arming since v1.55 - it is always on)
     StartGame(false); // a fresh two-player scratch game - sets ui = UI_GAME...
     ui = UI_TESTS;    // ...but the sequence is watched from this screen
     g_testRunning = true;
@@ -1021,10 +1043,8 @@ void DrawTests() {
     else TextCentered(winW / 2.0f, intY, "Run integration tests", big, 0.72f, 0.74f, 0.70f);
     char buf[224];
     static const char* why[6] = {"first", "board", "anim", "config", "overwritten", "resource"};
-    if (settings.cachemap0 == 1)
-        snprintf(buf, sizeof(buf), "Scene-0 cache: on - hits %llu - misses %llu%s%s", g_c0HitsTotal, g_c0MissTotal,
-                 g_c0LastMiss >= 0 ? " - last miss: " : "", g_c0LastMiss >= 0 ? why[g_c0LastMiss] : "");
-    else snprintf(buf, sizeof(buf), "Scene-0 cache: off (switch it on in Graphics)");
+    snprintf(buf, sizeof(buf), "Scene-0 cache: on - hits %llu - misses %llu%s%s", g_c0HitsTotal, g_c0MissTotal,
+             g_c0LastMiss >= 0 ? " - last miss: " : "", g_c0LastMiss >= 0 ? why[g_c0LastMiss] : ""); // v1.55: always on - no switch exists anymore
     TextCentered(winW / 2.0f, runY - 82, buf, small, 0.62f, 0.66f, 0.60f);
     if (settings.culltight == 1)
         snprintf(buf, sizeof(buf), "Tight culling: on - tested %llu - skipped %llu (%d%%)", g_cullTestedTotal, g_cullSkippedTotal,
@@ -1193,7 +1213,7 @@ void OnMouse(int button, int state_, int x, int y) {
             }
             if (ui == UI_GRAPHICS) {
                 int r;
-                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 31)) { // v1.54: matches DrawGraphics' tightened spacing
+                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r)) {
                     graphicsSel = r;
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
                     else {
