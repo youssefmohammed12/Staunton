@@ -1065,6 +1065,7 @@ static unsigned long long g_c0Hits = 0, g_c0MissFirst = 0, g_c0MissBoard = 0, g_
 unsigned long long g_c0HitsTotal = 0, g_c0MissTotal = 0;
 int g_c0LastMiss = -1; // 0 first, 1 board, 2 anim, 3 config, 4 overwritten, 5 resource; -1 = no miss yet
 unsigned long long g_c0MissWhy[6] = {0, 0, 0, 0, 0, 0}; // v1.51: cumulative per-reason counts - the self-test driver's evidence (same reason codes)
+unsigned long long g_c0FlightHitViolations = 0; // v1.52: hits served while a piece was in flight, counted at the cache decision - must stay 0 forever
 
 static bool InitShadowMap() {
     // v1.47 (design 5.9; audit findings A+C): the Rich-only resources are
@@ -1429,14 +1430,15 @@ static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg, bool cac
     bool transient = anim.active || capFlight.active;
     if (cacheOn) {
         int miss = -1; // 0 first, 1 board, 2 anim, 3 config, 4 overwritten, 5 resource
-        if (!g_c0Valid) miss = 0;
-        else if (transient) miss = 2;
+        if (transient) miss = 2; // v1.52 (review): transient outranks "first" - once a flight drops the record, the old order classified every later flight frame as "first", which made the anim count lie about how many frames the flight actually invalidated
+        else if (!g_c0Valid) miss = 0;
         else if (memcmp(g_c0Board, state.b, sizeof(g_c0Board)) != 0) miss = 1;
         else if (g_c0Quality != settings.quality || g_c0Shadows != settings.shadows || g_c0Mapsize != settings.mapsize || g_c0Snapmode != settings.snapmode || g_c0BuiltSize != smBuiltSize
                  || g_c0LightPos[0] != liveLightPos[0] || g_c0LightPos[1] != liveLightPos[1] || g_c0LightPos[2] != liveLightPos[2]) miss = 3;
         else if (g_c0WriteGen != g_smWriteGen) miss = 4;
         else if (g_c0ResGen != g_smResGen || smTex == 0 || (raw && smRawTex == 0)) miss = 5;
         if (miss < 0) { // a hit: skip BOTH depth renders, but the shader state is still re-activated from the cached copies - RichBegin zeroed it this frame, and smM may since have been overwritten by another scene
+            if (transient) g_c0FlightHitViolations++; // v1.52 (review): the flight invariant asserted where it is decided - the classification above makes this unreachable today, and that is the point: if a future edit ever lets a hit through mid-flight, this counter fires at the decision, not at a timer sample that can miss the flight's last frame
             g_c0Hits++; g_c0HitsTotal++; // v1.50.1: the overlay total follows the window counter
             RichShadowUpdate(smTex, g_c0Mat, g_c0BuiltSize, cfg.wide.half, smTex, g_c0Mat, cfg.wide.half, raw ? smRawTex : 0, raw ? smRawTex : 0, g_c0Corr[0], g_c0Corr[1], g_c0Corr[0], g_c0Corr[1], g_c0LightDist);
             return;

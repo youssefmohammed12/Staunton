@@ -465,13 +465,13 @@ void SettingsActivate() {
 
 float SettingsTopY() { return winH * 0.62f; }
 float GraphicsTopY() { return winH * 0.70f; } // v1.50.1: with 14 rows the graphics list no longer fits under the shared settings top in a small window, so it starts higher; the settings list keeps its own top
-float MenuTopY() { return winH * 0.56f; }
+float MenuTopY() { return winH * 0.615f; } // v1.52: raised with the tighter 31 px menu spacing (see DrawMenu) so all 13 rows fit above the footer at the default window height
 float PauseTopY() { return winH / 2.0f + 55; }
 
-bool RowAt(int mx, int my, float topY, int rows, int& row) {
+bool RowAt(int mx, int my, float topY, int rows, int& row, int spacing) {
     int hy = winH - my;
     for (int i = 0; i < rows; i++) {
-        float y = topY - i * 34;
+        float y = topY - i * spacing;
         if (hy >= y - 9 && hy <= y + 24 && mx >= winW / 2 - 190 && mx <= winW / 2 + 190) { row = i; return true; }
     }
     return false;
@@ -576,7 +576,7 @@ void DrawMenu() {
     TextCentered(winW / 2.0f, winH * 0.70f - 30, "a game of chess", small, 0.78f, 0.80f, 0.74f);
     float topY = MenuTopY();
     for (int i = 0; i < MENU_ROWS; i++) {
-        float y = topY - i * 34;
+        float y = topY - i * 31; // v1.52: menu-only spacing (RowAt takes the same 31) - at 34 the 13th row fell below the window
         string label = MenuRowLabel(i);
         if (MenuRowIsSetting(i)) {
             DrawSettingRow(winW / 2.0f, y, label, i == menuSel, i, big);
@@ -587,10 +587,11 @@ void DrawMenu() {
             TextCentered(winW / 2.0f, y, label, big, 0.72f, 0.74f, 0.70f);
         }
     }
-    if (!menuStatus.empty())
-        TextCentered(winW / 2.0f, topY - MENU_ROWS * 34 - 12, menuStatus, small, 0.95f, 0.55f, 0.45f);
-    TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.49.1", small, 0.40f, 0.42f, 0.38f);
+    if (!menuStatus.empty()) // v1.52: the status takes the hint line's slot - below the rows it collided with the version line once the rows moved up
+        TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
+    else
+        TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
+    TextCentered(winW / 2.0f, 10, "Staunton v1.52", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
     EndOverlay();
 }
 
@@ -694,15 +695,17 @@ static bool g_testFileOk = false;
 static string g_testNow; // the step in flight, shown live
 
 static float TestsRunY() { return winH * 0.66f; }
-static float TestsBackY() { return TestsRunY() - 255.0f; } // the results area reserves a fixed seven lines, so draw and mouse always agree
+static float TestsBackY() { return TestsRunY() - 365.0f; } // the results area reserves a fixed eleven lines, so draw and mouse always agree
 
 static int TestsRowAt(int mx, int my) {
     int hy = winH - my;
     if (mx < winW / 2 - 190 || mx > winW / 2 + 190) return -1;
     float runY = TestsRunY();
     if (hy >= runY - 9 && hy <= runY + 24) return 0;
+    float intY = runY - 38;
+    if (hy >= intY - 9 && hy <= intY + 24) return 1;
     float backY = TestsBackY();
-    if (hy >= backY - 9 && hy <= backY + 24) return 1;
+    if (hy >= backY - 9 && hy <= backY + 24) return 2;
     return -1;
 }
 
@@ -712,26 +715,39 @@ static void TestRecord(const string& name, int verdict, const string& detail) {
 }
 
 // --- the driver ---
-enum TdPhase { TD_NONE, TD_WAIT_SETTLE, TD_AWAY, TD_DONE };
+enum TdPhase { TD_NONE, TD_WAIT_SETTLE, TD_AWAY, TD_CAMERA, TD_DONE };
 static TdPhase g_tdPhase = TD_NONE;
 static int g_tdStep = -1;
+static int g_tdSuite = 0; // 0 = the shadow-cache core, 1 = integration (v1.52)
 static float g_tdT = 0;
 static int g_tdFrames = 0;
+static int g_tdSettleQuota = 8; // rendered decisions to wait for after settling - verdict steps want 8, silent setup moves 2
 static bool g_settleSeen = false;
-static unsigned long long g_baseHits = 0, g_settleHits = 0, g_settleDecisions = 0, g_baseWhy[6] = {0, 0, 0, 0, 0, 0};
-static unsigned long long g_prevHits = 0;
-static bool g_flightViolation = false;
+static unsigned long long g_baseHits = 0, g_baseMiss = 0, g_baseViol = 0, g_settleHits = 0, g_settleDecisions = 0, g_baseWhy[6] = {0, 0, 0, 0, 0, 0};
 static int g_savedScene = 0, g_savedShadows = 2, g_savedCache = 0, g_savedSceneShadow = 1;
 static bool g_savedAnim = true, g_savedAi = false, g_savedPaused = false;
 static unsigned long long g_baseWrites = 0;
+static bool g_pgnOk = false, g_reviewBoardOk = false;
 
 static bool TestSettled() { return !anim.active && !capFlight.active; }
 
-static bool TestPlayMove(int from, int to) {
+static bool TestPlayMove(int from, int to, int promo = 0) {
     vector<Move> legal = LegalMoves(state, state.wt);
     for (size_t i = 0; i < legal.size(); i++)
-        if (legal[i].from == from && legal[i].to == to) { DoMove(legal[i], false); return true; }
+        if (legal[i].from == from && legal[i].to == to && (promo == 0 || legal[i].promo == promo)) { DoMove(legal[i], false); return true; }
     return false;
+}
+
+// The shared evidence for any move that flies a piece: the flight
+// invalidated the cache (anim), no hit was served at the decision point
+// while it flew (the scenes.cpp counter, v1.52 - it replaced a
+// timer-sampled check that could miss a flight's last frame), and hits
+// resumed once the piece landed.
+static void TestVerdictFlight(const string& name) {
+    if (g_c0FlightHitViolations != g_baseViol) TestRecord(name, 2, "a hit was served mid-flight (decision-point counter)");
+    else if (g_c0MissWhy[2] <= g_baseWhy[2]) TestRecord(name, 2, "no anim invalidation during the move");
+    else if (g_c0HitsTotal <= g_settleHits + 3) TestRecord(name, 2, "no hits served after the move");
+    else TestRecord(name, 1, "");
 }
 
 static void TestFinish() {
@@ -759,7 +775,99 @@ static void TestFinish() {
 
 static void TestBeginStep(int step);
 
+// --- v1.52: the integration suite ---
+// The core script proves the cache's basic paths. This suite covers the
+// rest of the original v1.50 acceptance list by runtime, not by
+// reasoning: a composed line containing an en-passant capture, a castle
+// and a promotion, then Restart, a PGN load, review navigation, and a
+// camera swing (which must NOT invalidate - the negative check).
+struct TdLineMove { int from, to, promo, kind; }; // kind: 0 silent, 1 en passant, 2 castling, 3 promotion
+static const TdLineMove TD_LINE[15] = {
+    {52, 36, 0, 0},      // 1. e4
+    {8, 16, 0, 0},       // 1... a6
+    {36, 28, 0, 0},      // 2. e5
+    {11, 27, 0, 0},      // 2... d5
+    {28, 19, 0, 1},      // 3. exd6 en passant
+    {12, 20, 0, 0},      // 3... e6
+    {62, 45, 0, 0},      // 4. Nf3
+    {9, 17, 0, 0},       // 4... b6
+    {61, 34, 0, 0},      // 5. Bc4
+    {17, 25, 0, 0},      // 5... b5
+    {60, 62, 0, 2},      // 6. O-O
+    {16, 24, 0, 0},      // 6... a5
+    {19, 11, 0, 0},      // 7. d7 - which gives check: the pawn attacks e8
+    {4, 12, 0, 0},       // 7... Ke7 - so Black's reply must answer the check before the pawn can promote
+    {11, 2, QUEEN, 3},   // 8. dxc8=Q
+};
+
+static void TestBeginInteg(int step) {
+    if (step == 100) { g_testNow = "Cache engages in scene 0"; g_tdPhase = TD_WAIT_SETTLE; return; }
+    if (step >= 101 && step <= 115) {
+        const TdLineMove& lm = TD_LINE[step - 101];
+        g_testNow = "The special-moves line";
+        g_tdSettleQuota = lm.kind ? 8 : 2;
+        if (!TestPlayMove(lm.from, lm.to, lm.promo)) {
+            if (lm.kind == 1) TestRecord("En passant invalidates the cache", 2, "the line broke before the capture");
+            else if (lm.kind == 2) TestRecord("Castling invalidates the cache", 2, "the line broke before castling");
+            else if (lm.kind == 3) TestRecord("Promotion invalidates the cache", 2, "the line broke before the promotion");
+            else TestRecord("Special-moves line", 2, "a setup move was not legal");
+            TestBeginStep(116); return;
+        }
+        g_tdPhase = TD_WAIT_SETTLE; return;
+    }
+    switch (step) {
+        case 116: g_testNow = "Restart invalidates the cache"; Restart(); g_tdPhase = TD_WAIT_SETTLE; break;
+        case 117: g_testNow = "PGN load invalidates the cache";
+            g_pgnOk = ParsePGN("1. e4 e5 2. Nf3 Nc6 3. Bb5 a6");
+            g_tdPhase = TD_WAIT_SETTLE; break;
+        case 118: g_testNow = "Review navigation invalidates the cache"; ReviewStep(-1); g_tdPhase = TD_WAIT_SETTLE; break;
+        case 119: g_testNow = "Review navigation invalidates the cache";
+            for (int i = 0; i < 24 && reviewing; i++) ReviewStep(1); // step forward until the engine exits review
+            g_tdPhase = TD_WAIT_SETTLE; break;
+        case 120: g_testNow = "Camera movement does not invalidate the cache";
+            g_settleDecisions = g_c0HitsTotal + g_c0MissTotal;
+            camThetaT += 50.0f; // a real swing through the game's own camera easing
+            g_tdPhase = TD_CAMERA; break;
+        default: TestFinish(); break;
+    }
+}
+
+static void TestEvaluateInteg(int step) {
+    bool hitsGrew = g_c0HitsTotal > g_settleHits + 3;
+    if (step == 100) { TestBeginStep(101); return; }
+    if (step >= 101 && step <= 115) {
+        const TdLineMove& lm = TD_LINE[step - 101];
+        if (lm.kind == 1) TestVerdictFlight("En passant invalidates the cache");
+        else if (lm.kind == 2) TestVerdictFlight("Castling invalidates the cache");
+        else if (lm.kind == 3) TestVerdictFlight("Promotion invalidates the cache");
+        TestBeginStep(step + 1); return;
+    }
+    switch (step) {
+        case 116:
+            if (g_c0MissWhy[1] <= g_baseWhy[1]) TestRecord("Restart invalidates the cache", 2, "no board invalidation after restart");
+            else if (!hitsGrew) TestRecord("Restart invalidates the cache", 2, "no hits served after restart");
+            else TestRecord("Restart invalidates the cache", 1, "");
+            TestBeginStep(117); break;
+        case 117:
+            if (!g_pgnOk) TestRecord("PGN load invalidates the cache", 2, "the prepared PGN did not load");
+            else if ((int)moveLog.size() != 6) TestRecord("PGN load invalidates the cache", 2, "the loaded game has the wrong length");
+            else if (g_c0MissWhy[1] <= g_baseWhy[1]) TestRecord("PGN load invalidates the cache", 2, "no board invalidation after the load");
+            else if (!hitsGrew) TestRecord("PGN load invalidates the cache", 2, "no hits served after the load");
+            else TestRecord("PGN load invalidates the cache", 1, "");
+            TestBeginStep(118); break;
+        case 118:
+            g_reviewBoardOk = g_c0MissWhy[1] > g_baseWhy[1]; // stepping back showed an earlier board - the miss must have fired here; returning to live is judged at 119
+            TestBeginStep(119); break;
+        case 119:
+            if (!g_reviewBoardOk) TestRecord("Review navigation invalidates the cache", 2, "no board invalidation when stepping back");
+            else if (!hitsGrew) TestRecord("Review navigation invalidates the cache", 2, "no hits served after returning to live");
+            else TestRecord("Review navigation invalidates the cache", 1, "");
+            TestBeginStep(120); break;
+    }
+}
+
 static void TestEvaluate(int step) {
+    if (g_tdSuite == 1) { TestEvaluateInteg(step); return; }
     bool hitsGrew = g_c0HitsTotal > g_settleHits + 3; // the cache is serving again, not merely re-rendered once
     switch (step) {
         case 0:
@@ -767,17 +875,12 @@ static void TestEvaluate(int step) {
             else TestRecord("Cache engages in scene 0 and serves hits", 2, "hits did not accumulate");
             TestBeginStep(1); break;
         case 1:
-            if (g_c0MissWhy[2] <= g_baseWhy[2]) TestRecord("A move invalidates the cache", 2, "no anim invalidation during the move");
-            else if (!hitsGrew) TestRecord("A move invalidates the cache", 2, "no hits served after the move");
-            else TestRecord("A move invalidates the cache", 1, "");
+            TestVerdictFlight("A move invalidates the cache");
             TestBeginStep(2); break;
         case 2:
             TestBeginStep(3); break; // the silent setup move carries no verdict
         case 3:
-            if (g_flightViolation) TestRecord("No cached frame is served while a capture flies", 2, "a hit landed during the flight");
-            else if (g_c0MissWhy[2] <= g_baseWhy[2]) TestRecord("No cached frame is served while a capture flies", 2, "no anim invalidation during the capture");
-            else if (!hitsGrew) TestRecord("No cached frame is served while a capture flies", 2, "no hits served after the capture");
-            else TestRecord("No cached frame is served while a capture flies", 1, "");
+            TestVerdictFlight("No cached frame is served while a capture flies");
             TestBeginStep(4); break;
         case 4:
             if (g_c0MissWhy[1] <= g_baseWhy[1]) TestRecord("Undo invalidates the cache", 2, "no board invalidation after undo");
@@ -794,8 +897,10 @@ static void TestEvaluate(int step) {
 
 static void TestBeginStep(int step) {
     g_tdStep = step; g_tdT = 0; g_tdFrames = 0; g_settleSeen = false;
-    g_baseHits = g_c0HitsTotal;
+    g_baseHits = g_c0HitsTotal; g_baseMiss = g_c0MissTotal; g_baseViol = g_c0FlightHitViolations;
     for (int i = 0; i < 6; i++) g_baseWhy[i] = g_c0MissWhy[i];
+    g_tdSettleQuota = 8;
+    if (g_tdSuite == 1) { TestBeginInteg(step); return; }
     switch (step) {
         case 0: g_testNow = "Cache engages in scene 0"; g_tdPhase = TD_WAIT_SETTLE; break;
         case 1: g_testNow = "A move invalidates the cache";
@@ -805,7 +910,6 @@ static void TestBeginStep(int step) {
             if (!TestPlayMove(11, 27)) { TestRecord("Capture setup", 2, "d7-d5 was not legal"); TestFinish(); return; } // d7 -> d5
             g_tdPhase = TD_WAIT_SETTLE; break;
         case 3: g_testNow = "A capture flies to the tray";
-            g_flightViolation = false;
             if (!TestPlayMove(36, 27)) { TestRecord("No cached frame is served while a capture flies", 2, "e4xd5 was not legal"); TestBeginStep(4); return; } // e4 captures on d5
             g_tdPhase = TD_WAIT_SETTLE; break;
         case 4: g_testNow = "Undo invalidates the cache";
@@ -819,11 +923,12 @@ static void TestBeginStep(int step) {
     }
 }
 
-static void TestDriverStart() {
+static void TestDriverStart(int suite) {
     if (g_testRunning) return;
-    g_testResults.clear(); g_testFileOk = false; g_flightViolation = false;
+    g_testResults.clear(); g_testFileOk = false;
+    g_tdSuite = suite;
     if (!settings.rich || !RichReady()) {
-        TestRecord("Shadow-cache tests", 3, "need the Rich renderer - switch it on in Graphics");
+        TestRecord(suite == 1 ? "Integration tests" : "Shadow-cache tests", 3, "need the Rich renderer - switch it on in Graphics");
         glutPostRedisplay();
         return;
     }
@@ -835,23 +940,18 @@ static void TestDriverStart() {
     StartGame(false); // a fresh two-player scratch game - sets ui = UI_GAME...
     ui = UI_TESTS;    // ...but the sequence is watched from this screen
     g_testRunning = true;
-    g_prevHits = g_c0HitsTotal;
-    TestBeginStep(0);
+    TestBeginStep(suite == 1 ? 100 : 0);
     glutPostRedisplay();
 }
 
 static void TestDriverTick(float dt) {
     if (!g_testRunning) return;
-    // The standing invariant, sampled every tick: while any piece is in
-    // flight the cache must never serve a hit. The tick advances the
-    // animations, so the state sampled here is the state the next frame
-    // renders with - the check is aligned with the render, not near it.
-    if ((anim.active || capFlight.active) && g_c0HitsTotal > g_prevHits) g_flightViolation = true;
-    g_prevHits = g_c0HitsTotal;
+    // v1.52: the flight invariant is no longer sampled here - it is
+    // counted at the cache decision itself (g_c0FlightHitViolations in
+    // scenes.cpp), because a tick sample can miss a flight's last frame.
     g_tdT += dt; g_tdFrames++;
     if (g_tdT > 25.0f) { // no step may hang the screen: fail it and hand the game back
-        if (g_tdStep == 2) TestRecord("Capture setup", 2, "timed out");
-        else TestRecord(g_testNow, 2, "timed out");
+        TestRecord(g_testNow, 2, "timed out");
         TestFinish();
         return;
     }
@@ -862,7 +962,7 @@ static void TestDriverTick(float dt) {
                 // decisions), not ticks - on a slow renderer ticks run far
                 // ahead of frames, and the checks below are about frames.
                 if (!g_settleSeen) { g_settleSeen = true; g_settleHits = g_c0HitsTotal; g_settleDecisions = g_c0HitsTotal + g_c0MissTotal; }
-                else if ((g_c0HitsTotal + g_c0MissTotal) - g_settleDecisions >= 8) TestEvaluate(g_tdStep);
+                else if ((g_c0HitsTotal + g_c0MissTotal) - g_settleDecisions >= (unsigned long long)g_tdSettleQuota) TestEvaluate(g_tdStep);
             }
             break;
         case TD_AWAY:
@@ -870,6 +970,14 @@ static void TestDriverTick(float dt) {
                 settings.scene = 0;
                 g_settleSeen = false; g_tdFrames = 0;
                 g_tdPhase = TD_WAIT_SETTLE;
+            }
+            break;
+        case TD_CAMERA:
+            if ((g_c0HitsTotal + g_c0MissTotal) - g_settleDecisions >= 10) { // ten rendered frames of pure camera motion
+                if (g_c0MissTotal != g_baseMiss) TestRecord("Camera movement does not invalidate the cache", 2, "a miss fired while the camera moved");
+                else if (g_c0HitsTotal < g_baseHits + 5) TestRecord("Camera movement does not invalidate the cache", 2, "hits did not accumulate while the camera moved");
+                else TestRecord("Camera movement does not invalidate the cache", 1, "");
+                TestFinish();
             }
             break;
         default: break;
@@ -884,7 +992,8 @@ void TestsBack() {
 
 void TestsActivate() {
     if (g_testRunning) return;
-    if (testsSel == 0) TestDriverStart();
+    if (testsSel == 0) TestDriverStart(0);
+    else if (testsSel == 1) TestDriverStart(1);
     else TestsBack();
 }
 
@@ -898,19 +1007,22 @@ void DrawTests() {
     string runLabel = g_testRunning ? "Running tests..." : (g_testResults.empty() ? "Run shadow-cache tests" : "Run shadow-cache tests again");
     if (!g_testRunning && testsSel == 0) { RowBar(winW / 2.0f, runY); TextCentered(winW / 2.0f, runY, runLabel, big, 1.0f, 0.98f, 0.92f); }
     else TextCentered(winW / 2.0f, runY, runLabel, big, 0.72f, 0.74f, 0.70f);
+    float intY = runY - 38;
+    if (!g_testRunning && testsSel == 1) { RowBar(winW / 2.0f, intY); TextCentered(winW / 2.0f, intY, "Run integration tests", big, 1.0f, 0.98f, 0.92f); }
+    else TextCentered(winW / 2.0f, intY, "Run integration tests", big, 0.72f, 0.74f, 0.70f);
     char buf[224];
     static const char* why[6] = {"first", "board", "anim", "config", "overwritten", "resource"};
     if (settings.cachemap0 == 1)
         snprintf(buf, sizeof(buf), "Scene-0 cache: on - hits %llu - misses %llu%s%s", g_c0HitsTotal, g_c0MissTotal,
                  g_c0LastMiss >= 0 ? " - last miss: " : "", g_c0LastMiss >= 0 ? why[g_c0LastMiss] : "");
     else snprintf(buf, sizeof(buf), "Scene-0 cache: off (switch it on in Graphics)");
-    TextCentered(winW / 2.0f, runY - 44, buf, small, 0.62f, 0.66f, 0.60f);
+    TextCentered(winW / 2.0f, runY - 82, buf, small, 0.62f, 0.66f, 0.60f);
     if (settings.culltight == 1)
         snprintf(buf, sizeof(buf), "Tight culling: on - tested %llu - skipped %llu (%d%%)", g_cullTestedTotal, g_cullSkippedTotal,
                  g_cullTestedTotal ? (int)(100 * g_cullSkippedTotal / g_cullTestedTotal) : 0);
     else snprintf(buf, sizeof(buf), "Tight culling: off (switch it on in Graphics)");
-    TextCentered(winW / 2.0f, runY - 62, buf, small, 0.62f, 0.66f, 0.60f);
-    float y = runY - 98;
+    TextCentered(winW / 2.0f, runY - 100, buf, small, 0.62f, 0.66f, 0.60f);
+    float y = runY - 136;
     if (g_testRunning) { TextCentered(winW / 2.0f, y, string("Now: ") + g_testNow + " ...", small, 0.88f, 0.88f, 0.84f); y -= 19; }
     for (size_t i = 0; i < g_testResults.size(); i++) {
         const TestResult& r = g_testResults[i];
@@ -928,7 +1040,7 @@ void DrawTests() {
         TextCentered(winW / 2.0f, y - 6, buf, small, 0.88f, 0.88f, 0.84f);
     }
     float backY = TestsBackY();
-    if (!g_testRunning && testsSel == 1) { RowBar(winW / 2.0f, backY); TextCentered(winW / 2.0f, backY, "Back", big, 1.0f, 0.98f, 0.92f); }
+    if (!g_testRunning && testsSel == 2) { RowBar(winW / 2.0f, backY); TextCentered(winW / 2.0f, backY, "Back", big, 1.0f, 0.98f, 0.92f); }
     else TextCentered(winW / 2.0f, backY, "Back", big, 0.72f, 0.74f, 0.70f);
     TextCentered(winW / 2.0f, 28, g_testRunning ? "The game is playing itself behind this panel - please wait" : "Enter to choose - Esc to go back", small, 0.55f, 0.57f, 0.53f);
     EndOverlay();
@@ -1037,7 +1149,7 @@ void OnMouse(int button, int state_, int x, int y) {
         if (leftDown && !dragging) {
             if (ui == UI_MENU) {
                 int r;
-                if (RowAt(x, y, MenuTopY(), MENU_ROWS, r)) {
+                if (RowAt(x, y, MenuTopY(), MENU_ROWS, r, 31)) {
                     menuSel = r;
                     if (MenuRowIsSetting(r)) {
                         float lc, rc;
@@ -1123,7 +1235,7 @@ void OnMouse(int button, int state_, int x, int y) {
 void OnPassiveMotion(int x, int y) {
     KickTimer();
     int r;
-    if (ui == UI_MENU && RowAt(x, y, MenuTopY(), MENU_ROWS, r)) {
+    if (ui == UI_MENU && RowAt(x, y, MenuTopY(), MENU_ROWS, r, 31)) {
         if (r != menuSel) { menuSel = r; glutPostRedisplay(); }
     } else if (ui == UI_GAME && paused && RowAt(x, y, PauseTopY(), PAUSE_ROWS, r)) {
         if (r != pauseSel) { pauseSel = r; glutPostRedisplay(); }
@@ -1291,8 +1403,9 @@ void OnSpecial(int key, int, int) {
         glutPostRedisplay();
         return;
     }
-    if (ui == UI_TESTS) { // v1.51: two rows - either arrow toggles between them
-        if (key == GLUT_KEY_UP || key == GLUT_KEY_DOWN) testsSel = (testsSel + 1) % 2;
+    if (ui == UI_TESTS) { // v1.51: the selectable rows - arrows cycle them (three since v1.52)
+        if (key == GLUT_KEY_UP) testsSel = (testsSel + 2) % 3;
+        else if (key == GLUT_KEY_DOWN) testsSel = (testsSel + 1) % 3;
         glutPostRedisplay();
         return;
     }

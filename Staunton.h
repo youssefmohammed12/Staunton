@@ -201,6 +201,7 @@ extern int g_c0LastMiss; // v1.50.1: the latest cache-miss reason code, -1 = non
 extern unsigned long long g_c0MissWhy[6]; // v1.51: cumulative per-reason cache misses (scenes.cpp) - the self-test driver's evidence
 extern unsigned long long g_cullTestedTotal, g_cullSkippedTotal; // v1.51: culling session totals (scenes.cpp), read by the Tests screen
 extern unsigned long long g_smWritesTotal; // v1.51: total renders into the shared shadow textures (scenes.cpp) - the test driver's proof another scene overwrote them
+extern unsigned long long g_c0FlightHitViolations; // v1.52: cache hits served mid-flight, counted at the decision - the self-test asserts it never moves
 extern float promoSpin;
 extern int lastTickMs;
 extern void OnTimer(int);
@@ -471,7 +472,7 @@ void SettingsActivate();
 float SettingsTopY();
 float MenuTopY();
 float PauseTopY();
-bool RowAt(int mx, int my, float topY, int rows, int& row);
+bool RowAt(int mx, int my, float topY, int rows, int& row, int spacing = 34); // v1.52: the main menu passes a tighter spacing - 13 rows no longer fit at 34
 void BeginOverlay();
 void EndOverlay();
 void Veil(float a);
