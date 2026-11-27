@@ -1108,10 +1108,143 @@ static const ShadowConfig SHADOW_CFG[4] = {
 };
 const ShadowConfig& CurrentShadowCfg() { return SHADOW_CFG[settings.scene]; }
 
+// ---------------- per-pass GPU profiler (v1.48.1) ----------------
+// Built for the S5 follow-up the Quadro measurements demanded: the tier
+// totals said the tight-cascade package costs ~34 GPU points, but not
+// which of its parts (map rendering, raw-depth generation, sampling) is
+// the heavy one. GL_TIMESTAMP marker pairs bracket the four shadow-map
+// sub-passes inside RenderShadowMapEx and the two visible-draw segments
+// in OnDisplay (PT_SCENE covers DrawScene including the map passes;
+// PT_POST covers the fallbacks, board and pieces). Timestamps are points
+// in the command stream, so the segments may nest where begin/end
+// queries could not. Results are harvested PT_RING frames later without
+// ever blocking on the GPU, averaged over a window of harvested frames,
+// and reported to stdout and perftiming.log. Gated by
+// settings.perftiming: at 0 every entry point returns on that single
+// test, no query object is created and no marker is issued.
+#ifndef GL_TIMESTAMP
+#define GL_TIMESTAMP 0x8E28
+#endif
+#ifndef GL_QUERY_RESULT
+#define GL_QUERY_RESULT 0x8866
+#endif
+#ifndef GL_QUERY_RESULT_AVAILABLE
+#define GL_QUERY_RESULT_AVAILABLE 0x8864
+#endif
+typedef void (*PFNGENQUERIES)(GLsizei, GLuint*);
+typedef void (*PFNQUERYCOUNTER)(GLuint, GLenum);
+typedef void (*PFNGETQUERYOBJIV)(GLuint, GLenum, GLint*);
+typedef void (*PFNGETQUERYOBJUI64V)(GLuint, GLenum, unsigned long long*);
+static PFNGENQUERIES pGenQueries = 0;
+static PFNQUERYCOUNTER pQueryCounter = 0;
+static PFNGETQUERYOBJIV pGetQueryObjectiv = 0;
+static PFNGETQUERYOBJUI64V pGetQueryObjectui64v = 0;
+static const int PT_RING = 4;
+static const int PT_WINDOW = 120; // harvested frames per report (~2 s at 60 FPS)
+static bool ptReady = false, ptDead = false;
+static GLuint ptQ[PT_RING][PT_COUNT][2];
+static bool ptUsed[PT_RING][PT_COUNT];
+static GLuint ptTail[PT_RING];
+static int ptSlot = 0;
+static double ptSum[PT_COUNT];
+static long ptCnt[PT_COUNT];
+static int ptFrames = 0;
+
+static bool PTInit() {
+    if (ptReady) return true;
+    if (ptDead) return false;
+    pGenQueries = (PFNGENQUERIES)SMGetProc("glGenQueries");
+    pQueryCounter = (PFNQUERYCOUNTER)SMGetProc("glQueryCounter");
+    pGetQueryObjectiv = (PFNGETQUERYOBJIV)SMGetProc("glGetQueryObjectiv");
+    pGetQueryObjectui64v = (PFNGETQUERYOBJUI64V)SMGetProc("glGetQueryObjectui64v");
+    if (!pGenQueries || !pQueryCounter || !pGetQueryObjectiv || !pGetQueryObjectui64v) {
+        ptDead = true;
+        printf("[perftiming] timer queries unavailable - profiler disabled\n");
+        fflush(stdout);
+        return false;
+    }
+    for (int s = 0; s < PT_RING; s++) {
+        ptTail[s] = 0;
+        for (int p = 0; p < PT_COUNT; p++) { pGenQueries(2, ptQ[s][p]); ptUsed[s][p] = false; }
+    }
+    ptReady = true;
+    return true;
+}
+
+static void PTReport() {
+    double ms[PT_COUNT];
+    for (int p = 0; p < PT_COUNT; p++) ms[p] = ptCnt[p] ? ptSum[p] / (double)ptCnt[p] / 1.0e6 : -1.0;
+    char line[512];
+    snprintf(line, sizeof(line), "[perftiming] scene=%d renderer=%s quality=%d mapsize=%d frames=%d\n",
+             settings.scene, RichActive() ? "Rich" : "Classic", settings.quality, settings.mapsize, ptFrames);
+    printf("%s", line);
+    FILE* lf = fopen("perftiming.log", "a");
+    if (lf) { fputs(line, lf); }
+    double maps = 0.0; bool mapsAny = false;
+    for (int p = PT_WIDE_CMP; p <= PT_TIGHT_RAW; p++) if (ms[p] >= 0.0) { maps += ms[p]; mapsAny = true; }
+    char seg[96];
+    const char* names[PT_COUNT] = {"wide-cmp", "wide-raw", "tight-cmp", "tight-raw", "scene", "post"};
+    for (int p = 0; p < PT_COUNT; p++) {
+        if (ms[p] >= 0.0) snprintf(seg, sizeof(seg), "  %s %.3f ms (n=%ld)\n", names[p], ms[p], ptCnt[p]);
+        else snprintf(seg, sizeof(seg), "  %s n/a\n", names[p]);
+        printf("%s", seg);
+        if (lf) fputs(seg, lf);
+    }
+    if (mapsAny && ms[PT_SCENE] >= 0.0) {
+        snprintf(seg, sizeof(seg), "  maps-total %.3f ms | scene-visible %.3f ms\n", maps, ms[PT_SCENE] - maps);
+        printf("%s", seg);
+        if (lf) fputs(seg, lf);
+    }
+    fflush(stdout);
+    if (lf) fclose(lf);
+    for (int p = 0; p < PT_COUNT; p++) { ptSum[p] = 0.0; ptCnt[p] = 0; }
+    ptFrames = 0;
+}
+
+void PerfTimerFrameBegin() {
+    if (settings.perftiming == 0) return;
+    if (!PTInit()) return;
+    int s = ptSlot;
+    bool any = false;
+    for (int p = 0; p < PT_COUNT; p++) if (ptUsed[s][p]) { any = true; break; }
+    if (any && ptTail[s] != 0) {
+        GLint avail = 0;
+        pGetQueryObjectiv(ptTail[s], GL_QUERY_RESULT_AVAILABLE, &avail);
+        if (avail) {
+            for (int p = 0; p < PT_COUNT; p++) {
+                if (!ptUsed[s][p]) continue;
+                unsigned long long t0 = 0, t1 = 0;
+                pGetQueryObjectui64v(ptQ[s][p][0], GL_QUERY_RESULT, &t0);
+                pGetQueryObjectui64v(ptQ[s][p][1], GL_QUERY_RESULT, &t1);
+                if (t1 >= t0 && t1 - t0 < 1000000000ULL) { ptSum[p] += (double)(t1 - t0); ptCnt[p]++; } // >1 s: a mismatched pair (interrupted frame), not a measurement - the ceiling must stay above any honest segment, software renderers included
+            }
+            ptFrames++;
+        }
+    }
+    for (int p = 0; p < PT_COUNT; p++) ptUsed[s][p] = false;
+    ptTail[s] = 0;
+    if (ptFrames >= PT_WINDOW) PTReport();
+}
+
+static void PTMark(int pass, int which) {
+    if (settings.perftiming == 0 || !ptReady) return;
+    pQueryCounter(ptQ[ptSlot][pass][which], GL_TIMESTAMP);
+    if (which == 0) ptUsed[ptSlot][pass] = true;
+    ptTail[ptSlot] = ptQ[ptSlot][pass][which];
+}
+void PerfTimerBegin(int pass) { PTMark(pass, 0); }
+void PerfTimerEnd(int pass) { PTMark(pass, 1); }
+
+void PerfTimerFrameEnd() {
+    if (settings.perftiming == 0 || !ptReady) return;
+    ptSlot = (ptSlot + 1) % PT_RING;
+}
+
 static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLuint fbo, GLuint rawFbo, float* outM, bool primary, float* corrOut) {
     float lx = liveLightPos[0] * 2.0f, ly = liveLightPos[1] * 2.0f, lz = liveLightPos[2] * 2.0f;
     GLint vp[4];
     glGetIntegerv(GL_VIEWPORT, vp);
+    PerfTimerBegin(primary ? PT_WIDE_CMP : PT_TIGHT_CMP); // v1.48.1: the comparison-map pass (bind + clear + casters)
     pBindFramebuffer(GL_FRAMEBUFFER_SM, fbo);
     glViewport(0, 0, smBuiltSize, smBuiltSize);
     glMatrixMode(GL_PROJECTION);
@@ -1171,7 +1304,9 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     casters();
     g_roomShadowPass = false;
     glPopAttrib();
+    PerfTimerEnd(primary ? PT_WIDE_CMP : PT_TIGHT_CMP); // v1.48.1
     if (rawFbo != 0) { // v1.44: the identical casters from the identical (possibly snapped) viewpoint into the raw-depth twin - the matrices are still loaded, only the target changes
+        PerfTimerBegin(primary ? PT_WIDE_RAW : PT_TIGHT_RAW); // v1.48.1: the raw-depth twin pass
         pBindFramebuffer(GL_FRAMEBUFFER_SM, rawFbo);
         glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT);
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -1184,6 +1319,7 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
         casters();
         g_roomShadowPass = false;
         glPopAttrib();
+        PerfTimerEnd(primary ? PT_WIDE_RAW : PT_TIGHT_RAW); // v1.48.1
     }
     glMatrixMode(GL_MODELVIEW);
     glPopMatrix();

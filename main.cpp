@@ -225,12 +225,12 @@ Settings settings;
 void SaveSettings() {
     FILE* f = fopen("settings.txt", "w");
     if (!f) return;
-    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\n",
+    fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode);
+            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming);
     fclose(f);
 }
 
@@ -256,6 +256,7 @@ void LoadSettings() {
         else if (sscanf(line, "mapsize=%d", &v) == 1) settings.mapsize = (v <= 512) ? 512 : (v <= 1024) ? 1024 : 2048;
         else if (sscanf(line, "studyshadows=%d", &v) == 1) settings.studymap = (v != 0) ? 1 : 0;
         else if (sscanf(line, "snapmode=%d", &v) == 1) settings.snapmode = max(-1, min(2, v));
+        else if (sscanf(line, "perftiming=%d", &v) == 1) settings.perftiming = (v != 0) ? 1 : 0;
     }
     fclose(f);
 }
@@ -304,6 +305,7 @@ bool PlayWav(const char* file) {
 
 void OnDisplay() {
     KickTimer();
+    PerfTimerFrameBegin(); // v1.48.1: harvests a previous frame's timer queries (a no-op unless perftiming=1)
     glDisable(GL_TEXTURE_2D);
     if (settings.quality >= 1) glEnable(GL_MULTISAMPLE); else glDisable(GL_MULTISAMPLE);
     const SceneDef& sc = SCENES[settings.scene];
@@ -331,8 +333,11 @@ void OnDisplay() {
     }
 
     RichBegin(sc.fogDensity > 0.0f, LS.lightPos[0], LS.lightPos[1], LS.lightPos[2]);
+    PerfTimerBegin(PT_SCENE); // v1.48.1: the scene draw, shadow-map passes included (they are timed separately inside it)
     DrawScene();
-    if (soloIdx >= 0) { RichEnd(); return; } // solo stage: no board, no pieces
+    PerfTimerEnd(PT_SCENE); // v1.48.1
+    if (soloIdx >= 0) { RichEnd(); PerfTimerFrameEnd(); return; } // solo stage: no board, no pieces
+    PerfTimerBegin(PT_POST); // v1.48.1: the fallback shadow passes, frame, board and pieces
     if (settings.sceneshadow == 1) DrawSceneShadows(); // v1.41: scene shadows answer to their own switch alone - the old condition also fired on piece-shadows=Projected, so the Study's stencil fallback (and Garden/Midnight dressing) rendered with Scene shadows Off, against the menu (review finding). The fallback behaviour is unchanged: inside the pass, the map serves when it can and the stencil serves when it cannot
     float defSpec[4] = {0.4f, 0.4f, 0.4f, 1.0f};
     glMaterialfv(GL_FRONT, GL_SPECULAR, defSpec);
@@ -348,9 +353,11 @@ void OnDisplay() {
 
     RichSetMaterial(0.38f, 0.5f); // the pieces keep the full lacquer
     DrawVisiblePieceSet(); // v1.45.1: the piece placement lives in ONE shared function (render.cpp) - the visible draw and the shadow-map casters both call it, so a shadow can never drift from its piece
+    PerfTimerEnd(PT_POST); // v1.48.1
     RichEnd();
     glDisable(GL_TEXTURE_2D);
     DrawCoordinates();
+    PerfTimerFrameEnd(); // v1.48.1
 }
 
 
@@ -401,7 +408,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.48");
+    glutCreateWindow("Chess - Staunton v1.48.1");
     glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
