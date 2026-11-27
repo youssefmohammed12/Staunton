@@ -87,6 +87,7 @@ struct Settings {
     int perftiming = 0;  // v1.48.1: per-pass GPU profiler gate (settings.txt only, no menu row): 0 = off - every profiler entry point returns on this one test and no timer query is ever issued
     int culltight = 0;   // v1.49: tight-cascade caster culling (settings.txt only): 0 = off (the default until the owner's motion gate passes) - the tight map receives every caster, exactly as before; 1 = casters certainly outside the tight frustum are skipped in the tight passes only
     int cachemap0 = 0;   // v1.50: scene-0 shadow-map caching (settings.txt only): 0 = off (the default until the owner's play gate passes) - scene 0 re-renders its piece map every frame, exactly as before; 1 = a cached map whose board snapshot, settings and texture generations still match is reused, and only the Rich shader state is re-activated
+    int quantgrid = 0;   // v1.54: Study Shadow Camera Grid (prototype, Rich Study only): 0 = off (the shadow camera sits at exactly 2x the light, as in v1.53); 1/2/3 = the shadow camera position is quantised to a 0.05 / 0.10 / 0.20 world-unit grid before the lookAt, so the complete shadow transform repeats while the lamp stays in one cell. No caching yet - this gate exists to judge the stepping in motion before any cache is built on it
 };
 struct GameState {
     int b[64];

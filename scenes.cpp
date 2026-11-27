@@ -1316,8 +1316,34 @@ void PerfTimerFrameEnd() {
     if (settings.perftiming == 0) return;
     ptFrames++;
 }
-static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLuint fbo, GLuint rawFbo, float* outM, bool primary, float* corrOut) {
-    float lx = liveLightPos[0] * 2.0f, ly = liveLightPos[1] * 2.0f, lz = liveLightPos[2] * 2.0f;
+// v1.54: the quantised shadow camera (Study prototype). One canonical
+// quantisation, shared with the builder's trajectory sampler - the sampler
+// measured exactly this function. The integer cell is the identity of a
+// quantised position; Eq is derived from it, never the reverse.
+//   cell_i = floor(E_i / step + 0.5)  (grid origin at the world origin,
+//   round-to-nearest, halves toward +infinity), Eq_i = cell_i * step.
+static void QuantizeCameraPos(const float E[3], double step, long cell[3], float Eq[3]) {
+    for (int i = 0; i < 3; i++) {
+        cell[i] = (long)floor((double)E[i] / step + 0.5);
+        Eq[i] = (float)(cell[i] * step);
+    }
+}
+
+// The Study Shadow Camera Grid policy, as an explicit step for the map
+// renderers: 0 unless the gate is on AND Rich is the renderer in use.
+// Passed by the Study's call site only - no other scene can quantise.
+static float QuantGridStep() {
+    if (!RichActive()) return 0.0f;
+    switch (settings.quantgrid) {
+        case 1: return 0.05f;
+        case 2: return 0.10f;
+        case 3: return 0.20f;
+        default: return 0.0f;
+    }
+}
+
+static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLuint fbo, GLuint rawFbo, float* outM, bool primary, float* corrOut, const float* camPos) {
+    float lx = camPos[0], ly = camPos[1], lz = camPos[2]; // v1.54: the caller supplies the effective shadow camera (2x the light, or its quantised form) - one camera for both cascades
     GLint vp[4];
     glGetIntegerv(GL_VIEWPORT, vp);
     PerfTimerBegin(primary ? PT_WIDE_CMP : PT_TIGHT_CMP); // v1.48.1: the comparison-map pass (bind + clear + casters)
@@ -1410,7 +1436,7 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     g_cullArmed = false; // v1.49: disarmed before any visible drawing can happen
 }
 
-static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg, bool cacheable) {
+static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg, bool cacheable, float quantStep = 0.0f) {
     float corrW[2] = {0.0f, 0.0f}, corrT[2] = {0.0f, 0.0f};
     // v1.47 (design 5.9, audit finding A): the Rich tier policy - Low runs
     // the probe heuristic on the wide map alone (no raw twins rendered),
@@ -1454,11 +1480,37 @@ static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg, bool cac
         g_c0MissTotal++; g_c0LastMiss = miss; g_c0MissWhy[miss]++; // v1.50.1: the overlay's account of the same decision; v1.51: and the per-reason cumulative
         if (transient) g_c0Valid = false; // a mid-flight render is never recorded - its moving piece hangs in the air, and no later frame may be served it
     }
+    // v1.54: the effective shadow camera for this frame's renders - 2x the
+    // light exactly as before, or its quantised form when the caller passed
+    // a grid step (the Rich Study prototype). Computed once here so the
+    // wide and tight cascades always share one camera position.
+    float camPos[3] = {liveLightPos[0] * 2.0f, liveLightPos[1] * 2.0f, liveLightPos[2] * 2.0f};
+    const bool quant = quantStep > 0.0f;
+    if (quant) {
+        long cell[3]; float Eq[3];
+        QuantizeCameraPos(camPos, (double)quantStep, cell, Eq);
+        camPos[0] = Eq[0]; camPos[1] = Eq[1]; camPos[2] = Eq[2];
+    }
     g_smWriteGen++; g_smWritesTotal++; // v1.50: an actual render into the shared textures follows - every cached map recorded earlier is now stale, this scene's included; v1.51: the total follows for the test driver
-    RenderShadowMapEx(casters, cfg.wide, smFbo, raw ? smRawFbo : 0, smM, true, corrW);
+    RenderShadowMapEx(casters, cfg.wide, smFbo, raw ? smRawFbo : 0, smM, true, corrW, camPos);
     if (rich) {
-        if (useTight) RenderShadowMapEx(casters, cfg.tight, smFbo2, raw ? smRawFbo2 : 0, smM2, false, corrT); // v1.39: the tight cascade - a second map hugging the board at the same resolution
-        float lightDist = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]); // v1.44.1: the shadow camera sits at twice the light position, so map depths are offset by exactly this much from the true light
+        if (useTight) RenderShadowMapEx(casters, cfg.tight, smFbo2, raw ? smRawFbo2 : 0, smM2, false, corrT, camPos); // v1.39: the tight cascade - a second map hugging the board at the same resolution
+        // v1.54: the PCSS depth offset is the camera-to-light distance along
+        // the camera axis. Unquantised, the camera sits at exactly 2x the
+        // light and the offset is the light's length (v1.44.1). Quantised,
+        // the camera has left the 2x ray, and the offset is |E_q| minus the
+        // light's projection onto the quantised axis - recomputed from the
+        // LIVE light every frame, never stored: the lamp keeps moving
+        // inside a held cell, and the uniform must follow it.
+        float lightDist;
+        if (quant) {
+            double ex = camPos[0], ey = camPos[1], ez = camPos[2];
+            double lenE = sqrt(ex * ex + ey * ey + ez * ez);
+            double proj = ((double)liveLightPos[0] * ex + (double)liveLightPos[1] * ey + (double)liveLightPos[2] * ez) / lenE;
+            lightDist = (float)(lenE - proj);
+        } else {
+            lightDist = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]); // v1.44.1: the shadow camera sits at twice the light position, so map depths are offset by exactly this much from the true light
+        }
         RichShadowUpdate(smTex, smM, smBuiltSize, cfg.wide.half, useTight ? smTex2 : smTex, useTight ? smM2 : smM, useTight ? cfg.tight.half : cfg.wide.half, raw ? smRawTex : 0, (raw && useTight) ? smRawTex2 : (raw ? smRawTex : 0), corrW[0], corrW[1], useTight ? corrT[0] : corrW[0], useTight ? corrT[1] : corrW[1], lightDist);
         if (cacheOn && !transient) { // v1.50: record the map just rendered, with everything it is a function of
             memcpy(g_c0Board, state.b, sizeof(g_c0Board));
@@ -1593,10 +1645,10 @@ static void CastUnified() {
     if (g_dressingOn && g_dressingCasters) g_dressingCasters();
     if (PiecesCastIntoMap()) DrawVisiblePieceSet(); // the same placement sequence the visible draw uses (v1.45.1) - the pieces, drawn into the map
 }
-static void RenderSceneMap(void (*dressing)(), bool dressingOn, const ShadowConfig& cfg, bool cacheable = false) {
+static void RenderSceneMap(void (*dressing)(), bool dressingOn, const ShadowConfig& cfg, bool cacheable = false, float quantStep = 0.0f) {
     g_dressingCasters = dressing;
     g_dressingOn = dressingOn;
-    RenderShadowMap(CastUnified, cfg, cacheable);
+    RenderShadowMap(CastUnified, cfg, cacheable, quantStep);
 }
 
 static void CastStudy() { DrawStudyFurniture(true); }
@@ -1936,7 +1988,7 @@ void DrawScene() {
     if (sc.kind == 1) { // The Study (v1.23): a real room dressed from the Kenney stylised kit - flat colours, no textures to smear
         if (soloIdx >= 0) { DrawSoloStage(); return; }
         bool useMap = StudyMapServes(); // v1.44: the map serves the Study in both renderers now (in Rich, unless the owner flips studyshadows=0 back to the stencil A/B path)
-        if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastStudy, useMap, CurrentShadowCfg()); // v1.45: the map also renders when only the pieces need it (scene shadows off, Projected on) - dressing casters then stay out
+        if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastStudy, useMap, CurrentShadowCfg(), false, QuantGridStep()); // v1.45: the map also renders when only the pieces need it (scene shadows off, Projected on) - dressing casters then stay out; v1.54: the Study is the one caller that may pass a shadow-camera grid step (QuantGridStep itself gates on Rich + the setting)
         const float FY = -4.2f;          // the room floor
         const float TT = -0.516f;        // the table top the board rests on
         float lx = liveLightPos[0], ly = liveLightPos[1], lz = liveLightPos[2];

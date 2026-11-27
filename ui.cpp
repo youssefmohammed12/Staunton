@@ -378,7 +378,7 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 14; // v1.50.1: + the three test switches (timing log, tight culling, scene-0 cache) - they were settings.txt-only, which made every owner test a file-editing exercise
+const int GRAPHICS_ROWS = 15; // v1.50.1: + the three test switches (timing log, tight culling, scene-0 cache) - they were settings.txt-only, which made every owner test a file-editing exercise; v1.54: + the Study Shadow Camera Grid row, and the list tightens to 31 px spacing (the menu's v1.52 density) so all 15 rows fit the default window
 
 // The preset architecture (v1.33): a preset is just a named bundle of
 // the four tier options under it. The label is computed live - the
@@ -421,7 +421,8 @@ string GraphicsRowLabel(int i) {
         case 10: return string("Timing log (test): ") + (settings.perftiming ? "On" : "Off"); // v1.50.1: the test switches, in the menu at last
         case 11: return string("Tight culling (test): ") + (settings.culltight ? "On" : "Off");
         case 12: return string("Scene-0 map cache (test): ") + (settings.cachemap0 ? "On" : "Off");
-        case 13: return "Back";
+        case 13: return string("Study Shadow Camera Grid (test): ") + (settings.quantgrid == 1 ? "0.05" : settings.quantgrid == 2 ? "0.10" : settings.quantgrid == 3 ? "0.20" : "Off"); // v1.54: Rich Study only - quantises the shadow camera so its transform can repeat; the motion gate decides whether it stays
+        case 14: return "Back";
     }
     return "";
 }
@@ -447,6 +448,7 @@ void GraphicsAdjust(int dir) {
         case 10: if (dir != 0) settings.perftiming = settings.perftiming ? 0 : 1; break; // v1.50.1
         case 11: if (dir != 0) settings.culltight = settings.culltight ? 0 : 1; break;
         case 12: if (dir != 0) settings.cachemap0 = settings.cachemap0 ? 0 : 1; break;
+        case 13: settings.quantgrid = (settings.quantgrid + dir + 4) % 4; break; // v1.54: Off / 0.05 / 0.10 / 0.20
     }
     SaveSettings();
     EnsureTiersForSettings();
@@ -591,7 +593,7 @@ void DrawMenu() {
         TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
     else
         TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.53", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
+    TextCentered(winW / 2.0f, 10, "Staunton v1.54", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
     EndOverlay();
 }
 
@@ -662,7 +664,7 @@ void DrawGraphics() {
     StrokeTextCentered(winW / 2.0f, winH * 0.76f, "GRAPHICS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
     float topY = GraphicsTopY(); // v1.50.1
     for (int i = 0; i < GRAPHICS_ROWS; i++) {
-        float y = topY - i * 34;
+        float y = topY - i * 31; // v1.54: 31 px (was 34) so 15 rows fit above the footer at the default window height
         string label = GraphicsRowLabel(i);
         if (i < GRAPHICS_ROWS - 1) {
             DrawSettingRow(winW / 2.0f, y, label, i == graphicsSel, i, big);
@@ -1191,7 +1193,7 @@ void OnMouse(int button, int state_, int x, int y) {
             }
             if (ui == UI_GRAPHICS) {
                 int r;
-                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r)) {
+                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 31)) { // v1.54: matches DrawGraphics' tightened spacing
                     graphicsSel = r;
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
                     else {
