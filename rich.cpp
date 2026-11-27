@@ -661,6 +661,7 @@ static GLuint RichCompile(GLenum type, const char* src) {
         char log[1024];
         pGetShaderInfoLog(sh, sizeof(log), 0, log);
         fprintf(stderr, "Rich shader compile failed: %s\n", log);
+        pDeleteShader(sh); // v1.61.1: the failed object is deleted here - the caller only ever sees 0 and cannot reclaim it
         return 0;
     }
     return sh;

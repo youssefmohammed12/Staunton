@@ -66,30 +66,35 @@ static bool ParseWavFile(const char* path, MusWfx& wfx, char*& data, unsigned lo
     char* dataPtr = nullptr;
     unsigned long dataLen = 0;
     bool haveFmt = false;
-    long pos = 12;
     // v1.61 (audit): every chunk is bounds-checked against the real file
     // size before it is read or skipped - the old walk trusted each
     // chunk's declared size, so a truncated or malformed file could walk
     // the fmt copy (and the walk itself) past the end of the buffer.
-    while (pos + 8 <= size) {
-        unsigned long chunkSize = (unsigned long)(unsigned char)raw[pos + 4]
-            | ((unsigned long)(unsigned char)raw[pos + 5] << 8)
-            | ((unsigned long)(unsigned char)raw[pos + 6] << 16)
-            | ((unsigned long)(unsigned char)raw[pos + 7] << 24);
-        bool overrun = (pos + 8 + (long)chunkSize > size);
+    // v1.61.1 (review follow-up): the walk runs in 64-bit throughout. The
+    // v1.61 check cast the declared size to long - 32-bit on Windows - so
+    // a chunk claiming more than INT_MAX wrapped negative, read as
+    // "fits", and the data branch would copy far past the buffer.
+    unsigned long long fsize = (unsigned long long)size;
+    unsigned long long pos = 12;
+    while (pos + 8 <= fsize) {
+        unsigned long long chunkSize = (unsigned long long)(unsigned char)raw[pos + 4]
+            | ((unsigned long long)(unsigned char)raw[pos + 5] << 8)
+            | ((unsigned long long)(unsigned char)raw[pos + 6] << 16)
+            | ((unsigned long long)(unsigned char)raw[pos + 7] << 24);
+        bool overrun = (pos + 8 + chunkSize > fsize); // no narrowing anywhere: the declared size is validated before any use
         if (memcmp(raw + pos, "fmt ", 4) == 0) {
-            if (chunkSize < 16 || pos + 8 + 16 > size) { delete[] raw; return false; }
+            if (chunkSize < 16 || pos + 8 + 16 > fsize) { delete[] raw; return false; }
             memcpy(&wfx, raw + pos + 8, 16);
             wfx.cbSize = 0;
             haveFmt = true;
         } else if (memcmp(raw + pos, "data", 4) == 0) {
             dataPtr = raw + pos + 8;
-            dataLen = overrun ? (unsigned long)(size - (pos + 8)) : chunkSize;
+            dataLen = (unsigned long)(overrun ? (fsize - (pos + 8)) : chunkSize); // both branches are <= the real file size
             break; // the data chunk is the last one we need
         } else if (overrun) {
             break; // a trailing chunk claiming more than the file holds: stop, keep what parsed cleanly
         }
-        pos += 8 + (long)chunkSize + (long)(chunkSize & 1);
+        pos += 8 + chunkSize + (chunkSize & 1);
     }
     if (!haveFmt || !dataPtr || dataLen == 0) { delete[] raw; return false; }
     // structural sanity the rest of the engine relies on: a real sample
@@ -122,11 +127,20 @@ static unsigned long MusicVolPacked() {
 
 // v1.61 (audit): unwind a music load that failed partway - the old code
 // returned with the handle open and the sample buffer owned, so a later
-// retry leaked both and stacked a second open on top of the first
+// retry leaked both and stacked a second open on top of the first.
+// v1.61.1 (review follow-up): the unwind honoured unprepare's result
+// nowhere - if the device still owned the buffer, closing and freeing
+// raced it. Now the buffer is released only when unprepare proves the
+// device has let go; if it refuses, handle and buffer are deliberately
+// left in place (a bounded leak on an already-failed path) and the
+// loader is blocked from stacking a second open on top.
+static bool g_MusBlocked = false;
 static void MusicCleanupFailedLoad(bool prepared) {
     if (g_WoHandle) {
         if (g_WoReset) g_WoReset(g_WoHandle);
-        if (prepared && g_WoUnprepare) g_WoUnprepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr));
+        bool released = !prepared
+            || (g_WoUnprepare && g_WoUnprepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) == 0);
+        if (!released) { g_MusBlocked = true; return; }
         if (g_WoClose) g_WoClose(g_WoHandle);
         g_WoHandle = nullptr;
     }
@@ -136,6 +150,7 @@ static void MusicCleanupFailedLoad(bool prepared) {
 
 static bool MusicLoadWin32() {
     if (g_MusReady) return true;
+    if (g_MusBlocked) return false; // v1.61.1: a previous failed load could not prove ownership was released
     MusWfx wfx;
     unsigned long len = 0;
     if (!ParseWavFile("sounds/music.wav", wfx, g_MusData, len)) return false;
@@ -159,7 +174,7 @@ static bool MusicLoadWin32() {
 struct WavClip { MusWfx fmt; char* data = nullptr; unsigned long len = 0; bool ok = false; };
 static WavClip g_Clips[4];
 static bool g_ClipsTried = false;
-struct SfxVoice { void* handle = nullptr; MusHdr hdr; char* buf = nullptr; bool started = false; };
+struct SfxVoice { void* handle = nullptr; MusHdr hdr; char* buf = nullptr; bool started = false; bool prepared = false; }; // v1.61.1: prepared is tracked separately - a written voice is both, a prepare-then-failed-write voice is prepared only
 static SfxVoice g_Voices[6];
 static int g_VoiceNext = 0;
 
@@ -186,16 +201,22 @@ static bool PlaySfxWaveOut(int kind) {
     g_VoiceNext = (g_VoiceNext + 1) % 6;
     if (!v.handle) {
         if (g_WoOpen(&v.handle, 0xFFFFFFFFu, &c.fmt, nullptr, nullptr, 0) != 0 || !v.handle) return false;
-    } else if (v.started) {
-        if (g_WoReset) g_WoReset(v.handle);
+    } else {
+        if (v.started) { if (g_WoReset) g_WoReset(v.handle); v.started = false; }
         // v1.61 (audit): the buffer is freed and replaced below, so the
         // device must confirm it has released the header first. The old
         // code ignored unprepare's result and freed unconditionally -
         // if the buffer was still playing, that freed memory the device
         // was still reading. On refusal, skip this voice instead (the
         // caller falls back to the PlaySound path for this effect).
-        if (g_WoUnprepare && g_WoUnprepare(v.handle, &v.hdr, sizeof(v.hdr)) != 0) return false;
-        v.started = false;
+        // v1.61.1 (review follow-up): this keys on PREPARED, not started -
+        // a voice whose write failed in v1.61 was prepared but never
+        // marked started, so its still-prepared header survived into
+        // this reuse and its buffer was freed underneath it.
+        if (v.prepared) {
+            if (!g_WoUnprepare || g_WoUnprepare(v.handle, &v.hdr, sizeof(v.hdr)) != 0) return false;
+            v.prepared = false;
+        }
     }
     delete[] v.buf;
     v.buf = new char[c.len];
@@ -212,6 +233,7 @@ static bool PlaySfxWaveOut(int kind) {
     v.hdr.lpData = v.buf;
     v.hdr.dwBufferLength = c.len;
     if (g_WoPrepare(v.handle, &v.hdr, sizeof(v.hdr)) != 0) return false;
+    v.prepared = true; // v1.61.1: from here the header is the device's until the reuse path unprepares it - including when the write fails
     if (g_WoWrite(v.handle, &v.hdr, sizeof(v.hdr)) != 0) return false;
     v.started = true;
     return true;

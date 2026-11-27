@@ -235,10 +235,23 @@ void SaveSettings() {
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
             settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight);
-    bool ok = (rc >= 0) && (fclose(f) == 0);
-    if (!ok) { remove("settings.txt.tmp"); return; }
-    remove("settings.txt");
-    rename("settings.txt.tmp", "settings.txt");
+    // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
+    // a failed fprintf meant fclose never ran and the handle leaked. The
+    // file is closed unconditionally, and the publish is a checked
+    // replace that keeps the old settings until the new file is in place
+    // (v1.61's remove-then-rename left a window with no settings at all).
+    bool wok = (rc >= 0);
+    bool cok = (fclose(f) == 0);
+    if (!wok || !cok) { remove("settings.txt.tmp"); return; }
+    if (!FileReplace("settings.txt.tmp", "settings.txt")) remove("settings.txt.tmp");
+}
+
+bool FileReplace(const char* tmpPath, const char* finalPath) {
+#ifdef _WIN32
+    return MoveFileExA(tmpPath, finalPath, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return rename(tmpPath, finalPath) == 0; // POSIX rename replaces atomically
+#endif
 }
 
 void LoadSettings() {
@@ -417,7 +430,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.61");
+    glutCreateWindow("Chess - Staunton v1.61.1");
     glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);

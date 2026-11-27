@@ -317,6 +317,7 @@ extern const int GRAPHICS_ROWS;
 
 // ------------------------------ functions ------------------------------
 void SaveSettings();
+bool FileReplace(const char* tmpPath, const char* finalPath); // v1.61.1: checked atomic replace (MoveFileEx on Windows, rename on POSIX); the old file survives a failed replace
 void LoadSettings();
 float CamFactor();
 void ToggleFullscreen();
@@ -361,8 +362,8 @@ int EvalSide(const GameState& s);
 int MoveScore(const GameState& s, const Move& m);
 void OrderMoves(const GameState& s, vector<Move>& mv);
 inline void SearchTick();
-int Quiescence(GameState& s, int alpha, int beta);
-int Search(GameState& s, int depth, int alpha, int beta);
+int Quiescence(GameState& s, int alpha, int beta, int ply); // v1.61.1: the header still declared the pre-v1.61 signatures - the ply parameters existed only in engine.cpp, so any other TU calling these would have failed to link
+int Search(GameState& s, int depth, int alpha, int beta, int ply);
 bool TryBookMove(const GameState& pos, const string& hist, Move& out);
 bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, int& outScore);
 // AI worker thread (v1.42): the search runs off the main thread on a

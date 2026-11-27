@@ -472,6 +472,7 @@ bool LoadObjCache(const char* path, vector<ObjCorner>& out) {
     bool ok = fread(&h, sizeof(h), 1, f) == 1 && memcmp(h.magic, "STNC", 4) == 0 && h.ver == 2
               && h.recSize == (unsigned)sizeof(ObjCorner)
               && h.objSize == (long long)st.st_size && h.objMtime == (long long)st.st_mtime && h.corners > 0
+              && h.corners <= 4000000u // v1.61.1: sanity cap before the resize - the largest shipped model is ~176k corners; a length-matched file claiming millions would otherwise force a huge allocation on a corrupt or hostile cache
               && (long long)cst.st_size == (long long)sizeof(h) + (long long)h.corners * (long long)sizeof(ObjCorner);
     vector<ObjCorner> tmp;
     if (ok) {
@@ -500,10 +501,12 @@ void SaveObjCache(const char* path, const vector<ObjCorner>& corners) {
               && fwrite(corners.data(), sizeof(ObjCorner), corners.size(), f) == corners.size();
     if (fclose(f) != 0) ok = false;
     // v1.61 (audit): publish atomically - a crash mid-write must leave the
-    // previous cache (or none), never a torn file at the final path
+    // previous cache (or none), never a torn file at the final path.
+    // v1.61.1: the publish is the checked FileReplace (v1.61 removed the
+    // old cache before renaming, unchecked - a crash or a failed rename
+    // in between lost the good cache and kept the temp).
     if (!ok) { remove(tp.c_str()); return; }
-    remove(cp.c_str());
-    rename(tp.c_str(), cp.c_str());
+    if (!FileReplace(tp.c_str(), cp.c_str())) remove(tp.c_str());
 }
 
 bool LoadObjAsList(const char* path, GLuint list) {

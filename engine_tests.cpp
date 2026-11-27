@@ -296,6 +296,43 @@ int main(int, char**) {
         vector<Move> legal = LegalMoves(k, true);
         Check(okSearch && HasMove(legal, out3.from, out3.to), "search terminates on a tactical position with a legal move");
     }
+    // ---------- quiescence draws + terminal order (v1.61.1) ----------
+    {
+        // fifty-move rule inside quiescence: Qxa8 wins a clean rook, but
+        // at half=100 the position is a draw before any capture is seen
+        const char* rook[8] = {
+            "r...k...", "........", "........", "........",
+            "........", "........", "........", "Q...K..."
+        };
+        GameState live = Pos(rook, true, 0, -1);
+        live.half = 99;
+        Check(Quiescence(live, -200000, 200000, 0) > 100,
+              "quiescence finds the winning capture below the fifty-move limit");
+        GameState drawn = Pos(rook, true, 0, -1);
+        drawn.half = 100;
+        Check(Quiescence(drawn, -200000, 200000, 0) == 0,
+              "quiescence scores the fifty-move position as a draw (v1.61.1)");
+        // stalemate: black king a8, white queen b6 + king c6 - not in
+        // check, no legal move; v1.61 returned the static eval (a queen up)
+        const char* stale[8] = {
+            "k.......", "........", ".QK.....", "........",
+            "........", "........", "........", "........"
+        };
+        GameState sm = Pos(stale, false, 0, -1);
+        Check(Quiescence(sm, -200000, 200000, 0) == 0,
+              "quiescence scores stalemate as a draw (v1.61.1)");
+        Check(Quiescence(sm, -200000, 200000, 1000) == 0,
+              "stalemate still scores as a draw beyond the ply cap (v1.61.1)");
+        // checkmate exactly at the cap: queen b7 covers a7/b8, protected
+        // by the king on c6; v1.61 returned the static eval at the cap
+        const char* mate[8] = {
+            "k.......", ".Q......", "..K.....", "........",
+            "........", "........", "........", "........"
+        };
+        GameState mt = Pos(mate, false, 0, -1);
+        Check(Quiescence(mt, -200000, 200000, 1000) == -100000,
+              "checkmate still scores as mate beyond the ply cap (v1.61.1)");
+    }
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures;
 }

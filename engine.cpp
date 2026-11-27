@@ -1094,6 +1094,9 @@ inline void SearchTick() {
 //   searches run under searchMutex (v1.42), so the shared path is safe.
 // - Quiescence is capped at QSEARCH_MAX_PLY plies from the root.
 // - InsufficientMaterial (the game-level test) also ends a search node.
+// - v1.61.1 (review follow-up): Quiescence also honours the fifty-move
+//   rule (Search's depth-0 nodes land here), scores stalemate as the
+//   draw it is, and tests terminal positions before the ply cap.
 static unsigned long long SearchKey(const GameState& s) {
     unsigned long long h = 1469598103934665603ULL; // FNV-1a
     for (int i = 0; i < 64; i++) { h ^= (unsigned long long)(s.b[i] + 16); h *= 1099511628211ULL; }
@@ -1115,17 +1118,21 @@ int Quiescence(GameState& s, int alpha, int beta, int ply) {
     unsigned long long key = SearchKey(s);
     if (SearchPathHas(key)) return 0;          // repetition on the path: draw
     if (InsufficientMaterial(s)) return 0;     // dead material: draw
-    if (ply >= QSEARCH_MAX_PLY) return EvalSide(s); // hard ceiling for check/evasion chains
+    if (s.half >= 100) return 0;               // v1.61.1: the fifty-move rule - Search's depth-0 nodes land here, and v1.61 left this check only in Search
     bool inChk = InCheck(s, s.wt);
+    vector<Move> mv = LegalMoves(s, s.wt);
+    if (mv.empty()) {
+        if (inChk) return -100000;            // checkmate
+        return 0;                              // v1.61.1: stalemate is a draw - v1.61 returned the static eval
+    }
+    // v1.61.1: the ply cap settles only NON-terminal positions - a mate or
+    // stalemate sitting exactly at the cap must still score as itself,
+    // not as the static evaluation
+    if (ply >= QSEARCH_MAX_PLY) return EvalSide(s); // hard ceiling for check/evasion chains
     int stand = EvalSide(s);
     if (!inChk) {
         if (stand >= beta) return beta;
         if (stand > alpha) alpha = stand;
-    }
-    vector<Move> mv = LegalMoves(s, s.wt);
-    if (mv.empty()) {
-        if (inChk) return -100000;
-        return stand;
     }
     g_searchPath.push_back(key);
     OrderMoves(s, mv);
