@@ -1118,13 +1118,19 @@ int Quiescence(GameState& s, int alpha, int beta, int ply) {
     unsigned long long key = SearchKey(s);
     if (SearchPathHas(key)) return 0;          // repetition on the path: draw
     if (InsufficientMaterial(s)) return 0;     // dead material: draw
-    if (s.half >= 100) return 0;               // v1.61.1: the fifty-move rule - Search's depth-0 nodes land here, and v1.61 left this check only in Search
     bool inChk = InCheck(s, s.wt);
     vector<Move> mv = LegalMoves(s, s.wt);
     if (mv.empty()) {
         if (inChk) return -100000;            // checkmate
         return 0;                              // v1.61.1: stalemate is a draw - v1.61 returned the static eval
     }
+    // v1.61.2: the fifty-move draw is tested only after terminal
+    // positions - a mating move that lands on the 100th half-move wins
+    // the game, it does not draw it. v1.61.1 tested the clock first, so
+    // a mated position with half >= 100 scored 0 here while Search (and
+    // EvaluateEnd) scored the same position mate: the terminal test now
+    // leads, matching both.
+    if (s.half >= 100) return 0;               // v1.61.1: the fifty-move rule - Search's depth-0 nodes land here, and v1.61 left this check only in Search
     // v1.61.1: the ply cap settles only NON-terminal positions - a mate or
     // stalemate sitting exactly at the cap must still score as itself,
     // not as the static evaluation

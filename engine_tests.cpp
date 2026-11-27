@@ -332,6 +332,12 @@ int main(int, char**) {
         GameState mt = Pos(mate, false, 0, -1);
         Check(Quiescence(mt, -200000, 200000, 1000) == -100000,
               "checkmate still scores as mate beyond the ply cap (v1.61.1)");
+        // mate delivered on the 100th half-move is a win, not a
+        // fifty-move draw - terminal detection precedes the clock check
+        GameState mt100 = Pos(mate, false, 0, -1);
+        mt100.half = 100;
+        Check(Quiescence(mt100, -200000, 200000, 0) == -100000,
+              "checkmate at half=100 scores as mate, not a fifty-move draw (v1.61.2)");
     }
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures;
