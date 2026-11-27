@@ -229,12 +229,12 @@ void SaveSettings() {
     // a torn file behind for the next start to half-read
     FILE* f = fopen("settings.txt.tmp", "w");
     if (!f) return;
-    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\n",
+    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap);
+            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post);
     // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
     // a failed fprintf meant fclose never ran and the handle leaked. The
     // file is closed unconditionally, and the publish is a checked
@@ -279,6 +279,7 @@ void LoadSettings() {
         else if (sscanf(line, "perftiming=%d", &v) == 1) settings.perftiming = (v != 0) ? 1 : 0;
         else if (sscanf(line, "culltight=%d", &v) == 1) settings.culltight = (v != 0) ? 1 : 0;
         else if (sscanf(line, "fpscap=%d", &v) == 1) settings.fpscap = v < 0 ? 0 : v > 2 ? 2 : v; // v1.63
+        else if (sscanf(line, "post=%d", &v) == 1) settings.post = v ? 1 : 0; // v1.64
     }
     fclose(f);
 }
@@ -333,7 +334,9 @@ void OnDisplay() {
     const SceneDef& sc = SCENES[settings.scene];
     LiveScene LS;
     ComputeLiveScene(LS);
-    glClearColor(LS.bg[0], LS.bg[1], LS.bg[2], 1);
+    bool postBound = PostBeginWorld(); // v1.64: binds the HDR world target when Post is on (Rich only, never in solo mode); false = the direct path, exactly as before. It must be decided before the clear - the target has to be bound when the clear lands
+    if (postBound) glClearColor(powf(LS.bg[0], 2.2f), powf(LS.bg[1], 2.2f), powf(LS.bg[2], 2.2f), 1); // v1.64: the clear colour is a display value - inside the HDR target it is written linear, like every other world colour path (the linear inventory, item 3)
+    else glClearColor(LS.bg[0], LS.bg[1], LS.bg[2], 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     SetTransformations();
 
@@ -378,7 +381,8 @@ void OnDisplay() {
     PerfTimerEnd(PT_POST); // v1.48.1
     RichEnd();
     glDisable(GL_TEXTURE_2D);
-    DrawCoordinates();
+    DrawCoordinates(); // v1.64: still fixed-function and still here - but with the HDR target bound it lands inside the world image and is finished with it (its colours convert at the source, in DrawCoordinates itself)
+    if (postBound) PostComposite(); // v1.64: bloom, the one tone map, gamma and vignette into the LDR intermediate, then FXAA to the screen. The HUD and menus draw after this in DisplayAll, untouched
     PerfTimerFrameEnd(); // v1.48.1
 }
 
@@ -459,7 +463,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.63.2");
+    glutCreateWindow("Chess - Staunton v1.64");
     glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);

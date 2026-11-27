@@ -369,7 +369,7 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 13; // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. v1.63: + the frame-rate cap row - 13 rows no longer fit at 34 px above the explanation text, so the page returns to the 31 px pitch (draw and RowAt agree)
+const int GRAPHICS_ROWS = 14; // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. v1.63: + the frame-rate cap row - 13 rows no longer fit at 34 px above the explanation text, so the page returns to the 31 px pitch (draw and RowAt agree). v1.64: + the post-processing row - 14 rows at 31 px would put Back on top of the explanation text at the default window height, so the pitch tightens to 29 px (draw and RowAt agree)
 
 // The preset architecture (v1.33): a preset is just a named bundle of
 // the four tier options under it. The label is computed live - the
@@ -411,7 +411,8 @@ string GraphicsRowLabel(int i) {
         case 9: return string("Renderer: ") + (settings.rich ? (RichReady() ? "Rich (Beta)" : "Rich (unavailable - Classic)") : "Classic"); // v1.41: the label follows the renderer actually in use, not just the setting
         case 10: return string("Tight culling: ") + (settings.culltight ? "On" : "Off"); // v1.55: an ordinary option now - no test label
         case 11: return string("Frame rate: ") + (settings.fpscap == 0 ? "60" : settings.fpscap == 1 ? "120" : "Unlimited"); // v1.63
-        case 12: return "Back";
+        case 12: return string("Post processing: ") + (settings.post ? (PostReady() ? "On" : "On (unavailable)") : "Off"); // v1.64: the label follows the pipeline actually in use, like the Renderer row - On with failed resources would be a lie
+        case 13: return "Back";
     }
     return "";
 }
@@ -506,7 +507,12 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else if (settings.fpscap == 1) { text = "At most 120 frames a second - extra draws during fast input; camera easing still updates on the 16 ms logic timer."; vis = 1; cost = 0; note = "More GPU work"; } // v1.63.1: honest wording - camera easing runs on the 16 ms logic timer at every cap, so 120 adds draws, not camera updates (review); v1.63.2: the timer's nominal rate is 62.5/s, not 60 - the text names the timer instead of a rate (review)
             else { text = "No cap - frames render as fast as events and the screen allow."; vis = 1; cost = 0; note = "Most GPU work"; }
             break;
-        case 12: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
+        case 12: // v1.64: Post is Rich-only finishing - under Classic (or with Rich unavailable) it does nothing, and the row says so rather than rating a picture it is not producing (the v1.57 effective-renderer rule)
+            if (!settings.post) { text = "Rich draws straight to the screen, as it always has."; vis = 0; cost = 0; }
+            else if (RichActive()) { text = "Bloom on the brightest highlights, the tone curve and a soft vignette in one finishing pass, then FXAA smoothing."; vis = 2; cost = 2; note = "Rich only"; }
+            else { text = "Only works with the Rich renderer - no effect under the current settings."; vis = 0; cost = 0; }
+            break;
+        case 13: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
             text = "Meters: Visual impact is how much an option changes the picture; Performance cost is the rendering work it adds.";
             break;
     }
@@ -551,6 +557,7 @@ void GraphicsAdjust(int dir) {
         case 9: if (dir != 0) settings.rich = !settings.rich; break;
         case 10: if (dir != 0) settings.culltight = settings.culltight ? 0 : 1; break;
         case 11: settings.fpscap = (settings.fpscap + dir + 3) % 3; break; // v1.63
+        case 12: if (dir != 0) settings.post = settings.post ? 0 : 1; break; // v1.64
     }
     SaveSettings();
     EnsureTiersForSettings();
@@ -766,7 +773,7 @@ void DrawGraphics() {
     StrokeTextCentered(winW / 2.0f, winH * 0.76f, "GRAPHICS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
     float topY = GraphicsTopY(); // v1.50.1
     for (int i = 0; i < GRAPHICS_ROWS; i++) {
-        float y = topY - i * 31; // v1.63: 31 px pitch for 13 rows (v1.55 had 34 px for 12); RowAt is passed the same 31
+        float y = topY - i * 29; // v1.64: 29 px pitch for 14 rows (v1.63 had 31 for 13); RowAt is passed the same 29
         string label = GraphicsRowLabel(i);
         if (i < GRAPHICS_ROWS - 1) {
             DrawSettingRow(winW / 2.0f, y, label, i == graphicsSel, i, big);
@@ -1303,7 +1310,7 @@ void OnMouse(int button, int state_, int x, int y) {
             }
             if (ui == UI_GRAPHICS) {
                 int r;
-                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 31)) {
+                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 29)) {
                     graphicsSel = r;
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
                     else {
@@ -1360,7 +1367,7 @@ void OnPassiveMotion(int x, int y) {
         if (r != pauseSel) { pauseSel = r; glutPostRedisplay(); }
     } else if (ui == UI_SETTINGS && RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
         if (r != settingsSel) { settingsSel = r; glutPostRedisplay(); }
-    } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 31)) {
+    } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 29)) {
         if (r != graphicsSel) { graphicsSel = r; glutPostRedisplay(); }
     } else if (ui == UI_TESTS) { // v1.51
         int r = TestsRowAt(x, y);

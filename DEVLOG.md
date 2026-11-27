@@ -1259,3 +1259,38 @@ plus one recorded limitation. Text only - no behaviour change.
   the cap (v1.63 had the same comparison in integers; the double
   accumulator neither caused nor cures it). It belongs to a future
   long-uptime hardening pass, not this correction.
+
+## v1.64 — Visuals Stage 2+3: HDR post pipeline + FXAA
+
+The Rich renderer gains an optional post chain (Graphics: "Post
+processing", default on, persisted as post=). The world renders into
+an RGBA16F target with packed depth+stencil; the world shader's
+uPost mode outputs linear colour with no tone mapping; a composite
+pass adds quarter-res bloom (two H/V blur rounds), applies the
+world's own ACES at the same 1.30 exposure, gamma 1/2.2 and a 0.30
+vignette into an LDR intermediate; FXAA (console/Lottes) runs as the
+separate final pass over that intermediate. Post off - or any
+initialisation failure at a given size, latched - is the v1.61.1
+in-shader path, pixel-identical (verified 0 differing pixels on all
+four Rich scenes against v1.63.2, Classic untouched). Step 1 of the
+stage made the shadow passes save/restore the incoming framebuffer
+binding instead of assuming 0. (Its token was briefly defined as
+0x8D41 - GL_RENDERBUFFER - before step 2 caught it; the correct
+0x8CA6 is drill-proven. The step-1 proof could not see it: every
+incoming binding was 0 either way.)
+
+Two findings shaped the final build:
+
+- 36 NaN texels live in the HDR buffer at the board centre in scenes
+  0/2/3 - pre-existing (the direct path renders them as dark specks),
+  but the bloom blur smeared them into a black block. The bright pass
+  and the composite now sanitise non-finite samples (NaN -> black,
+  Inf clamped), so the chain can neither contain nor spread them.
+  The producing computation is unidentified and recorded as a
+  separate finding in the stage report.
+- The planned bloom threshold (1.0-1.8) extracted nothing: measured
+  linear peaks are 1.000 (scene 0's background plateau), 0.607
+  (Study lamp), 0.973 (Garden), 0.595 (Midnight). The knee is a
+  per-scene table in the atten/IBL pattern; scene 0's knee starts at
+  its plateau so the white void stays clean. Bloom amount 0.55
+  unchanged; Study A/B measures 41,631 px differing, max delta 35.

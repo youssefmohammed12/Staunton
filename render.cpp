@@ -677,12 +677,22 @@ void CoordGlyph(char ch, float cx, float cz, bool forBlack, float ox, float oy) 
 void DrawCoordinates() {
     glDisable(GL_LIGHTING);
     const Theme& th = THEMES[themeIndex];
+    // v1.64 (linear inventory, item 5): the glyph colours are display
+    // values. When the HDR post target is bound this draw lands inside
+    // the world image, so the colours are written linear (pow 2.2) and
+    // the composite's gamma restores them; on the direct path nothing
+    // changes.
+    float und[3] = {0.08f, 0.05f, 0.03f};
+    float top[3] = {th.coord[0], th.coord[1], th.coord[2]};
+    if (PostTargetActive()) {
+        for (int i = 0; i < 3; i++) { und[i] = powf(und[i], 2.2f); top[i] = powf(top[i], 2.2f); }
+    }
     glLineWidth(1.6f);
     // two passes: a dark underlay offset a hair down-right (in each
     // reader's own frame) carves the edge, the theme colour prints on top
     for (int pass = 0; pass < 2; pass++) {
-        if (pass == 0) glColor3f(0.08f, 0.05f, 0.03f);
-        else glColor3f(th.coord[0], th.coord[1], th.coord[2]);
+        if (pass == 0) glColor3f(und[0], und[1], und[2]);
+        else glColor3f(top[0], top[1], top[2]);
         float ox = (pass == 0) ? 0.012f : 0.0f;
         float oy = (pass == 0) ? -0.012f : 0.0f;
         for (int c = 0; c < 8; c++) {

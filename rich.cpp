@@ -55,7 +55,7 @@ static bool richOK = false;
 static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocFog = -1, uLocUp = -1, uLocLampDir = -1, uLocNorStr = -1,
              uLocEnvMap = -1, uLocEnvIrr = -1, uLocEnvOK = -1, uLocLampW = -1,
-             uLocMatte = -1, uLocHasNor = -1, uLocExpo = -1,
+             uLocMatte = -1, uLocHasNor = -1, uLocExpo = -1, uLocPost = -1,
              uLocAmb = -1, uLocRough = -1, uLocEnvAmt = -1, uLocIblAmt = -1, uLocIblOK = -1,
              uLocAtten = -1, uLocEnvScale = -1, uLocEnvMaxLod = -1,
              uLocViewRot = -1, uLocViewT = -1,
@@ -65,6 +65,7 @@ static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocDepthMap = -1, uLocDepthMap2 = -1, uLocShPcss = -1, uLocShDepth = -1, uLocShLight = -1, uLocShHalf = -1, uLocShCorr = -1, uLocShCorr2 = -1, uLocShLightDist = -1;
 GLuint richWhiteTex = 0, richFlatNorTex = 0, richDefArmTex = 0;
 static GLuint richEnvTex = 0, richEnvIrrTex = 0;
+static bool g_postBound = false; // v1.64: the HDR post target is bound for this frame's world render (set by PostBeginWorld, read by RichBegin for the shader's output mode, cleared by PostComposite) - declared here, the pipeline itself lives below
 static int richEnvLevels = 0;      // v1.60: mip levels in the prefiltered env chain
 static long richPrefilterMs = -1;  // v1.60: loader convolution time, reported in the stage evidence
 static bool richLodARB = false;    // v1.60: GL_ARB_shader_texture_lod present -> absolute texture2DLod in the shader
@@ -102,6 +103,7 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "uniform float uAmb; uniform float uRough; uniform float uEnvAmt;\n"
     "uniform float uIblAmt;\n" // v1.62: diffuse image-based lighting gain (visual additions, Stage 1)
     "uniform float uIblOK;\n" // v1.62.1: the irradiance texture's own availability - the two uploads can fail independently, so each env term is gated on its own texture
+    "uniform float uPost;\n" // v1.64: output mode - 0 = the original finish in-shader (ACES + gamma, pixel-identical to v1.61.1); 1 = linear HDR out, the composite applies the curve once at the end
     "uniform float uAtten; uniform float uEnvScale;\n"
     "uniform float uEnvOK;\n"
     "uniform float uEnvMaxLod;\n" // v1.60: the prefiltered env chain's LOD range (levels - 1)
@@ -175,9 +177,11 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "    vec4 outCol;\n"
     "    if (uFlat > 0.5) {\n"
     "        outCol = vColor;\n"
+    "        if (uPost > 0.5) outCol.rgb = pow(outCol.rgb, vec3(2.2));\n" // v1.64: flat colours (glow markers, shadow quads, the bulb, contact shadows) are display values - in post mode they enter the HDR target linear, and the fog colour converts with them so the mix happens in one space
     "        if (uFogOn > 0.5) {\n"
     "            float f = 1.0 - exp(-gl_Fog.density * gl_Fog.density * vFogDepth * vFogDepth);\n"
-    "            outCol.rgb = mix(outCol.rgb, gl_Fog.color.rgb, clamp(f, 0.0, 1.0));\n"
+    "            vec3 fogC = (uPost > 0.5) ? pow(gl_Fog.color.rgb, vec3(2.2)) : gl_Fog.color.rgb;\n"
+    "            outCol.rgb = mix(outCol.rgb, fogC, clamp(f, 0.0, 1.0));\n"
     "        }\n"
     "    } else {\n"
     "        vec3 N = normalize(vN);\n"
@@ -319,9 +323,13 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "            float f = 1.0 - exp(-gl_Fog.density * gl_Fog.density * vFogDepth * vFogDepth);\n"
     "            col = mix(col, pow(gl_Fog.color.rgb, vec3(2.2)), clamp(f, 0.0, 1.0));\n"
     "        }\n"
-    "        col = ACES(col * uExpo);\n"
-    "        col = pow(col, vec3(1.0 / 2.2));\n"
-    "        outCol = vec4(col, vColor.a);\n"
+    "        if (uPost > 0.5) {\n"
+    "            outCol = vec4(col, vColor.a);\n" // v1.64: linear HDR out - exposure is NOT applied here; the composite applies the same ACES at the same exposure once, at the end. Every RichBegin/RichSetSurface call site passes 1.30, so the single composite exposure is exact (the v3 addendum's recorded assumption, re-verified in source for this build)
+    "        } else {\n"
+    "            col = ACES(col * uExpo);\n"
+    "            col = pow(col, vec3(1.0 / 2.2));\n"
+    "            outCol = vec4(col, vColor.a);\n"
+    "        }\n"
     "    }\n"
     "    gl_FragColor = outCol;\n"
     "}\n";
@@ -850,6 +858,7 @@ void InitRichRenderer() {
     uLocMatte = pGetUniformLocation(richProg, "uMatte");
     uLocHasNor = pGetUniformLocation(richProg, "uHasNor");
     uLocExpo = pGetUniformLocation(richProg, "uExpo");
+    uLocPost = pGetUniformLocation(richProg, "uPost"); // v1.64
     uLocAmb = pGetUniformLocation(richProg, "uAmb");
     uLocRough = pGetUniformLocation(richProg, "uRough");
     uLocEnvAmt = pGetUniformLocation(richProg, "uEnvAmt");
@@ -916,6 +925,7 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     pUniform1f(uLocMatte, 1.0f); // v1.36: the world is matte by default; gloss is opt-in (the board and pieces ask for it)
     pUniform1f(uLocHasNor, 0.0f);
     pUniform1f(uLocExpo, 1.30f);
+    pUniform1f(uLocPost, g_postBound ? 1.0f : 0.0f); // v1.64: the output mode follows the frame's target - PostBeginWorld has already decided (and bound) before RichBegin runs
     pUniform1f(uLocAmb, 0.60f); // v1.62: reduced share - diffuse IBL (below) now carries part of the ambient; the scene's own light ambient stays for its colour identity, the two calibrated together against the v1.61.2 means
     pUniform1f(uLocRough, -1.0f);
     pUniform1f(uLocEnvAmt, 0.0f); // no photo reflection unless a surface opts in
@@ -1051,6 +1061,423 @@ void RichSetMaterial(float rough, float envAmt) {
     if (!RichActive()) return;
     pUniform1f(uLocRough, rough);
     pUniform1f(uLocEnvAmt, envAmt);
+}
+
+// -------------------- v1.64: the HDR post pipeline --------------------
+// The world renders into an RGBA16F target (with its own depth+stencil)
+// in linear colour - the Rich shader's uPost mode - and one composite
+// finishes the picture: bloom added, the SAME ACES equation at the SAME
+// 1.30 exposure the in-shader path uses, gamma once, a gentle vignette.
+// The composite writes a tone-mapped LDR intermediate and FXAA samples
+// THAT (never its own output) as the separate final pass. HUD and menus
+// draw afterwards, on the default framebuffer, untouched.
+//
+// Everything here is capability-gated: the entry points must resolve,
+// the float target must allocate and complete (packed depth/stencil,
+// with separate depth + stencil renderbuffers as the tested fallback,
+// and an RGBA32F colour retry), and every program must link. Any
+// failure leaves Post unavailable and the direct Rich renderer running
+// - never a fall to Classic, never a black screen. Post is Rich-only
+// and is forced off in solo mode (the solo path in OnDisplay returns
+// before the composite; PostBeginWorld simply never binds there).
+//
+// The linear inventory (plan v2 + v3 addendum, item 5) - every colour
+// path that reaches the world target, and where it converts:
+//   1. lit material output - the shader's uPost branch (this file)
+//   2. flat geometry + its fog - the shader's flat branch (this file)
+//   3. scene clear colour - converted at the glClearColor call (main.cpp)
+//   4. additive glow effects - they ride the flat path (item 2)
+//   5. board coordinates - converted at the source in DrawCoordinates
+//      (render.cpp); the draw itself stays after RichEnd, but with the
+//      target bound it lands inside the world image
+//   6. alpha-blended world overlays - the markers and shadow quads all
+//      draw through the flat path (item 2); nothing else blends into
+//      the world pass
+//   7. display gamma - exactly once, in the composite below
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER 0x8D40
+#endif
+#ifndef GL_COLOR_ATTACHMENT0
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#endif
+#ifndef GL_DEPTH_ATTACHMENT
+#define GL_DEPTH_ATTACHMENT 0x8D00
+#endif
+#ifndef GL_STENCIL_ATTACHMENT
+#define GL_STENCIL_ATTACHMENT 0x8D20
+#endif
+#ifndef GL_RENDERBUFFER
+#define GL_RENDERBUFFER 0x8D41
+#endif
+#ifndef GL_RGBA16F
+#define GL_RGBA16F 0x881A
+#endif
+#ifndef GL_RGBA32F
+#define GL_RGBA32F 0x8814
+#endif
+#ifndef GL_DEPTH24_STENCIL8
+#define GL_DEPTH24_STENCIL8 0x88F0
+#endif
+#ifndef GL_DEPTH_STENCIL_ATTACHMENT
+#define GL_DEPTH_STENCIL_ATTACHMENT 0x821A
+#endif
+#ifndef GL_DEPTH_COMPONENT24
+#define GL_DEPTH_COMPONENT24 0x81A6
+#endif
+#ifndef GL_STENCIL_INDEX8
+#define GL_STENCIL_INDEX8 0x8D48
+#endif
+#ifndef GL_SAMPLE_BUFFERS
+#define GL_SAMPLE_BUFFERS 0x80A8
+#endif
+#ifndef GL_SAMPLES
+#define GL_SAMPLES 0x80A9
+#endif
+
+typedef void (*PFNPOSTGENFBO)(GLsizei, GLuint*);
+typedef void (*PFNPOSTBINDFBO)(GLenum, GLuint);
+typedef void (*PFNPOSTFBOTEX)(GLenum, GLenum, GLenum, GLuint, GLint);
+typedef GLenum (*PFNPOSTCHECKFBO)(GLenum);
+typedef void (*PFNPOSTDELFBO)(GLsizei, const GLuint*);
+typedef void (*PFNPOSTGENRB)(GLsizei, GLuint*);
+typedef void (*PFNPOSTBINDRB)(GLenum, GLuint);
+typedef void (*PFNPOSTRBSTORAGE)(GLenum, GLenum, GLsizei, GLsizei);
+typedef void (*PFNPOSTFBORB)(GLenum, GLenum, GLenum, GLuint);
+typedef void (*PFNPOSTDELRB)(GLsizei, const GLuint*);
+static PFNPOSTGENFBO pPostGenFbo = 0;
+static PFNPOSTBINDFBO pPostBindFbo = 0;
+static PFNPOSTFBOTEX pPostFboTex = 0;
+static PFNPOSTCHECKFBO pPostCheckFbo = 0;
+static PFNPOSTDELFBO pPostDelFbo = 0;
+static PFNPOSTGENRB pPostGenRb = 0;
+static PFNPOSTBINDRB pPostBindRb = 0;
+static PFNPOSTRBSTORAGE pPostRbStorage = 0;
+static PFNPOSTFBORB pPostFboRb = 0;
+static PFNPOSTDELRB pPostDelRb = 0;
+
+static GLuint postFbo = 0, postTex = 0, postDepthRb = 0, postStencilRb = 0;
+static GLuint ldrFbo = 0, ldrTex = 0;
+static GLuint bloomFboA = 0, bloomTexA = 0, bloomFboB = 0, bloomTexB = 0;
+static GLuint postBrightProg = 0, postBlurProg = 0, postCompProg = 0, postFxaaProg = 0;
+static GLint pbrLocTex = -1, pbrLocKnee = -1, pbLocTex = -1, pbLocDir = -1;
+static GLint pcLocHdr = -1, pcLocBloom = -1, pcLocExpo = -1, pcLocBloomAmt = -1, pcLocVig = -1;
+static GLint pfLocTex = -1, pfLocTexel = -1;
+static int postW = 0, postH = 0;         // the size the live resources were built at
+static int postFailW = -1, postFailH = -1; // a size that already failed init - not retried until the size changes
+static bool postOK = false;
+static float postBloomAmt = 0.55f; // STAUNTON_BLOOM overrides it for measurement runs (the solo/TESTRICH env-hook precedent); unset, this is the shipped value
+
+static const char* POST_VS =
+    "#version 120\n"
+    "varying vec2 vUv;\n"
+    "void main() { vUv = gl_MultiTexCoord0.xy; gl_Position = vec4(gl_Vertex.xy, 0.0, 1.0); }\n";
+
+static const char* POST_BRIGHT_FS =
+    "#version 120\n"
+    "uniform sampler2D uTex; uniform vec2 uKnee;\n"
+    "varying vec2 vUv;\n"
+    // v1.64 fix: the world shader can emit isolated NaN texels (a pre-existing
+    // finding - 36 px at the board centre in scenes 0/2/3, present in the
+    // direct path too, where they render as dark specks). Stored raw in the
+    // HDR target, one NaN texel poisons every blur tap that touches it and
+    // the composite renders the whole smeared patch black. A texel with any
+    // non-finite channel is garbage: drop it to black here, at the source,
+    // so the bloom chain can never contain a non-finite value. notEqual(c,c)
+    // is true exactly where c is NaN (portable GLSL 1.20, no isnan needed);
+    // the clamp bounds +/-Inf and any stray negative into the half range.
+    "vec3 San(vec3 c) { if (any(notEqual(c, c))) return vec3(0.0); return clamp(c, vec3(0.0), vec3(65504.0)); }\n"
+    "void main() {\n"
+    "    vec3 c = San(texture2D(uTex, vUv).rgb);\n"
+    "    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
+    "    float s = smoothstep(uKnee.x, uKnee.y, l);\n" // per-scene soft knee (uKnee, set from bloomKneeByScene): this game's linear range tops out near 1.0 and differs per scene, so the plan's fixed 1.0-1.8 threshold extracted nothing anywhere - measured HDR ranges are in the v1.64 stage report
+    "    gl_FragColor = vec4(c * s, 1.0);\n"
+    "}\n";
+
+static const char* POST_BLUR_FS =
+    "#version 120\n"
+    "uniform sampler2D uTex; uniform vec2 uDir;\n"
+    "varying vec2 vUv;\n"
+    "void main() {\n" // the standard 5-tap linear-sampled gaussian (effective 9 taps)
+    "    vec3 c = texture2D(uTex, vUv).rgb * 0.227027;\n"
+    "    c += (texture2D(uTex, vUv + uDir * 1.384615).rgb + texture2D(uTex, vUv - uDir * 1.384615).rgb) * 0.316216;\n"
+    "    c += (texture2D(uTex, vUv + uDir * 3.230769).rgb + texture2D(uTex, vUv - uDir * 3.230769).rgb) * 0.070270;\n"
+    "    gl_FragColor = vec4(c, 1.0);\n"
+    "}\n";
+
+static const char* POST_COMP_FS =
+    "#version 120\n"
+    "uniform sampler2D uHdr; uniform sampler2D uBloom;\n"
+    "uniform float uExpo; uniform float uBloomAmt; uniform float uVig;\n"
+    "varying vec2 vUv;\n"
+    "vec3 ACES(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" // the world's own equation, verbatim - the A/B isolates WHERE the curve is applied, not a new curve
+    "vec3 San(vec3 c) { if (any(notEqual(c, c))) return vec3(0.0); return clamp(c, vec3(0.0), vec3(65504.0)); }\n" // defence in depth (see POST_BRIGHT_FS): a non-finite HDR texel renders black - the direct path's local behaviour for those texels - never a smeared hole; ACES(NaN) would be undefined
+    "void main() {\n"
+    "    vec3 c = San(texture2D(uHdr, vUv).rgb) + San(texture2D(uBloom, vUv).rgb) * uBloomAmt;\n"
+    "    c = ACES(c * uExpo);\n"
+    "    c = pow(c, vec3(1.0 / 2.2));\n"
+    "    float d = distance(vUv, vec2(0.5)) * 1.41421;\n" // 0 at the centre, 1 at the corners
+    "    float vig = mix(1.0, smoothstep(1.0, 0.35, d), uVig);\n"
+    "    gl_FragColor = vec4(c * vig, 1.0);\n"
+    "}\n";
+
+static const char* POST_FXAA_FS =
+    "#version 120\n"
+    "uniform sampler2D uTex; uniform vec2 uTexel;\n"
+    "varying vec2 vUv;\n"
+    "float Luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
+    "void main() {\n" // FXAA console algorithm (Lottes): luma edge detect, directional two-range blend; runs on the tone-mapped LDR intermediate, never on its own output
+    "    vec3 cM = texture2D(uTex, vUv).rgb;\n"
+    "    float lM = Luma(cM);\n"
+    "    float lNW = Luma(texture2D(uTex, vUv + vec2(-1.0, -1.0) * uTexel).rgb);\n"
+    "    float lNE = Luma(texture2D(uTex, vUv + vec2(1.0, -1.0) * uTexel).rgb);\n"
+    "    float lSW = Luma(texture2D(uTex, vUv + vec2(-1.0, 1.0) * uTexel).rgb);\n"
+    "    float lSE = Luma(texture2D(uTex, vUv + vec2(1.0, 1.0) * uTexel).rgb);\n"
+    "    float lMax = max(max(lNW, lNE), max(lSW, lSE)); lMax = max(lMax, lM);\n"
+    "    float lMin = min(min(lNW, lNE), min(lSW, lSE)); lMin = min(lMin, lM);\n"
+    "    if (lMax - lMin < max(0.03125, lMax * 0.125)) { gl_FragColor = vec4(cM, 1.0); return; }\n"
+    "    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));\n"
+    "    float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);\n"
+    "    float rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);\n"
+    "    dir = clamp(dir * rcp, vec2(-8.0), vec2(8.0)) * uTexel;\n"
+    "    vec3 rgbA = 0.5 * (texture2D(uTex, vUv + dir * (1.0 / 3.0 - 0.5)).rgb + texture2D(uTex, vUv + dir * (2.0 / 3.0 - 0.5)).rgb);\n"
+    "    vec3 rgbB = rgbA * 0.5 + 0.25 * (texture2D(uTex, vUv - dir * 0.5).rgb + texture2D(uTex, vUv + dir * 0.5).rgb);\n"
+    "    float lB = Luma(rgbB);\n"
+    "    gl_FragColor = vec4((lB < lMin || lB > lMax) ? rgbA : rgbB, 1.0);\n"
+    "}\n";
+
+static GLuint PostBuildProg(const char* fsSrc) {
+    GLuint vs = RichCompile(GL_VERTEX_SHADER, POST_VS);
+    GLuint fs = RichCompile(GL_FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) { if (vs) pDeleteShader(vs); if (fs) pDeleteShader(fs); return 0; }
+    GLuint pr = pCreateProgram();
+    pAttachShader(pr, vs);
+    pAttachShader(pr, fs);
+    pLinkProgram(pr);
+    GLint ok = 0;
+    pGetProgramiv(pr, GL_LINK_STATUS, &ok);
+    pDeleteShader(vs);
+    pDeleteShader(fs);
+    if (!ok) { pDeleteProgram(pr); return 0; }
+    return pr;
+}
+
+static GLuint PostMakeTex(int w, int h, GLint internal) {
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, internal, w, h, 0, GL_RGBA, GL_FLOAT, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return t;
+}
+
+static void PostFreeResources() {
+    if (pPostBindFbo) pPostBindFbo(GL_FRAMEBUFFER, 0);
+    GLuint fb[4] = {postFbo, ldrFbo, bloomFboA, bloomFboB};
+    for (int i = 0; i < 4; i++) if (fb[i] && pPostDelFbo) pPostDelFbo(1, &fb[i]);
+    postFbo = ldrFbo = bloomFboA = bloomFboB = 0;
+    GLuint tx[4] = {postTex, ldrTex, bloomTexA, bloomTexB};
+    for (int i = 0; i < 4; i++) if (tx[i]) glDeleteTextures(1, &tx[i]);
+    postTex = ldrTex = bloomTexA = bloomTexB = 0;
+    GLuint rb[2] = {postDepthRb, postStencilRb};
+    for (int i = 0; i < 2; i++) if (rb[i] && pPostDelRb) pPostDelRb(1, &rb[i]);
+    postDepthRb = postStencilRb = 0;
+    postOK = false;
+}
+
+static bool PostInitResources(int w, int h) {
+    if (!pPostGenFbo) {
+        pPostGenFbo = (PFNPOSTGENFBO)RichGetProc("glGenFramebuffers");
+        pPostBindFbo = (PFNPOSTBINDFBO)RichGetProc("glBindFramebuffer");
+        pPostFboTex = (PFNPOSTFBOTEX)RichGetProc("glFramebufferTexture2D");
+        pPostCheckFbo = (PFNPOSTCHECKFBO)RichGetProc("glCheckFramebufferStatus");
+        pPostDelFbo = (PFNPOSTDELFBO)RichGetProc("glDeleteFramebuffers");
+        pPostGenRb = (PFNPOSTGENRB)RichGetProc("glGenRenderbuffers");
+        pPostBindRb = (PFNPOSTBINDRB)RichGetProc("glBindRenderbuffer");
+        pPostRbStorage = (PFNPOSTRBSTORAGE)RichGetProc("glRenderbufferStorage");
+        pPostFboRb = (PFNPOSTFBORB)RichGetProc("glFramebufferRenderbuffer");
+        pPostDelRb = (PFNPOSTDELRB)RichGetProc("glDeleteRenderbuffers");
+    }
+    if (!pPostGenFbo || !pPostBindFbo || !pPostFboTex || !pPostCheckFbo || !pPostGenRb || !pPostBindRb || !pPostRbStorage || !pPostFboRb) return false;
+    {   // the plan's one diagnostic: what the default framebuffer actually
+        // grants for multisampling today (queried now, while it is bound)
+        GLint sb = 0, sm = 0;
+        glGetIntegerv(GL_SAMPLE_BUFFERS, &sb);
+        glGetIntegerv(GL_SAMPLES, &sm);
+        fprintf(stderr, "Post: default framebuffer SAMPLE_BUFFERS=%d SAMPLES=%d\n", (int)sb, (int)sm);
+    }
+    if (!postBrightProg) {
+        postBrightProg = PostBuildProg(POST_BRIGHT_FS);
+        postBlurProg = PostBuildProg(POST_BLUR_FS);
+        postCompProg = PostBuildProg(POST_COMP_FS);
+        postFxaaProg = PostBuildProg(POST_FXAA_FS); // FXAA alone may fail: the composite then writes the screen directly
+        if (postBrightProg) { pbrLocTex = pGetUniformLocation(postBrightProg, "uTex"); pbrLocKnee = pGetUniformLocation(postBrightProg, "uKnee"); }
+        if (postBlurProg) { pbLocTex = pGetUniformLocation(postBlurProg, "uTex"); pbLocDir = pGetUniformLocation(postBlurProg, "uDir"); }
+        if (postCompProg) { pcLocHdr = pGetUniformLocation(postCompProg, "uHdr"); pcLocBloom = pGetUniformLocation(postCompProg, "uBloom"); pcLocExpo = pGetUniformLocation(postCompProg, "uExpo"); pcLocBloomAmt = pGetUniformLocation(postCompProg, "uBloomAmt"); pcLocVig = pGetUniformLocation(postCompProg, "uVig"); }
+        if (postFxaaProg) { pfLocTex = pGetUniformLocation(postFxaaProg, "uTex"); pfLocTexel = pGetUniformLocation(postFxaaProg, "uTexel"); }
+        const char* be = getenv("STAUNTON_BLOOM");
+        if (be) postBloomAmt = (float)atof(be);
+    }
+    if (!postBrightProg || !postBlurProg || !postCompProg) return false;
+    // the HDR world target: float colour + depth/stencil
+    postTex = PostMakeTex(w, h, GL_RGBA16F);
+    pPostGenFbo(1, &postFbo);
+    pPostBindFbo(GL_FRAMEBUFFER, postFbo);
+    pPostFboTex(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, postTex, 0);
+    pPostGenRb(1, &postDepthRb);
+    pPostBindRb(GL_RENDERBUFFER, postDepthRb);
+    pPostRbStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+    pPostFboRb(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, postDepthRb);
+    bool complete = pPostCheckFbo(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (!complete) { // tested fallback: separate depth and stencil renderbuffers
+        if (postStencilRb == 0) pPostGenRb(1, &postStencilRb);
+        pPostBindRb(GL_RENDERBUFFER, postDepthRb);
+        pPostRbStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+        pPostFboRb(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, postDepthRb);
+        pPostBindRb(GL_RENDERBUFFER, postStencilRb);
+        pPostRbStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, w, h);
+        pPostFboRb(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, postStencilRb);
+        complete = pPostCheckFbo(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    }
+    if (!complete) { // last resort: a 32-bit float colour attachment
+        glDeleteTextures(1, &postTex);
+        postTex = PostMakeTex(w, h, GL_RGBA32F);
+        pPostFboTex(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, postTex, 0);
+        complete = pPostCheckFbo(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    }
+    pPostBindRb(GL_RENDERBUFFER, 0);
+    if (!complete) { PostFreeResources(); return false; }
+    // the LDR intermediate the composite writes and FXAA reads
+    ldrTex = PostMakeTex(w, h, GL_RGBA);
+    pPostGenFbo(1, &ldrFbo);
+    pPostBindFbo(GL_FRAMEBUFFER, ldrFbo);
+    pPostFboTex(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ldrTex, 0);
+    if (pPostCheckFbo(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { PostFreeResources(); return false; }
+    // the bloom pair at quarter resolution (HDR - the blur runs pre-curve)
+    int bw = w / 4 < 1 ? 1 : w / 4, bh = h / 4 < 1 ? 1 : h / 4;
+    bloomTexA = PostMakeTex(bw, bh, GL_RGBA16F);
+    bloomTexB = PostMakeTex(bw, bh, GL_RGBA16F);
+    pPostGenFbo(1, &bloomFboA);
+    pPostBindFbo(GL_FRAMEBUFFER, bloomFboA);
+    pPostFboTex(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bloomTexA, 0);
+    if (pPostCheckFbo(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { PostFreeResources(); return false; }
+    pPostGenFbo(1, &bloomFboB);
+    pPostBindFbo(GL_FRAMEBUFFER, bloomFboB);
+    pPostFboTex(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bloomTexB, 0);
+    if (pPostCheckFbo(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { PostFreeResources(); return false; }
+    pPostBindFbo(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    postW = w; postH = h;
+    postOK = true;
+    fprintf(stderr, "Post: HDR pipeline initialised at %dx%d (bloom %dx%d, FXAA %s)\n", w, h, bw, bh, postFxaaProg ? "on" : "unavailable - composite direct");
+    return true;
+}
+
+bool PostReady() { return postOK; }
+bool PostTargetActive() { return g_postBound; }
+
+bool PostBeginWorld() {
+    g_postBound = false;
+    if (!settings.post || !RichActive() || soloIdx >= 0) return false; // solo: forced off (addendum item 8) - the diagnostic path renders direct, as it always has
+    if (!postOK || postW != winW || postH != winH) {
+        if (postFailW == winW && postFailH == winH) return false; // this size already failed once - do not retry every frame
+        PostFreeResources();
+        if (!PostInitResources(winW, winH)) { postFailW = winW; postFailH = winH; return false; }
+    }
+    pPostBindFbo(GL_FRAMEBUFFER, postFbo);
+    g_postBound = true;
+    return true;
+}
+
+static void PostQuad() {
+    glBegin(GL_QUADS);
+    glTexCoord2f(0.0f, 0.0f); glVertex2f(-1.0f, -1.0f);
+    glTexCoord2f(1.0f, 0.0f); glVertex2f(1.0f, -1.0f);
+    glTexCoord2f(1.0f, 1.0f); glVertex2f(1.0f, 1.0f);
+    glTexCoord2f(0.0f, 1.0f); glVertex2f(-1.0f, 1.0f);
+    glEnd();
+}
+
+void PostComposite() {
+    if (!g_postBound) return;
+    g_postBound = false;
+    int w = postW, h = postH;
+    int bw = w / 4 < 1 ? 1 : w / 4, bh = h / 4 < 1 ? 1 : h / 4;
+    glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT | GL_VIEWPORT_BIT | GL_TEXTURE_BIT);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_FOG);
+    glDepthMask(GL_FALSE);
+    if (pActiveTexture) pActiveTexture(GL_TEXTURE0);
+    // 1) bright pass: HDR highlights into bloom A at quarter resolution
+    pPostBindFbo(GL_FRAMEBUFFER, bloomFboA);
+    glViewport(0, 0, bw, bh);
+    pUseProgram(postBrightProg);
+    pUniform1i(pbrLocTex, 0);
+    {   // v1.64: bloom knee per scene, calibrated on the measured linear
+        // HDR range of each frozen scene (builder readback dumps, frame 10):
+        // scene 0 peaks at luminance 1.000 - its white background plateau -
+        // so its knee starts AT 1.0 and nothing blooms there (correct: the
+        // bare board has no glow source; blooming the void would haze the
+        // whole backdrop). The Study peaks at 0.607 (the lamp), the Garden
+        // at 0.973 (sun/sky peaks, max channel 1.156), Midnight at 0.595
+        // (moon/flames). Each knee sits just below its scene's designed
+        // glow source and reaches full extraction at its peak, so roughly
+        // the brightest ~1% blooms and broad lit areas stay clean. Subject
+        // to the owner's look verdict, like the v1.62 IBL gains.
+        static const float bloomKneeByScene[4][2] = {
+            {1.00f, 1.60f}, {0.42f, 0.85f}, {0.80f, 1.30f}, {0.30f, 0.70f}};
+        int sc = settings.scene < 0 ? 0 : (settings.scene > 3 ? 3 : settings.scene);
+        pUniform2f(pbrLocKnee, bloomKneeByScene[sc][0], bloomKneeByScene[sc][1]);
+    }
+    glBindTexture(GL_TEXTURE_2D, postTex);
+    PostQuad();
+    // 2) blur: two H/V rounds ping-ponging A<->B (distinct source and
+    //    destination textures every pass), ending back in A
+    pUseProgram(postBlurProg);
+    pUniform1i(pbLocTex, 0);
+    for (int round = 0; round < 2; round++) {
+        pPostBindFbo(GL_FRAMEBUFFER, bloomFboB);
+        glBindTexture(GL_TEXTURE_2D, bloomTexA);
+        pUniform2f(pbLocDir, 1.0f / (float)bw, 0.0f);
+        PostQuad();
+        pPostBindFbo(GL_FRAMEBUFFER, bloomFboA);
+        glBindTexture(GL_TEXTURE_2D, bloomTexB);
+        pUniform2f(pbLocDir, 0.0f, 1.0f / (float)bh);
+        PostQuad();
+    }
+    // 3) composite: HDR + bloom -> ACES -> gamma -> vignette, into the
+    //    LDR intermediate (or straight to the screen if FXAA is absent)
+    bool useFxaa = postFxaaProg != 0;
+    pPostBindFbo(GL_FRAMEBUFFER, useFxaa ? ldrFbo : 0);
+    glViewport(0, 0, w, h);
+    pUseProgram(postCompProg);
+    pUniform1i(pcLocHdr, 0);
+    pUniform1i(pcLocBloom, 1);
+    pUniform1f(pcLocExpo, 1.30f); // the one exposure - every world call site uses 1.30 (see the shader's uPost branch)
+    pUniform1f(pcLocBloomAmt, postBloomAmt);
+    pUniform1f(pcLocVig, 0.30f);
+    if (pActiveTexture) { pActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, bloomTexA); pActiveTexture(GL_TEXTURE0); }
+    glBindTexture(GL_TEXTURE_2D, postTex);
+    PostQuad();
+    // 4) FXAA: the separate final pass, LDR in, screen out
+    if (useFxaa) {
+        pPostBindFbo(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, w, h);
+        pUseProgram(postFxaaProg);
+        pUniform1i(pfLocTex, 0);
+        pUniform2f(pfLocTexel, 1.0f / (float)w, 1.0f / (float)h);
+        glBindTexture(GL_TEXTURE_2D, ldrTex);
+        PostQuad();
+    }
+    pUseProgram(0);
+    if (pActiveTexture) { pActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE0); }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    pPostBindFbo(GL_FRAMEBUFFER, 0);
+    glPopAttrib();
 }
 
 // unit-0 white: for draws that are plain colour in the fixed path

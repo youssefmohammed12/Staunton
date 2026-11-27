@@ -86,6 +86,7 @@ struct Settings {
     int snapmode = -1;   // v1.44 (S2): texel-snap investigation key: -1 = the config table's policy, 0 = unsnapped, 1 = snapped, 2 = snapped + sub-texel sampling correction
     int perftiming = 0;  // v1.48.1: per-pass GPU profiler gate (settings.txt only, no menu row): 0 = off - every profiler entry point returns on this one test and no timer query is ever issued
     int fpscap = 0;      // v1.63: frame-rate cap: 0 = 60, 1 = 120, 2 = unlimited (Graphics tab). The render gate lives in DisplayAll; the 16 ms logic timer is not the only redisplay source (mouse motion posts its own), so without a gate the rate runs away while the camera moves
+    int post = 1;        // v1.64: HDR post processing (Graphics tab): 1 = the Rich world renders into a float target and is finished by one composite (bloom, the same ACES curve, gamma, vignette) plus an FXAA pass; 0 = Rich draws straight to the screen exactly as v1.63 did. Rich-only; Classic never engages it, and any init failure falls back to the direct Rich path silently
     int culltight = 0;   // v1.49: tight-cascade caster culling (a Graphics option since v1.50.1, unlabelled in v1.55): 0 = off (the default) - the tight map receives every caster, exactly as before; 1 = casters certainly outside the tight frustum are skipped in the tight passes only. Pixel-identical either way; it only avoids drawing what the tight map cannot see
     // v1.55: the scene-0 shadow-map cache (v1.50) is no longer a setting - it is simply how scene 0 renders, so its field is gone; the v1.54 quantised shadow camera was rejected at its motion gate and is removed entirely
 };
@@ -398,6 +399,16 @@ bool RichActive();
 bool RichReady();
 void RichBegin(bool fogOn, float lampX, float lampY, float lampZ);
 void RichEnd();
+// v1.64: the HDR post pipeline (rich.cpp). PostBeginWorld is called at
+// the top of OnDisplay, before the clear: it binds the float world
+// target and returns true, or binds nothing and returns false (setting
+// off, Classic, solo mode, or resources unavailable - the direct Rich
+// path then runs exactly as before). PostComposite runs after the
+// coordinates draw: bloom, tone map, vignette, FXAA to the screen.
+bool PostBeginWorld();
+void PostComposite();
+bool PostTargetActive(); // the world is rendering into the HDR target this frame (the coordinates draw converts its colours on this)
+bool PostReady();        // the post resources initialised (the Graphics label's honest state)
 void ShaderFlat();
 void ShaderLit();
 void RichBindWhite();

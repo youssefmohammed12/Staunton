@@ -969,6 +969,24 @@ void DrawGardenDressing(bool soft) {
 #ifndef GL_FRAMEBUFFER_SM
 #define GL_FRAMEBUFFER_SM 0x8D40
 #endif
+#ifndef GL_FRAMEBUFFER_BINDING_SM
+#define GL_FRAMEBUFFER_BINDING_SM 0x8CA6
+#endif
+// v1.64 (post stage, step 1): framebuffer save/restore, shared by the
+// shadow passes below. InitShadowMap and RenderShadowMapEx used to end
+// by binding framebuffer 0 unconditionally; once the world renders
+// into an off-screen target (the HDR post target), a shadow pass
+// inside the world render must hand back the binding it found, not
+// the screen. The query is plain glGetIntegerv; restoring the incoming
+// binding is a behavioural no-op while only the default framebuffer
+// exists (verified pixel-identical on all four Rich scenes + Classic).
+// The binding token is 0x8CA6 (GL_FRAMEBUFFER_BINDING) - NOT 0x8D41,
+// which is GL_RENDERBUFFER: the first build of this helper used
+// 0x8D41, the query failed with GL_INVALID_ENUM and the value silently
+// stayed 0, indistinguishable while every incoming binding WAS 0.
+// Caught in the step-2 survey and proven by a focused drill (bind a
+// real FBO, query: 0x8CA6 returns it, 0x8D41 errors).
+static GLint SMIncomingFbo() { GLint b = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING_SM, &b); return b; }
 #ifndef GL_DEPTH_ATTACHMENT
 #define GL_DEPTH_ATTACHMENT 0x8D00
 #endif
@@ -1092,6 +1110,7 @@ static bool InitShadowMap() {
         pGenFramebuffers(1, &smFbo);
     }
     if (!pGenFramebuffers) return false;
+    GLint fboIn = SMIncomingFbo(); // v1.64: restored at the end instead of a hard bind to 0 (the early returns above bind nothing, so they need no restore)
     // v1.47.1: a downgrade at the same resolution releases what the new
     // mode does not use, instead of holding it until the next resize
     if (!needTight && smTex2 != 0) { glDeleteTextures(1, &smTex2); smTex2 = 0; smTightOK = false; }
@@ -1166,7 +1185,7 @@ static bool InitShadowMap() {
     g_smResGen++; // v1.50: the rebuild path replaced texture contents (or deleted them) - any cached map recorded against the old resources is void
     smBuiltSize = settings.mapsize;
     smCfgTight = needTight; smCfgRaw = needRaw; // v1.47.1: record the attempted configuration, whatever the outcome
-    pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
+    pBindFramebuffer(GL_FRAMEBUFFER_SM, (GLuint)fboIn); // v1.64: restore the incoming binding (0 today - the same value this line used to hard-code)
     glBindTexture(GL_TEXTURE_2D, 0);
     return smOK;
 }
@@ -1320,6 +1339,7 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     float lx = liveLightPos[0] * 2.0f, ly = liveLightPos[1] * 2.0f, lz = liveLightPos[2] * 2.0f;
     GLint vp[4];
     glGetIntegerv(GL_VIEWPORT, vp);
+    GLint fboIn = SMIncomingFbo(); // v1.64: restored at the end instead of a hard bind to 0 - a shadow pass inside the HDR world render must return to the world target
     PerfTimerBegin(primary ? PT_WIDE_CMP : PT_TIGHT_CMP); // v1.48.1: the comparison-map pass (bind + clear + casters)
     if (!primary && settings.culltight == 1) { // v1.49: arm the tight-cascade cull box with this cascade's own volume - both caster renders inside this call (comparison + raw twin) share the arming, and it is cleared at the end of the call, before any visible drawing
         g_cullArmed = true; g_cullHalf = mc.half; g_cullNear = mc.nearP; g_cullFar = mc.farP;
@@ -1405,7 +1425,7 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     glMatrixMode(GL_PROJECTION);
     glPopMatrix();
     glMatrixMode(GL_MODELVIEW);
-    pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
+    pBindFramebuffer(GL_FRAMEBUFFER_SM, (GLuint)fboIn); // v1.64: restore the incoming binding (0 today)
     glViewport(vp[0], vp[1], vp[2], vp[3]);
     g_cullArmed = false; // v1.49: disarmed before any visible drawing can happen
 }
