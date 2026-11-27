@@ -16,6 +16,9 @@
 #ifndef GL_TEXTURE8
 #define GL_TEXTURE8 0x84C8
 #endif
+#ifndef GL_TEXTURE_MAX_LEVEL
+#define GL_TEXTURE_MAX_LEVEL 0x813D
+#endif
 
 // -------------------- Rich renderer (v1.20) --------------------
 // An opt-in GLSL path for the 3D world: per-pixel lighting, normal
@@ -52,7 +55,7 @@ static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocEnvMap = -1, uLocEnvIrr = -1, uLocEnvOK = -1, uLocLampW = -1,
              uLocMatte = -1, uLocHasNor = -1, uLocExpo = -1,
              uLocAmb = -1, uLocRough = -1, uLocEnvAmt = -1,
-             uLocAtten = -1, uLocEnvScale = -1,
+             uLocAtten = -1, uLocEnvScale = -1, uLocEnvMaxLod = -1,
              uLocViewRot = -1, uLocViewT = -1,
              uLocShadowMap = -1, uLocShadow = -1, uLocShTexel = -1, uLocShadowMat = -1,
              uLocShBiasW = -1, uLocShPen = -1, uLocShBlend = -1, uLocShGate = -1,
@@ -60,6 +63,9 @@ static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocDepthMap = -1, uLocDepthMap2 = -1, uLocShPcss = -1, uLocShDepth = -1, uLocShLight = -1, uLocShHalf = -1, uLocShCorr = -1, uLocShCorr2 = -1, uLocShLightDist = -1;
 GLuint richWhiteTex = 0, richFlatNorTex = 0, richDefArmTex = 0;
 static GLuint richEnvTex = 0, richEnvIrrTex = 0;
+static int richEnvLevels = 0;      // v1.60: mip levels in the prefiltered env chain
+static long richPrefilterMs = -1;  // v1.60: loader convolution time, reported in the stage evidence
+static bool richLodARB = false;    // v1.60: GL_ARB_shader_texture_lod present -> absolute texture2DLod in the shader
 
 static const char* RICH_VS =
     "#version 120\n"
@@ -85,8 +91,7 @@ static const char* RICH_VS =
     "    gl_Position = gl_ProjectionMatrix * mv;\n"
     "}\n";
 
-static const char* RICH_FS =
-    "#version 120\n"
+static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extension are composed at compile time in InitRichRenderer (GL_ARB_shader_texture_lod when present)
     "uniform sampler2D uTex; uniform sampler2D uNor; uniform sampler2D uArm;\n"
     "uniform sampler2D uEnvMap; uniform sampler2D uEnvIrr;\n"
     "uniform sampler2DShadow uShadowMap; uniform float uShadow; uniform vec2 uShTexel; uniform float uShPen; uniform sampler2DShadow uShadowMap2; uniform float uShadow2; uniform float uShPen2; uniform vec2 uShBlend; uniform vec2 uShGate; uniform sampler2D uDepthMap; uniform sampler2D uDepthMap2; uniform float uShPcss; uniform vec2 uShDepth; uniform vec2 uShLight; uniform vec2 uShHalf; uniform vec2 uShCorr; uniform vec2 uShCorr2; uniform float uShLightDist;\n"
@@ -95,6 +100,7 @@ static const char* RICH_FS =
     "uniform float uAmb; uniform float uRough; uniform float uEnvAmt;\n"
     "uniform float uAtten; uniform float uEnvScale;\n"
     "uniform float uEnvOK;\n"
+    "uniform float uEnvMaxLod;\n" // v1.60: the prefiltered env chain's LOD range (levels - 1)
     "uniform vec3 uUpEye; uniform vec3 uLampDirEye; uniform vec3 uLampDirW;\n"
     "varying vec3 vN; varying vec3 vEyePos; varying vec2 vUv;\n"
     "varying vec4 vColor; varying float vFogDepth;\n"
@@ -112,20 +118,51 @@ static const char* RICH_FS =
     "vec3 EnvColor(vec3 R) {\n"
     "    float up = dot(R, uUpEye) * 0.5 + 0.5;\n"
     "    vec3 c = mix(vec3(0.10, 0.075, 0.055), vec3(0.40, 0.35, 0.28), pow(clamp(up, 0.0, 1.0), 1.4));\n"
-    "    float lobe = pow(max(dot(R, uLampDirEye), 0.0), 18.0);\n"
-    "    return c + vec3(1.0, 0.85, 0.60) * lobe * 0.9;\n"
+    "    return c;\n" // v1.60: the synthetic lamp lobe that used to be added here is gone - the GGX direct term answers for the lamp now (the builder's controlled comparison showed the lobe adding almost nothing on top: 916 px)
     "}\n"
     "vec2 EnvUV(vec3 d) {\n"
     "    return vec2(atan(d.z, d.x) * 0.15915494 + 0.5,\n"
     "                acos(clamp(d.y, -1.0, 1.0)) * 0.31830989);\n"
     "}\n"
-    "vec3 EnvReflect(vec3 wR, vec3 Reye, float rough) {\n"
-    "    if (uEnvOK < 0.5) return EnvColor(Reye);\n"
-    "    float er = rough * 0.7 + 0.3;\n"
-    "    vec3 c = texture2D(uEnvMap, EnvUV(normalize(wR)), er * er * 6.0).rgb;\n"
+    "vec2 EnvBRDFApprox(float roughness, float NdotV) {\n" // v1.60: the Karis two-factor fit, verbatim - it embodies its own IBL geometry convention and is used as fitted, never re-derived from the direct term
+    "    vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);\n"
+    "    vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);\n"
+    "    vec4 r = roughness * c0 + c1;\n"
+    "    float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;\n"
+    "    return vec2(-1.04, 1.04) * a004 + r.zw;\n"
+    "}\n"
+    "vec3 EnvPrefiltered(vec3 wR, float rough) {\n" // v1.60: samples the GGX-prefiltered mip chain (built in the loader); the decode matches the prefilter's storage convention
+    "    vec3 d = normalize(wR);\n"
+    "    vec2 uv = EnvUV(d);\n"
+    "    float lod = rough * uEnvMaxLod;\n"
+    "#if STAUNTON_LOD_OK\n"
+    "    vec3 c = texture2DLod(uEnvMap, uv, lod).rgb;\n" // absolute LOD via GL_ARB_shader_texture_lod (desktop extension; the GLES GL_EXT variant is absent on these renderers - verified on the builder)
+    "#else\n"
+    "    vec2 sx = dFdx(uv) * vec2(1024.0, 512.0);\n" // fallback: texture2D bias ADDS to the implicit LOD in GLSL 1.20, so subtract the footprint estimate (the shipped env asset is 1024x512)
+    "    vec2 sy = dFdy(uv) * vec2(1024.0, 512.0);\n"
+    "    float rho = max(dot(sx, sx), dot(sy, sy));\n"
+    "    float implicit = 0.5 * log2(max(rho, 1.0));\n"
+    "    vec3 c = texture2D(uEnvMap, uv, lod - implicit).rgb;\n"
+    "#endif\n"
     "    vec3 e = pow(c, vec3(2.2)) * 1.6;\n"
-    "    float lobe = pow(max(dot(normalize(wR), uLampDirW), 0.0), 24.0);\n"
-    "    return e + vec3(1.0, 0.85, 0.60) * lobe * 1.2;\n"
+    "    return e;\n" // v1.60: no synthetic lamp lobe here either - see EnvColor
+    "}\n"
+    "vec3 SpecGGX(vec3 N, vec3 V, vec3 L, float rough, vec3 F0, out vec3 Fout) {\n" // v1.60: one microfacet BRDF for both direct lights - GGX distribution, Schlick-GGX geometry (k = (r+1)^2/8, the direct-light convention), Schlick Fresnel; returns f_spec, the caller multiplies N.L and its own plumbing
+    "    vec3 H = normalize(L + V + vec3(1e-5));\n"
+    "    float ndv = max(dot(N, V), 0.0);\n"
+    "    float ndl = max(dot(N, L), 0.0);\n"
+    "    float ndh = max(dot(N, H), 0.0);\n"
+    "    float vdh = max(dot(V, H), 0.0);\n"
+    "    float a = rough * rough;\n"
+    "    float a2 = a * a;\n"
+    "    float den = ndh * ndh * (a2 - 1.0) + 1.0;\n"
+    "    float D = a2 / (3.14159265 * den * den);\n"
+    "    float k = (rough + 1.0) * (rough + 1.0) * 0.125;\n"
+    "    float G = (ndv / max(ndv * (1.0 - k) + k, 1e-4)) * (ndl / max(ndl * (1.0 - k) + k, 1e-4));\n"
+    "    vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);\n"
+    "    Fout = F;\n"
+    "    if (ndl <= 0.0 || ndv <= 0.0) return vec3(0.0);\n"
+    "    return (D * G) * F / max(4.0 * ndv * ndl, 1e-4);\n"
     "}\n"
     "vec3 ACES(vec3 x) {\n"
     "    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);\n"
@@ -247,24 +284,26 @@ static const char* RICH_FS =
     "            }\n"
     "        }\n"
 "        shf = mix(1.0, shf, smoothstep(uShGate.x, uShGate.y, abs(normalize(vWorldN).y)));\n"
-    "        col += alb * diff0 * ndl * (0.45 + 0.55 * ao) * 1.25 * att0 * shf;\n"
-    "        float shin = mix(120.0, 8.0, rough);\n"
-    "        float spec = pow(max(dot(N, H), 0.0), shin) * step(0.0, ndl);\n"
-    "        vec3 specCol = mix(vec3(1.0), alb, metal) * mix(0.30, 1.0, metal);\n"
-    "        col += diff0 * spec * specCol * (1.0 - rough * 0.55) * (1.0 - uMatte * 0.75) * att0 * shf;\n"
+    "        vec3 F0 = mix(vec3(0.04), alb, metal);\n" // v1.60: GGX replaces Blinn-Phong - an energy-aware direct-light split within the existing model: each light's diffuse is scaled by kD = (1 - F)(1 - metal) with that light's own Fresnel; the ambient term, the 1.25 calibration and the matte gate are unchanged
+    "        vec3 Fh0;\n"
+    "        vec3 sp0 = SpecGGX(N, V, L, rough, F0, Fh0);\n"
+    "        vec3 kD0 = (vec3(1.0) - Fh0) * (1.0 - metal);\n"
+    "        col += alb * diff0 * ndl * (0.45 + 0.55 * ao) * 1.25 * att0 * shf * kD0;\n"
+    "        col += diff0 * sp0 * ndl * att0 * shf * (1.0 - uMatte * 0.75);\n"
     "        vec3 L1v = gl_LightSource[1].position.xyz - vEyePos;\n"
     "        float d1 = length(L1v);\n"
     "        float att1 = 1.0 / (gl_LightSource[1].constantAttenuation + gl_LightSource[1].linearAttenuation * d1 + gl_LightSource[1].quadraticAttenuation * d1 * d1);\n"
     "        vec3 L1 = L1v / max(d1, 0.001);\n"
     "        float ndl1 = max(dot(N, L1), 0.0);\n"
-    "        col += alb * pow(gl_LightSource[1].diffuse.rgb, vec3(2.2)) * ndl1 * att1 * (0.45 + 0.55 * ao) * 1.25;\n"
-    "        vec3 H1 = normalize(L1 + V);\n"
-    "        float spec1 = pow(max(dot(N, H1), 0.0), shin) * step(0.0, ndl1);\n"
-    "        col += pow(gl_LightSource[1].diffuse.rgb, vec3(2.2)) * spec1 * specCol * att1 * (1.0 - rough * 0.55) * (1.0 - uMatte * 0.75);\n"
+    "        vec3 Fh1;\n"
+    "        vec3 sp1 = SpecGGX(N, V, L1, rough, F0, Fh1);\n"
+    "        vec3 kD1 = (vec3(1.0) - Fh1) * (1.0 - metal);\n"
+    "        col += alb * pow(gl_LightSource[1].diffuse.rgb, vec3(2.2)) * ndl1 * att1 * (0.45 + 0.55 * ao) * 1.25 * kD1;\n"
+    "        col += pow(gl_LightSource[1].diffuse.rgb, vec3(2.2)) * sp1 * ndl1 * att1 * (1.0 - uMatte * 0.75);\n"
     "        vec3 R = reflect(-V, N);\n"
-    "        float fres = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);\n"
-    "        col += EnvReflect(wR, R, rough) * mix(fres, 1.0, metal) * mix(vec3(1.0), alb, metal)\n"
-    "             * (1.0 - rough * rough) * ao * (1.0 - uMatte) * uEnvAmt * uEnvScale;\n"
+    "        vec2 ebrdf = EnvBRDFApprox(rough, max(dot(N, V), 0.0));\n" // v1.60: split-sum - the prefiltered radiance times (F0*A + B) IS the whole env response; the old Schlick multiplier and (1 - rough^2) factor are gone, not stacked
+    "        vec3 envC = (uEnvOK > 0.5) ? EnvPrefiltered(wR, rough) : EnvColor(R);\n"
+    "        col += envC * (F0 * ebrdf.x + ebrdf.y) * ao * (1.0 - uMatte) * uEnvAmt * uEnvScale;\n"
     "        if (uFogOn > 0.5) {\n"
     "            float f = 1.0 - exp(-gl_Fog.density * gl_Fog.density * vFogDepth * vFogDepth);\n"
     "            col = mix(col, pow(gl_Fog.color.rgb, vec3(2.2)), clamp(f, 0.0, 1.0));\n"
@@ -276,26 +315,29 @@ static const char* RICH_FS =
     "    gl_FragColor = outCol;\n"
     "}\n";
 
-// the environment pair (v1.22): a 24-bit BMP equirect, the sharp
-// one mipmapped so roughness can blur it in the shader
-static GLuint RichLoadEnvTex(const char* path, bool mip) {
+// the environment pair (v1.22): a 24-bit BMP equirect. v1.60: the
+// decode is shared with the GGX prefilter below; the sharp texture's
+// gluBuild2DMipmaps chain is gone - its mips are now real GGX
+// convolutions (RichLoadEnvPrefiltered). The irradiance texture still
+// loads through the plain path (it is bound but never sampled).
+static bool RichDecodeBMP(const char* path, int& w, int& h, vector<unsigned char>& rgb) {
     FILE* f = fopen(path, "rb");
-    if (!f) return 0;
+    if (!f) return false;
     unsigned char hdr[54];
-    if (fread(hdr, 1, 54, f) != 54) { fclose(f); return 0; }
+    if (fread(hdr, 1, 54, f) != 54) { fclose(f); return false; }
     int dataOff = *(int*)(hdr + 10);
-    int w = *(int*)(hdr + 18);
-    int h = *(int*)(hdr + 22);
+    w = *(int*)(hdr + 18);
+    h = *(int*)(hdr + 22);
     short bpp = *(short*)(hdr + 28);
-    if (bpp != 24 || w <= 0 || h == 0) { fclose(f); return 0; }
+    if (bpp != 24 || w <= 0 || h == 0) { fclose(f); return false; }
     bool flip = h > 0;
     if (h < 0) h = -h;
     int rowSize = ((w * 3 + 3) / 4) * 4;
     vector<unsigned char> data((size_t)rowSize * h);
     fseek(f, dataOff, SEEK_SET);
-    if (fread(data.data(), 1, data.size(), f) != data.size()) { fclose(f); return 0; }
+    if (fread(data.data(), 1, data.size(), f) != data.size()) { fclose(f); return false; }
     fclose(f);
-    vector<unsigned char> rgb((size_t)w * h * 3);
+    rgb.assign((size_t)w * h * 3, 0);
     for (int y = 0; y < h; y++) {
         int sy = flip ? (h - 1 - y) : y;
         for (int x = 0; x < w; x++) {
@@ -304,6 +346,13 @@ static GLuint RichLoadEnvTex(const char* path, bool mip) {
             dst[0] = px[2]; dst[1] = px[1]; dst[2] = px[0];
         }
     }
+    return true;
+}
+
+static GLuint RichLoadEnvTex(const char* path, bool mip) {
+    int w, h;
+    vector<unsigned char> rgb;
+    if (!RichDecodeBMP(path, w, h, rgb)) return 0;
     GLuint tex = 0;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -319,6 +368,241 @@ static GLuint RichLoadEnvTex(const char* path, bool mip) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
     }
     return tex;
+}
+
+// -------------------- v1.60: the GGX environment prefilter --------------------
+// Split-sum, done properly: every mip level below the top is a GGX
+// importance-sampled convolution of the ORIGINAL environment, computed
+// in linear light (the shader's pow-2.2 convention, inverted on store
+// so its decode stays exact). Estimator per output texel, N = V = R:
+// sample GGX half-vectors (Hammersley), reflect to L, skip N.L <= 0,
+// accumulate radiance * N.L, divide by the accumulated N.L. The
+// equirect texel solid angle is used ONLY to pick each sample's mip in
+// the separate ordinary linear source chain (filtered importance
+// sampling) - never as an extra weight in the estimator.
+struct EnvF3 { float r, g, b; };
+struct EnvSrc { vector<vector<EnvF3> > mips; vector<int> ws, hs; };
+
+static float RichRadicalInverse(unsigned int bits) {
+    bits = (bits << 16) | (bits >> 16);
+    bits = ((bits & 0x55555555u) << 1) | ((bits & 0xAAAAAAAAu) >> 1);
+    bits = ((bits & 0x33333333u) << 2) | ((bits & 0xCCCCCCCCu) >> 2);
+    bits = ((bits & 0x0F0F0F0Fu) << 4) | ((bits & 0xF0F0F0F0u) >> 4);
+    bits = ((bits & 0x00FF00FFu) << 8) | ((bits & 0xFF00FF00u) >> 8);
+    return (float)bits * 2.3283064365386963e-10f;
+}
+
+static void EnvDirFromUV(float u, float v, float& x, float& y, float& z) {
+    float theta = v * 3.14159265f;                    // matches EnvUV's acos(y)
+    float phi = (u - 0.5f) * 2.0f * 3.14159265f;      // matches EnvUV's atan2(z, x)
+    float st = sinf(theta);
+    x = st * cosf(phi); y = cosf(theta); z = st * sinf(phi);
+}
+
+static EnvF3 EnvBilinear(const EnvSrc& s, int lvl, float u, float v) {
+    int w = s.ws[lvl], h = s.hs[lvl];
+    float fx = u * (float)w - 0.5f, fy = v * (float)h - 0.5f;
+    int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+    float tx = fx - (float)x0, ty = fy - (float)y0;
+    int yA = y0 < 0 ? 0 : (y0 > h - 1 ? h - 1 : y0);
+    int yB = y0 + 1 < 0 ? 0 : (y0 + 1 > h - 1 ? h - 1 : y0 + 1);
+    int xa = x0 % w; if (xa < 0) xa += w;
+    int xb = (x0 + 1) % w; if (xb < 0) xb += w;
+    const vector<EnvF3>& m = s.mips[lvl];
+    EnvF3 a = m[(size_t)yA * w + xa], b = m[(size_t)yA * w + xb], c = m[(size_t)yB * w + xa], d = m[(size_t)yB * w + xb];
+    EnvF3 r;
+    r.r = (a.r * (1 - tx) + b.r * tx) * (1 - ty) + (c.r * (1 - tx) + d.r * tx) * ty;
+    r.g = (a.g * (1 - tx) + b.g * tx) * (1 - ty) + (c.g * (1 - tx) + d.g * tx) * ty;
+    r.b = (a.b * (1 - tx) + b.b * tx) * (1 - ty) + (c.b * (1 - tx) + d.b * tx) * ty;
+    return r;
+}
+
+static EnvF3 EnvSampleSrc(const EnvSrc& s, float x, float y, float z, float lod) {
+    float u = atan2f(z, x) * 0.15915494f + 0.5f;
+    float cy = y < -1.0f ? -1.0f : (y > 1.0f ? 1.0f : y);
+    float v = acosf(cy) * 0.31830989f;
+    int maxL = (int)s.mips.size() - 1;
+    if (lod < 0.0f) lod = 0.0f;
+    if (lod > (float)maxL) lod = (float)maxL;
+    int l0 = (int)floorf(lod);
+    int l1 = l0 + 1 > maxL ? maxL : l0 + 1;
+    float f = lod - (float)l0;
+    EnvF3 a = EnvBilinear(s, l0, u, v), b = EnvBilinear(s, l1, u, v);
+    EnvF3 r = { a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f };
+    return r;
+}
+
+static unsigned char EnvEncode(float v) {
+    if (v < 0.0f) v = 0.0f;
+    if (v > 1.0f) v = 1.0f;
+    return (unsigned char)(powf(v, 1.0f / 2.2f) * 255.0f + 0.5f);
+}
+
+// the prefiltered chain as a shippable asset: the levels stacked in one
+// BMP (1024 wide, heights 512+256+...+4 = 1020). Written by the game
+// itself under STAUNTON_GGXGEN (the convolution above is the only
+// implementation of the math), read back byte-identically on every
+// normal start - the CPU convolution remains the fallback when the
+// asset is missing or its dimensions do not match the source env.
+static GLuint RichUploadEnvChain(vector<vector<unsigned char> >& out, int w, int h, int levels, int& levelsOut) {
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels - 1);
+    for (int L = 0; L < levels; L++)
+        glTexImage2D(GL_TEXTURE_2D, L, GL_RGB, w >> L, h >> L, 0, GL_RGB, GL_UNSIGNED_BYTE, out[L].data());
+    levelsOut = levels;
+    return tex;
+}
+
+static bool RichReadEnvAsset(const char* assetPath, int w, int h, int levels, vector<vector<unsigned char> >& out) {
+    int cw, ch;
+    vector<unsigned char> canvas;
+    if (!RichDecodeBMP(assetPath, cw, ch, canvas)) return false;
+    int totalH = 0;
+    for (int L = 0; L < levels; L++) totalH += h >> L;
+    if (cw != w || ch != totalH) return false;
+    out.assign(levels, vector<unsigned char>());
+    int off = 0;
+    for (int L = 0; L < levels; L++) {
+        int lw = w >> L, lh = h >> L;
+        out[L].resize((size_t)lw * lh * 3);
+        for (int y = 0; y < lh; y++)
+            memcpy(&out[L][(size_t)y * lw * 3], &canvas[((size_t)(off + y) * w) * 3], (size_t)lw * 3);
+        off += lh;
+    }
+    return true;
+}
+
+static void RichWriteEnvAsset(const char* assetPath, vector<vector<unsigned char> >& out, int w, int h, int levels) {
+    int totalH = 0;
+    for (int L = 0; L < levels; L++) totalH += h >> L;
+    vector<unsigned char> canvas((size_t)w * totalH * 3, 0);
+    int off = 0;
+    for (int L = 0; L < levels; L++) {
+        int lw = w >> L, lh = h >> L;
+        for (int y = 0; y < lh; y++)
+            memcpy(&canvas[((size_t)(off + y) * w) * 3], &out[L][(size_t)y * lw * 3], (size_t)lw * 3);
+        off += lh;
+    }
+    int rowSize = ((w * 3 + 3) / 4) * 4;
+    vector<unsigned char> file((size_t)rowSize * totalH, 0);
+    for (int r = 0; r < totalH; r++) // BMP with positive height stores rows bottom-up; the decoder flips them back
+        memcpy(&file[(size_t)r * rowSize], &canvas[(size_t)(totalH - 1 - r) * w * 3], (size_t)w * 3);
+    unsigned char hdr[54] = {0};
+    hdr[0] = 'B'; hdr[1] = 'M';
+    *(int*)(hdr + 2) = (int)(54 + file.size());
+    *(int*)(hdr + 10) = 54;
+    *(int*)(hdr + 14) = 40;
+    *(int*)(hdr + 18) = w;
+    *(int*)(hdr + 22) = totalH;
+    *(short*)(hdr + 26) = 1;
+    *(short*)(hdr + 28) = 24;
+    FILE* f = fopen(assetPath, "wb");
+    if (!f) return;
+    fwrite(hdr, 1, 54, f);
+    fwrite(file.data(), 1, file.size(), f);
+    fclose(f);
+}
+
+static GLuint RichLoadEnvPrefiltered(const char* path, int& levelsOut) {
+    levelsOut = 0;
+    int w, h;
+    vector<unsigned char> rgb;
+    if (!RichDecodeBMP(path, w, h, rgb)) return 0;
+    clock_t t0 = clock();
+    int levelsPre = 0;
+    { int tw = w, th = h; while (true) { levelsPre++; if (tw <= 8 || th <= 4) break; tw /= 2; th /= 2; } }
+    {
+        vector<vector<unsigned char> > assetOut;
+        if (RichReadEnvAsset("textures/env_prefiltered.bmp", w, h, levelsPre, assetOut)) {
+            richPrefilterMs = (long)((clock() - t0) * 1000 / CLOCKS_PER_SEC);
+            return RichUploadEnvChain(assetOut, w, h, levelsPre, levelsOut);
+        }
+    }
+    vector<EnvF3> lin((size_t)w * h);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        lin[i].r = powf(rgb[i * 3] / 255.0f, 2.2f);
+        lin[i].g = powf(rgb[i * 3 + 1] / 255.0f, 2.2f);
+        lin[i].b = powf(rgb[i * 3 + 2] / 255.0f, 2.2f);
+    }
+    EnvSrc src;
+    src.mips.push_back(lin); src.ws.push_back(w); src.hs.push_back(h);
+    while (src.ws.back() > 1 || src.hs.back() > 1) { // the ordinary linear source chain, for filtered importance sampling
+        int pw = src.ws.back(), ph = src.hs.back();
+        int nw = pw > 1 ? pw / 2 : 1, nh = ph > 1 ? ph / 2 : 1;
+        const vector<EnvF3>& pm = src.mips.back();
+        vector<EnvF3> nm((size_t)nw * nh);
+        for (int y = 0; y < nh; y++) for (int x = 0; x < nw; x++) {
+            int x0 = x * 2, y0 = y * 2;
+            int x1 = x0 + 1 < pw ? x0 + 1 : x0, y1 = y0 + 1 < ph ? y0 + 1 : y0;
+            EnvF3 a = pm[(size_t)y0 * pw + x0], b = pm[(size_t)y0 * pw + x1], c = pm[(size_t)y1 * pw + x0], d = pm[(size_t)y1 * pw + x1];
+            nm[(size_t)y * nw + x].r = (a.r + b.r + c.r + d.r) * 0.25f;
+            nm[(size_t)y * nw + x].g = (a.g + b.g + c.g + d.g) * 0.25f;
+            nm[(size_t)y * nw + x].b = (a.b + b.b + c.b + d.b) * 0.25f;
+        }
+        src.mips.push_back(nm); src.ws.push_back(nw); src.hs.push_back(nh);
+    }
+    int levels = 0;
+    { int tw = w, th = h; while (true) { levels++; if (tw <= 8 || th <= 4) break; tw /= 2; th /= 2; } } // 1024x512 -> 8 levels, down to 8x4
+    vector<vector<unsigned char> > out(levels);
+    out[0].resize((size_t)w * h * 3);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        out[0][i * 3] = EnvEncode(lin[i].r); out[0][i * 3 + 1] = EnvEncode(lin[i].g); out[0][i * 3 + 2] = EnvEncode(lin[i].b);
+    }
+    const int SAMPLES = 512;
+    for (int L = 1; L < levels; L++) {
+        int ow = w >> L, oh = h >> L;
+        float rough = (float)L / (float)(levels - 1);
+        float a = rough * rough, a2 = a * a;
+        out[L].resize((size_t)ow * oh * 3);
+        for (int y = 0; y < oh; y++) for (int x = 0; x < ow; x++) {
+            float nx, ny, nz;
+            EnvDirFromUV(((float)x + 0.5f) / (float)ow, ((float)y + 0.5f) / (float)oh, nx, ny, nz);
+            float ux = 0.0f, uy = 1.0f, uz = 0.0f;
+            if (fabsf(ny) > 0.999f) { ux = 1.0f; uy = 0.0f; }
+            float tx = uy * nz - uz * ny, ty = uz * nx - ux * nz, tz = ux * ny - uy * nx;
+            float tl = sqrtf(tx * tx + ty * ty + tz * tz); tx /= tl; ty /= tl; tz /= tl;
+            float bx = ny * tz - nz * ty, by = nz * tx - nx * tz, bz = nx * ty - ny * tx;
+            float ar = 0.0f, ag = 0.0f, ab = 0.0f, wsum = 0.0f;
+            for (int i = 0; i < SAMPLES; i++) {
+                float xi1 = (float)i / (float)SAMPLES;
+                float xi2 = RichRadicalInverse((unsigned int)i);
+                float phi = 2.0f * 3.14159265f * xi1;
+                float cth = sqrtf((1.0f - xi2) / (1.0f + (a2 - 1.0f) * xi2));
+                float sth = sqrtf(1.0f - cth * cth);
+                float cph = cosf(phi), sph = sinf(phi);
+                float hx = tx * (sth * cph) + bx * (sth * sph) + nx * cth;
+                float hy = ty * (sth * cph) + by * (sth * sph) + ny * cth;
+                float hz = tz * (sth * cph) + bz * (sth * sph) + nz * cth;
+                float vdh = nx * hx + ny * hy + nz * hz; // V == N, so N.H == V.H
+                if (vdh <= 0.0f) continue;
+                float lx = 2.0f * vdh * hx - nx, ly = 2.0f * vdh * hy - ny, lz = 2.0f * vdh * hz - nz;
+                float ndl = nx * lx + ny * ly + nz * lz;
+                if (ndl <= 0.0f) continue;
+                float den = vdh * vdh * (a2 - 1.0f) + 1.0f;
+                float D = a2 / (3.14159265f * den * den);
+                float pdf = D * 0.25f; // D * (N.H) / (4 * (V.H)) with N.H == V.H
+                float omegaS = 1.0f / ((float)SAMPLES * pdf);
+                float cyL = ly < -1.0f ? -1.0f : (ly > 1.0f ? 1.0f : ly);
+                float omegaT = 2.0f * 3.14159265f * 3.14159265f * sqrtf(1.0f - cyL * cyL) / ((float)w * (float)h);
+                float lodS = omegaT > 1e-8f ? 0.5f * log2f(omegaS / omegaT) : 0.0f;
+                EnvF3 c = EnvSampleSrc(src, lx, ly, lz, lodS);
+                ar += c.r * ndl; ag += c.g * ndl; ab += c.b * ndl; wsum += ndl;
+            }
+            unsigned char* dst = &out[L][((size_t)y * ow + x) * 3];
+            dst[0] = EnvEncode(wsum > 0.0f ? ar / wsum : 0.0f);
+            dst[1] = EnvEncode(wsum > 0.0f ? ag / wsum : 0.0f);
+            dst[2] = EnvEncode(wsum > 0.0f ? ab / wsum : 0.0f);
+        }
+    }
+    if (getenv("STAUNTON_GGXGEN")) RichWriteEnvAsset("textures/env_prefiltered.bmp", out, w, h, levels); // one-time generation: the shipped asset comes from this same code, never a second implementation
+    richPrefilterMs = (long)((clock() - t0) * 1000 / CLOCKS_PER_SEC);
+    return RichUploadEnvChain(out, w, h, levels, levelsOut);
 }
 
 static GLuint RichSolidTex(unsigned char r, unsigned char g, unsigned char b) {
@@ -377,7 +661,13 @@ void InitRichRenderer() {
     pActiveTexture = (PFNACTIVETEX)RichGetProc("glActiveTexture");
     if (!pCreateShader || !pUseProgram || !pActiveTexture) return;
     GLuint vs = RichCompile(GL_VERTEX_SHADER, RICH_VS);
-    GLuint fs = RichCompile(GL_FRAGMENT_SHADER, RICH_FS);
+    const char* extStr = (const char*)glGetString(GL_EXTENSIONS);
+    richLodARB = extStr && strstr(extStr, "GL_ARB_shader_texture_lod"); // v1.60: the DESKTOP extension - it adds texture2DLod to fragment shaders under GLSL 1.20; the GLES GL_EXT variant is absent on these renderers (verified on the builder)
+    std::string fsSrc = "#version 120\n";
+    if (richLodARB) fsSrc += "#extension GL_ARB_shader_texture_lod : enable\n#define STAUNTON_LOD_OK 1\n";
+    else fsSrc += "#define STAUNTON_LOD_OK 0\n";
+    fsSrc += RICH_FS_BODY;
+    GLuint fs = RichCompile(GL_FRAGMENT_SHADER, fsSrc.c_str());
     if (!vs || !fs) return;
     richProg = pCreateProgram();
     pAttachShader(richProg, vs);
@@ -408,6 +698,7 @@ void InitRichRenderer() {
     uLocViewT = pGetUniformLocation(richProg, "uViewT");
     uLocAtten = pGetUniformLocation(richProg, "uAtten");
     uLocEnvScale = pGetUniformLocation(richProg, "uEnvScale");
+    uLocEnvMaxLod = pGetUniformLocation(richProg, "uEnvMaxLod");
     uLocShadowMap = pGetUniformLocation(richProg, "uShadowMap");
     uLocShadow = pGetUniformLocation(richProg, "uShadow");
     uLocShTexel = pGetUniformLocation(richProg, "uShTexel");
@@ -433,8 +724,9 @@ void InitRichRenderer() {
     richWhiteTex = RichSolidTex(255, 255, 255);
     richFlatNorTex = RichSolidTex(128, 128, 255);
     richDefArmTex = RichSolidTex(255, 128, 0); // AO 1, roughness 0.5, no metal
-    richEnvTex = RichLoadEnvTex("textures/env_map.bmp", true);
+    richEnvTex = RichLoadEnvPrefiltered("textures/env_map.bmp", richEnvLevels);
     richEnvIrrTex = RichLoadEnvTex("textures/env_irr.bmp", false);
+    fprintf(stderr, "Rich GGX: env LOD path = %s; prefilter %ld ms over %d levels\n", richLodARB ? "ARB texture2DLod" : "derivative-compensated bias", richPrefilterMs, richEnvLevels);
     richOK = true;
 }
 
@@ -451,7 +743,8 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     pUniform1i(uLocArm, 2);
     pUniform1i(uLocEnvMap, 3);
     pUniform1i(uLocEnvIrr, 4);
-    pUniform1f(uLocEnvOK, (richEnvTex && richEnvIrrTex) ? 1.0f : 0.0f);
+    pUniform1f(uLocEnvOK, richEnvTex ? 1.0f : 0.0f); // v1.60: availability follows the reflection texture alone - the irradiance texture is never sampled, so its absence must not veto reflections (review finding)
+    pUniform1f(uLocEnvMaxLod, richEnvLevels > 0 ? (float)(richEnvLevels - 1) : 0.0f);
     {
         float ll = sqrtf(lampX * lampX + lampY * lampY + lampZ * lampZ);
         if (ll > 0.001f) pUniform3f(uLocLampW, lampX / ll, lampY / ll, lampZ / ll);
