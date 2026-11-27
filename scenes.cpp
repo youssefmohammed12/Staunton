@@ -122,6 +122,11 @@ static bool LoadRoomModel(const char* objPath, RoomModel& out) {
     out.minY = minY;
     out.cx = (minX + maxX) * 0.5f;
     out.cz = (minZ + maxZ) * 0.5f;
+    out.bc[0] = (minX + maxX) * 0.5f; // v1.49: the local bounding sphere, from the same extents - it follows the asset if the asset is ever replaced
+    out.bc[1] = (minY + maxY) * 0.5f;
+    out.bc[2] = (minZ + maxZ) * 0.5f;
+    { float dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
+      out.br = 0.5f * sqrtf(dx * dx + dy * dy + dz * dz); }
     for (map<string, vector<array<Idx, 3> > >::iterator it = groupTris.begin(); it != groupTris.end(); ++it) {
         RoomGroup g; g.list = 0; g.tex = 0; g.texNor = 0; g.texArm = 0; g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
         map<string, RoomGroup>::iterator mi = mats.find(it->first);
@@ -396,7 +401,55 @@ const SceneDef SCENES[4] = {
 };
 const int SCENE_COUNT = 4;
 
+// ---------------- tight-cascade caster culling (v1.49) ----------------
+// The S5 per-pass split showed the tight cascade costs as much as the
+// wide one although its frustum covers a fraction of the room: it
+// re-submits every caster in the scene. While the tight pass renders
+// (and only then), a cull box is armed with that cascade's own
+// half/near/far; the placement helpers below test each item's bounding
+// sphere against it and skip items that are certainly outside.
+//
+// The test is transform-aware by construction: during a shadow pass
+// the modelview IS the (snapped) light view, so transforming the
+// item's local centre by the current modelview lands it in light
+// space directly - placement, rotation, non-uniform scale and even
+// animation sway are already in that matrix, and the basis columns'
+// lengths give the true world scale for the radius. The projection is
+// an orthographic box, so the test is the six box faces, padded on
+// every side; an item is skipped only when its whole sphere lies
+// beyond at least one padded face. Anything uncertain fails open
+// (drawn): NaN comparisons are false, a degenerate radius never
+// skips, and the helper returns at once when the box is not armed -
+// the wide pass and every visible draw are untouched by construction.
+static bool g_cullArmed = false;
+static float g_cullHalf = 0.0f, g_cullNear = 0.0f, g_cullFar = 0.0f;
+static const float CULL_PAD = 0.5f; // world units of safety on every face - about 41 tight-map texels at 2048
+static long g_cullTested = 0, g_cullSkipped = 0; // per profiler window; printed by PTReport when non-zero
+
+static bool CullSkipLocal(const float localC[3], float localR) {
+    if (!g_cullArmed || localR <= 0.0f) return false;
+    float mv[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+    float cx = mv[0] * localC[0] + mv[4] * localC[1] + mv[8] * localC[2] + mv[12];
+    float cy = mv[1] * localC[0] + mv[5] * localC[1] + mv[9] * localC[2] + mv[13];
+    float cz = mv[2] * localC[0] + mv[6] * localC[1] + mv[10] * localC[2] + mv[14];
+    float sx = sqrtf(mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2]);
+    float sy = sqrtf(mv[4] * mv[4] + mv[5] * mv[5] + mv[6] * mv[6]);
+    float sz = sqrtf(mv[8] * mv[8] + mv[9] * mv[9] + mv[10] * mv[10]);
+    float r = localR * (sx > sy ? (sx > sz ? sx : sz) : (sy > sz ? sy : sz)); // the largest axis scale - a sphere stays a bound under non-uniform scale
+    g_cullTested++;
+    float h = g_cullHalf + CULL_PAD;
+    bool out = (cx - r > h) || (cx + r < -h) || (cy - r > h) || (cy + r < -h)
+            || (cz - r > -g_cullNear + CULL_PAD) || (cz + r < -g_cullFar - CULL_PAD); // view space: visible z runs [-far, -near]
+    if (out) g_cullSkipped++;
+    return out;
+}
+
 void SceneBox(float cx, float cy, float cz, float sx, float sy, float sz, float r, float g, float b) {
+    if (g_cullArmed) { // v1.49: an explicit bound from the box's own parameters - its half-diagonal
+        float c[3] = {cx, cy, cz};
+        if (CullSkipLocal(c, 0.5f * sqrtf(sx * sx + sy * sy + sz * sz))) return;
+    }
     RichBindWhite();
     glColor3f(r, g, b);
     glPushMatrix();
@@ -492,7 +545,7 @@ void PlaceRoomModel(const RoomModel& m, float x, float y, float z, float yawDeg,
         glRotatef(yawDeg, 0, 1, 0);
         glScalef(sx, sy, sz);
         glTranslatef(-m.cx, 0, -m.cz);
-        DrawRoomModel(m);
+        if (!CullSkipLocal(m.bc, m.br)) DrawRoomModel(m); // v1.49: the full placement transform is on the stack, so the model's own bounding sphere is tested exactly where it would be drawn (a no-op unless the tight cull box is armed)
     glPopMatrix();
 }
 
@@ -1177,6 +1230,12 @@ static void PTReport() {
         printf("%s", seg);
         if (lf) fputs(seg, lf);
     }
+    if (g_cullTested > 0) { // v1.49: the culling window's own account - tests run once per caster call, so at High each tight item is tested twice per frame (comparison + raw twin)
+        snprintf(seg, sizeof(seg), "  cull: tested %ld skipped %ld (%.0f%%)\n", g_cullTested, g_cullSkipped, 100.0 * (double)g_cullSkipped / (double)g_cullTested);
+        printf("%s", seg);
+        if (lf) fputs(seg, lf);
+        g_cullTested = 0; g_cullSkipped = 0;
+    }
     fflush(stdout);
     if (lf) fclose(lf);
     for (int p = 0; p < PT_COUNT; p++) { ptSum[p] = 0.0; ptCnt[p] = 0; }
@@ -1216,6 +1275,9 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     GLint vp[4];
     glGetIntegerv(GL_VIEWPORT, vp);
     PerfTimerBegin(primary ? PT_WIDE_CMP : PT_TIGHT_CMP); // v1.48.1: the comparison-map pass (bind + clear + casters)
+    if (!primary && settings.culltight == 1) { // v1.49: arm the tight-cascade cull box with this cascade's own volume - both caster renders inside this call (comparison + raw twin) share the arming, and it is cleared at the end of the call, before any visible drawing
+        g_cullArmed = true; g_cullHalf = mc.half; g_cullNear = mc.nearP; g_cullFar = mc.farP;
+    }
     pBindFramebuffer(GL_FRAMEBUFFER_SM, fbo);
     glViewport(0, 0, smBuiltSize, smBuiltSize);
     glMatrixMode(GL_PROJECTION);
@@ -1299,6 +1361,7 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     glMatrixMode(GL_MODELVIEW);
     pBindFramebuffer(GL_FRAMEBUFFER_SM, 0);
     glViewport(vp[0], vp[1], vp[2], vp[3]);
+    g_cullArmed = false; // v1.49: disarmed before any visible drawing can happen
 }
 
 static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg) {

@@ -85,6 +85,7 @@ struct Settings {
     int studymap = 1;    // v1.44 (S2): in Rich, the Study's furniture shadows come from the shadow map (1) or the v1.42.3 stencil pass (0) - an A/B switch kept until the map passes the owner's motion gate
     int snapmode = -1;   // v1.44 (S2): texel-snap investigation key: -1 = the config table's policy, 0 = unsnapped, 1 = snapped, 2 = snapped + sub-texel sampling correction
     int perftiming = 0;  // v1.48.1: per-pass GPU profiler gate (settings.txt only, no menu row): 0 = off - every profiler entry point returns on this one test and no timer query is ever issued
+    int culltight = 0;   // v1.49: tight-cascade caster culling (settings.txt only): 0 = off (the default until the owner's motion gate passes) - the tight map receives every caster, exactly as before; 1 = casters certainly outside the tight frustum are skipped in the tight passes only
 };
 struct GameState {
     int b[64];
@@ -140,7 +141,7 @@ typedef void (*PFNACTIVETEX)(GLenum);
 struct ObjCorner { float px, py, pz, nx, ny, nz, tu, tv; };
 struct ObjCacheHdr { char magic[4]; unsigned ver; long long objSize; long long objMtime; unsigned corners; };
 struct RoomGroup { GLuint list; GLuint tex; GLuint texNor; GLuint texArm; float kd[3]; };
-struct RoomModel { vector<RoomGroup> groups; bool ok; float h; float minY; float cx; float cz; };
+struct RoomModel { vector<RoomGroup> groups; bool ok; float h; float minY; float cx; float cz; float bc[3]; float br; }; // v1.49: bc/br = the local bounding sphere (centre + radius) from the parsed extents, for tight-cascade caster culling
 struct SceneDef {
     const char* name;
     float bg[3];
