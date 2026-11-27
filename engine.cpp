@@ -512,7 +512,12 @@ void Undo() {
     AIInvalidate();
     if (reviewing) { ExitReview(); glutPostRedisplay(); return; }
     if (undoStack.empty()) return;
-    int n = (aiEnabled && undoStack.size() >= 2) ? 2 : 1;
+    // v1.61 (audit): two plies only when the AI has actually replied -
+    // i.e. it is the human's turn again. The old test (aiEnabled && at
+    // least two snapshots) also fired when the human had just moved and
+    // the AI was still to respond, silently taking back the AI's
+    // previous move along with the human's.
+    int n = (aiEnabled && state.wt != aiPlaysWhite && undoStack.size() >= 2) ? 2 : 1;
     while (n-- > 0 && !undoStack.empty()) {
         state = undoStack.back(); undoStack.pop_back();
         if (!positionHistory.empty()) positionHistory.pop_back();
@@ -666,6 +671,21 @@ bool ParsePGN(const string& text) {
     string result;
     int applied = 0;
     while (ss >> tok) {
+        if (tok == "1-0" || tok == "0-1" || tok == "1/2-1/2" || tok == "*") { result = tok; break; }
+        // v1.61 (audit): compact move numbers glued to the move -
+        // "1.e4", "1...e5", "23.Nf3" - strip a leading digits-and-dots
+        // prefix before the SAN match. The result tokens are checked
+        // first, and "0-0" castling is safe: its digit is followed by
+        // '-', not a dot, so nothing is stripped.
+        {
+            size_t p = 0;
+            while (p < tok.size() && tok[p] >= '0' && tok[p] <= '9') p++;
+            if (p > 0 && p < tok.size() && tok[p] == '.') {
+                while (p < tok.size() && tok[p] == '.') p++;
+                tok = tok.substr(p);
+                if (tok.empty()) continue;
+            }
+        }
         // skip move numbers like "1." or "3..."
         bool isNum = true;
         for (size_t i = 0; i < tok.size(); i++) {
@@ -674,7 +694,6 @@ bool ParsePGN(const string& text) {
             isNum = false; break;
         }
         if (isNum) continue;
-        if (tok == "1-0" || tok == "0-1" || tok == "1/2-1/2" || tok == "*") { result = tok; break; }
         if (tok[0] == '$') continue;
         // normalise: zeros castling, drop ( ) variation marks, + # ! ?
         string san;
@@ -1063,9 +1082,40 @@ inline void SearchTick() {
         searchAborted = true;
 }
 
-int Quiescence(GameState& s, int alpha, int beta) {
+// v1.61 (audit): search termination and draw recognition. The search
+// previously recognised only the fifty-move rule: quiescence had no
+// depth limit at all (a chain of quiet checks and evasions could run
+// until the node-count deadline check happened to fire), no position
+// repeating inside the search path was ever scored as a draw, and
+// dead-material positions were evaluated as if play could continue.
+// - g_searchPath holds the positions along the current search path
+//   (seeded with the root position by RootIteration / ShowHint); a
+//   node whose position already appears on the path scores 0. Both
+//   searches run under searchMutex (v1.42), so the shared path is safe.
+// - Quiescence is capped at QSEARCH_MAX_PLY plies from the root.
+// - InsufficientMaterial (the game-level test) also ends a search node.
+static unsigned long long SearchKey(const GameState& s) {
+    unsigned long long h = 1469598103934665603ULL; // FNV-1a
+    for (int i = 0; i < 64; i++) { h ^= (unsigned long long)(s.b[i] + 16); h *= 1099511628211ULL; }
+    h ^= s.wt ? 0x9e3779b9ULL : 0x0ULL; h *= 1099511628211ULL;
+    h ^= (unsigned long long)(s.castling + 1); h *= 1099511628211ULL;
+    h ^= (unsigned long long)(s.ep + 2); h *= 1099511628211ULL;
+    return h;
+}
+static vector<unsigned long long> g_searchPath;
+static bool SearchPathHas(unsigned long long key) {
+    for (size_t i = 0; i < g_searchPath.size(); i++) if (g_searchPath[i] == key) return true;
+    return false;
+}
+static const int QSEARCH_MAX_PLY = 48;
+
+int Quiescence(GameState& s, int alpha, int beta, int ply) {
     if (searchAborted) return 0;
     SearchTick();
+    unsigned long long key = SearchKey(s);
+    if (SearchPathHas(key)) return 0;          // repetition on the path: draw
+    if (InsufficientMaterial(s)) return 0;     // dead material: draw
+    if (ply >= QSEARCH_MAX_PLY) return EvalSide(s); // hard ceiling for check/evasion chains
     bool inChk = InCheck(s, s.wt);
     int stand = EvalSide(s);
     if (!inChk) {
@@ -1077,39 +1127,47 @@ int Quiescence(GameState& s, int alpha, int beta) {
         if (inChk) return -100000;
         return stand;
     }
+    g_searchPath.push_back(key);
     OrderMoves(s, mv);
+    int best = alpha;
     for (size_t i = 0; i < mv.size(); i++) {
         const Move& m = mv[i];
         if (!inChk && s.b[m.to] == 0 && !m.isEP && m.promo == 0) continue;
         GameState child = s;
         Apply(child, m);
-        int sc = -Quiescence(child, -beta, -alpha);
-        if (sc >= beta) return beta;
-        if (sc > alpha) alpha = sc;
+        int sc = -Quiescence(child, -beta, -best, ply + 1);
+        if (sc >= beta) { best = beta; break; }
+        if (sc > best) best = sc;
     }
-    return alpha;
+    g_searchPath.pop_back();
+    return best;
 }
 
-int Search(GameState& s, int depth, int alpha, int beta) {
+int Search(GameState& s, int depth, int alpha, int beta, int ply) {
     if (searchAborted) return 0;
     SearchTick();
-    if (depth == 0) return Quiescence(s, alpha, beta);
+    if (depth == 0) return Quiescence(s, alpha, beta, ply);
     vector<Move> mv = LegalMoves(s, s.wt);
     if (mv.empty()) {
         if (InCheck(s, s.wt)) return -100000 - depth;
         return 0;
     }
     if (s.half >= 100) return 0;
+    unsigned long long key = SearchKey(s);
+    if (SearchPathHas(key)) return 0;          // v1.61: repetition on the path is a draw
+    if (InsufficientMaterial(s)) return 0;     // v1.61: dead material is a draw
+    g_searchPath.push_back(key);
     OrderMoves(s, mv);
     int best = -2000000;
     for (size_t i = 0; i < mv.size(); i++) {
         GameState child = s;
         Apply(child, mv[i]);
-        int sc = -Search(child, depth - 1, -beta, -alpha);
+        int sc = -Search(child, depth - 1, -beta, -alpha, ply + 1);
         if (sc > best) best = sc;
         if (best > alpha) alpha = best;
         if (alpha >= beta) break;
     }
+    g_searchPath.pop_back();
     return best;
 }
 
@@ -1156,12 +1214,14 @@ bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, i
     vector<Move> mv = LegalMoves(root, root.wt);
     if (mv.empty()) return false;
     OrderMoves(root, mv);
+    g_searchPath.clear(); // v1.61: seed the search path with the root position
+    g_searchPath.push_back(SearchKey(root));
     int bestScore = -2000000;
     vector<pair<Move, int> > scored;
     for (size_t i = 0; i < mv.size(); i++) {
         GameState child = root;
         Apply(child, mv[i]);
-        int sc = -Search(child, depth - 1, -2000000, 2000000);
+        int sc = -Search(child, depth - 1, -2000000, 2000000, 1);
         if (searchAborted) return false; // partial iteration - discard it whole
         if (sc > bestScore) bestScore = sc;
         scored.push_back(make_pair(mv[i], sc));
@@ -1309,10 +1369,12 @@ void ShowHint() {
     searchAborted = false;
     searchNodes = 0;
     searchDeadlineMs = NowMs() + 600;
+    g_searchPath.clear(); // v1.61: seed the search path with the root position
+    g_searchPath.push_back(SearchKey(state));
     for (size_t i = 0; i < mv.size(); i++) {
         GameState child = state;
         Apply(child, mv[i]);
-        int sc = -Search(child, 2, -2000000, 2000000);
+        int sc = -Search(child, 2, -2000000, 2000000, 1);
         if (searchAborted) break;
         if (sc > bestScore) { bestScore = sc; best = mv[i]; }
     }

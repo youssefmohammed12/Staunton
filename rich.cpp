@@ -47,6 +47,8 @@ static PFNUNIFORM3F pUniform3f = 0;
 static PFNUNIFORMMATRIX3FV pUniformMatrix3fv = 0;
 static PFNUNIFORMMATRIX4FV pUniformMatrix4fv = 0;
 PFNACTIVETEX pActiveTexture = 0;
+static PFNDELETESHADER pDeleteShader = 0;   // v1.61
+static PFNDELETEPROGRAM pDeleteProgram = 0; // v1.61
 
 static GLuint richProg = 0;
 static bool richOK = false;
@@ -443,7 +445,8 @@ static unsigned char EnvEncode(float v) {
 // itself under STAUNTON_GGXGEN (the convolution above is the only
 // implementation of the math), read back byte-identically on every
 // normal start - the CPU convolution remains the fallback when the
-// asset is missing or its dimensions do not match the source env.
+// asset is missing, its dimensions do not match the source env, or
+// its source fingerprint is stale (v1.61).
 static GLuint RichUploadEnvChain(vector<vector<unsigned char> >& out, int w, int h, int levels, int& levelsOut) {
     GLuint tex = 0;
     glGenTextures(1, &tex);
@@ -459,13 +462,31 @@ static GLuint RichUploadEnvChain(vector<vector<unsigned char> >& out, int w, int
     return tex;
 }
 
-static bool RichReadEnvAsset(const char* assetPath, int w, int h, int levels, vector<vector<unsigned char> >& out) {
+// v1.61 (GGX review follow-up): the asset carries a fingerprint of the
+// source environment image in one extra canvas row below the levels -
+// magic "STNF" + a 64-bit FNV-1a hash of the decoded source pixels.
+// The v1.60 asset validated dimensions only, so replacing env_map.bmp
+// with another image of the same size would have left the old prefilter
+// silently in use; a mismatch now rejects the asset and the loader
+// falls back to the convolution (and GGXGEN writes a fresh asset).
+static unsigned long long RichEnvSourceHash(const vector<unsigned char>& rgb) {
+    unsigned long long h = 1469598103934665603ULL; // FNV-1a
+    for (size_t i = 0; i < rgb.size(); i++) { h ^= rgb[i]; h *= 1099511628211ULL; }
+    return h;
+}
+
+static bool RichReadEnvAsset(const char* assetPath, int w, int h, int levels, unsigned long long expectHash, vector<vector<unsigned char> >& out) {
     int cw, ch;
     vector<unsigned char> canvas;
     if (!RichDecodeBMP(assetPath, cw, ch, canvas)) return false;
     int totalH = 0;
     for (int L = 0; L < levels; L++) totalH += h >> L;
-    if (cw != w || ch != totalH) return false;
+    if (cw != w || ch != totalH + 1) return false; // +1: the fingerprint row (v1.61); a v1.60 asset is rejected here and regenerated
+    const unsigned char* meta = &canvas[(size_t)totalH * w * 3];
+    if (memcmp(meta, "STNF", 4) != 0) return false;
+    unsigned long long stored = 0;
+    for (int i = 0; i < 8; i++) stored |= (unsigned long long)meta[4 + i] << (8 * i);
+    if (stored != expectHash) return false; // stale: the source env changed since this asset was generated
     out.assign(levels, vector<unsigned char>());
     int off = 0;
     for (int L = 0; L < levels; L++) {
@@ -478,10 +499,10 @@ static bool RichReadEnvAsset(const char* assetPath, int w, int h, int levels, ve
     return true;
 }
 
-static void RichWriteEnvAsset(const char* assetPath, vector<vector<unsigned char> >& out, int w, int h, int levels) {
+static void RichWriteEnvAsset(const char* assetPath, vector<vector<unsigned char> >& out, int w, int h, int levels, unsigned long long srcHash) {
     int totalH = 0;
     for (int L = 0; L < levels; L++) totalH += h >> L;
-    vector<unsigned char> canvas((size_t)w * totalH * 3, 0);
+    vector<unsigned char> canvas((size_t)w * (totalH + 1) * 3, 0);
     int off = 0;
     for (int L = 0; L < levels; L++) {
         int lw = w >> L, lh = h >> L;
@@ -489,17 +510,30 @@ static void RichWriteEnvAsset(const char* assetPath, vector<vector<unsigned char
             memcpy(&canvas[((size_t)(off + y) * w) * 3], &out[L][(size_t)y * lw * 3], (size_t)lw * 3);
         off += lh;
     }
+    unsigned char* meta = &canvas[(size_t)totalH * w * 3]; // the fingerprint row (v1.61)
+    memcpy(meta, "STNF", 4);
+    for (int i = 0; i < 8; i++) meta[4 + i] = (unsigned char)((srcHash >> (8 * i)) & 0xff);
+    // v1.61 (builder find): RichDecodeBMP returns every pixel with its
+    // channels swapped (it reads the file's BGR order into RGB), so the
+    // canvas is pre-swapped here and reads back exactly as generated.
+    // The v1.60 asset was written unswapped: its reflections uploaded
+    // with red and blue exchanged versus the convolution path - the two
+    // paths were never identical, whatever the load timing suggested.
+    for (size_t i = 0; i + 2 < canvas.size(); i += 3) {
+        unsigned char t = canvas[i]; canvas[i] = canvas[i + 2]; canvas[i + 2] = t;
+    }
+    int rows = totalH + 1;
     int rowSize = ((w * 3 + 3) / 4) * 4;
-    vector<unsigned char> file((size_t)rowSize * totalH, 0);
-    for (int r = 0; r < totalH; r++) // BMP with positive height stores rows bottom-up; the decoder flips them back
-        memcpy(&file[(size_t)r * rowSize], &canvas[(size_t)(totalH - 1 - r) * w * 3], (size_t)w * 3);
+    vector<unsigned char> file((size_t)rowSize * rows, 0);
+    for (int r = 0; r < rows; r++) // BMP with positive height stores rows bottom-up; the decoder flips them back
+        memcpy(&file[(size_t)r * rowSize], &canvas[(size_t)(rows - 1 - r) * w * 3], (size_t)w * 3);
     unsigned char hdr[54] = {0};
     hdr[0] = 'B'; hdr[1] = 'M';
     *(int*)(hdr + 2) = (int)(54 + file.size());
     *(int*)(hdr + 10) = 54;
     *(int*)(hdr + 14) = 40;
     *(int*)(hdr + 18) = w;
-    *(int*)(hdr + 22) = totalH;
+    *(int*)(hdr + 22) = rows;
     *(short*)(hdr + 26) = 1;
     *(short*)(hdr + 28) = 24;
     FILE* f = fopen(assetPath, "wb");
@@ -514,12 +548,13 @@ static GLuint RichLoadEnvPrefiltered(const char* path, int& levelsOut) {
     int w, h;
     vector<unsigned char> rgb;
     if (!RichDecodeBMP(path, w, h, rgb)) return 0;
+    unsigned long long srcHash = RichEnvSourceHash(rgb); // v1.61: the asset must have been generated from THIS source image
     clock_t t0 = clock();
     int levelsPre = 0;
     { int tw = w, th = h; while (true) { levelsPre++; if (tw <= 8 || th <= 4) break; tw /= 2; th /= 2; } }
     {
         vector<vector<unsigned char> > assetOut;
-        if (RichReadEnvAsset("textures/env_prefiltered.bmp", w, h, levelsPre, assetOut)) {
+        if (RichReadEnvAsset("textures/env_prefiltered.bmp", w, h, levelsPre, srcHash, assetOut)) {
             richPrefilterMs = (long)((clock() - t0) * 1000 / CLOCKS_PER_SEC);
             return RichUploadEnvChain(assetOut, w, h, levelsPre, levelsOut);
         }
@@ -600,7 +635,7 @@ static GLuint RichLoadEnvPrefiltered(const char* path, int& levelsOut) {
             dst[2] = EnvEncode(wsum > 0.0f ? ab / wsum : 0.0f);
         }
     }
-    if (getenv("STAUNTON_GGXGEN")) RichWriteEnvAsset("textures/env_prefiltered.bmp", out, w, h, levels); // one-time generation: the shipped asset comes from this same code, never a second implementation
+    if (getenv("STAUNTON_GGXGEN")) RichWriteEnvAsset("textures/env_prefiltered.bmp", out, w, h, levels, srcHash); // one-time generation: the shipped asset comes from this same code, never a second implementation
     richPrefilterMs = (long)((clock() - t0) * 1000 / CLOCKS_PER_SEC);
     return RichUploadEnvChain(out, w, h, levels, levelsOut);
 }
@@ -659,7 +694,18 @@ void InitRichRenderer() {
     pUniformMatrix3fv = (PFNUNIFORMMATRIX3FV)RichGetProc("glUniformMatrix3fv");
     pUniformMatrix4fv = (PFNUNIFORMMATRIX4FV)RichGetProc("glUniformMatrix4fv");
     pActiveTexture = (PFNACTIVETEX)RichGetProc("glActiveTexture");
-    if (!pCreateShader || !pUseProgram || !pActiveTexture) return;
+    pDeleteShader = (PFNDELETESHADER)RichGetProc("glDeleteShader");
+    pDeleteProgram = (PFNDELETEPROGRAM)RichGetProc("glDeleteProgram");
+    // v1.61 (audit): validate every entry point the renderer actually
+    // calls unguarded - the old code checked three of them and would
+    // have jumped through a null pointer on a driver missing any other.
+    // (The two matrix-uniform pointers stay optional: both call sites
+    // already guard them.) Any miss leaves richOK false and the game
+    // falls back to Classic, exactly as a shader failure does.
+    if (!pCreateShader || !pShaderSource || !pCompileShader || !pGetShaderiv || !pGetShaderInfoLog
+        || !pCreateProgram || !pAttachShader || !pLinkProgram || !pGetProgramiv || !pUseProgram
+        || !pGetUniformLocation || !pUniform1i || !pUniform1f || !pUniform2f || !pUniform3f
+        || !pActiveTexture || !pDeleteShader || !pDeleteProgram) return;
     GLuint vs = RichCompile(GL_VERTEX_SHADER, RICH_VS);
     const char* extStr = (const char*)glGetString(GL_EXTENSIONS);
     richLodARB = extStr && strstr(extStr, "GL_ARB_shader_texture_lod"); // v1.60: the DESKTOP extension - it adds texture2DLod to fragment shaders under GLSL 1.20; the GLES GL_EXT variant is absent on these renderers (verified on the builder)
@@ -668,14 +714,26 @@ void InitRichRenderer() {
     else fsSrc += "#define STAUNTON_LOD_OK 0\n";
     fsSrc += RICH_FS_BODY;
     GLuint fs = RichCompile(GL_FRAGMENT_SHADER, fsSrc.c_str());
-    if (!vs || !fs) return;
+    if (!vs || !fs) {   // v1.61 (audit): delete whichever shader did compile - the old code leaked it
+        if (vs) pDeleteShader(vs);
+        if (fs) pDeleteShader(fs);
+        return;
+    }
     richProg = pCreateProgram();
     pAttachShader(richProg, vs);
     pAttachShader(richProg, fs);
     pLinkProgram(richProg);
     GLint ok = 0;
     pGetProgramiv(richProg, GL_LINK_STATUS, &ok);
-    if (!ok) { richProg = 0; return; }
+    if (!ok) {   // v1.61 (audit): the failed program and both shaders are deleted, not leaked
+        pDeleteProgram(richProg);
+        pDeleteShader(vs);
+        pDeleteShader(fs);
+        richProg = 0;
+        return;
+    }
+    pDeleteShader(vs); // linked: the program keeps the compiled code
+    pDeleteShader(fs);
     uLocTex = pGetUniformLocation(richProg, "uTex");
     uLocNor = pGetUniformLocation(richProg, "uNor");
     uLocArm = pGetUniformLocation(richProg, "uArm");

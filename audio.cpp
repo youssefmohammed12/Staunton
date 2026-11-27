@@ -28,6 +28,7 @@ typedef unsigned int (WINAPI *WoVolFn)(void*, unsigned long);
 static WoOpenFn g_WoOpen = nullptr;
 static WoHdrFn g_WoPrepare = nullptr, g_WoWrite = nullptr, g_WoUnprepare = nullptr;
 static WoSimpleFn g_WoPause = nullptr, g_WoRestart = nullptr, g_WoReset = nullptr;
+static WoSimpleFn g_WoClose = nullptr; // v1.61: for cleaning up a partially initialised music voice
 static WoVolFn g_WoSetVol = nullptr;
 static bool g_AudioTried = false, g_AudioOk = false;
 
@@ -43,6 +44,7 @@ static bool AudioInitFns() {
     g_WoPause = (WoSimpleFn)GetProcAddress(h, "waveOutPause");
     g_WoRestart = (WoSimpleFn)GetProcAddress(h, "waveOutRestart");
     g_WoReset = (WoSimpleFn)GetProcAddress(h, "waveOutReset");
+    g_WoClose = (WoSimpleFn)GetProcAddress(h, "waveOutClose");
     g_WoSetVol = (WoVolFn)GetProcAddress(h, "waveOutSetVolume");
     g_AudioOk = (g_WoOpen && g_WoPrepare && g_WoWrite);
     return g_AudioOk;
@@ -65,23 +67,41 @@ static bool ParseWavFile(const char* path, MusWfx& wfx, char*& data, unsigned lo
     unsigned long dataLen = 0;
     bool haveFmt = false;
     long pos = 12;
+    // v1.61 (audit): every chunk is bounds-checked against the real file
+    // size before it is read or skipped - the old walk trusted each
+    // chunk's declared size, so a truncated or malformed file could walk
+    // the fmt copy (and the walk itself) past the end of the buffer.
     while (pos + 8 <= size) {
         unsigned long chunkSize = (unsigned long)(unsigned char)raw[pos + 4]
             | ((unsigned long)(unsigned char)raw[pos + 5] << 8)
             | ((unsigned long)(unsigned char)raw[pos + 6] << 16)
             | ((unsigned long)(unsigned char)raw[pos + 7] << 24);
-        if (memcmp(raw + pos, "fmt ", 4) == 0 && chunkSize >= 16) {
+        bool overrun = (pos + 8 + (long)chunkSize > size);
+        if (memcmp(raw + pos, "fmt ", 4) == 0) {
+            if (chunkSize < 16 || pos + 8 + 16 > size) { delete[] raw; return false; }
             memcpy(&wfx, raw + pos + 8, 16);
             wfx.cbSize = 0;
             haveFmt = true;
         } else if (memcmp(raw + pos, "data", 4) == 0) {
             dataPtr = raw + pos + 8;
-            dataLen = chunkSize;
-            if (pos + 8 + (long)dataLen > size) dataLen = (unsigned long)(size - (pos + 8));
+            dataLen = overrun ? (unsigned long)(size - (pos + 8)) : chunkSize;
+            break; // the data chunk is the last one we need
+        } else if (overrun) {
+            break; // a trailing chunk claiming more than the file holds: stop, keep what parsed cleanly
         }
         pos += 8 + (long)chunkSize + (long)(chunkSize & 1);
     }
     if (!haveFmt || !dataPtr || dataLen == 0) { delete[] raw; return false; }
+    // structural sanity the rest of the engine relies on: a real sample
+    // rate, 1-2 channels, a block alignment that matches the format, and
+    // a data length that ends on a whole frame
+    if (wfx.nSamplesPerSec == 0 || wfx.nChannels < 1 || wfx.nChannels > 2) { delete[] raw; return false; }
+    if (wfx.wBitsPerSample == 8 || wfx.wBitsPerSample == 16) {
+        unsigned short wantAlign = (unsigned short)(wfx.nChannels * (wfx.wBitsPerSample / 8));
+        if (wfx.nBlockAlign != wantAlign) { delete[] raw; return false; }
+        dataLen -= dataLen % wantAlign;
+        if (dataLen == 0) { delete[] raw; return false; }
+    }
     data = new char[dataLen];
     memcpy(data, dataPtr, dataLen);
     len = dataLen;
@@ -100,13 +120,28 @@ static unsigned long MusicVolPacked() {
     return (v << 16) | v;
 }
 
+// v1.61 (audit): unwind a music load that failed partway - the old code
+// returned with the handle open and the sample buffer owned, so a later
+// retry leaked both and stacked a second open on top of the first
+static void MusicCleanupFailedLoad(bool prepared) {
+    if (g_WoHandle) {
+        if (g_WoReset) g_WoReset(g_WoHandle);
+        if (prepared && g_WoUnprepare) g_WoUnprepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr));
+        if (g_WoClose) g_WoClose(g_WoHandle);
+        g_WoHandle = nullptr;
+    }
+    delete[] g_MusData;
+    g_MusData = nullptr;
+}
+
 static bool MusicLoadWin32() {
+    if (g_MusReady) return true;
     MusWfx wfx;
     unsigned long len = 0;
     if (!ParseWavFile("sounds/music.wav", wfx, g_MusData, len)) return false;
-    if (!AudioInitFns()) return false;
+    if (!AudioInitFns()) { delete[] g_MusData; g_MusData = nullptr; return false; }
     void* handle = nullptr;
-    if (g_WoOpen(&handle, 0xFFFFFFFFu, &wfx, nullptr, nullptr, 0) != 0) return false;
+    if (g_WoOpen(&handle, 0xFFFFFFFFu, &wfx, nullptr, nullptr, 0) != 0) { delete[] g_MusData; g_MusData = nullptr; return false; }
     g_WoHandle = handle;
     if (g_WoSetVol) g_WoSetVol(g_WoHandle, MusicVolPacked());
     memset(&g_WoHdr, 0, sizeof(g_WoHdr));
@@ -114,8 +149,8 @@ static bool MusicLoadWin32() {
     g_WoHdr.dwBufferLength = len;
     g_WoHdr.dwFlags = 0x00000004ul | 0x00000008ul; // WHDR_BEGINLOOP | WHDR_ENDLOOP
     g_WoHdr.dwLoops = 0xFFFFFFFFul;
-    if (g_WoPrepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) return false;
-    if (g_WoWrite(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) return false;
+    if (g_WoPrepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) { MusicCleanupFailedLoad(false); return false; }
+    if (g_WoWrite(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) { MusicCleanupFailedLoad(true); return false; }
     g_MusReady = true;
     return true;
 }
@@ -133,8 +168,11 @@ static void SfxLoadClips() {
     g_ClipsTried = true;
     const char* files[4] = {"sounds/move.wav", "sounds/capture.wav", "sounds/end.wav", "sounds/check.wav"};
     for (int i = 0; i < 4; i++) {
+        // v1.61 (audit): the voice path scales samples as 16-bit PCM -
+        // verify the format tag as well as the depth, so a non-PCM file
+        // is rejected here instead of being reinterpreted as samples
         g_Clips[i].ok = ParseWavFile(files[i], g_Clips[i].fmt, g_Clips[i].data, g_Clips[i].len)
-                        && g_Clips[i].fmt.wBitsPerSample == 16;
+                        && g_Clips[i].fmt.wFormatTag == 1 && g_Clips[i].fmt.wBitsPerSample == 16;
     }
 }
 
@@ -150,7 +188,14 @@ static bool PlaySfxWaveOut(int kind) {
         if (g_WoOpen(&v.handle, 0xFFFFFFFFu, &c.fmt, nullptr, nullptr, 0) != 0 || !v.handle) return false;
     } else if (v.started) {
         if (g_WoReset) g_WoReset(v.handle);
-        if (g_WoUnprepare) g_WoUnprepare(v.handle, &v.hdr, sizeof(v.hdr));
+        // v1.61 (audit): the buffer is freed and replaced below, so the
+        // device must confirm it has released the header first. The old
+        // code ignored unprepare's result and freed unconditionally -
+        // if the buffer was still playing, that freed memory the device
+        // was still reading. On refusal, skip this voice instead (the
+        // caller falls back to the PlaySound path for this effect).
+        if (g_WoUnprepare && g_WoUnprepare(v.handle, &v.hdr, sizeof(v.hdr)) != 0) return false;
+        v.started = false;
     }
     delete[] v.buf;
     v.buf = new char[c.len];
