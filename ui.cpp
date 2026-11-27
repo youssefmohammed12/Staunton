@@ -493,8 +493,11 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else if (settings.rich) { text = "Rich could not start on this machine, so the game is using Classic."; vis = 5; cost = 1; }
             else { text = "The original flat look - simple shading, no soft shadows."; vis = 5; cost = 1; }
             break;
-        case 10:
-            if (settings.culltight) { text = "Skips what the close-up map cannot see - the picture does not change. It trades CPU checks for fewer draws."; vis = 0; cost = 0; note = "No measured GPU gain"; } // kept short on purpose: a centred string wider than the window puts its raster position off-screen and GL draws none of it
+        case 10: // v1.58 (review): culling only arms inside the tight cascade's render, and the tight cascade exists only under Rich + High detail (and never in scene 0, whose cascades are one) - so the row now says whether it is doing anything under the current settings, and an active culling rates Cost 1: its per-object checks are real CPU work even though no GPU gain was measured
+            if (settings.culltight) {
+                if (RichActive() && settings.quality == 2) { text = "Skips what the close-up map cannot see - the picture does not change. It trades CPU checks for fewer draws."; vis = 0; cost = 1; note = "No measured GPU gain"; } // kept short on purpose: a centred string wider than the window puts its raster position off-screen and GL draws none of it
+                else { text = "Only works with Rich + High detail - no effect under the current settings."; vis = 0; cost = 0; }
+            }
             else { text = "Everything is drawn into every shadow map, seen or not."; vis = 0; cost = 0; }
             break;
         case 11: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
@@ -685,7 +688,7 @@ void DrawMenu() {
         TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
     else
         TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.57", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
+    TextCentered(winW / 2.0f, 10, "Staunton v1.58", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
     EndOverlay();
 }
 

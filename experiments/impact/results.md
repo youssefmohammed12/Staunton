@@ -40,3 +40,33 @@ NOT a sound basis for per-option costs. The levels rest on:
 - Perf overlay:      Visual 0 - Cost 0 (negligible)
 - Fullscreen:        Visual 0 - Cost follows screen size
 - Cinematic camera:  Visual 0 in game (menus only) - Cost 0
+
+## Adopted ratings (post-review, v1.57-v1.58) - this section supersedes the proposal table above where they differ
+The levels above were the builder's proposal. Two review rounds corrected
+the following, and the game now ships these:
+- Descriptions follow the EFFECTIVE renderer (RichActive()), not the
+  requested setting, including a "Rich could not start - using Classic"
+  state for the Renderer row.
+- Scene detail: the close-up cascade, raw map twins and their costs are
+  Rich-only. Classic High reads Visual 3 / Cost 3 (no cascade promised);
+  Preset costs likewise drop under Classic (High tier 5 Rich / 3 Classic).
+- Projected piece shadows: "soft at the edges" under Rich (PCSS),
+  "sharp edges" under Classic (stencil path). Meters unchanged (2/2).
+- Renderer: Rich Visual 5 / Cost 4; Classic Visual 5 / Cost 1
+  (the proposal table's Classic Cost 2 was not adopted).
+- Cinematic camera: a GAMEPLAY camera (elevation 39 to 24 degrees,
+  distance 12.8 to 10.2; V key) - Visual 3 when on, Cost 0. The proposal
+  table's "menus only / Visual 0" was a factual error in the builder's
+  v1.55-era description, corrected in v1.57.
+- Tight culling: Visual 0 always (identical picture, measured 0.1%).
+  Cost 1 while ACTIVE - its per-object modelview fetch and sphere test
+  are real CPU work - with the note "No measured GPU gain" (the owner's
+  Quadro runs showed no GPU-utilisation improvement from its ~63% skip
+  rate). Culling is only active under Rich + High detail, where the
+  tight cascade exists; under any other configuration the row states it
+  has no effect and rates Cost 0. The proposal's "Cost 0 - can only
+  help" was an overclaim and is withdrawn.
+- Meter calibration (also stated in the code and on the Graphics Back
+  row): Visual impact = relative influence on the game's appearance,
+  0-5. Performance cost = estimated relative rendering workload, 0-5 -
+  not a promised frame time or GPU percentage on any machine.
