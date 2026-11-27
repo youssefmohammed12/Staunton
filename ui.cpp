@@ -591,7 +591,7 @@ void DrawMenu() {
         TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
     else
         TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.52", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
+    TextCentered(winW / 2.0f, 10, "Staunton v1.53", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
     EndOverlay();
 }
 
@@ -726,6 +726,8 @@ static bool g_settleSeen = false;
 static unsigned long long g_baseHits = 0, g_baseMiss = 0, g_baseViol = 0, g_settleHits = 0, g_settleDecisions = 0, g_baseWhy[6] = {0, 0, 0, 0, 0, 0};
 static int g_savedScene = 0, g_savedShadows = 2, g_savedCache = 0, g_savedSceneShadow = 1;
 static bool g_savedAnim = true, g_savedAi = false, g_savedPaused = false;
+static float g_savedCam[6] = {0, 0, 0, 0, 0, 0}; // v1.53 (review): theta/phi/dist, current + target - the integration suite's camera step moves the view, and the owner's angle must come back exactly
+static string g_testFileName = "test-results.txt"; // v1.53: per-suite since the integration suite arrived - the two runs no longer overwrite each other
 static unsigned long long g_baseWrites = 0;
 static bool g_pgnOk = false, g_reviewBoardOk = false;
 
@@ -750,18 +752,21 @@ static void TestVerdictFlight(const string& name) {
     else TestRecord(name, 1, "");
 }
 
-static void TestFinish() {
+static void TestFinish() { // the single exit for every run - completion, timeout and abort all land here, so every restore lives here too
     settings.scene = g_savedScene; settings.shadows = g_savedShadows;
     settings.cachemap0 = g_savedCache; settings.anim = g_savedAnim; settings.sceneshadow = g_savedSceneShadow;
     SaveSettings();
     GameSnapshotRestore();
     aiEnabled = g_savedAi; paused = g_savedPaused;
-    FILE* f = fopen("test-results.txt", "w"); // the one file to paste back if a check ever fails
+    camTheta = g_savedCam[0]; camPhi = g_savedCam[1]; camDist = g_savedCam[2];
+    camThetaT = g_savedCam[3]; camPhiT = g_savedCam[4]; camDistT = g_savedCam[5];
+    g_testFileName = (g_tdSuite == 1) ? "test-results-integration.txt" : "test-results.txt";
+    FILE* f = fopen(g_testFileName.c_str(), "w"); // the file to paste back if a check ever fails - one per suite since v1.53
     g_testFileOk = (f != NULL);
     if (f) {
         int passed = 0;
         for (size_t i = 0; i < g_testResults.size(); i++) if (g_testResults[i].verdict == 1) passed++;
-        fprintf(f, "Staunton self-tests - %d of %d checks passed\n", passed, (int)g_testResults.size());
+        fprintf(f, "%s - %d of %d checks passed\n", g_tdSuite == 1 ? "Staunton integration tests" : "Staunton shadow-cache tests", passed, (int)g_testResults.size());
         for (size_t i = 0; i < g_testResults.size(); i++) {
             const TestResult& r = g_testResults[i];
             fprintf(f, "%s  %s%s%s\n", r.verdict == 1 ? "PASS" : r.verdict == 2 ? "FAIL" : "SKIP", r.name.c_str(),
@@ -935,6 +940,8 @@ static void TestDriverStart(int suite) {
     g_savedScene = settings.scene; g_savedShadows = settings.shadows; g_savedCache = settings.cachemap0;
     g_savedSceneShadow = settings.sceneshadow;
     g_savedAnim = settings.anim; g_savedAi = aiEnabled; g_savedPaused = paused;
+    g_savedCam[0] = camTheta; g_savedCam[1] = camPhi; g_savedCam[2] = camDist;
+    g_savedCam[3] = camThetaT; g_savedCam[4] = camPhiT; g_savedCam[5] = camDistT;
     GameSnapshotSave();
     settings.scene = 0; settings.shadows = 2; settings.anim = true; settings.cachemap0 = 1; settings.sceneshadow = 1; // sceneshadow on so the Study really renders its map during the scene-switch step
     StartGame(false); // a fresh two-player scratch game - sets ui = UI_GAME...
@@ -1036,7 +1043,7 @@ void DrawTests() {
     if (!g_testRunning && !g_testResults.empty()) {
         int passed = 0;
         for (size_t i = 0; i < g_testResults.size(); i++) if (g_testResults[i].verdict == 1) passed++;
-        snprintf(buf, sizeof(buf), "%d of %d checks passed%s", passed, (int)g_testResults.size(), g_testFileOk ? " - saved to test-results.txt" : "");
+        snprintf(buf, sizeof(buf), "%d of %d checks passed%s%s", passed, (int)g_testResults.size(), g_testFileOk ? " - saved to " : "", g_testFileOk ? g_testFileName.c_str() : "");
         TextCentered(winW / 2.0f, y - 6, buf, small, 0.88f, 0.88f, 0.84f);
     }
     float backY = TestsBackY();

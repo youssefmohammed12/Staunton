@@ -336,7 +336,7 @@ bool InsufficientMaterial(const GameState& s);
 string Notation(const GameState& s, const Move& m, const vector<Move>& legal);
 void EvaluateEnd();
 void DoMove(const Move& m, bool instant = false);
-void GameSnapshotSave();    // v1.51: full game snapshot/restore for the self-test driver - the field set mirrors ParsePGN's
+void GameSnapshotSave();    // v1.51: full game snapshot/restore for the self-test driver - the field set mirrors ParsePGN's, plus liveBackup since v1.53
 bool GameSnapshotRestore(); // v1.51
 void Undo();
 void Restart();

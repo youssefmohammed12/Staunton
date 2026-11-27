@@ -760,6 +760,7 @@ struct GameSnap {
     int hintFrom, hintTo;
     int selectedFrom, lastMoveFrom, lastMoveTo, reviewPly, lastDrawDeclinePly, activeTc;
     AnimState anim; CapFlight capFlight;
+    GameState liveBackup; // v1.53 (review): one field beyond ParsePGN's set - the suite's own review step overwrites liveBackup via EnterReview, so an owner who launched the tests mid-review would otherwise get the scratch game back when exiting review
 };
 GameSnap g_gameSnap;
 bool g_gameSnapValid = false;
@@ -776,6 +777,7 @@ void GameSnapshotSave() {
     g_gameSnap.selectedFrom = selectedFrom; g_gameSnap.lastMoveFrom = lastMoveFrom; g_gameSnap.lastMoveTo = lastMoveTo;
     g_gameSnap.reviewPly = reviewPly; g_gameSnap.lastDrawDeclinePly = lastDrawDeclinePly; g_gameSnap.activeTc = activeTc;
     g_gameSnap.anim = anim; g_gameSnap.capFlight = capFlight;
+    g_gameSnap.liveBackup = liveBackup;
     g_gameSnap.hintFrom = hintFrom; g_gameSnap.hintTo = hintTo; g_gameSnap.hintText = hintText;
     g_gameSnapValid = true;
 }
@@ -792,6 +794,7 @@ bool GameSnapshotRestore() {
     selectedFrom = g_gameSnap.selectedFrom; lastMoveFrom = g_gameSnap.lastMoveFrom; lastMoveTo = g_gameSnap.lastMoveTo;
     reviewPly = g_gameSnap.reviewPly; lastDrawDeclinePly = g_gameSnap.lastDrawDeclinePly; activeTc = g_gameSnap.activeTc;
     anim = g_gameSnap.anim; capFlight = g_gameSnap.capFlight;
+    liveBackup = g_gameSnap.liveBackup;
     hintFrom = g_gameSnap.hintFrom; hintTo = g_gameSnap.hintTo; hintText = g_gameSnap.hintText;
     glutPostRedisplay();
     return true;
