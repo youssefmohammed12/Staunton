@@ -56,7 +56,7 @@ static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocFog = -1, uLocUp = -1, uLocLampDir = -1, uLocNorStr = -1,
              uLocEnvMap = -1, uLocEnvIrr = -1, uLocEnvOK = -1, uLocLampW = -1,
              uLocMatte = -1, uLocHasNor = -1, uLocExpo = -1,
-             uLocAmb = -1, uLocRough = -1, uLocEnvAmt = -1, uLocIblAmt = -1,
+             uLocAmb = -1, uLocRough = -1, uLocEnvAmt = -1, uLocIblAmt = -1, uLocIblOK = -1,
              uLocAtten = -1, uLocEnvScale = -1, uLocEnvMaxLod = -1,
              uLocViewRot = -1, uLocViewT = -1,
              uLocShadowMap = -1, uLocShadow = -1, uLocShTexel = -1, uLocShadowMat = -1,
@@ -101,6 +101,7 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "uniform float uMatte; uniform float uHasNor; uniform float uExpo;\n"
     "uniform float uAmb; uniform float uRough; uniform float uEnvAmt;\n"
     "uniform float uIblAmt;\n" // v1.62: diffuse image-based lighting gain (visual additions, Stage 1)
+    "uniform float uIblOK;\n" // v1.62.1: the irradiance texture's own availability - the two uploads can fail independently, so each env term is gated on its own texture
     "uniform float uAtten; uniform float uEnvScale;\n"
     "uniform float uEnvOK;\n"
     "uniform float uEnvMaxLod;\n" // v1.60: the prefiltered env chain's LOD range (levels - 1)
@@ -307,7 +308,7 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "        vec2 ebrdf = EnvBRDFApprox(rough, max(dot(N, V), 0.0));\n" // v1.60: split-sum - the prefiltered radiance times (F0*A + B) IS the whole env response; the old Schlick multiplier and (1 - rough^2) factor are gone, not stacked
     "        vec3 envC = (uEnvOK > 0.5) ? EnvPrefiltered(wR, rough) : EnvColor(R);\n"
     "        col += envC * (F0 * ebrdf.x + ebrdf.y) * ao * (1.0 - uMatte) * uEnvAmt * uEnvScale;\n"
-    "        if (uEnvOK > 0.5) {\n" // v1.62: diffuse IBL - the irradiance strip of the same fingerprinted asset (E/pi stored, so no pi factor here); decoded WITHOUT the specular chain's 1.6 calibration, which belongs to that chain alone. kD uses the view Fresnel, the same energy split as the direct lights; matte surfaces receive it in full (they are the diffuse-dominant ones)
+    "        if (uIblOK > 0.5) {\n" // v1.62: diffuse IBL - the irradiance strip of the same fingerprinted asset (E/pi stored, so no pi factor here); decoded WITHOUT the specular chain's 1.6 calibration, which belongs to that chain alone. kD uses the view Fresnel, the same energy split as the direct lights; matte surfaces receive it in full (they are the diffuse-dominant ones)
     "            vec3 irr = pow(texture2D(uEnvIrr, EnvUV(wN)).rgb, vec3(2.2));\n"
     "            float ndvI = max(dot(N, V), 0.0);\n"
     "            vec3 Fv = F0 + (1.0 - F0) * pow(1.0 - ndvI, 5.0);\n"
@@ -842,6 +843,7 @@ void InitRichRenderer() {
     uLocRough = pGetUniformLocation(richProg, "uRough");
     uLocEnvAmt = pGetUniformLocation(richProg, "uEnvAmt");
     uLocIblAmt = pGetUniformLocation(richProg, "uIblAmt");
+    uLocIblOK = pGetUniformLocation(richProg, "uIblOK");
     uLocViewRot = pGetUniformLocation(richProg, "uViewInvRot");
     uLocViewT = pGetUniformLocation(richProg, "uViewT");
     uLocAtten = pGetUniformLocation(richProg, "uAtten");
@@ -890,7 +892,8 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     pUniform1i(uLocArm, 2);
     pUniform1i(uLocEnvMap, 3);
     pUniform1i(uLocEnvIrr, 4);
-    pUniform1f(uLocEnvOK, richEnvTex ? 1.0f : 0.0f); // v1.60: availability followed the reflection texture alone, when irradiance was a separate file that could veto nothing. v1.62: reflections and irradiance now come from the one loader call and the one asset, so they succeed or fail together and the single flag is the honest state again
+    pUniform1f(uLocEnvOK, richEnvTex ? 1.0f : 0.0f); // v1.60: availability follows the reflection texture; the specular term needs nothing else
+    pUniform1f(uLocIblOK, richEnvIrrTex ? 1.0f : 0.0f); // v1.62.1: the diffuse term is gated on the irradiance texture itself - one asset and one loader call, but two independent GPU uploads, and a failed second upload must not leave the shader sampling texture 0 (review follow-up)
     pUniform1f(uLocEnvMaxLod, richEnvLevels > 0 ? (float)(richEnvLevels - 1) : 0.0f);
     {
         float ll = sqrtf(lampX * lampX + lampY * lampY + lampZ * lampZ);
@@ -913,7 +916,12 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
         // v1.62: diffuse IBL gain per scene, calibrated on the frozen
         // four-scene means against v1.61.2 (probe method: the ambient
         // cut 1.15 -> 0.60 cost A luminance, IBL at 0.85 added B; the
-        // restoring gain is A/(B/0.85)). The scenes sample the one
+        // restoring gain is A/(B/0.85) - scenes 1 and 2 use it
+        // exactly. Scene 3 is a deliberate override: the formula
+        // gives 0.067, which would make the Garden's IBL nearly
+        // invisible; 0.15 keeps it present at a measured cost of
+        // +0.82 mean luminance on the darkest scene, subject to the
+        // owner's look verdict. The scenes sample the one
         // environment very differently - the dark Garden's matte
         // surfaces face its bright upper half, the Study's face its
         // dim walls - so one global gain cannot hold all four means:
