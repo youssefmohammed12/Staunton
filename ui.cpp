@@ -427,27 +427,45 @@ string GraphicsRowLabel(int i) {
 // costs; vis = -1 hides the meters (a Custom preset is a mix of the four
 // options below and cannot be rated as one thing). note qualifies a
 // zero or flat cost where a bare "none" would mislead.
+// The calibration, stated once (v1.57, from the v1.56 review): Visual
+// impact = how much the value influences the game's appearance, from 0
+// (no change) to 5 (the whole picture). Performance cost = the estimated
+// relative rendering workload the value adds, from 0 (none) to 5 (the
+// heaviest single option) - an estimate from the pass accounting, not a
+// promised frame time or GPU percentage on any particular machine.
+// v1.57 (review corrections): descriptions follow the EFFECTIVE renderer
+// (RichActive()), not just the requested setting - the tight cascade,
+// the raw map twins and PCSS softness are Rich-only; the cinematic
+// camera is a gameplay camera (lower, closer view; V key), not a menu
+// drift; and tight culling's note no longer promises it can only help -
+// its checks cost CPU and no GPU gain was measured.
 static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const char*& note) {
     text = ""; note = ""; vis = -1; cost = 0;
     switch (i) {
         case 0: { int p = CurrentPreset();
             if (p < 0) { text = "Your own mix of the four options below."; break; }
             text = "Sets Piece shadows, Scene shadows, Scene detail and Shadow map in one go.";
-            if (p == 2) { vis = 4; cost = 5; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; }
+            if (p == 2) { vis = 4; cost = RichActive() ? 5 : 3; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; }
             break; }
         case 1:
-            if (settings.shadows == 2) { text = "Pieces cast real shadows from the light, soft at the edges."; vis = 2; cost = 2; }
+            if (settings.shadows == 2) { text = RichActive() ? "Pieces cast real shadows from the light, soft at the edges." : "Pieces cast real shadows from the light, with sharp edges."; vis = 2; cost = 2; }
             else if (settings.shadows == 1) { text = "A soft dark disc under each piece instead of a real shadow."; vis = 1; cost = 1; }
             else { text = "Pieces cast no shadow on the board."; vis = 0; cost = 0; note = "None"; }
             break;
         case 2:
-            if (settings.sceneshadow) { text = "The room, furniture and scenery cast shadows too."; vis = 2; cost = 3; }
+            if (settings.sceneshadow) { text = "The room, furniture and scenery cast shadows too."; vis = 2; cost = RichActive() ? 3 : 2; }
             else { text = "Only the pieces cast shadows - the room stays unshadowed."; vis = 0; cost = 0; note = "None"; }
             break;
         case 3:
-            if (settings.quality == 2) { text = "Close-up shadows, high-detail pieces, full room dressing and the inlaid board."; vis = 4; cost = 5; }
-            else if (settings.quality == 1) { text = "No close-up shadow pass, simpler pieces and a plainer room."; vis = 3; cost = 2; }
-            else { text = "One shadow pass and the simplest models throughout."; vis = 2; cost = 1; }
+            if (RichActive()) {
+                if (settings.quality == 2) { text = "Close-up shadows, high-detail pieces, full room dressing and the inlaid board."; vis = 4; cost = 5; }
+                else if (settings.quality == 1) { text = "No close-up shadow pass, simpler pieces and a plainer room."; vis = 3; cost = 2; }
+                else { text = "One shadow pass and the simplest models throughout."; vis = 2; cost = 1; }
+            } else {
+                if (settings.quality == 2) { text = "High-detail pieces, full room dressing and the inlaid board."; vis = 3; cost = 3; }
+                else if (settings.quality == 1) { text = "Simpler pieces and a plainer room."; vis = 3; cost = 2; }
+                else { text = "The simplest models throughout."; vis = 2; cost = 1; }
+            }
             break;
         case 4:
             if (settings.mapsize >= 2048) { text = "The sharpest shadow edges."; vis = 2; cost = 2; }
@@ -467,16 +485,20 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else { text = "Plays in a window."; vis = 0; cost = 0; note = "Follows your screen size"; }
             break;
         case 8:
-            if (settings.cine) { text = "The camera drifts slowly on its own in the menus."; vis = 0; cost = 0; note = "Menus only"; }
-            else { text = "The menu camera stays where you leave it."; vis = 0; cost = 0; note = "Menus only"; }
+            if (settings.cine) { text = "Moves the gameplay camera to a lower, closer, table-level view."; vis = 3; cost = 0; note = "None"; }
+            else { text = "The gameplay camera sits at the standard higher, wider view."; vis = 0; cost = 0; note = "None"; }
             break;
         case 9:
-            if (settings.rich) { text = "Soft shadows and lit materials - the full modern look."; vis = 5; cost = 4; }
+            if (RichActive()) { text = "Soft shadows and lit materials - the full modern look."; vis = 5; cost = 4; }
+            else if (settings.rich) { text = "Rich could not start on this machine, so the game is using Classic."; vis = 5; cost = 1; }
             else { text = "The original flat look - simple shading, no soft shadows."; vis = 5; cost = 1; }
             break;
         case 10:
-            if (settings.culltight) { text = "Skips drawing what the close-up shadow map cannot see. The picture does not change."; vis = 0; cost = 0; note = "None - can only help"; }
+            if (settings.culltight) { text = "Skips what the close-up map cannot see - the picture does not change. It trades CPU checks for fewer draws."; vis = 0; cost = 0; note = "No measured GPU gain"; } // kept short on purpose: a centred string wider than the window puts its raster position off-screen and GL draws none of it
             else { text = "Everything is drawn into every shadow map, seen or not."; vis = 0; cost = 0; }
+            break;
+        case 11: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
+            text = "Meters: Visual impact is how much an option changes the picture; Performance cost is the rendering work it adds.";
             break;
     }
 }
@@ -663,7 +685,7 @@ void DrawMenu() {
         TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
     else
         TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.56", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
+    TextCentered(winW / 2.0f, 10, "Staunton v1.57", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
     EndOverlay();
 }
 
