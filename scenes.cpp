@@ -1139,13 +1139,14 @@ static PFNGENQUERIES pGenQueries = 0;
 static PFNQUERYCOUNTER pQueryCounter = 0;
 static PFNGETQUERYOBJIV pGetQueryObjectiv = 0;
 static PFNGETQUERYOBJUI64V pGetQueryObjectui64v = 0;
-static const int PT_RING = 4;
+static const int PT_RING = 8;
 static const int PT_WINDOW = 120; // harvested frames per report (~2 s at 60 FPS)
 static bool ptReady = false, ptDead = false;
 static GLuint ptQ[PT_RING][PT_COUNT][2];
 static bool ptUsed[PT_RING][PT_COUNT];
 static GLuint ptTail[PT_RING];
-static int ptSlot = 0;
+static int ptSlot = 0; // the slot this frame's markers write into
+static int ptRead = 0;  // the oldest slot not yet harvested - harvests are DEFERRED, never dropped for being unready (v1.48.2: a queued real GPU can sit more than a few frames behind submission, and v1.48.1's drop-on-unavailable discarded every result on the owner's Quadro while the synchronous software renderer harvested fine)
 static double ptSum[PT_COUNT];
 static long ptCnt[PT_COUNT];
 static int ptFrames = 0;
@@ -1161,6 +1162,8 @@ static bool PTInit() {
         ptDead = true;
         printf("[perftiming] timer queries unavailable - profiler disabled\n");
         fflush(stdout);
+        FILE* lf = fopen("perftiming.log", "a"); // v1.48.2: the failure must be visible in the folder too, not only on a console the owner may never see
+        if (lf) { fputs("[perftiming] timer queries unavailable - profiler disabled\n", lf); fclose(lf); }
         return false;
     }
     for (int s = 0; s < PT_RING; s++) {
@@ -1204,13 +1207,20 @@ static void PTReport() {
 void PerfTimerFrameBegin() {
     if (settings.perftiming == 0) return;
     if (!PTInit()) return;
-    int s = ptSlot;
-    bool any = false;
-    for (int p = 0; p < PT_COUNT; p++) if (ptUsed[s][p]) { any = true; break; }
-    if (any && ptTail[s] != 0) {
-        GLint avail = 0;
-        pGetQueryObjectiv(ptTail[s], GL_QUERY_RESULT_AVAILABLE, &avail);
-        if (avail) {
+    // v1.48.2: harvest in issue order from the oldest unharvested slot,
+    // and STOP at the first slot whose results are not ready yet - its
+    // data stays in place and is retried next frame. v1.48.1 instead
+    // dropped any slot that was not ready on its single revisit, which
+    // on a real GPU with frames queued ahead of execution discarded
+    // every result and no report was ever written.
+    while (ptRead != ptSlot) {
+        int s = ptRead;
+        bool any = false;
+        for (int p = 0; p < PT_COUNT; p++) if (ptUsed[s][p]) { any = true; break; }
+        if (any && ptTail[s] != 0) {
+            GLint avail = 0;
+            pGetQueryObjectiv(ptTail[s], GL_QUERY_RESULT_AVAILABLE, &avail);
+            if (!avail) break; // the GPU has not reached this frame yet - defer, do not drop
             for (int p = 0; p < PT_COUNT; p++) {
                 if (!ptUsed[s][p]) continue;
                 unsigned long long t0 = 0, t1 = 0;
@@ -1220,9 +1230,10 @@ void PerfTimerFrameBegin() {
             }
             ptFrames++;
         }
+        for (int p = 0; p < PT_COUNT; p++) ptUsed[s][p] = false;
+        ptTail[s] = 0;
+        ptRead = (ptRead + 1) % PT_RING;
     }
-    for (int p = 0; p < PT_COUNT; p++) ptUsed[s][p] = false;
-    ptTail[s] = 0;
     if (ptFrames >= PT_WINDOW) PTReport();
 }
 
@@ -1238,6 +1249,11 @@ void PerfTimerEnd(int pass) { PTMark(pass, 1); }
 void PerfTimerFrameEnd() {
     if (settings.perftiming == 0 || !ptReady) return;
     ptSlot = (ptSlot + 1) % PT_RING;
+    if (ptSlot == ptRead) { // v1.48.2: the write ring has lapped the harvester (GPU lag beyond the whole ring) - surrender the oldest unharvested slot rather than overwrite live queries; bounded loss, the harvester keeps moving
+        for (int p = 0; p < PT_COUNT; p++) ptUsed[ptRead][p] = false;
+        ptTail[ptRead] = 0;
+        ptRead = (ptRead + 1) % PT_RING;
+    }
 }
 
 static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLuint fbo, GLuint rawFbo, float* outM, bool primary, float* corrOut) {
