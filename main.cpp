@@ -419,8 +419,10 @@ void DisplayAll() {
     // v1.63.1: the intervals are the true fractional ones (1000/60,
     // 1000/120 ms) on a double accumulator - v1.63's whole-millisecond
     // 16/8 ms intervals actually capped at 62.5/125, not the advertised
-    // 60/120 (review). Frame gaps now alternate between the adjacent
-    // whole milliseconds (16/17, 8/9) and average exactly on target.
+    // 60/120 (review). The fractional deadlines average to 16.67/8.33
+    // ms; with sufficiently frequent redisplays the observed gaps
+    // approximate 16/17 or 8/9 ms, while delayed or missed posts can
+    // produce longer gaps (comment precision per the v1.63.1 review).
     if (settings.fpscap != 2 && soloIdx < 0) {
         static double nextDrawMs = 0.0;
         double interval = settings.fpscap == 1 ? 1000.0 / 120.0 : 1000.0 / 60.0;
@@ -457,7 +459,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.63.1");
+    glutCreateWindow("Chess - Staunton v1.63.2");
     glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);

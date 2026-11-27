@@ -503,7 +503,7 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             break;
         case 11: // v1.63: the cap gates DRAWING only - the game's logic timer still ticks every 16 ms at every value, so animation and clocks never change pace; what changes is how much GPU work a fast mouse (or a high-refresh screen) can demand
             if (settings.fpscap == 0) { text = "At most 60 frames a second, however fast you move the camera."; vis = 0; cost = 0; note = "Least GPU work"; }
-            else if (settings.fpscap == 1) { text = "At most 120 frames a second - extra draws during fast input; the camera itself still updates 60 times a second."; vis = 1; cost = 0; note = "More GPU work"; } // v1.63.1: honest wording - camera easing runs on the 16 ms logic timer at every cap, so 120 adds draws, not camera updates (review)
+            else if (settings.fpscap == 1) { text = "At most 120 frames a second - extra draws during fast input; camera easing still updates on the 16 ms logic timer."; vis = 1; cost = 0; note = "More GPU work"; } // v1.63.1: honest wording - camera easing runs on the 16 ms logic timer at every cap, so 120 adds draws, not camera updates (review); v1.63.2: the timer's nominal rate is 62.5/s, not 60 - the text names the timer instead of a rate (review)
             else { text = "No cap - frames render as fast as events and the screen allow."; vis = 1; cost = 0; note = "Most GPU work"; }
             break;
         case 12: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate

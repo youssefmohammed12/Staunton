@@ -1234,3 +1234,28 @@ builder's own gate test had printed exactly that. Both points stand.
   60 Hz vsync display will still READ about 60 either way - the
   visible change is the true ceiling during input bursts and the
   exact long-run average, not a different idle number.
+
+## v1.63.2 — Wording precision (v1.63.1 review follow-up)
+
+ChatGPT passed the v1.63.1 implementation (fractional accumulator,
+drift, resync, mode switching) and asked for two wording corrections
+plus one recorded limitation. Text only - no behaviour change.
+
+- The 120 description said the camera "still updates 60 times a
+  second"; the logic timer's nominal rate is 62.5/s (16 ms) and real
+  callback timing varies. It now reads "...camera easing still
+  updates on the 16 ms logic timer" - it names the mechanism instead
+  of promising a rate.
+- The gate comment claimed gaps "alternate between 16/17, 8/9 ms";
+  that is the ideal pattern, not the universal one (the 62/s stream
+  showed 16.1-32.2 ms gaps). The comment now says the deadlines
+  average to 16.67/8.33 ms, gaps approximate 16/17 or 8/9 with
+  frequent redisplays, and delayed or missed posts can run longer.
+- Recorded, NOT fixed (per the review's own scoping): GLUT's elapsed
+  time is a signed-int millisecond count that runs out at ~24.85
+  days of continuous uptime; past that, toolkit behaviour is not
+  guaranteed and the gate's deadline comparison could suppress
+  rendering until the counter catches up. The limitation predates
+  the cap (v1.63 had the same comparison in integers; the double
+  accumulator neither caused nor cures it). It belongs to a future
+  long-uptime hardening pass, not this correction.
