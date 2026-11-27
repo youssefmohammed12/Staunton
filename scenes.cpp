@@ -424,7 +424,7 @@ const int SCENE_COUNT = 4;
 static bool g_cullArmed = false;
 static float g_cullHalf = 0.0f, g_cullNear = 0.0f, g_cullFar = 0.0f;
 static const float CULL_PAD = 0.5f; // world units of safety on every face - about 41 tight-map texels at 2048
-static long g_cullTested = 0, g_cullSkipped = 0; // per profiler window; printed by PTReport when non-zero
+static unsigned long long g_cullTested = 0, g_cullSkipped = 0; // per profiler window; printed by PTReport when non-zero. v1.49.1 (review note): explicitly 64-bit - a 32-bit long (Windows) reset only by the profiler report could overflow across a very long profiler-off session with culling enabled; the width makes the question moot
 
 static bool CullSkipLocal(const float localC[3], float localR) {
     if (!g_cullArmed || localR <= 0.0f) return false;
@@ -436,7 +436,7 @@ static bool CullSkipLocal(const float localC[3], float localR) {
     float sx = sqrtf(mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2]);
     float sy = sqrtf(mv[4] * mv[4] + mv[5] * mv[5] + mv[6] * mv[6]);
     float sz = sqrtf(mv[8] * mv[8] + mv[9] * mv[9] + mv[10] * mv[10]);
-    float r = localR * (sx > sy ? (sx > sz ? sx : sz) : (sy > sz ? sy : sz)); // the largest axis scale - a sphere stays a bound under non-uniform scale
+    float r = localR * (sx > sy ? (sx > sz ? sx : sz) : (sy > sz ? sy : sz)); // the largest axis scale - a sphere stays a bound under non-uniform scale. v1.49.1 (review note, documented assumption): the largest basis-column length equals the maximum stretch only while the transformed basis stays orthogonal - true for every current placement path (rotations, uniform scales, and the Study tables' non-uniform scale, which has no non-uniformly scaled parent). A future nested non-uniform scale followed by another rotation would introduce shear and could make this bound underestimate; that path would need an operator-norm-safe scale bound instead
     g_cullTested++;
     float h = g_cullHalf + CULL_PAD;
     bool out = (cx - r > h) || (cx + r < -h) || (cy - r > h) || (cy + r < -h)
@@ -1231,7 +1231,7 @@ static void PTReport() {
         if (lf) fputs(seg, lf);
     }
     if (g_cullTested > 0) { // v1.49: the culling window's own account - tests run once per caster call, so at High each tight item is tested twice per frame (comparison + raw twin)
-        snprintf(seg, sizeof(seg), "  cull: tested %ld skipped %ld (%.0f%%)\n", g_cullTested, g_cullSkipped, 100.0 * (double)g_cullSkipped / (double)g_cullTested);
+        snprintf(seg, sizeof(seg), "  cull: tested %llu skipped %llu (%.0f%%)\n", g_cullTested, g_cullSkipped, 100.0 * (double)g_cullSkipped / (double)g_cullTested);
         printf("%s", seg);
         if (lf) fputs(seg, lf);
         g_cullTested = 0; g_cullSkipped = 0;
