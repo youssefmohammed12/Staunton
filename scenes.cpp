@@ -985,7 +985,7 @@ static bool InitShadowMap() {
     // allocated only for the modes that use them - the tight cascade is a
     // Rich High-tier resource, the raw-depth twins serve PCSS at Medium
     // and up, and Classic needs the wide map alone.
-    bool needTight = RichActive() && settings.quality == 2;
+    bool needTight = RichActive() && settings.quality == 2 && CurrentShadowCfg().tight.half < CurrentShadowCfg().wide.half; // v1.48 (S5): a 'tight' cascade no tighter than the wide one is a duplicate frustum (scene 0) - never allocated
     bool needRaw = RichActive() && settings.quality >= 1;
     // v1.47.1: the early return keys on the attempted configuration, not on
     // success. v1.47 required every optional resource to have succeeded, so
@@ -1202,7 +1202,7 @@ static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg) {
     // cascade. Below High the shader is handed the wide map as its own
     // second cascade, which makes the cascade blend a no-op.
     bool rich = RichActive();
-    bool useTight = rich && settings.quality == 2 && smTightOK;
+    bool useTight = rich && settings.quality == 2 && smTightOK && cfg.tight.half < cfg.wide.half; // v1.48 (S5): scene 0's identical cascades render once - the shader receives the wide map as its own second cascade, as below High
     bool raw = rich && settings.quality >= 1 && smRawOK; // v1.44: the raw twins render only for Rich (Classic never samples them)
     RenderShadowMapEx(casters, cfg.wide, smFbo, raw ? smRawFbo : 0, smM, true, corrW);
     if (rich) {
