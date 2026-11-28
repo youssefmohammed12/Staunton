@@ -375,7 +375,7 @@ const int GRAPHICS_ROWS = 18; // v1.50.1: the test switches joined the menu; v1.
 // the four tier options under it. The label is computed live - the
 // moment any option diverges from every bundle, the preset reads
 // Custom. {shadows, sceneshadow, detail, mapsize index}
-static const int PRESET_VALS[3][5] = { {1, 0, 0, 0, 0}, {2, 1, 1, 1, 2}, {2, 1, 2, 2, 4} }; // v1.69: the fifth component is HDR MSAA (Low Off, Medium 2x, High 4x)
+static const int PRESET_VALS[3][5] = { {2, 0, 0, 0, 0}, {2, 1, 1, 1, 2}, {2, 1, 2, 2, 4} }; // v1.69: the fifth component is HDR MSAA (Low Off, Medium 2x, High 4x). v1.74: Low's shadows component is 2 (Map), not 1 (Blob) - in blob mode Rich receives no shadow map at all, so its direct light and env reflections run unoccluded and the game reads bright and shining (the owner's report, 28 Nov); Low keeps its other economies (quality 0, 512 maps, no scene shadows, no MSAA), and Blob stays available as a manual Shadows-row choice
 static const int PRESET_MAPSIZE[4] = {512, 1024, 2048, 4096}; // v1.73: the row cycles all four; presets still use indices 0-2 only (4096 waits for the Very High tier, per the end-state menu direction)
 
 static int MapSizeIdx() { return settings.mapsize <= 512 ? 0 : settings.mapsize <= 1024 ? 1 : settings.mapsize <= 2048 ? 2 : 3; } // 4096 is index 3, matching no preset (presets cap at 2048) - DetectPreset honestly reads Custom at 4096

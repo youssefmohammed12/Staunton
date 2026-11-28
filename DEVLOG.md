@@ -1856,3 +1856,28 @@ are untouched: an explicit row choice still clears the override
 and becomes the file value. This is the toggle for the owner's
 Stage 4 acceptance comparison, not a default change - 2048
 remains the default and the High preset's value.
+
+## v1.74 - the Low preset keeps shadow mapping (28 Nov 2026)
+
+The owner's report: at Low on Rich, the board and the scenes look
+bright and shining. The audit (Stage 5 brief, section 0) found the
+cause is not the quality tier - Rich's materials, env asset and
+exposure are identical at every tier - but the Low preset's bundle:
+it dropped Shadows from Map (2) to Blob (1), and in blob mode Rich
+receives no shadow map at all (the map path is gated on shadows==2),
+so the shader's direct light and environment reflections run
+completely unoccluded. Classic has no env term to unocclude, so the
+same preset only cost it shadows; on Rich it was a brightness change.
+
+The fix is the one value: PRESET_VALS Low's shadows component
+1 -> 2. Low keeps every other economy - quality 0, 512 shadow maps,
+scene shadows off, no MSAA, no PCSS or tight cascade (quality 0
+already excludes both) - it simply stops removing the occlusion
+Rich's lighting model assumes. Blob mode is unchanged and remains
+a manual Shadows-row choice. Medium and High are untouched, and
+with any non-Low settings active the build is behaviour-identical
+to v1.73 (the harness default-boot captures are byte-identical to
+the v1.71.1 references). The preset path itself is verified by
+code path - ApplyPreset copies the table verbatim and
+CurrentPreset matches against it, so the label follows the values
+automatically; the owner's in-game Low check is the live test.
