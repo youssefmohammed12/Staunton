@@ -1881,3 +1881,38 @@ the v1.71.1 references). The preset path itself is verified by
 code path - ApplyPreset copies the table verbatim and
 CurrentPreset matches against it, so the label follows the values
 automatically; the owner's in-game Low check is the live test.
+
+## v1.74.1 - the Low preset completed: scene shadows back on (28 Nov 2026)
+
+The Stage 5 brief's review of v1.74 found the fix incomplete and
+one wording error in it. Both are corrected here.
+
+Incomplete: v1.74 restored the piece shadow map, but the Low preset
+still had scene shadows off - and sceneshadow is an independent
+switch: it alone gates the scene maps in the Study, Garden and
+Midnight and the Classic scene-shadow pass. With it off, the rooms
+had no cast shadows of any kind. Low's sceneshadow component now
+goes 0 -> 1, completing the preset as {2, 1, 0, 0, 0}: Map piece
+shadows, scene shadows on, Low detail, 512 maps, no MSAA. The tier
+still avoids the tight cascade and the PCSS raw twins, which are
+quality-gated and quality stays 0.
+
+Wording correction to the v1.74 entry above: it says blob mode left
+"direct light and environment reflections" unoccluded. The env
+reflection (and the diffuse IBL) are NOT multiplied by the shadow
+factor at any tier - they are shadow-map-independent by design.
+What blob mode removed was the shadow map's spatial attenuation of
+the primary (GL_LIGHT0) diffuse and direct specular terms, which
+is what read as bright and shining. (The GL_LIGHT1 terms are not
+shadow-factored either, but that light is absent below Medium, so
+it plays no part at Low.) The ui.cpp comment is corrected in place
+with this build; this entry corrects the log. If excess sheen ever
+remains after this fix, the next investigation is material
+roughness or env-reflection strength - not shadow attenuation of
+the IBL, which does not exist in this shader.
+
+Verification, same shape as v1.74: compiles on both toolchains;
+default-boot captures byte-identical to the v1.71.1 references
+(the change is inert unless the Low preset is applied); the preset
+path is code-verified, and the owner's in-game Low check - look
+plus GPU under the 90% cap - is the acceptance test.
