@@ -155,10 +155,10 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "}\n"
     "vec3 SpecGGX(vec3 N, vec3 V, vec3 L, float rough, vec3 F0, out vec3 Fout) {\n" // v1.60: one microfacet BRDF for both direct lights - GGX distribution, Schlick-GGX geometry (k = (r+1)^2/8, the direct-light convention), Schlick Fresnel; returns f_spec, the caller multiplies N.L and its own plumbing
     "    vec3 H = normalize(L + V + vec3(1e-5));\n"
-    "    float ndv = max(dot(N, V), 0.0);\n"
-    "    float ndl = max(dot(N, L), 0.0);\n"
-    "    float ndh = max(dot(N, H), 0.0);\n"
-    "    float vdh = max(dot(V, H), 0.0);\n"
+    "    float ndv = clamp(dot(N, V), 0.0, 1.0);\n" // v1.64.2: the dots of unit vectors are clamped BOTH ways - fp32 rounding can push dot(V, H) a hair past 1.0 near the highlight centre, and pow(1.0 - vdh, 5.0) with a negative base is undefined in GLSL (it returned NaN on the builder's driver - the 36 NaN texels at the board centre)
+    "    float ndl = clamp(dot(N, L), 0.0, 1.0);\n"
+    "    float ndh = clamp(dot(N, H), 0.0, 1.0);\n"
+    "    float vdh = clamp(dot(V, H), 0.0, 1.0);\n"
     "    float a = rough * rough;\n"
     "    float a2 = a * a;\n"
     "    float den = ndh * ndh * (a2 - 1.0) + 1.0;\n"

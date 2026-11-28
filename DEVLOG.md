@@ -1330,3 +1330,17 @@ shader's view vector wV = normalize(-vWorldPos) treats the origin
 as the camera - at the board centre that normalises a near-zero
 vector, a strong candidate for the 36 pre-existing NaN texels. The
 post chain's sanitisation contains it meanwhile.
+
+## v1.64.2 — the 36 NaN texels fixed (SpecGGX dot clamp)
+
+Root cause (bisect-proven against the HDR dump, 17 gated runs): in SpecGGX the
+dot products were clamped only from below; near the highlight centre fp32
+rounding pushes dot(V, H) past 1.0, making pow(1.0 - vdh, 5.0) a negative-base
+pow — undefined in GLSL, NaN on the builder's driver. The NaN Fresnel poisoned
+specular directly and diffuse via kD, which is why no single term-off cured
+it. The wV = normalize(-vWorldPos) hypothesis was tested and is NOT the cause.
+Fix: ndv/ndl/ndh/vdh are now clamp(dot, 0.0, 1.0). Verification: HDR dumps
+scene 0/2/3 all 0 NaNs (scene 0 was 108 channels / 36 texels); scene-0 capture
+diff vs v1.64.1 confined to the old patch + bloom neighbourhood (other diffs
+were the screen-grab pointer); compiles x5. Full record:
+v1.64.2/NaN_Investigation_Report_v1.64.2.md.
