@@ -1628,3 +1628,39 @@ recovery is the owner's bench A/B: v1.67 against the v1.66.4/5
 baseline - expected to recover most of the probe delta, less the
 part that was the probe's cheaper PCSS fallback. Report:
 v1.67/Stage_Report_v1.67.md.
+
+## v1.67.1 — review fix: the blit now requires proven capability, not just a pointer (28 Nov 2026)
+
+ChatGPT's review of v1.67 approved the design and the sizing but
+blocked acceptance on one point, and it was right: v1.67 treated a
+non-null glBlitFramebuffer pointer as proof of support. Per the
+GLX spec, glXGetProcAddress may return a non-null dispatch stub
+for a function the current context does not support - the stub
+does nothing, raises no error, and the error-latch fallback never
+fires, so the twins could silently stay unwritten. (The builder's
+own misspelled-name experiment during v1.67 testing demonstrated
+exactly this stub behaviour on Mesa.) The forced-null fallback
+test did not cover the non-null-but-unsupported case.
+
+The fix is narrow - scenes.cpp only, plus the version strings.
+A new SMBlitCapable() establishes the context's real support once
+at shadow setup: OpenGL version 3.0 or higher (parsed from
+GL_VERSION), or the token GL_ARB_framebuffer_object in
+GL_EXTENSIONS - the two conditions under which the unsuffixed
+entry point is defined. The blit branch now requires pointer AND
+error latch AND capability. On Windows, the wglGetProcAddress
+failure sentinels (1, 2, 3, -1) are rejected as non-callable at
+load. Nothing else changed: no shader, no shadow redesign.
+
+Verified by the builder: Linux build and MinGW cross-compile of
+all eight translation units clean. Rich capture parity against
+the v1.66.5 reference: byte-identical files in all four scenes
+(the blit still runs on this stack - llvmpipe reports OpenGL 4.5,
+so the capability check passes). The review's specific test was
+run as its own build: real non-null pointer, capability forced
+off - the blit branch was never entered (0 markers), the twin
+re-render ran (10 markers), and the Study frame came out
+byte-identical to the reference. Benchmark smoke run: valid rows,
+version v1.67.1. Item 2's performance verdict is still the
+owner's: three valid Quadro runs of the corrected build against
+the v1.66.4/5 baseline. Report: v1.67.1/Stage_Report_v1.67.1.md.

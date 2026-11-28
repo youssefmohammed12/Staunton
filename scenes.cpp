@@ -1054,11 +1054,43 @@ static void* SMGetProc(const char* name) {
 #endif
 }
 
+// v1.67.1 (review): capability detection for the depth blit. A
+// non-null result from glXGetProcAddress does NOT prove the current
+// context supports the function - the GLX spec allows a dispatch
+// stub to be returned for unsupported entry points, and Mesa does
+// exactly that (measured during v1.67's testing: a misspelled name
+// returned a callable no-op, the twins were never written, and no
+// error was raised - the error-latch fallback cannot catch that
+// case). The unsuffixed glBlitFramebuffer is supported by OpenGL
+// 3.0 core or by GL_ARB_framebuffer_object; enable the blit only
+// when one of those is established for this context. (The
+// EXT-suffixed blit entry points are a different path and are not
+// loaded here.)
+static bool SMBlitCapable() {
+    const char* ver = (const char*)glGetString(GL_VERSION);
+    if (ver) {
+        int major = 0, minor = 0;
+        if (sscanf(ver, "%d.%d", &major, &minor) == 2 && major >= 3) return true;
+    }
+    const char* ext = (const char*)glGetString(GL_EXTENSIONS);
+    if (ext) {
+        const char* want = "GL_ARB_framebuffer_object";
+        size_t wl = strlen(want);
+        for (const char* p = ext; (p = strstr(p, want)) != NULL; p += wl) {
+            bool leftOk = p == ext || p[-1] == ' ';
+            bool rightOk = p[wl] == '\0' || p[wl] == ' ';
+            if (leftOk && rightOk) return true;
+        }
+    }
+    return false;
+}
+
 static GLuint smTex = 0, smFbo = 0;
 static GLuint smTex2 = 0, smFbo2 = 0; // v1.39: the tight cascade map (Rich only)
 static GLuint smRawTex = 0, smRawFbo = 0, smRawTex2 = 0, smRawFbo2 = 0; // v1.44: raw-depth twins (compare mode off) - true PCSS reads blocker depths from these
 static bool smRawOK = false;
 static bool smBlitOK = true; // v1.67: latched off forever if a depth blit ever reports a GL error - the twin re-render takes over from that frame on
+static bool smBlitCapable = false; // v1.67.1 (review): the context's actual capability, established once at setup - a non-null loader result alone does not prove support (see SMBlitCapable below)
 static bool smTried = false, smOK = false;
 static bool smTightOK = false; // v1.47: the tight map's own verdict - its failure no longer condemns the wide map (audit finding C)
 static int smBuiltSize = 0; // the resolution smTex was built at (v1.33: the map size is a setting)
@@ -1122,6 +1154,13 @@ static bool InitShadowMap() {
         pFramebufferTexture2D = (PFNFBOTEX)SMGetProc("glFramebufferTexture2D");
         pCheckFramebufferStatus = (PFNCHECKFBO)SMGetProc("glCheckFramebufferStatus");
         pBlitFramebuffer = (PFNBLITFBO)SMGetProc("glBlitFramebuffer"); // v1.67: optional, deliberately NOT in the required check below - its absence only costs the twin optimisation
+#ifdef _WIN32
+        { // v1.67.1 (review): wglGetProcAddress reports failure not only as NULL but also as the sentinel values 1, 2, 3 and -1 - none of them is callable, so reject them all
+            uintptr_t pv = (uintptr_t)(void*)pBlitFramebuffer;
+            if (pv == 1 || pv == 2 || pv == 3 || pv == ~(uintptr_t)0) pBlitFramebuffer = 0;
+        }
+#endif
+        smBlitCapable = SMBlitCapable(); // v1.67.1: pointer AND capability - both are required before the blit may run
         if (!pGenFramebuffers || !pBindFramebuffer || !pFramebufferTexture2D || !pCheckFramebufferStatus || !pActiveTexture) return false;
         pGenFramebuffers(1, &smFbo);
     }
@@ -1423,7 +1462,7 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     if (rawFbo != 0) { // v1.44: the raw-depth twin of the comparison map - PCSS reads true blocker depths from it
         PerfTimerBegin(primary ? PT_WIDE_RAW : PT_TIGHT_RAW); // v1.48.1: the raw-depth twin pass (v1.67: whichever way the twin is produced, the segment still prices it)
         bool blitted = false;
-        if (pBlitFramebuffer && smBlitOK) {
+        if (pBlitFramebuffer && smBlitOK && smBlitCapable) {
             // v1.67 (backlog item 2): copy the depths instead of rendering
             // the casters a second time. The comparison pass has just stored
             // the final depths in fbo - polygon offset already applied at
