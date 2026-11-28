@@ -1411,7 +1411,7 @@ medians compared. Report: v1.66/Stage_Report_v1.66.md.
 ## v1.66.1 — benchmark review fixes + the owner's build error (28 Nov 2026)
 
 The owner's first Windows build of v1.66 failed: 'GL_SAMPLES' was not
-declared in main.cpp (BenchSetup) — a GL 3.0-era token the builder's
+declared in main.cpp (BenchSetup) — an OpenGL 1.3 token the builder's
 MinGW headers define but the owner's Code::Blocks MinGW headers do
 not. Fixed by the standing guard rule: main.cpp now defines GL_SAMPLES
 (0x80A9, the specification value) under #ifndef, in the file that uses
@@ -1456,3 +1456,40 @@ scenes 0-1 (frozen-clock harness). Windows-only paths (the swap
 control and the focus guard) are compile-verified only — first real
 exercise is the owner's build and first run. Report:
 v1.66.1/Stage_Report_v1.66.1.md.
+
+## v1.66.2 — benchmark review round 2: CSV migration + fail-closed focus (28 Nov 2026)
+
+Two blocking points from ChatGPT's report-level review of v1.66.1,
+plus a terminology correction. Benchmark-only; no rendering change
+(the whole delta vs v1.66.1 is six hunks inside main.cpp's benchmark
+block and its comments - Staunton.h identical).
+
+- CSV schema migration: BenchFinishRun now compares the existing
+  benchlog.csv's first line against the schema-2 header constant
+  (the header lives in one constant so the check and the writer
+  cannot drift). A mismatch - e.g. a schema-1 file from v1.66 - is
+  rotated aside untouched (benchlog.pre-schema2.csv, then -2, -3...)
+  and a fresh schema-2 file is started; if rotation itself fails,
+  the run is written to benchlog.schema2.csv instead. Schema-2 rows
+  are never appended under a foreign header. Verified end-to-end:
+  a real schema-1 log from the v1.66 builder run was rotated
+  byte-identical and the new file carries the schema-2 header.
+  The same run verified build_label escaping: a label containing a
+  comma and quotes (v1.66.2, "smoke") round-trips through the CSV
+  exactly, via the existing BenchCsvQ quoting.
+- Focus guard fails closed (Windows): if the game window cannot be
+  located at setup, the run is invalid ("focus guard unavailable");
+  if the window never held foreground focus by the end of warmup,
+  the run is invalid ("game window never held foreground focus").
+  A valid=1 now means the focus check was available and passed.
+- Correction: GL_SAMPLES is an OpenGL 1.3 token (multisampling),
+  not GL 3.0-era as the v1.66.1 entry and code comment said; both
+  wordings are fixed. The guard and the value (0x80A9) were already
+  right.
+
+Verified by the builder: Linux build clean; MinGW cross-compile of
+all eight translation units clean; the migration run above (4 rows,
+valid, one-shot consumed). Capture parity was not re-run: the delta
+touches no normal-path code (diff-audited), per the focused-tests
+rule. Windows-only paths remain compile-verified only. Report:
+v1.66.2/Stage_Report_v1.66.2.md.

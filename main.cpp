@@ -448,16 +448,23 @@ void PerfFrameTick() {
 // not be set to 0 is marked invalid; the settings snapshot gains the
 // output-affecting fields (the perf overlay is forced off for the
 // run, panel, theme, fullscreen), and the CSV moves to schema 2.
+// v1.66.2 (review): the writer never appends under a foreign header -
+// a benchlog.csv whose first line is not the schema-2 header is
+// rotated aside untouched and a fresh file started; the focus guard
+// fails closed on Windows (window not found, or focus never acquired
+// before measurement, marks the run invalid).
 
-// v1.66.1: GL_SAMPLES is a GL 3.0-era token the owner's Code::Blocks
-// MinGW headers do not define (the v1.66 build error on his machine) -
-// the standing guard rule: any token beyond the GL_TEXTURE4 era is
-// defined in the file that uses it. The value is the specification's.
+// v1.66.1: GL_SAMPLES is an OpenGL 1.3 token (multisampling) that
+// lives in the extension headers the owner's Code::Blocks MinGW does
+// not ship (the v1.66 build error on his machine) - the standing
+// guard rule: a token the target headers may lack is defined in the
+// file that uses it. The value is the specification's (0x80A9).
+// (Era corrected in v1.66.2 per review: 1.3, not 3.0.)
 #ifndef GL_SAMPLES
 #define GL_SAMPLES 0x80A9
 #endif
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.66.1"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.66.2"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
 static const double BENCH_WARMUP_S = 5.0;
 static const double BENCH_MEASURE_S = 30.0;
 static const int BENCH_MAX_SAMPLES = 65536; // >2000 fps sustained for 30 s: unreachable headroom - hitting it invalidates the run rather than truncating silently
@@ -494,6 +501,11 @@ struct BenchSceneResult {
     int over33 = 0, over50 = 0;
 };
 static BenchSceneResult benchResults[4];
+
+// v1.66.2 (review): the schema-2 header lives in one constant so the
+// write path and the migration check in BenchFinishRun can never
+// drift apart
+static const char BENCH_CSV_HEADER[] = "run_id,timestamp,schema,version,git_sha,build_label,gl_vendor,gl_renderer,gl_version,fb_width,fb_height,refresh_hz,msaa_samples,vsync_extension_present,vsync_set_success,vsync_interval_requested,vsync_interval_reported,vsync_status,renderer,quality,shadows,sceneshadow,post,mapsize,studymap,snapmode,culltight,anim,perf_configured,perf_effective,panel,theme,fullscreen_configured,cine_configured,fpscap_configured,fpscap_effective,perftiming_configured,perftiming_effective,cam_theta,cam_phi,cam_dist,scene,scene_name,warmup_s,measure_s,frames,avg_ms,avg_fps,p95_ms,p99_ms,frames_over_33ms,frames_over_50ms,valid,invalid_reason\n";
 
 static void BenchInvalidate(const string& why) {
     if (!benchInvalid) { benchInvalid = true; benchInvalidReason = why; }
@@ -584,18 +596,52 @@ static void BenchFinalizeScene() {
 }
 
 static void BenchFinishRun() {
-    // the whole block is built in memory, then appended in one write
+    // the whole block is built in memory, then appended in one write.
+    // v1.66.2 (review): schema migration safeguard - rows are only
+    // ever appended under this exact header. An existing benchlog.csv
+    // whose first line differs (e.g. a schema-1 file from v1.66) is
+    // rotated aside untouched and a fresh file is started; if the
+    // rotation itself fails, this run goes to a separate schema-2
+    // file instead. Neither dataset is ever corrupted.
+    const char* benchPath = "benchlog.csv";
     bool needHeader = true;
-    { struct stat st; if (stat("benchlog.csv", &st) == 0 && st.st_size > 0) needHeader = false; }
+    FILE* chk = fopen(benchPath, "rb");
+    if (chk) {
+        char firstLine[4096];
+        if (fgets(firstLine, sizeof(firstLine), chk)) {
+            if (strcmp(firstLine, BENCH_CSV_HEADER) == 0) {
+                needHeader = false; // this schema already: append
+            } else {
+                fclose(chk); chk = NULL;
+                char rotated[64];
+                bool rotatedOk = false;
+                for (int n = 1; n < 100 && !rotatedOk; n++) {
+                    if (n == 1) snprintf(rotated, sizeof(rotated), "benchlog.pre-schema2.csv");
+                    else snprintf(rotated, sizeof(rotated), "benchlog.pre-schema2-%d.csv", n);
+                    FILE* ex = fopen(rotated, "rb");
+                    if (ex) { fclose(ex); continue; }
+                    rotatedOk = (rename(benchPath, rotated) == 0);
+                }
+                if (rotatedOk) printf("[bench] existing benchlog.csv has a different header - rotated to %s, starting a fresh schema-2 file\n", rotated);
+                else {
+                    benchPath = "benchlog.schema2.csv";
+                    struct stat st2;
+                    needHeader = !(stat(benchPath, &st2) == 0 && st2.st_size > 0);
+                    printf("[bench] could not rotate the existing benchlog.csv - writing this run to benchlog.schema2.csv instead\n");
+                }
+            }
+        }
+        if (chk) fclose(chk);
+    }
     string out;
     char buf[1024];
-    if (needHeader) out += "run_id,timestamp,schema,version,git_sha,build_label,gl_vendor,gl_renderer,gl_version,fb_width,fb_height,refresh_hz,msaa_samples,vsync_extension_present,vsync_set_success,vsync_interval_requested,vsync_interval_reported,vsync_status,renderer,quality,shadows,sceneshadow,post,mapsize,studymap,snapmode,culltight,anim,perf_configured,perf_effective,panel,theme,fullscreen_configured,cine_configured,fpscap_configured,fpscap_effective,perftiming_configured,perftiming_effective,cam_theta,cam_phi,cam_dist,scene,scene_name,warmup_s,measure_s,frames,avg_ms,avg_fps,p95_ms,p99_ms,frames_over_33ms,frames_over_50ms,valid,invalid_reason\n";
+    if (needHeader) out += BENCH_CSV_HEADER;
     const char* rendererName = RichActive() ? "Rich" : "Classic";
     for (int s = 0; s < 4; s++) {
         const BenchSceneResult& r = benchResults[s];
-        snprintf(buf, sizeof(buf), "%s,%s,2,v1.66.1,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+        snprintf(buf, sizeof(buf), "%s,%s,2,v1.66.2,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.66.1") + ",";
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.66.2") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
         snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;
@@ -612,9 +658,9 @@ static void BenchFinishRun() {
         out += buf;
         out += BenchCsvQ(benchInvalidReason) + "\n";
     }
-    FILE* f = fopen("benchlog.csv", "a");
-    if (f) { fputs(out.c_str(), f); fclose(f); printf("[bench] results appended to benchlog.csv (run %s)\n", benchRunId.c_str()); }
-    else printf("[bench] ERROR: could not open benchlog.csv for append\n");
+    FILE* f = fopen(benchPath, "a");
+    if (f) { fputs(out.c_str(), f); fclose(f); printf("[bench] results appended to %s (run %s)\n", benchPath, benchRunId.c_str()); }
+    else printf("[bench] ERROR: could not open %s for append\n", benchPath);
     for (int s = 0; s < 4; s++) {
         const BenchSceneResult& r = benchResults[s];
         printf("[bench] scene %d (%s): %d frames, avg %.3f ms (%.1f fps), p95 %.3f ms, p99 %.3f ms\n",
@@ -645,6 +691,9 @@ static void BenchOnFrame() {
 #endif
     if (benchPhase == 0) { // warmup: frames render but are not sampled
         if (now - benchSegStart >= BENCH_WARMUP_S) {
+#ifdef _WIN32
+            if (!benchFocusSeen) BenchInvalidate("game window never held foreground focus"); // v1.66.2 (review): fail closed - measurement may not begin on a window that was never foregrounded
+#endif
             glFinish(); // drain the warmup's work once, then measure clean - never per frame
             benchPhase = 1;
             benchSegStart = now;
@@ -739,7 +788,8 @@ static bool BenchConsume() {
 // no AI, the standard camera locked, and the run's context recorded.
 static void BenchSetup() {
 #ifdef _WIN32
-    benchHwnd = FindWindowA(NULL, STAUNTON_WINDOW_TITLE); // for the focus-loss guard; if the lookup fails the guard simply stays off
+    benchHwnd = FindWindowA(NULL, STAUNTON_WINDOW_TITLE); // for the focus-loss guard
+    if (!benchHwnd) BenchInvalidate("focus guard unavailable (game window not found)"); // v1.66.2 (review): fail closed - a valid run must mean the focus check was available and passed
 #endif
     ui = UI_GAME;
     settings.scene = 0; // runtime only - the saved scene is untouched
