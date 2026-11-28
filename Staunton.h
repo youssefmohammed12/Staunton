@@ -89,6 +89,7 @@ struct Settings {
     char benchlabel[64] = ""; // v1.66.1: the benchmark's build label (settings.txt only): written into benchlog.csv so two builds of the same version (e.g. an A/B pair) can be told apart - set benchlabel=v1.66.1-gate before a run batch. Empty = the CSV falls back to the version string. Persists like any other setting
     int fpscap = 0;      // v1.63: frame-rate cap: 0 = 60, 1 = 120, 2 = unlimited (Graphics tab). The render gate lives in DisplayAll; the 16 ms logic timer is not the only redisplay source (mouse motion posts its own), so without a gate the rate runs away while the camera moves
     int post = 1;        // v1.64: HDR post processing (Graphics tab): 1 = the Rich world renders into a float target and is finished by one composite (bloom, the same ACES curve, gamma, vignette) plus an FXAA pass; 0 = Rich draws straight to the screen exactly as v1.63 did. Rich-only; Classic never engages it, and any init failure falls back to the direct Rich path silently
+    int hdrmsaa = 4;     // v1.69: HDR MSAA sample count (0/2/4) - the world renders into a multisample HDR target and resolves into the post texture before the composite. 4 is the PROVISIONAL default for the review build; the shipped default is decided at the acceptance gate. Rich + Post only; persisted
     int culltight = 0;   // v1.49: tight-cascade caster culling (a Graphics option since v1.50.1, unlabelled in v1.55): 0 = off (the default) - the tight map receives every caster, exactly as before; 1 = casters certainly outside the tight frustum are skipped in the tight passes only. Pixel-identical either way; it only avoids drawing what the tight map cannot see
     // v1.55: the scene-0 shadow-map cache (v1.50) is no longer a setting - it is simply how scene 0 renders, so its field is gone; the v1.54 quantised shadow camera was rejected at its motion gate and is removed entirely
 };
@@ -416,6 +417,23 @@ bool PostBeginWorld();
 void PostComposite();
 bool PostTargetActive(); // the world is rendering into the HDR target this frame (the coordinates draw converts its colours on this)
 bool PostReady();        // the post resources initialised (the Graphics label's honest state)
+// v1.69 (graphics-ceiling Stage 1): the HDR MSAA satellite state, for
+// the Graphics row, the benchmark's schema-3 columns and main.cpp's
+// GL_MULTISAMPLE handling. Effective = the sample count actually in
+// use (0 when the request could not be honoured); Fallback = an
+// eligible request was honoured at a lower count or not at all;
+// Active = MSAA is eligible and in use under the current renderer /
+// post / solo state; FxaaActive likewise for the FXAA pass (the
+// STAUNTON_FXAA=0 diagnostic kill included); MsaaBound = the world
+// is rendering into the multisample target this frame;
+// SkipPresentation consumes the one-frame presentation skip a failed
+// resolve raises - DisplayAll must then skip its UI draw and swap.
+int PostHdrMsaaEffective();
+bool PostHdrMsaaFallback();
+bool PostHdrMsaaActive();
+bool PostFxaaActive();
+bool PostMsaaBound();
+bool PostSkipPresentation();
 void ShaderFlat();
 void ShaderLit();
 void RichBindWhite();

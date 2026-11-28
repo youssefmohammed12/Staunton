@@ -239,12 +239,12 @@ void SaveSettings() {
     // a torn file behind for the next start to half-read
     FILE* f = fopen("settings.txt.tmp", "w");
     if (!f) return;
-    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nbench=%d\nbenchlabel=%s\n",
+    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nbench=%d\nbenchlabel=%s\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.bench, settings.benchlabel);
+            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.bench, settings.benchlabel);
     // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
     // a failed fprintf meant fclose never ran and the handle leaked. The
     // file is closed unconditionally, and the publish is a checked
@@ -290,6 +290,7 @@ void LoadSettings() {
         else if (sscanf(line, "culltight=%d", &v) == 1) settings.culltight = (v != 0) ? 1 : 0;
         else if (sscanf(line, "fpscap=%d", &v) == 1) settings.fpscap = v < 0 ? 0 : v > 2 ? 2 : v; // v1.63
         else if (sscanf(line, "post=%d", &v) == 1) settings.post = v ? 1 : 0; // v1.64
+        else if (sscanf(line, "hdrmsaa=%d", &v) == 1) settings.hdrmsaa = v >= 4 ? 4 : v >= 2 ? 2 : 0; // v1.69: clamped DOWN to the nearest valid count (3 -> 2, 1 -> 0)
         else if (sscanf(line, "bench=%d", &v) == 1) settings.bench = (v != 0) ? 1 : 0; // v1.66: one-shot benchmark request (consumed at startup)
         else if (strncmp(line, "benchlabel=", 11) == 0) { strncpy(settings.benchlabel, line + 11, 63); settings.benchlabel[63] = 0; size_t bl = strlen(settings.benchlabel); while (bl && (settings.benchlabel[bl - 1] == '\n' || settings.benchlabel[bl - 1] == '\r')) settings.benchlabel[--bl] = 0; } // v1.66.1: the benchmark's build label
     }
@@ -347,6 +348,8 @@ void OnDisplay() {
     LiveScene LS;
     ComputeLiveScene(LS);
     bool postBound = PostBeginWorld(); // v1.64: binds the HDR world target when Post is on (Rich only, never in solo mode); false = the direct path, exactly as before. It must be decided before the clear - the target has to be bound when the clear lands
+    bool msWorld = postBound && PostMsaaBound(); // v1.69: the world renders into the multisample target this frame
+    if (msWorld) glEnable(GL_MULTISAMPLE); // v1.69: multisample rasterization must be ON for the world pass whenever the MS target is bound - the quality-based state above disables it at Low, which would silently alias the very edges MSAA exists to smooth. The quality-based state is restored after the coordinates draw, before the composite
     if (postBound) glClearColor(powf(LS.bg[0], 2.2f), powf(LS.bg[1], 2.2f), powf(LS.bg[2], 2.2f), 1); // v1.64: the clear colour is a display value - inside the HDR target it is written linear, like every other world colour path (the linear inventory, item 3)
     else glClearColor(LS.bg[0], LS.bg[1], LS.bg[2], 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
@@ -394,6 +397,7 @@ void OnDisplay() {
     RichEnd();
     glDisable(GL_TEXTURE_2D);
     DrawCoordinates(); // v1.64: still fixed-function and still here - but with the HDR target bound it lands inside the world image and is finished with it (its colours convert at the source, in DrawCoordinates itself)
+    if (msWorld) { if (settings.quality >= 1) glEnable(GL_MULTISAMPLE); else glDisable(GL_MULTISAMPLE); } // v1.69: restore the quality-based state for everything after the world pass (the coordinates above drew into the MS target too, so the restore belongs here, not at the resolve)
     if (postBound) { PerfTimerBegin(PT_COMP); PostComposite(); PerfTimerEnd(PT_COMP); } // v1.64: bloom, the one tone map, gamma and vignette into the LDR intermediate, then FXAA to the screen. The HUD and menus draw after this in DisplayAll, untouched. v1.68: PT_COMP brackets the composite (Stage 0) - a no-op unless perftiming=1
     PerfTimerFrameEnd(); // v1.48.1
 }
@@ -476,7 +480,7 @@ void PerfFrameTick() {
 #define GL_SAMPLES 0x80A9
 #endif
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.68"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.69"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
 static const double BENCH_WARMUP_S = 5.0;
 static const double BENCH_MEASURE_S = 30.0;
 static const int BENCH_MAX_SAMPLES = 65536; // >2000 fps sustained for 30 s: unreachable headroom - hitting it invalidates the run rather than truncating silently
@@ -512,13 +516,21 @@ struct BenchSceneResult {
     int frames = 0;
     double avgMs = 0.0, avgFps = 0.0, p95Ms = 0.0, p99Ms = 0.0;
     int over33 = 0, over50 = 0;
+    // v1.69 (schema 3): the HDR MSAA / FXAA state captured when this
+    // scene's measurement interval OPENED (after warmup) - the fields
+    // are defined as the start-of-interval configuration; a mid-
+    // interval effective change invalidates the run instead of
+    // rewriting a scene's row (see BenchOnFrame)
+    int msaaReq = 0, msaaEff = 0, msaaActive = 0, msaaFallback = 0, fxaaActive = 0;
 };
+static int benchMsaaSnapEff = 0; // v1.69: the effective count the live measurement must keep matching
 static BenchSceneResult benchResults[4];
 
-// v1.66.2 (review): the schema-2 header lives in one constant so the
+// v1.66.2 (review): the schema header lives in one constant so the
 // write path and the migration check in BenchFinishRun can never
-// drift apart
-static const char BENCH_CSV_HEADER[] = "run_id,timestamp,schema,version,git_sha,build_label,gl_vendor,gl_renderer,gl_version,fb_width,fb_height,refresh_hz,msaa_samples,vsync_extension_present,vsync_set_success,vsync_interval_requested,vsync_interval_reported,vsync_status,renderer,quality,shadows,sceneshadow,post,mapsize,studymap,snapmode,culltight,anim,perf_configured,perf_effective,panel,theme,fullscreen_configured,cine_configured,fpscap_configured,fpscap_effective,perftiming_configured,perftiming_effective,cam_theta,cam_phi,cam_dist,scene,scene_name,warmup_s,measure_s,frames,avg_ms,avg_fps,p95_ms,p99_ms,frames_over_33ms,frames_over_50ms,valid,invalid_reason\n";
+// drift apart. v1.69: schema 3 - five HDR MSAA / FXAA columns after
+// msaa_samples (which keeps its GLUT meaning)
+static const char BENCH_CSV_HEADER[] = "run_id,timestamp,schema,version,git_sha,build_label,gl_vendor,gl_renderer,gl_version,fb_width,fb_height,refresh_hz,msaa_samples,hdr_msaa_requested,hdr_msaa_effective,hdr_msaa_active,hdr_msaa_fallback,fxaa_active,vsync_extension_present,vsync_set_success,vsync_interval_requested,vsync_interval_reported,vsync_status,renderer,quality,shadows,sceneshadow,post,mapsize,studymap,snapmode,culltight,anim,perf_configured,perf_effective,panel,theme,fullscreen_configured,cine_configured,fpscap_configured,fpscap_effective,perftiming_configured,perftiming_effective,cam_theta,cam_phi,cam_dist,scene,scene_name,warmup_s,measure_s,frames,avg_ms,avg_fps,p95_ms,p99_ms,frames_over_33ms,frames_over_50ms,valid,invalid_reason\n";
 
 static void BenchInvalidate(const string& why) {
     if (!benchInvalid) { benchInvalid = true; benchInvalidReason = why; }
@@ -645,7 +657,7 @@ static void BenchFinishRun() {
     // ever appended under this exact header. An existing benchlog.csv
     // whose first line differs (e.g. a schema-1 file from v1.66) is
     // rotated aside untouched and a fresh file is started; if the
-    // rotation itself fails, this run goes to a separate schema-2
+    // rotation itself fails, this run goes to a separate schema-3
     // file instead. Neither dataset is ever corrupted.
     // v1.66.3 (review): the fallback destination is chosen with the
     // same header validation (BenchCsvState) - a fallback file that
@@ -661,21 +673,21 @@ static void BenchFinishRun() {
         char rotated[64];
         bool rotatedOk = false;
         for (int n = 1; n < 100 && !rotatedOk; n++) {
-            if (n == 1) snprintf(rotated, sizeof(rotated), "benchlog.pre-schema2.csv");
-            else snprintf(rotated, sizeof(rotated), "benchlog.pre-schema2-%d.csv", n);
+            if (n == 1) snprintf(rotated, sizeof(rotated), "benchlog.pre-schema3.csv");
+            else snprintf(rotated, sizeof(rotated), "benchlog.pre-schema3-%d.csv", n);
             FILE* ex = fopen(rotated, "rb");
             if (ex) { fclose(ex); continue; }
             rotatedOk = (rename(benchPath, rotated) == 0);
         }
         if (rotatedOk) {
-            printf("[bench] existing benchlog.csv has a different header - rotated to %s, starting a fresh schema-2 file\n", rotated);
+            printf("[bench] existing benchlog.csv has a different header - rotated to %s, starting a fresh schema-3 file\n", rotated);
             // benchlog.csv no longer exists: needHeader stays true
         } else {
             static char fallback[64];
             benchPath = NULL;
             for (int n = 1; n < 100 && !benchPath; n++) {
-                if (n == 1) snprintf(fallback, sizeof(fallback), "benchlog.schema2.csv");
-                else snprintf(fallback, sizeof(fallback), "benchlog.schema2-%d.csv", n);
+                if (n == 1) snprintf(fallback, sizeof(fallback), "benchlog.schema3.csv");
+                else snprintf(fallback, sizeof(fallback), "benchlog.schema3-%d.csv", n);
                 int fs = BenchCsvState(fallback);
                 if (fs == 2) continue; // foreign header there too: preserve it, move on
                 needHeader = (fs == 1);
@@ -692,11 +704,11 @@ static void BenchFinishRun() {
     const char* rendererName = RichActive() ? "Rich" : "Classic";
     for (int s = 0; s < 4; s++) {
         const BenchSceneResult& r = benchResults[s];
-        snprintf(buf, sizeof(buf), "%s,%s,2,v1.68,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+        snprintf(buf, sizeof(buf), "%s,%s,3,v1.69,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.68") + ",";
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.69") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
-        snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
+        snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, r.msaaReq, r.msaaEff, r.msaaActive, r.msaaFallback, r.fxaaActive, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;
         out += BenchCsvQ(benchVsyncStatus) + ",";
         snprintf(buf, sizeof(buf), "%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,0,%d,%d,%d,%d,%d,off (bench),%d,0,%.1f,%.1f,%.1f,%d,",
@@ -753,6 +765,15 @@ static void BenchOnFrame() {
                 if (cw > 0 && ch > 0) { benchFbW = cw; benchFbH = ch; benchSizeKnown = true; }
             }
             glFinish(); // drain the warmup's work once, then measure clean - never per frame
+            { // v1.69: the measurement interval opens - snapshot the HDR MSAA / FXAA state this scene's row will report (start-of-interval configuration by definition)
+                BenchSceneResult& sr = benchResults[benchSceneIdx];
+                sr.msaaReq = settings.hdrmsaa;
+                sr.msaaEff = PostHdrMsaaEffective();
+                sr.msaaActive = PostHdrMsaaActive() ? 1 : 0;
+                sr.msaaFallback = PostHdrMsaaFallback() ? 1 : 0;
+                sr.fxaaActive = PostFxaaActive() ? 1 : 0;
+                benchMsaaSnapEff = sr.msaaEff;
+            }
             benchPhase = 1;
             benchSegStart = now;
             benchLastStamp = now;
@@ -766,6 +787,21 @@ static void BenchOnFrame() {
             }
         }
         return;
+    }
+    // v1.69: the defensive effective-state check - ANY change of the
+    // effective HDR MSAA count during measurement invalidates the
+    // run (the resolve-failure hook in DisplayAll is the immediate
+    // signal for that one cause; this check is the guarantee that
+    // covers every transition, expected or not). Startup fallback
+    // stays valid: the snapshot was taken after warmup.
+    {
+        int curEff = PostHdrMsaaEffective();
+        if (curEff != benchMsaaSnapEff) {
+            char rb[160];
+            snprintf(rb, sizeof(rb), "HDR MSAA effective changed mid-measurement (scene %d: %d -> %d)", benchSceneIdx, benchMsaaSnapEff, curEff);
+            BenchInvalidate(rb);
+            benchMsaaSnapEff = curEff;
+        }
     }
     // measurement: the delta since the previous frame's stamp is that
     // frame's full cost, buffer swap included
@@ -930,6 +966,10 @@ void DisplayAll() {
     if (benchActive) BenchOnFrame(); // v1.66: stamps the frame and drives the run's phases (may end the process at the run's end)
     PerfFrameTick();
     OnDisplay();
+    if (PostSkipPresentation()) { // v1.69: an HDR MSAA resolve failed inside that OnDisplay - present nothing this frame (no UI draw, no swap: a swapped back buffer is not guaranteed to hold the previous frame). The next frame renders single-sample and presents normally
+        if (benchActive) BenchInvalidate("HDR MSAA resolve failed during the run");
+        return;
+    }
     if (ui == UI_MENU) DrawMenu();
     else if (ui == UI_CONTROLS) DrawControls();
     else if (ui == UI_SETTINGS) DrawSettings();

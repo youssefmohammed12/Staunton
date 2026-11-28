@@ -1134,6 +1134,27 @@ void RichSetMaterial(float rough, float envAmt) {
 #ifndef GL_SAMPLES
 #define GL_SAMPLES 0x80A9
 #endif
+#ifndef GL_MAX_SAMPLES
+#define GL_MAX_SAMPLES 0x8D57
+#endif
+#ifndef GL_MAX_RENDERBUFFER_SIZE
+#define GL_MAX_RENDERBUFFER_SIZE 0x84E8
+#endif
+#ifndef GL_RENDERBUFFER_SAMPLES
+#define GL_RENDERBUFFER_SAMPLES 0x8CAB
+#endif
+#ifndef GL_READ_FRAMEBUFFER
+#define GL_READ_FRAMEBUFFER 0x8CA8
+#endif
+#ifndef GL_DRAW_FRAMEBUFFER
+#define GL_DRAW_FRAMEBUFFER 0x8CA9
+#endif
+#ifndef GL_READ_FRAMEBUFFER_BINDING
+#define GL_READ_FRAMEBUFFER_BINDING 0x8CAA
+#endif
+#ifndef GL_DRAW_FRAMEBUFFER_BINDING
+#define GL_DRAW_FRAMEBUFFER_BINDING 0x8CA6
+#endif
 #ifndef GL_FRAMEBUFFER_COMPLETE
 #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
 #endif
@@ -1148,6 +1169,9 @@ typedef void (*PFNPOSTBINDRB)(GLenum, GLuint);
 typedef void (*PFNPOSTRBSTORAGE)(GLenum, GLenum, GLsizei, GLsizei);
 typedef void (*PFNPOSTFBORB)(GLenum, GLenum, GLenum, GLuint);
 typedef void (*PFNPOSTDELRB)(GLsizei, const GLuint*);
+typedef void (*PFNPOSTRBSTORAGEMULTI)(GLenum, GLsizei, GLenum, GLsizei, GLsizei); // v1.69
+typedef void (*PFNPOSTBLITFBO)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum); // v1.69
+typedef void (*PFNPOSTGETRBPARAM)(GLenum, GLenum, GLint*); // v1.69
 static PFNPOSTGENFBO pPostGenFbo = 0;
 static PFNPOSTBINDFBO pPostBindFbo = 0;
 static PFNPOSTFBOTEX pPostFboTex = 0;
@@ -1158,6 +1182,9 @@ static PFNPOSTBINDRB pPostBindRb = 0;
 static PFNPOSTRBSTORAGE pPostRbStorage = 0;
 static PFNPOSTFBORB pPostFboRb = 0;
 static PFNPOSTDELRB pPostDelRb = 0;
+static PFNPOSTRBSTORAGEMULTI pPostRbStorageMulti = 0; // v1.69
+static PFNPOSTBLITFBO pPostBlitFbo = 0;               // v1.69
+static PFNPOSTGETRBPARAM pPostGetRbParam = 0;         // v1.69
 
 static GLuint postFbo = 0, postTex = 0, postDepthRb = 0, postStencilRb = 0;
 static GLuint ldrFbo = 0, ldrTex = 0;
@@ -1170,6 +1197,20 @@ static int postW = 0, postH = 0;         // the size the live resources were bui
 static int postFailW = -1, postFailH = -1; // a size that already failed init - not retried until the size changes
 static bool postOK = false;
 static float postBloomAmt = 0.55f; // STAUNTON_BLOOM overrides it for measurement runs (the solo/TESTRICH env-hook precedent); unset, this is the shipped value
+
+// v1.69 (graphics-ceiling Stage 1): the HDR MSAA satellite. These
+// resources are deliberately NOT part of the post lifecycle above -
+// their failure must never tear the single-sample pipeline down, so
+// they have their own build/free and their own latches, and the
+// latches live outside the resource functions entirely (a resize
+// frees and rebuilds resources; it must never clear a latch).
+static GLuint msFbo = 0, msColorRb = 0, msDepthRb = 0, msStencilRb = 0;
+static int postMsaaEffective = 0;      // the sample count actually in use (0 = single-sample)
+static bool postMsaaFallback = false;  // an eligible request was honoured lower, or not at all
+static bool msaaSessionLatch = false;  // permanent for the session: set when 2x cannot be established or a resolve fails
+static int postBuiltMsaaRequest = -1;  // the settings.hdrmsaa the satellite was last built for (-1 = nothing built)
+static bool postMsaaBound = false;     // the world is rendering into msFbo this frame
+static bool postSkipFlag = false;      // a resolve failed: DisplayAll must skip this frame's presentation
 
 static const char* POST_VS =
     "#version 120\n"
@@ -1284,7 +1325,204 @@ static GLuint PostMakeTex(int w, int h, GLint internal) {
     return t;
 }
 
+// v1.69: the MSAA entry points load through the same wgl/glX path as
+// the rest of the post pipeline, with the wglGetProcAddress sentinels
+// (1, 2, 3, -1) rejected - they are not NULL but not callable either.
+static void* PostMsGetProc(const char* name) {
+    void* p = RichGetProc(name);
+#ifdef _WIN32
+    if (p == (void*)1 || p == (void*)2 || p == (void*)3 || p == (void*)-1) return NULL;
+#endif
+    return p;
+}
+
+// v1.69: capability evidence for the resolve path - a GL >= 3.0
+// version string, or the GL_ARB_framebuffer_object token (the
+// scenes.cpp Item 2 pattern, SMBlitCapable).
+static bool PostMsaaCapable() {
+    const char* ver = (const char*)glGetString(GL_VERSION);
+    if (ver) {
+        int major = 0, minor = 0;
+        if (sscanf(ver, "%d.%d", &major, &minor) == 2 && major >= 3) return true;
+    }
+    const char* ext = (const char*)glGetString(GL_EXTENSIONS);
+    if (ext) {
+        const char* want = "GL_ARB_framebuffer_object";
+        size_t wl = strlen(want);
+        for (const char* p = ext; (p = strstr(p, want)) != NULL; p += wl) {
+            bool leftOk = p == ext || p[-1] == ' ';
+            bool rightOk = p[wl] == '\0' || p[wl] == ' ';
+            if (leftOk && rightOk) return true;
+        }
+    }
+    return false;
+}
+
+static void PostFreeMsaa() {
+    if (msFbo && pPostDelFbo) pPostDelFbo(1, &msFbo);
+    if (msColorRb && pPostDelRb) pPostDelRb(1, &msColorRb);
+    if (msDepthRb && pPostDelRb) pPostDelRb(1, &msDepthRb);
+    if (msStencilRb && pPostDelRb) pPostDelRb(1, &msStencilRb);
+    msFbo = msColorRb = msDepthRb = msStencilRb = 0;
+    postMsaaEffective = 0;
+    postBuiltMsaaRequest = -1;
+    postMsaaBound = false;
+}
+
+// v1.69: one ladder candidate. Exact-count admission is deliberate
+// policy: glRenderbufferStorageMultisample treats its count as a
+// MINIMUM, so an allocation returning more samples than requested is
+// rejected and cleaned up like any other failure - a 2x request must
+// never silently become 4x under a GPU budget. Every renderbuffer's
+// actual count is queried (two in the packed layout, three in the
+// separate depth/stencil fallback) and all must equal the candidate.
+// On false, everything the attempt created is deleted.
+static bool PostMsaaTryCandidate(int samples, int w, int h) {
+    while (glGetError() != GL_NO_ERROR) {} // drained: the verdict below is this candidate's own
+    GLuint fbo = 0, colorRb = 0, depthRb = 0, stencilRb = 0;
+    pPostGenFbo(1, &fbo); pPostGenRb(1, &colorRb); pPostGenRb(1, &depthRb);
+    bool ok = fbo && colorRb && depthRb;
+    bool separate = false;
+    GLint colorSamples = -1;
+    if (ok) {
+        pPostBindRb(GL_RENDERBUFFER, colorRb);
+        pPostRbStorageMulti(GL_RENDERBUFFER, samples, GL_RGBA16F, w, h);
+        pPostGetRbParam(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &colorSamples);
+        pPostBindRb(GL_RENDERBUFFER, depthRb);
+        pPostRbStorageMulti(GL_RENDERBUFFER, samples, GL_DEPTH24_STENCIL8, w, h);
+        GLint depthSamples = -1;
+        pPostGetRbParam(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &depthSamples);
+        ok = glGetError() == GL_NO_ERROR && colorSamples == samples && depthSamples == samples;
+        if (!ok) { // the packed layout failed: separate depth + stencil, three exact counts
+            pPostDelRb(1, &depthRb); depthRb = 0;
+            pPostGenRb(1, &depthRb); pPostGenRb(1, &stencilRb);
+            if (depthRb && stencilRb) {
+                while (glGetError() != GL_NO_ERROR) {}
+                pPostBindRb(GL_RENDERBUFFER, depthRb);
+                pPostRbStorageMulti(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, w, h);
+                GLint d2 = -1; pPostGetRbParam(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &d2);
+                pPostBindRb(GL_RENDERBUFFER, stencilRb);
+                pPostRbStorageMulti(GL_RENDERBUFFER, samples, GL_STENCIL_INDEX8, w, h);
+                GLint s2 = -1; pPostGetRbParam(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &s2);
+                ok = glGetError() == GL_NO_ERROR && colorSamples == samples && d2 == samples && s2 == samples;
+                separate = ok;
+            }
+        }
+    }
+    if (ok) {
+        pPostBindFbo(GL_FRAMEBUFFER, fbo);
+        pPostFboRb(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colorRb);
+        if (separate) {
+            pPostFboRb(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthRb);
+            pPostFboRb(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, stencilRb);
+        } else {
+            pPostFboRb(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depthRb);
+        }
+        ok = pPostCheckFbo(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && glGetError() == GL_NO_ERROR;
+        pPostBindFbo(GL_FRAMEBUFFER, 0);
+    }
+    pPostBindRb(GL_RENDERBUFFER, 0);
+    if (!ok) {
+        if (fbo) pPostDelFbo(1, &fbo);
+        if (colorRb) pPostDelRb(1, &colorRb);
+        if (depthRb) pPostDelRb(1, &depthRb);
+        if (stencilRb) pPostDelRb(1, &stencilRb);
+        return false;
+    }
+    msFbo = fbo; msColorRb = colorRb; msDepthRb = depthRb; msStencilRb = stencilRb;
+    return true;
+}
+
+// v1.69: (re)build the satellite for the CURRENT settings.hdrmsaa, or
+// idle it (request Off). The ladder is 4x -> 2x: a 4x failure steps
+// down WITHOUT latching; only a 2x failure (or a resolve failure)
+// latches the session. Owns postMsaaEffective / postMsaaFallback /
+// postBuiltMsaaRequest.
+static void PostBuildMsaa(int w, int h) {
+    PostFreeMsaa();
+    int requested = settings.hdrmsaa;
+    postBuiltMsaaRequest = requested;
+    postMsaaFallback = false;
+    if (requested <= 0) return;
+    if (msaaSessionLatch) { postMsaaFallback = true; return; }
+    if (!pPostRbStorageMulti) pPostRbStorageMulti = (PFNPOSTRBSTORAGEMULTI)PostMsGetProc("glRenderbufferStorageMultisample");
+    if (!pPostBlitFbo) pPostBlitFbo = (PFNPOSTBLITFBO)PostMsGetProc("glBlitFramebuffer");
+    if (!pPostGetRbParam) pPostGetRbParam = (PFNPOSTGETRBPARAM)PostMsGetProc("glGetRenderbufferParameteriv");
+    if (!pPostRbStorageMulti || !pPostBlitFbo || !pPostGetRbParam || !PostMsaaCapable()) {
+        postMsaaFallback = true; msaaSessionLatch = true;
+        fprintf(stderr, "Post: HDR MSAA unavailable (entry points missing, or GL < 3.0 without GL_ARB_framebuffer_object) - single-sample for this session\n");
+        return;
+    }
+    GLint maxSamples = 0, maxRbSize = 0;
+    glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
+    glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRbSize);
+    if (maxRbSize > 0 && (w > maxRbSize || h > maxRbSize)) {
+        postMsaaFallback = true; msaaSessionLatch = true;
+        fprintf(stderr, "Post: HDR MSAA unavailable at %dx%d (GL_MAX_RENDERBUFFER_SIZE %d) - single-sample for this session\n", w, h, (int)maxRbSize);
+        return;
+    }
+    int ladder[2]; int n = 0;
+    if (requested >= 4) { ladder[n++] = 4; ladder[n++] = 2; } else ladder[n++] = 2;
+    for (int i = 0; i < n; i++) {
+        int cand = ladder[i];
+        if (maxSamples > 0 && cand > maxSamples) continue;
+        if (PostMsaaTryCandidate(cand, w, h)) {
+            postMsaaEffective = cand;
+            postMsaaFallback = cand != requested;
+            fprintf(stderr, "Post: HDR MSAA %dx active at %dx%d%s\n", cand, w, h, postMsaaFallback ? " (stepped down from the request)" : "");
+            return;
+        }
+    }
+    postMsaaFallback = true; msaaSessionLatch = true;
+    fprintf(stderr, "Post: HDR MSAA could not allocate %dx at %dx%d - single-sample for this session\n", requested, w, h);
+}
+
+// v1.69: step 0 of the composite - resolve the multisample target
+// into the single-sample post texture. Colour only: nothing
+// downstream reads the world depth/stencil (the shadow maps are
+// separate targets). Scissor is disabled around the blit (a leftover
+// scissor box would clip it) and the READ/DRAW bindings are restored
+// afterwards. On any GL error: the session latches MSAA off, the
+// satellite is freed, and the presentation skip is raised - the
+// stale post texture is never composited.
+static bool PostResolveMsaa() {
+    GLint readIn = 0, drawIn = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readIn);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawIn);
+    GLboolean scissorWas = glIsEnabled(GL_SCISSOR_TEST);
+    if (scissorWas) glDisable(GL_SCISSOR_TEST);
+    while (glGetError() != GL_NO_ERROR) {}
+    pPostBindFbo(GL_READ_FRAMEBUFFER, msFbo);
+    pPostBindFbo(GL_DRAW_FRAMEBUFFER, postFbo);
+    pPostBlitFbo(0, 0, postW, postH, 0, 0, postW, postH, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    GLenum err = glGetError();
+    pPostBindFbo(GL_READ_FRAMEBUFFER, (GLuint)readIn);
+    pPostBindFbo(GL_DRAW_FRAMEBUFFER, (GLuint)drawIn);
+    if (scissorWas) glEnable(GL_SCISSOR_TEST);
+    if (err != GL_NO_ERROR) {
+        msaaSessionLatch = true;
+        PostFreeMsaa();
+        postMsaaFallback = true;
+        postSkipFlag = true;
+        pPostBindFbo(GL_FRAMEBUFFER, 0);
+        fprintf(stderr, "Post: HDR MSAA resolve failed (GL error 0x%x) - latched off for the session; the frame is not presented\n", err);
+        return false;
+    }
+    return true;
+}
+
+// v1.69: the STAUNTON_FXAA diagnostic kill (config 4 of the Stage 1
+// acceptance matrix - MSAA with FXAA off, isolating the two edge
+// treatments). Mirrors the STAUNTON_BLOOM precedent: read once,
+// shipped value unaffected when unset.
+static bool PostFxaaEnvOff() {
+    static int cached = -1;
+    if (cached < 0) { const char* e = getenv("STAUNTON_FXAA"); cached = (e && e[0] == '0') ? 1 : 0; }
+    return cached != 0;
+}
+
 static void PostFreeResources() {
+    PostFreeMsaa(); // v1.69: the satellite dies with the pipeline's resources; its latch (above) does not
     if (pPostBindFbo) pPostBindFbo(GL_FRAMEBUFFER, 0);
     GLuint fb[4] = {postFbo, ldrFbo, bloomFboA, bloomFboB};
     for (int i = 0; i < 4; i++) if (fb[i] && pPostDelFbo) pPostDelFbo(1, &fb[i]);
@@ -1387,6 +1625,14 @@ static bool PostInitResources(int w, int h) {
 }
 
 bool PostReady() { return postOK; }
+
+// v1.69: the HDR MSAA satellite's public state (Staunton.h)
+int PostHdrMsaaEffective() { return postMsaaEffective; }
+bool PostHdrMsaaFallback() { return postMsaaFallback; }
+bool PostHdrMsaaActive() { return postMsaaEffective > 0 && postOK && settings.post && RichActive() && soloIdx < 0; }
+bool PostFxaaActive() { return postOK && settings.post && RichActive() && soloIdx < 0 && postFxaaProg != 0 && !PostFxaaEnvOff(); }
+bool PostMsaaBound() { return postMsaaBound; }
+bool PostSkipPresentation() { bool s = postSkipFlag; postSkipFlag = false; return s; }
 bool PostTargetActive() { return g_postBound; }
 
 bool PostBeginWorld() {
@@ -1397,7 +1643,14 @@ bool PostBeginWorld() {
         PostFreeResources();
         if (!PostInitResources(winW, winH)) { postFailW = winW; postFailH = winH; return false; }
     }
-    pPostBindFbo(GL_FRAMEBUFFER, postFbo);
+    // v1.69: the HDR MSAA satellite follows the request live - a
+    // changed setting (or satellite resources freed by the resize
+    // above) rebuilds or idles it here; a latched session never
+    // retries. The world then renders into the multisample target
+    // when one is in use, the single-sample target otherwise.
+    if (settings.hdrmsaa != postBuiltMsaaRequest && !msaaSessionLatch) PostBuildMsaa(postW, postH);
+    postMsaaBound = postMsaaEffective > 0 && msFbo != 0;
+    pPostBindFbo(GL_FRAMEBUFFER, postMsaaBound ? msFbo : postFbo);
     g_postBound = true;
     return true;
 }
@@ -1414,6 +1667,15 @@ static void PostQuad() {
 void PostComposite() {
     if (!g_postBound) return;
     g_postBound = false;
+    // v1.69, step 0: resolve the multisample world target into the
+    // single-sample post texture. On failure PostResolveMsaa has
+    // latched MSAA off and raised the presentation skip - return
+    // without compositing the stale texture (DisplayAll skips the
+    // frame's UI draw and swap).
+    if (postMsaaBound) {
+        postMsaaBound = false;
+        if (!PostResolveMsaa()) return;
+    }
     int w = postW, h = postH;
     int bw = w / 4 < 1 ? 1 : w / 4, bh = h / 4 < 1 ? 1 : h / 4;
     // v1.64.1: GL_COLOR_BUFFER_BIT is deliberately NOT in this mask. The
@@ -1475,7 +1737,7 @@ void PostComposite() {
     }
     // 3) composite: HDR + bloom -> ACES -> gamma -> vignette, into the
     //    LDR intermediate (or straight to the screen if FXAA is absent)
-    bool useFxaa = postFxaaProg != 0;
+    bool useFxaa = postFxaaProg != 0 && !PostFxaaEnvOff(); // v1.69: STAUNTON_FXAA=0 is the acceptance matrix's diagnostic kill
     pPostBindFbo(GL_FRAMEBUFFER, useFxaa ? ldrFbo : 0);
     glViewport(0, 0, w, h);
     pUseProgram(postCompProg);

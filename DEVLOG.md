@@ -1679,3 +1679,33 @@ report writer, and the Begin/End pair at the single composite call
 site - all no-ops unless perftiming=1. The bench CSV is unchanged
 (schema 2; segments live in perftiming.log, as they always have).
 No visual change of any kind.
+
+## v1.69 — graphics-ceiling Stage 1: HDR MSAA (28 Nov 2026)
+
+The world now renders into a multisample HDR target and resolves
+(colour only, GL_NEAREST, equal dimensions) into the existing post
+texture; bloom, the composite and FXAA run unchanged downstream.
+The setting is `hdrmsaa` (0/2/4, persisted; Graphics row 13, presets
+gain it as a fifth component - Low Off, Medium 2x, High 4x; the
+default 4x is provisional for the review build). The multisample
+resources are satellites of the post pipeline, never part of it:
+their failure frees only themselves and can never take the
+single-sample path down. Admission is exact-count only - the spec
+lets an allocation return MORE samples than requested, and a 2x
+request silently becoming 4x would break the GPU budget's meaning;
+every renderbuffer's actual count is queried (two in the packed
+depth/stencil layout, three in the separate fallback). The ladder
+is 4x -> 2x without a latch; only a 2x failure or a resolve failure
+latches MSAA off for the session, and the latches live outside the
+resource lifecycle so a resize cannot clear them. GL_MULTISAMPLE is
+force-enabled for the world pass whenever the MS target is bound
+(at Low quality the quality rule disables it, which would silently
+alias the result) and restored after the coordinates draw. A failed
+resolve never composites the stale texture: the frame's
+presentation is skipped outright (DisplayAll draws no UI and swaps
+nothing), and the next frame presents single-sample. The bench CSV
+moves to schema 3 (five HDR MSAA / FXAA columns after msaa_samples,
+captured at the START of each scene's measurement interval; any
+mid-interval effective change invalidates the run). STAUNTON_FXAA=0
+is the acceptance matrix's diagnostic kill. Brief:
+Stage1_HDR_MSAA_Brief.md Rev 5 (four ChatGPT review rounds).

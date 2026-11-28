@@ -369,22 +369,22 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 14; // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. v1.63: + the frame-rate cap row - 13 rows no longer fit at 34 px above the explanation text, so the page returns to the 31 px pitch (draw and RowAt agree). v1.64: + the post-processing row - 14 rows at 31 px would put Back on top of the explanation text at the default window height, so the pitch tightens to 29 px (draw and RowAt agree)
+const int GRAPHICS_ROWS = 15; // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. v1.63: + the frame-rate cap row - 13 rows no longer fit at 34 px above the explanation text, so the page returns to the 31 px pitch (draw and RowAt agree). v1.64: + the post-processing row - 14 rows at 31 px would put Back on top of the explanation text at the default window height, so the pitch tightens to 29 px (draw and RowAt agree). v1.69: + the HDR MSAA row - 15 rows at 29 px would put Back at the explanation line, so the pitch tightens to 27 px, which lands Back within a pixel of where 14 rows at 29 px put it (draw and RowAt agree)
 
 // The preset architecture (v1.33): a preset is just a named bundle of
 // the four tier options under it. The label is computed live - the
 // moment any option diverges from every bundle, the preset reads
 // Custom. {shadows, sceneshadow, detail, mapsize index}
-static const int PRESET_VALS[3][4] = { {1, 0, 0, 0}, {2, 1, 1, 1}, {2, 1, 2, 2} };
+static const int PRESET_VALS[3][5] = { {1, 0, 0, 0, 0}, {2, 1, 1, 1, 2}, {2, 1, 2, 2, 4} }; // v1.69: the fifth component is HDR MSAA (Low Off, Medium 2x, High 4x)
 static const int PRESET_MAPSIZE[3] = {512, 1024, 2048};
 
 static int MapSizeIdx() { return settings.mapsize <= 512 ? 0 : settings.mapsize <= 1024 ? 1 : 2; }
 
 static int CurrentPreset() { // 0 Low, 1 Medium, 2 High, -1 Custom
-    int cur[4] = {settings.shadows, settings.sceneshadow, settings.quality, MapSizeIdx()};
+    int cur[5] = {settings.shadows, settings.sceneshadow, settings.quality, MapSizeIdx(), settings.hdrmsaa};
     for (int p = 0; p < 3; p++) {
         bool match = true;
-        for (int k = 0; k < 4; k++) if (cur[k] != PRESET_VALS[p][k]) match = false;
+        for (int k = 0; k < 5; k++) if (cur[k] != PRESET_VALS[p][k]) match = false;
         if (match) return p;
     }
     return -1;
@@ -395,6 +395,7 @@ static void ApplyPreset(int p) {
     settings.sceneshadow = PRESET_VALS[p][1];
     settings.quality = PRESET_VALS[p][2];
     settings.mapsize = PRESET_MAPSIZE[PRESET_VALS[p][3]];
+    settings.hdrmsaa = PRESET_VALS[p][4]; // v1.69
 }
 
 string GraphicsRowLabel(int i) {
@@ -412,7 +413,16 @@ string GraphicsRowLabel(int i) {
         case 10: return string("Tight culling: ") + (settings.culltight ? "On" : "Off"); // v1.55: an ordinary option now - no test label
         case 11: return string("Frame rate: ") + (settings.fpscap == 0 ? "60" : settings.fpscap == 1 ? "120" : "Unlimited"); // v1.63
         case 12: return string("Post processing: ") + (settings.post ? (PostReady() ? "On" : "On (unavailable)") : "Off"); // v1.64: the label follows the pipeline actually in use, like the Renderer row - On with failed resources would be a lie
-        case 13: return "Back";
+        case 13: { // v1.69: the label follows the EFFECTIVE state, like the Post row - the bare request would lie after a step-down or a session latch
+            string s = string("HDR MSAA: ") + (settings.hdrmsaa == 0 ? string("Off") : to_string(settings.hdrmsaa) + "x");
+            if (settings.hdrmsaa > 0) {
+                if (PostHdrMsaaActive()) { if (PostHdrMsaaEffective() != settings.hdrmsaa) s += " (" + to_string(PostHdrMsaaEffective()) + "x active)"; }
+                else if (PostHdrMsaaFallback()) s += " (unavailable)";
+                else s += " (inactive)";
+            }
+            return s;
+        }
+        case 14: return "Back";
     }
     return "";
 }
@@ -445,8 +455,8 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
     text = ""; note = ""; vis = -1; cost = 0;
     switch (i) {
         case 0: { int p = CurrentPreset();
-            if (p < 0) { text = "Your own mix of the four options below."; break; }
-            text = "Sets Piece shadows, Scene shadows, Scene detail and Shadow map in one go.";
+            if (p < 0) { text = "Your own mix of the five options below."; break; }
+            text = "Sets Piece shadows, Scene shadows, Scene detail, Shadow map and HDR MSAA in one go.";
             if (p == 2) { vis = 4; cost = RichActive() ? 5 : 3; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; }
             break; }
         case 1:
@@ -512,7 +522,15 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else if (RichActive()) { text = "Bloom on the brightest highlights, the tone curve and a soft vignette in one finishing pass, then FXAA smoothing."; vis = 2; cost = 2; note = "Rich only"; }
             else { text = "Only works with the Rich renderer - no effect under the current settings."; vis = 0; cost = 0; }
             break;
-        case 13: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
+        case 13: // v1.69: HDR MSAA smooths the HDR picture's edges before the tone map, inside the Rich + Post path only - under anything else the row says so (the v1.57 effective-renderer rule, the Post row's pattern). The meters rate the count actually in use
+            if (settings.hdrmsaa == 0) { text = "The HDR picture is drawn once per pixel - FXAA alone softens the edges afterwards."; vis = 0; cost = 0; }
+            else if (!settings.post || !RichActive()) { text = "Only works with Rich + Post processing - no effect under the current settings."; vis = 0; cost = 0; }
+            else if (PostHdrMsaaFallback() && PostHdrMsaaEffective() == 0) { text = "This machine could not give the HDR picture a multisample target - single-sample this session."; vis = 0; cost = 0; }
+            else if (PostHdrMsaaEffective() > 0 && PostHdrMsaaEffective() < settings.hdrmsaa) { text = "Running at 2x this session - the requested count could not be allocated here."; vis = 2; cost = 1; note = "Rich + Post only"; }
+            else if (settings.hdrmsaa == 2) { text = "The HDR picture is sampled twice per pixel - steadier edges on pieces, board and furniture."; vis = 2; cost = 1; note = "Rich + Post only"; }
+            else { text = "The HDR picture is sampled four times per pixel - the cleanest edges, above all in motion."; vis = 3; cost = 2; note = "Rich + Post only"; }
+            break;
+        case 14: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
             text = "Meters: Visual impact is how much an option changes the picture; Performance cost is the rendering work it adds.";
             break;
     }
@@ -558,6 +576,7 @@ void GraphicsAdjust(int dir) {
         case 10: if (dir != 0) settings.culltight = settings.culltight ? 0 : 1; break;
         case 11: settings.fpscap = (settings.fpscap + dir + 3) % 3; break; // v1.63
         case 12: if (dir != 0) settings.post = settings.post ? 0 : 1; break; // v1.64
+        case 13: { static const int mv[3] = {0, 2, 4}; int mi = settings.hdrmsaa >= 4 ? 2 : settings.hdrmsaa == 2 ? 1 : 0; settings.hdrmsaa = mv[(mi + dir + 3) % 3]; break; } // v1.69
     }
     SaveSettings();
     EnsureTiersForSettings();
@@ -773,7 +792,7 @@ void DrawGraphics() {
     StrokeTextCentered(winW / 2.0f, winH * 0.76f, "GRAPHICS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
     float topY = GraphicsTopY(); // v1.50.1
     for (int i = 0; i < GRAPHICS_ROWS; i++) {
-        float y = topY - i * 29; // v1.64: 29 px pitch for 14 rows (v1.63 had 31 for 13); RowAt is passed the same 29
+        float y = topY - i * 27; // v1.69: 27 px pitch for 15 rows (v1.64 had 29 for 14); RowAt is passed the same 27
         string label = GraphicsRowLabel(i);
         if (i < GRAPHICS_ROWS - 1) {
             DrawSettingRow(winW / 2.0f, y, label, i == graphicsSel, i, big);
@@ -1310,7 +1329,7 @@ void OnMouse(int button, int state_, int x, int y) {
             }
             if (ui == UI_GRAPHICS) {
                 int r;
-                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 29)) {
+                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 27)) {
                     graphicsSel = r;
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
                     else {
@@ -1367,7 +1386,7 @@ void OnPassiveMotion(int x, int y) {
         if (r != pauseSel) { pauseSel = r; glutPostRedisplay(); }
     } else if (ui == UI_SETTINGS && RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
         if (r != settingsSel) { settingsSel = r; glutPostRedisplay(); }
-    } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 29)) {
+    } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 27)) {
         if (r != graphicsSel) { graphicsSel = r; glutPostRedisplay(); }
     } else if (ui == UI_TESTS) { // v1.51
         int r = TestsRowAt(x, y);
