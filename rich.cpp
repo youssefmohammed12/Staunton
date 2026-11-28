@@ -207,8 +207,9 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "        vec3 diff0 = pow(gl_LightSource[0].diffuse.rgb, vec3(2.2));\n"
     "        vec3 amb = pow(gl_LightSource[0].ambient.rgb, vec3(2.2)) * uAmb + diff0 * 0.12;\n"
     "        vec3 col = alb * amb * ao;\n"
-        "        float shf = 1.0;\n"
-    "        if (uShadow > 0.5 && vShCoord.w > 0.0) {\n"
+        "        float shGate = smoothstep(uShGate.x, uShGate.y, abs(normalize(vWorldN).y));\n" // v1.65 (backlog item 1): the receiver gate is evaluated FIRST, and the whole shadow block below runs only where the gate is nonzero - where it is zero the final mix discards shf anyway (mix(1.0, shf, 0.0) == 1.0 == the initialised shf), so the samples were pure waste on near-vertical surfaces. No epsilon, no approximation: smoothstep is exactly 0 at and below its lower edge
+    "        float shf = 1.0;\n"
+    "        if (shGate > 0.0 && uShadow > 0.5 && vShCoord.w > 0.0) {\n"
     "            vec2 pk[12];\n"
     "            pk[0] = vec2(-0.94, -0.40); pk[1] = vec2(0.94, 0.40); pk[2] = vec2(-0.66, 0.54); pk[3] = vec2(0.66, -0.54);\n"
     "            pk[4] = vec2(-0.28, -0.83); pk[5] = vec2(0.28, 0.83); pk[6] = vec2(-0.10, 0.42); pk[7] = vec2(0.10, -0.42);\n"
@@ -291,7 +292,7 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "                }\n"
     "            }\n"
     "        }\n"
-"        shf = mix(1.0, shf, smoothstep(uShGate.x, uShGate.y, abs(normalize(vWorldN).y)));\n"
+"        shf = mix(1.0, shf, shGate);\n" // v1.65: same mix, gate computed once above
     "        vec3 F0 = mix(vec3(0.04), alb, metal);\n" // v1.60: GGX replaces Blinn-Phong - an energy-aware direct-light split within the existing model: each light's diffuse is scaled by kD = (1 - F)(1 - metal) with that light's own Fresnel; the ambient term, the 1.25 calibration and the matte gate are unchanged
     "        vec3 Fh0;\n"
     "        vec3 sp0 = SpecGGX(N, V, L, rough, F0, Fh0);\n"

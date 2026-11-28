@@ -1352,3 +1352,15 @@ dominant beat that read as a distracting strobe through the bloom. Rates
 slowed ~3x to 3.7 / 1.9 (scenes.cpp, the v1.35 fire block); the flicker depth
 (0.28) and base (0.82) are unchanged, so the fire's character is the same,
 just calm. Owner judges the rate on his screen; more or less is one number.
+
+## v1.65 — backlog Item 1: shadow receiver-gate early-out (28 Nov)
+
+The world shader now evaluates the receiver gate FIRST and runs the shadow
+block only where shGate > 0.0; where the gate is zero the final mix discarded
+shf anyway, so the skipped samples were pure waste on near-vertical surfaces.
+Item 1 only — nothing else from the backlog, and nothing that re-opens a
+settled fix (the owner's v1.54 boundary). Parity vs v1.64.3 on the builder's
+harness: HDR world dumps BIT-EQUAL on all four scenes; captures 0 px post-on
+and 0 px post-off on all four; compiles x5. Performance is UNPROVEN until
+the owner's Quadro measurement — if it shows no gain, the branch comes back
+out. Report: v1.65/Stage_Report_v1.65.md.
