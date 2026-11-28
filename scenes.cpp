@@ -1277,7 +1277,9 @@ const ShadowConfig& CurrentShadowCfg() { return SHADOW_CFG[settings.scene]; }
 // the heavy one. The same segments are bracketed as before: the four
 // shadow-map sub-passes inside RenderShadowMapEx, the scene draw
 // (PT_SCENE, map passes included) and the post-scene stretch (PT_POST:
-// fallbacks, frame, board, pieces) in OnDisplay.
+// fallbacks, frame, board, pieces) in OnDisplay. v1.68 (graphics-ceiling
+// Stage 0): PT_COMP separately brackets PostComposite() - bloom, the
+// tone map, gamma, vignette and FXAA - which PT_POST never covered.
 //
 // v1.48.1/v1.48.2 measured with GL timer queries - and on the owner's
 // Quadro that path produced no output at all, across two different
@@ -1327,7 +1329,7 @@ static void PTReport() {
     double maps = 0.0; bool mapsAny = false;
     for (int p = PT_WIDE_CMP; p <= PT_TIGHT_RAW; p++) if (ms[p] >= 0.0) { maps += ms[p]; mapsAny = true; }
     char seg[96];
-    const char* names[PT_COUNT] = {"wide-cmp", "wide-raw", "tight-cmp", "tight-raw", "scene", "post"};
+    const char* names[PT_COUNT] = {"wide-cmp", "wide-raw", "tight-cmp", "tight-raw", "scene", "post", "comp"};
     for (int p = 0; p < PT_COUNT; p++) {
         if (ms[p] >= 0.0) snprintf(seg, sizeof(seg), "  %s %.3f ms (n=%ld)\n", names[p], ms[p], ptCnt[p]);
         else snprintf(seg, sizeof(seg), "  %s n/a\n", names[p]);

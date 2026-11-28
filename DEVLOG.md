@@ -1664,3 +1664,18 @@ byte-identical to the reference. Benchmark smoke run: valid rows,
 version v1.67.1. Item 2's performance verdict is still the
 owner's: three valid Quadro runs of the corrected build against
 the v1.66.4/5 baseline. Report: v1.67.1/Stage_Report_v1.67.1.md.
+
+## v1.68 — graphics-ceiling Stage 0: the post chain gets its own timer (28 Nov 2026)
+
+The graphics-ceiling programme (plan Rev 3, approved by ChatGPT and
+the owner) opens with measurement honesty. The per-pass profiler's
+PT_POST segment ends before RichEnd(), DrawCoordinates() and
+PostComposite(), so the bloom / tone-map / gamma / vignette / FXAA
+stretch was in the whole-frame numbers but in no segment. Stage 0
+adds PT_COMP as a separate timer bracketing PostComposite() in
+OnDisplay (PT_POST is not repurposed). The segment rides the existing
+machinery: one enum entry (Staunton.h), one name ("comp") in the
+report writer, and the Begin/End pair at the single composite call
+site - all no-ops unless perftiming=1. The bench CSV is unchanged
+(schema 2; segments live in perftiming.log, as they always have).
+No visual change of any kind.

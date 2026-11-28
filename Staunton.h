@@ -558,7 +558,7 @@ const ShadowConfig& CurrentShadowCfg();
 void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWorld, unsigned int tex2, const float* mat2, float halfWorld2, unsigned int rawTex, unsigned int rawTex2, float corrU, float corrV, float corrU2, float corrV2, float lightDist);
 // v1.48.1: per-pass GPU profiler (core in scenes.cpp; markers in the shadow
 // passes there and around the visible-draw segments in OnDisplay)
-enum { PT_WIDE_CMP = 0, PT_WIDE_RAW, PT_TIGHT_CMP, PT_TIGHT_RAW, PT_SCENE, PT_POST, PT_COUNT };
+enum { PT_WIDE_CMP = 0, PT_WIDE_RAW, PT_TIGHT_CMP, PT_TIGHT_RAW, PT_SCENE, PT_POST, PT_COMP, PT_COUNT }; // v1.68: PT_COMP = PostComposite (graphics-ceiling Stage 0)
 void PerfTimerFrameBegin();
 void PerfTimerBegin(int pass);
 void PerfTimerEnd(int pass);
