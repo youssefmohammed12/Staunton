@@ -1762,3 +1762,29 @@ works on the caller's active unit and saves/restores only its 2D
 binding, which makes unit preservation true by construction. The
 audit's preservation assertion now checks the binding (the only
 state the walk can move). No behaviour change anywhere else.
+
+## v1.71 — Stage 3: grain-derived roughness + wood detail normal (28 Nov 2026)
+
+The board and frame stop using flat roughness overrides in Rich.
+Two generated 512² ARM maps (board base 0.85, frame base 0.38)
+carry the game's own grain pattern in the roughness channel,
+centred on the flat values they replace; AO stays neutral and
+metal zero. The uRough = -1 sentinel switches the shader to the
+maps; envAmt is unchanged. A shared generated detail normal
+(mean tilt 4.79° at the calibrated strength) serves board +
+frame behind the new Graphics row "Board detail" (default On) -
+an experiment that can lose. The High-quality board tiles get
+real texture coordinates (a conditional TexturedCube; Classic
+keeps glutSolidCube), because the GLUT cube emits no UVs and the
+maps need them. The board block captures the actual unit-1/2
+texture bindings before binding the generated maps and restores
+them before the pieces - the shader samples ARM unconditionally,
+so the room draw's leftover bindings are part of the state.
+One disclosed deviation: the raw grain pattern is texel-scale
+hash noise, so the generators smooth the blended field first
+(wrap-aware box blur, radius 4, two passes); the comparison
+evidence is in the stage report. Diagnostics (inert unless set):
+STAUNTON_ROUGH_FLAT (the full v1.70.1 state - byte-identical
+captures in all four scenes), STAUNTON_GEOM_ONLY,
+STAUNTON_UV_CHECK, STAUNTON_ROUGH_TEST. Brief Rev 5, five review
+rounds; report in the builder's v1.71 folder.

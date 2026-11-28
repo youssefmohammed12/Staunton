@@ -369,7 +369,7 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 17; // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. v1.63: + the frame-rate cap row - 13 rows no longer fit at 34 px above the explanation text, so the page returns to the 31 px pitch (draw and RowAt agree). v1.64: + the post-processing row - 14 rows at 31 px would put Back on top of the explanation text at the default window height, so the pitch tightens to 29 px (draw and RowAt agree). v1.69: + the HDR MSAA row - 15 rows at 29 px would put Back at the explanation line, so the pitch tightens to 27 px, which lands Back within a pixel of where 14 rows at 29 px put it (draw and RowAt agree). v1.69.1: + the FXAA row (the owner's ask - comparing MSAA with and without FXAA must not need an environment variable) - 16 rows at 27 px would crowd the explanation line, so the pitch tightens to 25 px and Back lands at the same height as before (draw and RowAt agree). v1.70: + the aniso filtering row - 17 rows at 25 px would crowd the explanation line, so the pitch tightens to 24 px (Back lands at the same height again; draw and RowAt agree)
+const int GRAPHICS_ROWS = 18; // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. v1.63: + the frame-rate cap row - 13 rows no longer fit at 34 px above the explanation text, so the page returns to the 31 px pitch (draw and RowAt agree). v1.64: + the post-processing row - 14 rows at 31 px would put Back on top of the explanation text at the default window height, so the pitch tightens to 29 px (draw and RowAt agree). v1.69: + the HDR MSAA row - 15 rows at 29 px would put Back at the explanation line, so the pitch tightens to 27 px, which lands Back within a pixel of where 14 rows at 29 px put it (draw and RowAt agree). v1.69.1: + the FXAA row (the owner's ask - comparing MSAA with and without FXAA must not need an environment variable) - 16 rows at 27 px would crowd the explanation line, so the pitch tightens to 25 px and Back lands at the same height as before (draw and RowAt agree). v1.70: + the aniso filtering row - 17 rows at 25 px would crowd the explanation line, so the pitch tightens to 24 px (Back lands at the same height again; draw and RowAt agree). v1.71: + the board detail row - 18 rows at 24 px would crowd the explanation line, so the pitch tightens to 22 px (draw and RowAt agree)
 
 // The preset architecture (v1.33): a preset is just a named bundle of
 // the four tier options under it. The label is computed live - the
@@ -431,7 +431,8 @@ string GraphicsRowLabel(int i) {
             else snprintf(buf, sizeof(buf), "Aniso filtering: %dx", settings.aniso);
             return string(buf);
         }
-        case 16: return "Back";
+        case 16: return string("Board detail: ") + (settings.boarddetail ? "On" : "Off"); // v1.71 (Stage 3): the generated wood relief on board + frame (Rich only)
+        case 17: return "Back";
     }
     return "";
 }
@@ -551,7 +552,12 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else if (AnisoEffective() < settings.aniso) { text = "Sharper sampling along angled surfaces, capped by this hardware at the level shown. Works in Classic and Rich."; vis = AnisoEffective() >= 4 ? 2 : 1; cost = 1; note = "Classic + Rich"; }
             else { text = "Sharper sampling along angled surfaces keeps distant textures clear - the Garden grass and the far side of the board gain most. Works in Classic and Rich."; vis = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : 1; cost = settings.aniso >= 8 ? 2 : 1; note = "Classic + Rich"; }
             break;
-        case 16: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
+        case 16: // v1.71 (Stage 3): the detail normal experiment - a generated relief from the game's own grain; Rich only, and deliberately losable
+            if (!RichActive()) { text = "A faint wood relief on the board and frame, made from the game's own grain. Rich renderer only."; vis = 0; cost = 0; note = "Rich only"; }
+            else if (settings.boarddetail) { text = "A faint wood relief on the board and frame, made from the game's own grain - it catches the light as the camera moves."; vis = 1; cost = 0; note = "Rich only"; }
+            else { text = "The board and frame shade from flat normals - no relief."; vis = 0; cost = 0; note = "Rich only"; }
+            break;
+        case 17: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
             text = "Meters: Visual impact is how much an option changes the picture; Performance cost is the rendering work it adds.";
             break;
     }
@@ -600,6 +606,7 @@ void GraphicsAdjust(int dir) {
         case 13: { static const int mv[3] = {0, 2, 4}; int mi = settings.hdrmsaa >= 4 ? 2 : settings.hdrmsaa == 2 ? 1 : 0; settings.hdrmsaa = mv[(mi + dir + 3) % 3]; break; } // v1.69
         case 14: if (dir != 0) settings.fxaa = settings.fxaa ? 0 : 1; break; // v1.69.1
         case 15: { static const int av[4] = {1, 2, 4, 8}; int ai = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : settings.aniso >= 2 ? 1 : 0; if (dir != 0) { settings.aniso = av[(ai + dir + 4) % 4]; AnisoApplyAll(); } break; } // v1.70: re-applies live through the texture registry
+        case 16: if (dir != 0) settings.boarddetail = settings.boarddetail ? 0 : 1; break; // v1.71: read live by the board block every frame - no apply step needed
     }
     SaveSettings();
     EnsureTiersForSettings();
@@ -815,7 +822,7 @@ void DrawGraphics() {
     StrokeTextCentered(winW / 2.0f, winH * 0.76f, "GRAPHICS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
     float topY = GraphicsTopY(); // v1.50.1
     for (int i = 0; i < GRAPHICS_ROWS; i++) {
-        float y = topY - i * 24; // v1.70: 24 px pitch for 17 rows (v1.69.1 had 25 for 16); RowAt is passed the same 24
+        float y = topY - i * 22; // v1.71: 22 px pitch for 18 rows (v1.70 had 24 for 17); RowAt is passed the same 22
         string label = GraphicsRowLabel(i);
         if (i < GRAPHICS_ROWS - 1) {
             DrawSettingRow(winW / 2.0f, y, label, i == graphicsSel, i, big);
@@ -1352,7 +1359,7 @@ void OnMouse(int button, int state_, int x, int y) {
             }
             if (ui == UI_GRAPHICS) {
                 int r;
-                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 24)) {
+                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 22)) {
                     graphicsSel = r;
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
                     else {
@@ -1409,7 +1416,7 @@ void OnPassiveMotion(int x, int y) {
         if (r != pauseSel) { pauseSel = r; glutPostRedisplay(); }
     } else if (ui == UI_SETTINGS && RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
         if (r != settingsSel) { settingsSel = r; glutPostRedisplay(); }
-    } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 24)) {
+    } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 22)) {
         if (r != graphicsSel) { graphicsSel = r; glutPostRedisplay(); }
     } else if (ui == UI_TESTS) { // v1.51
         int r = TestsRowAt(x, y);

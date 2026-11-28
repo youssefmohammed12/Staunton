@@ -232,6 +232,13 @@ bool benchActive = false;
 // inline in Staunton.h since v1.66.1 so the normal path carries no
 // cross-unit call; it reads the flag above.)
 
+// v1.71 (Stage 3) diagnostics: STAUNTON_ROUGH_FLAT restores the full
+// v1.70.1 board block (original cube, positive overrides, captured
+// bindings untouched); STAUNTON_GEOM_ONLY takes only the new geometry
+// with the old materials, isolating the diffuse-grain side effect.
+static bool RoughFlatMode() { static int c = -1; if (c < 0) { const char* e = getenv("STAUNTON_ROUGH_FLAT"); c = (e && e[0] == '1') ? 1 : 0; } return c == 1; }
+static bool GeomOnlyMode()  { static int c = -1; if (c < 0) { const char* e = getenv("STAUNTON_GEOM_ONLY");  c = (e && e[0] == '1') ? 1 : 0; } return c == 1; }
+
 void SaveSettings() {
     // v1.61 (audit): write to a temporary file and rename over the real
     // one, checking the write and close results - the old code wrote
@@ -239,12 +246,12 @@ void SaveSettings() {
     // a torn file behind for the next start to half-read
     FILE* f = fopen("settings.txt.tmp", "w");
     if (!f) return;
-    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nbench=%d\nbenchlabel=%s\n",
+    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nbench=%d\nbenchlabel=%s\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.bench, settings.benchlabel);
+            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.boarddetail, settings.bench, settings.benchlabel);
     // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
     // a failed fprintf meant fclose never ran and the handle leaked. The
     // file is closed unconditionally, and the publish is a checked
@@ -293,6 +300,7 @@ void LoadSettings() {
         else if (sscanf(line, "hdrmsaa=%d", &v) == 1) settings.hdrmsaa = v >= 4 ? 4 : v >= 2 ? 2 : 0; // v1.69: clamped DOWN to the nearest valid count (3 -> 2, 1 -> 0)
         else if (sscanf(line, "fxaa=%d", &v) == 1) settings.fxaa = v ? 1 : 0; // v1.69.1
         else if (sscanf(line, "aniso=%d", &v) == 1) settings.aniso = v >= 8 ? 8 : v >= 4 ? 4 : v >= 2 ? 2 : 1; // v1.70: the REQUESTED value, snapped to a valid level; hardware limits never write back over it
+        else if (sscanf(line, "boarddetail=%d", &v) == 1) settings.boarddetail = v ? 1 : 0; // v1.71
         else if (sscanf(line, "bench=%d", &v) == 1) settings.bench = (v != 0) ? 1 : 0; // v1.66: one-shot benchmark request (consumed at startup)
         else if (strncmp(line, "benchlabel=", 11) == 0) { strncpy(settings.benchlabel, line + 11, 63); settings.benchlabel[63] = 0; size_t bl = strlen(settings.benchlabel); while (bl && (settings.benchlabel[bl - 1] == '\n' || settings.benchlabel[bl - 1] == '\r')) settings.benchlabel[--bl] = 0; } // v1.66.1: the benchmark's build label
     }
@@ -386,10 +394,46 @@ void OnDisplay() {
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
 
     RichSetSurface(0.0f, 0.0f, 1.30f); // frame, board and pieces each get their own material (v1.36, split v1.36.2)
-    RichSetMaterial(0.38f, 0.35f); // the frame: lacquer, its reflection softened
+    // v1.71 (Stage 3, brief Rev 5 section 3.3): Rich-only material state
+    // management for the frame/board. The shader samples ARM
+    // unconditionally, so the bindings the room draw left on units 1/2
+    // ARE the pre-stage state: capture them before any Stage 3 bind,
+    // return the selector to unit 0 immediately, and in full mode only,
+    // substitute the generated maps for the frame/board and restore the
+    // captured state before the pieces. The diagnostics never change a
+    // binding. Classic never enters this path.
+    const bool s3Rich = RichActive();
+    const bool s3Full = s3Rich && !RoughFlatMode() && !GeomOnlyMode();
+    GLint s3CapNor = 0, s3CapArm = 0;
+    if (s3Rich && pActiveTexture) {
+        pActiveTexture(GL_TEXTURE1); glGetIntegerv(GL_TEXTURE_BINDING_2D, &s3CapNor);
+        pActiveTexture(GL_TEXTURE2); glGetIntegerv(GL_TEXTURE_BINDING_2D, &s3CapArm);
+        pActiveTexture(GL_TEXTURE0);
+    }
+    if (s3Full && pActiveTexture) {
+        if (settings.boarddetail) { pActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, boardNorTex); }
+        pActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, frameArmTex);
+        pActiveTexture(GL_TEXTURE0);
+    }
+    if (s3Full) {
+        if (settings.boarddetail) RichSetSurface(0.0f, 1.0f, 1.30f); // the detail normal serves frame + board
+        RichSetMaterial(-1.0f, 0.35f); // the frame: map-driven roughness now (was the flat 0.38 lacquer), envAmt unchanged
+    } else RichSetMaterial(0.38f, 0.35f); // the frame: lacquer, its reflection softened
     DrawFrame();
-    RichSetMaterial(0.85f, 0.10f); // the board top: satin - a flat expanse turns the lacquer's reflection into a sheen band at grazing angles
+    if (s3Full && pActiveTexture) {
+        pActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, boardArmTex);
+        pActiveTexture(GL_TEXTURE0);
+        RichSetMaterial(-1.0f, 0.10f); // the board top: map-driven (was the flat 0.85 satin)
+    } else RichSetMaterial(0.85f, 0.10f); // the board top: satin - a flat expanse turns the lacquer's reflection into a sheen band at grazing angles
     DrawBoard();
+    if (s3Full) { // restore the captured state before the shadow continuation and the pieces
+        if (pActiveTexture) {
+            pActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, (GLuint)s3CapNor);
+            pActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, (GLuint)s3CapArm);
+            pActiveTexture(GL_TEXTURE0);
+        }
+        RichSetSurface(0.0f, 0.0f, 1.30f); // hasNor back to 0 for the pieces
+    }
     ApplyBoardShadowMap(); // the scene's shadow map, continued onto the board top (flagged by DrawScene)
     if (settings.shadows == 2 && !PiecesCastIntoMap()) DrawProjectedShadows(); // v1.45 (S3): in Rich the pieces cast into the shadow map instead - never both, or every piece shadow doubles
 
@@ -708,7 +752,7 @@ static void BenchFinishRun() {
         const BenchSceneResult& r = benchResults[s];
         snprintf(buf, sizeof(buf), "%s,%s,3,v1.70.1,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.70.1") + ",";
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.71") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
         snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, r.msaaReq, r.msaaEff, r.msaaActive, r.msaaFallback, r.fxaaActive, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;
@@ -1027,6 +1071,10 @@ void InitGraphics(int argc, char** argv) {
     LoadRoomModels();
     InitRichRenderer();
     MakeWoodTexture(grainTex, 512, 0.96f, 0.96f, 0.96f, 0.83f, 0.83f, 0.83f); // v1.70: the grain grows to 512 (Stage 3 builds on it)
+    MakeGrainArmTexture(boardArmTex, 0.85f, 0.20f, true);  // v1.71 (Stage 3): grain ARM centred on the board's flat 0.85
+    MakeGrainArmTexture(frameArmTex, 0.38f, 0.16f, false); // v1.71: centred on the frame's flat 0.38
+    MakeGrainNormalTexture(boardNorTex, 0.008f);           // v1.71: strength calibrated by STAUNTON_ROUGH_TEST (mean tilt target 3-6 deg)
+    if (getenv("STAUNTON_ROUGH_TEST")) RoughSelfTest();    // v1.71 diagnostic (inert when unset)
     MakeGrassTexture();
     if (getenv("STAUNTON_MIP_TEST")) { MipSelfTest(); MipRenderParityProbe(); } // v1.70 diagnostics: the numeric chain tests + the magnification parity probe (inert when unset)
     if (getenv("STAUNTON_ANISO_AUDIT")) AnisoAuditRun();  // v1.70 diagnostic: every surface texture's driver-side anisotropy

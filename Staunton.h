@@ -92,6 +92,7 @@ struct Settings {
     int hdrmsaa = 4;     // v1.69: HDR MSAA sample count (0/2/4) - the world renders into a multisample HDR target and resolves into the post texture before the composite. 4 is the PROVISIONAL default for the review build; the shipped default is decided at the acceptance gate. Rich + Post only; persisted
     int fxaa = 1;        // v1.69.1: the FXAA pass switch (Graphics row) - the owner's ask: comparing MSAA with and without FXAA must not need an environment variable. The STAUNTON_FXAA=0 diagnostic kill still overrides it. Rich + Post only; persisted
     int aniso = 8;       // v1.70: anisotropic filtering REQUESTED value (1 = off, 2/4/8) - the hardware may honour less; the effective value is computed from capability and never written back over the request. Both renderers (shared texture loaders); persisted
+    int boarddetail = 1; // v1.71 (Stage 3): the generated wood detail normal on the board + frame (Rich only; the ARM grain roughness is NOT toggled by this); persisted
     int culltight = 0;   // v1.49: tight-cascade caster culling (a Graphics option since v1.50.1, unlabelled in v1.55): 0 = off (the default) - the tight map receives every caster, exactly as before; 1 = casters certainly outside the tight frustum are skipped in the tight passes only. Pixel-identical either way; it only avoids drawing what the tight map cannot see
     // v1.55: the scene-0 shadow-map cache (v1.50) is no longer a setting - it is simply how scene 0 renders, so its field is gone; the v1.54 quantised shadow camera was rejected at its motion gate and is removed entirely
 };
@@ -282,6 +283,7 @@ extern const float MODEL_SHADOW_R[7];
 extern GLuint woodLightTex;
 extern GLuint woodDarkTex;
 extern GLuint grainTex;
+extern GLuint boardArmTex, frameArmTex, boardNorTex; // v1.71 (Stage 3): generated grain ARM maps + the shared detail normal
 extern GLuint grassTex;
 extern GLuint pieceListsHi[7];
 extern GLuint pieceListsLo[7];
@@ -410,6 +412,10 @@ float WoodHash(float x, float y);
 // so the semantic is explicit at every call site.
 enum TexSemantic { TEX_COLOUR, TEX_NORMAL, TEX_DATA };
 void MakeWoodTexture(GLuint& tex, int S, float baseR, float baseG, float baseB, float darkR, float darkG, float darkB);
+void MakeGrainArmTexture(GLuint& tex, float base, float amp, bool boardMap); // v1.71 (Stage 3)
+void MakeGrainNormalTexture(GLuint& tex, float strength);                    // v1.71 (Stage 3)
+void RoughSelfTest();                                                        // v1.71 diagnostic (STAUNTON_ROUGH_TEST)
+void TexturedCube();                                                         // v1.71 (Stage 3): unit cube with per-face normals + UVs
 void MakeGrassTexture();
 GLuint LoadBmpTexture(const char* path, TexSemantic sem = TEX_COLOUR);
 // v1.70: anisotropy state for the Graphics row - capability-checked

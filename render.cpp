@@ -274,6 +274,7 @@ const float MODEL_SHADOW_R[7] = {0, 0.21f, 0.27f, 0.24f, 0.24f, 0.26f, 0.27f};
 // (and the board frame).
 GLuint woodLightTex = 0, woodDarkTex = 0;
 GLuint grainTex = 0, grassTex = 0; // v1.13: neutral grain for squares/stone, mottled grass
+GLuint boardArmTex = 0, frameArmTex = 0, boardNorTex = 0; // v1.71 (Stage 3): generated at startup (InitBoardTextures)
 
 float WoodHash(float x, float y) {
     float v = sinf(x * 12.9898f + y * 78.233f) * 43758.5453f;
@@ -577,14 +578,261 @@ void AnisoAuditRun() {
             (int)gSurfaceTex.size(), gAnisoEff, bad, glGetError() == GL_NO_ERROR ? "none" : "PRESENT");
 }
 
+// ------------------------------------------------------------------
+// v1.71 (Stage 3): grain-derived roughness + the wood detail normal.
+// The brief (Stage3_Grain_Roughness_Brief.md Rev 5) governs; the short
+// version: the board and frame stop using flat roughness overrides in
+// Rich and instead sample generated ARM maps whose G channel is the
+// game's own grain pattern, centred on the flat values they replace
+// (board 0.85, frame 0.38), so the grazing sheen breaks up along the
+// grain. A shared detail normal, derived from the same pattern, is
+// the owner's experiment (settings.boarddetail). Classic never sees
+// any of it.
+// ------------------------------------------------------------------
+
+// The grain ring computation, extracted verbatim from MakeWoodTexture
+// (which now calls this; its output is unchanged - Classic byte-parity
+// in the stage verification is the proof).
+static float GrainPattern(float u, float v) {
+    float warp = 0.5f * WoodHash(u * 6, v * 6) + 0.25f * WoodHash(u * 24, v * 24);
+    float rings = sinf(6.28318f * (u * 14.0f + warp * 1.2f + 0.3f * sinf(v * 18.8496f)));
+    return powf(0.5f + 0.5f * rings, 1.6f);
+}
+
+// The pattern is not periodic (WoodHash), and the generated maps
+// repeat, so the generators sample it through the standard four-
+// corner wrap blend: tileable by construction. MakeWoodTexture keeps
+// the RAW pattern - the blend exists only here (brief section 3.4).
+static float BlendedGrainAt(float u, float v) {
+    float w00 = (1.0f - u) * (1.0f - v), w10 = u * (1.0f - v);
+    float w01 = (1.0f - u) * v,         w11 = u * v;
+    return w00 * GrainPattern(u, v)         + w10 * GrainPattern(u - 1.0f, v)
+         + w01 * GrainPattern(u, v - 1.0f)  + w11 * GrainPattern(u - 1.0f, v - 1.0f);
+}
+
+static const int ROUGH_S = 512;
+static float gBlendField[ROUGH_S * ROUGH_S];       // the blended pattern, computed once
+static bool  gBlendReady = false;
+static float gBlendMean = 0.0f;
+static float gBlurTmp[ROUGH_S * ROUGH_S];
+static void BuildBlendField() {
+    if (gBlendReady) return;
+    for (int y = 0; y < ROUGH_S; y++)
+        for (int x = 0; x < ROUGH_S; x++)
+            gBlendField[y * ROUGH_S + x] = BlendedGrainAt(x / (float)ROUGH_S, y / (float)ROUGH_S);
+    // The raw pattern carries texel-scale hash noise (the warp terms) -
+    // measured at build time: interior adjacent steps in G up to ~50
+    // bytes and normal steps past 90 degrees, i.e. speckle, not relief.
+    // A wrap-aware separable box blur (radius 4, two passes) removes
+    // the texel noise and keeps the ring structure (period ~36 texels),
+    // so the generated maps vary at the grain's own scale. DEVIATION
+    // from the brief's raw-pattern wording, forced by measurement and
+    // disclosed in the stage report: the brief's absolute 2-byte seam
+    // bound is unsatisfiable for this pattern (its interior steps are
+    // larger); the seam criterion becomes relative - the wrap step no
+    // larger than the interior's own steps - the same form the brief
+    // already uses for the normal seam.
+    const int S = ROUGH_S, R = 4;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
+            float s = 0.0f; for (int k = -R; k <= R; k++) s += gBlendField[y * S + (x + k + S) % S];
+            gBlurTmp[y * S + x] = s / (2 * R + 1);
+        }
+        for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
+            float s = 0.0f; for (int k = -R; k <= R; k++) s += gBlurTmp[((y + k + S) % S) * S + x];
+            gBlendField[y * S + x] = s / (2 * R + 1);
+        }
+    }
+    double sum = 0.0;
+    for (int i = 0; i < S * S; i++) sum += gBlendField[i];
+    gBlendMean = (float)(sum / (S * S));
+    gBlendReady = true;
+}
+
+// Kept after generation so STAUNTON_ROUGH_TEST can verify content
+// without a GPU readback.
+static unsigned char gArmBoardBytes[ROUGH_S * ROUGH_S * 3];
+static unsigned char gArmFrameBytes[ROUGH_S * ROUGH_S * 3];
+static unsigned char gNorBytes[ROUGH_S * ROUGH_S * 3];
+static float         gNorGrad[ROUGH_S * ROUGH_S * 2]; // (dp/du, dp/dv) in normalized-UV units
+
+static bool UvCheckEnv() { static int c = -1; if (c < 0) { const char* e = getenv("STAUNTON_UV_CHECK"); c = (e && e[0] == '1') ? 1 : 0; } return c == 1; }
+
+void MakeGrainArmTexture(GLuint& tex, float base, float amp, bool boardMap) {
+    BuildBlendField();
+    unsigned char* img = boardMap ? gArmBoardBytes : gArmFrameBytes;
+    bool uvCheck = boardMap && UvCheckEnv(); // diagnostic: G becomes a UV checkerboard (brief section 5.5b)
+    for (int y = 0; y < ROUGH_S; y++) {
+        for (int x = 0; x < ROUGH_S; x++) {
+            int i = y * ROUGH_S + x;
+            float g;
+            if (uvCheck) g = (((x >> 5) + (y >> 5)) & 1) ? 235.0f / 255.0f : 20.0f / 255.0f;
+            else {
+                g = base + (gBlendField[i] - gBlendMean) * amp;
+                if (g < 0.02f) g = 0.02f; if (g > 1.0f) g = 1.0f;
+            }
+            img[i * 3 + 0] = 255; // AO: neutral (the frame/board have no authored AO)
+            img[i * 3 + 1] = (unsigned char)(g * 255.0f + 0.5f);
+            img[i * 3 + 2] = 0;   // metal: none
+        }
+    }
+    tex = CreateSurfaceTexture(img, ROUGH_S, ROUGH_S, TEX_DATA); // v1.70 helper: plain-average chain, never colour-decoded
+}
+
+void MakeGrainNormalTexture(GLuint& tex, float strength) {
+    BuildBlendField();
+    const int S = ROUGH_S;
+    for (int y = 0; y < S; y++) {
+        for (int x = 0; x < S; x++) {
+            int xm = (x + S - 1) % S, xp = (x + 1) % S;
+            int ym = (y + S - 1) % S, yp = (y + 1) % S;
+            // The gradient in NORMALIZED UV units (brief section 3.5):
+            // dp/du ~ (p[i+1] - p[i-1]) * N/2, indices wrapping.
+            float du = (gBlendField[y * S + xp] - gBlendField[y * S + xm]) * (S * 0.5f);
+            float dv = (gBlendField[yp * S + x] - gBlendField[ym * S + x]) * (S * 0.5f);
+            gNorGrad[(y * S + x) * 2 + 0] = du;
+            gNorGrad[(y * S + x) * 2 + 1] = dv;
+            float nx = -strength * du, ny = -strength * dv, nz = 1.0f;
+            float il = 1.0f / sqrtf(nx * nx + ny * ny + nz * nz);
+            int i = (y * S + x) * 3;
+            gNorBytes[i + 0] = (unsigned char)((nx * il * 0.5f + 0.5f) * 255.0f + 0.5f);
+            gNorBytes[i + 1] = (unsigned char)((ny * il * 0.5f + 0.5f) * 255.0f + 0.5f);
+            gNorBytes[i + 2] = (unsigned char)((nz * il * 0.5f + 0.5f) * 255.0f + 0.5f);
+        }
+    }
+    tex = CreateSurfaceTexture(gNorBytes, S, S, TEX_NORMAL); // v1.70 helper: vector-average chain with renormalize + flat fallback
+}
+
+// STAUNTON_ROUGH_TEST: content, tileability, seam and tilt evidence
+// for the generated maps, computed from the kept CPU buffers.
+void RoughSelfTest() {
+    const int S = ROUGH_S;
+    struct ArmStat { const char* name; const unsigned char* b; float base; };
+    const ArmStat arms[2] = {{"board", gArmBoardBytes, 0.85f}, {"frame", gArmFrameBytes, 0.38f}};
+    for (int a = 0; a < 2; a++) {
+        long sum = 0; int mn = 255, mx = 0, badRB = 0, seam = 0;
+        for (int i = 0; i < S * S; i++) {
+            int g = arms[a].b[i * 3 + 1];
+            sum += g; if (g < mn) mn = g; if (g > mx) mx = g;
+            if (arms[a].b[i * 3 + 0] != 255 || arms[a].b[i * 3 + 2] != 0) badRB++;
+        }
+        int interiorMax = 0;
+        for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
+            int g0 = arms[a].b[(y * S + x) * 3 + 1];
+            int d1 = abs(g0 - arms[a].b[(y * S + (x + 1) % S) * 3 + 1]);
+            int d2 = abs(g0 - arms[a].b[(((y + 1) % S) * S + x) * 3 + 1]);
+            if (d1 > interiorMax) interiorMax = d1; if (d2 > interiorMax) interiorMax = d2;
+        }
+        for (int k = 0; k < S; k++) {
+            int d1 = abs(arms[a].b[(k * S + 0) * 3 + 1] - arms[a].b[(k * S + S - 1) * 3 + 1]);
+            int d2 = abs(arms[a].b[(0 * S + k) * 3 + 1] - arms[a].b[((S - 1) * S + k) * 3 + 1]);
+            if (d1 > seam) seam = d1; if (d2 > seam) seam = d2;
+        }
+        fprintf(stderr, "[roughtest] ARM %s: mean G %.2f (target %.2f, tol 1.5), range [%d, %d], R/B violations %d, wrap-edge max delta %d, interior max step %d (relative seam criterion: wrap <= interior)\n",
+                arms[a].name, sum / (double)(S * S), arms[a].base * 255.0, mn, mx, badRB, seam, interiorMax);
+    }
+    // Normal map: tilt distribution from the gradient field, the
+    // strength table (tilt is monotone in s, so the calibration can
+    // be read off one run), and seam continuity from the ENCODED
+    // normals across the wrap vs the interior step distribution.
+    {
+        static float steps[ROUGH_S * ROUGH_S];
+        int nSteps = 0;
+        double tiltSum = 0.0; float tiltMax = 0.0f;
+        for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
+            int i = y * S + x;
+            tiltSum += sqrtf(gNorGrad[i * 2] * gNorGrad[i * 2] + gNorGrad[i * 2 + 1] * gNorGrad[i * 2 + 1]);
+        }
+        double meanGrad = tiltSum / (S * S);
+        fprintf(stderr, "[roughtest] normal gradient |dp/duv| mean %.3f; mean tilt by strength:", meanGrad);
+        const float ss[7] = {0.004f, 0.006f, 0.008f, 0.010f, 0.012f, 0.016f, 0.020f};
+        for (int k = 0; k < 7; k++) {
+            double t = 0.0; int cnt = 0;
+            for (int i = 0; i < S * S; i += 7) { // sampled: tilt stats do not need every texel
+                float g = sqrtf(gNorGrad[i * 2] * gNorGrad[i * 2] + gNorGrad[i * 2 + 1] * gNorGrad[i * 2 + 1]);
+                t += atanf(ss[k] * g) * 57.29578f; cnt++;
+            }
+            fprintf(stderr, " s=%.3f -> %.2f deg;", ss[k], t / cnt);
+        }
+        fprintf(stderr, "\n");
+        // encoded-normal step angles: interior vs across the wrap
+        auto nAt = [&](int x, int y, float& nx, float& ny, float& nz) {
+            const unsigned char* p = &gNorBytes[(y * S + x) * 3];
+            nx = p[0] / 255.0f * 2.0f - 1.0f; ny = p[1] / 255.0f * 2.0f - 1.0f; nz = p[2] / 255.0f * 2.0f - 1.0f;
+            float il = 1.0f / sqrtf(nx * nx + ny * ny + nz * nz); nx *= il; ny *= il; nz *= il;
+        };
+        for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
+            float ax, ay, az, bx, by, bz;
+            nAt(x, y, ax, ay, az); nAt((x + 1) % S, y, bx, by, bz);
+            float d = ax * bx + ay * by + az * bz; if (d > 1.0f) d = 1.0f;
+            steps[nSteps++] = acosf(d) * 57.29578f;
+        }
+        // interior steps only in the array above includes wrap steps too
+        // (they are S of S*S); percentiles over all steps are interior-
+        // dominated, and the wrap maximum is extracted separately:
+        float wrapMax = 0.0f;
+        for (int k = 0; k < S; k++) {
+            float ax, ay, az, bx, by, bz;
+            nAt(S - 1, k, ax, ay, az); nAt(0, k, bx, by, bz);
+            float d = ax * bx + ay * by + az * bz; if (d > 1.0f) d = 1.0f;
+            float ang = acosf(d) * 57.29578f; if (ang > wrapMax) wrapMax = ang;
+            nAt(k, S - 1, ax, ay, az); nAt(k, 0, bx, by, bz);
+            d = ax * bx + ay * by + az * bz; if (d > 1.0f) d = 1.0f;
+            ang = acosf(d) * 57.29578f; if (ang > wrapMax) wrapMax = ang;
+        }
+        // simple percentile via nth_element on a copy
+        static float sorted[ROUGH_S * ROUGH_S];
+        memcpy(sorted, steps, sizeof(float) * nSteps);
+        std::nth_element(sorted, sorted + (int)(nSteps * 0.95), sorted + nSteps);
+        float p95 = sorted[(int)(nSteps * 0.95)];
+        std::nth_element(sorted, sorted + (int)(nSteps * 0.99), sorted + nSteps);
+        float p99 = sorted[(int)(nSteps * 0.99)];
+        fprintf(stderr, "[roughtest] normal steps: interior p95 %.3f deg, p99 %.3f deg, wrap max %.3f deg (acceptance: <= 2x p99 = %.3f)\n",
+                p95, p99, wrapMax, 2.0f * p99);
+        (void)tiltMax;
+    }
+}
+
+// A unit cube with explicit per-face normals and texture coordinates
+// (glutSolidCube emits no UVs). The top face maps 0..1 across the
+// tile, matching DrawBoard's flat branch (u along +x, v along +z).
+void TexturedCube() {
+    static const float F[6][4][5] = {
+        // +Y (top): u = x + .5, v = z + .5
+        {{-0.5f, 0.5f, -0.5f, 0, 0}, {0.5f, 0.5f, -0.5f, 1, 0}, {0.5f, 0.5f, 0.5f, 1, 1}, {-0.5f, 0.5f, 0.5f, 0, 1}},
+        // -Y
+        {{-0.5f, -0.5f, 0.5f, 0, 0}, {0.5f, -0.5f, 0.5f, 1, 0}, {0.5f, -0.5f, -0.5f, 1, 1}, {-0.5f, -0.5f, -0.5f, 0, 1}},
+        // +Z
+        {{-0.5f, -0.5f, 0.5f, 0, 0}, {-0.5f, 0.5f, 0.5f, 0, 1}, {0.5f, 0.5f, 0.5f, 1, 1}, {0.5f, -0.5f, 0.5f, 1, 0}},
+        // -Z
+        {{0.5f, -0.5f, -0.5f, 0, 0}, {0.5f, 0.5f, -0.5f, 0, 1}, {-0.5f, 0.5f, -0.5f, 1, 1}, {-0.5f, -0.5f, -0.5f, 1, 0}},
+        // +X
+        {{0.5f, -0.5f, 0.5f, 0, 0}, {0.5f, 0.5f, 0.5f, 0, 1}, {0.5f, 0.5f, -0.5f, 1, 1}, {0.5f, -0.5f, -0.5f, 1, 0}},
+        // -X
+        {{-0.5f, -0.5f, -0.5f, 0, 0}, {-0.5f, 0.5f, -0.5f, 0, 1}, {-0.5f, 0.5f, 0.5f, 1, 1}, {-0.5f, -0.5f, 0.5f, 1, 0}},
+    };
+    static const float N[6][3] = {{0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {-1, 0, 0}};
+    glBegin(GL_QUADS);
+    for (int f = 0; f < 6; f++) {
+        glNormal3f(N[f][0], N[f][1], N[f][2]);
+        for (int vtx = 0; vtx < 4; vtx++) {
+            glTexCoord2f(F[f][vtx][3], F[f][vtx][4]);
+            glVertex3f(F[f][vtx][0], F[f][vtx][1], F[f][vtx][2]);
+        }
+    }
+    glEnd();
+}
+
+// STAUNTON_ROUGH_FLAT in render.cpp's half: the geometry half of the
+// diagnostic (the material half lives in main.cpp's board block).
+static bool RoughFlatDiag() { static int c = -1; if (c < 0) { const char* e = getenv("STAUNTON_ROUGH_FLAT"); c = (e && e[0] == '1') ? 1 : 0; } return c == 1; }
+
 void MakeWoodTexture(GLuint& tex, int S, float baseR, float baseG, float baseB, float darkR, float darkG, float darkB) {
     static unsigned char img[512 * 512 * 3]; // v1.70: sized for the largest caller (grain at 512); the board woods still generate at 256
     for (int y = 0; y < S; y++) {
         for (int x = 0; x < S; x++) {
             float u = x / (float)S, v = y / (float)S;
-            float warp = 0.5f * WoodHash(u * 6, v * 6) + 0.25f * WoodHash(u * 24, v * 24);
-            float rings = sinf(6.28318f * (u * 14.0f + warp * 1.2f + 0.3f * sinf(v * 18.8496f)));
-            float g = powf(0.5f + 0.5f * rings, 1.6f);
+            float g = GrainPattern(u, v); // v1.71: the ring computation, extracted verbatim (Stage 3 brief section 3.4)
             float fine = 0.92f + 0.08f * WoodHash(u * 90, v * 90);
             int idx = (y * S + x) * 3;
             img[idx + 0] = (unsigned char)(255 * (darkR + (baseR - darkR) * g) * fine);
@@ -829,7 +1077,7 @@ void DrawBoard() {
                 glPushMatrix();
                     glTranslatef(x + 0.5f, -0.013f, z + 0.5f);
                     glScalef(0.97f, 0.05f, 0.97f);
-                    glutSolidCube(1.0);
+                    if (RichActive() && !RoughFlatDiag()) TexturedCube(); else glutSolidCube(1.0); // v1.71 (Stage 3): UVs for the Rich material maps at High - Classic and the ROUGH_FLAT diagnostic keep the original cube (brief section 3.1)
                 glPopMatrix();
             } else {
                 glBegin(GL_QUADS);
