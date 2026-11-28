@@ -411,18 +411,21 @@ void OnDisplay() {
         pActiveTexture(GL_TEXTURE0);
     }
     if (s3Full && pActiveTexture) {
-        if (settings.boarddetail) { pActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, boardNorTex); }
         pActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, frameArmTex);
         pActiveTexture(GL_TEXTURE0);
     }
-    if (s3Full) {
-        if (settings.boarddetail) RichSetSurface(0.0f, 1.0f, 1.30f); // the detail normal serves frame + board
-        RichSetMaterial(-1.0f, 0.35f); // the frame: map-driven roughness now (was the flat 0.38 lacquer), envAmt unchanged
-    } else RichSetMaterial(0.38f, 0.35f); // the frame: lacquer, its reflection softened
+    if (s3Full) RichSetMaterial(-1.0f, 0.35f); // the frame: map-driven roughness now (was the flat 0.38 lacquer), envAmt unchanged
+    else RichSetMaterial(0.38f, 0.35f); // the frame: lacquer, its reflection softened
     DrawFrame();
     if (s3Full && pActiveTexture) {
+        // v1.71.1 (owner's verdict on v1.71): the detail normal serves
+        // the BOARD only. On the frame its repeating UVs compressed
+        // the relief into a chevron moire on the bevel; the frame
+        // keeps the grain roughness, which read correctly.
+        if (settings.boarddetail) { pActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, boardNorTex); }
         pActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, boardArmTex);
         pActiveTexture(GL_TEXTURE0);
+        if (settings.boarddetail) RichSetSurface(0.0f, 1.0f, 1.30f);
         RichSetMaterial(-1.0f, 0.10f); // the board top: map-driven (was the flat 0.85 satin)
     } else RichSetMaterial(0.85f, 0.10f); // the board top: satin - a flat expanse turns the lacquer's reflection into a sheen band at grazing angles
     DrawBoard();
@@ -752,7 +755,7 @@ static void BenchFinishRun() {
         const BenchSceneResult& r = benchResults[s];
         snprintf(buf, sizeof(buf), "%s,%s,3,v1.70.1,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.71") + ",";
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.71.1") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
         snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, r.msaaReq, r.msaaEff, r.msaaActive, r.msaaFallback, r.fxaaActive, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;

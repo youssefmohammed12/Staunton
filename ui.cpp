@@ -553,9 +553,9 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else { text = "Sharper sampling along angled surfaces keeps distant textures clear - the Garden grass and the far side of the board gain most. Works in Classic and Rich."; vis = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : 1; cost = settings.aniso >= 8 ? 2 : 1; note = "Classic + Rich"; }
             break;
         case 16: // v1.71 (Stage 3): the detail normal experiment - a generated relief from the game's own grain; Rich only, and deliberately losable
-            if (!RichActive()) { text = "A faint wood relief on the board and frame, made from the game's own grain. Rich renderer only."; vis = 0; cost = 0; note = "Rich only"; }
-            else if (settings.boarddetail) { text = "A faint wood relief on the board and frame, made from the game's own grain - it catches the light as the camera moves."; vis = 1; cost = 0; note = "Rich only"; }
-            else { text = "The board and frame shade from flat normals - no relief."; vis = 0; cost = 0; note = "Rich only"; }
+            if (!RichActive()) { text = "A faint wood relief on the board, made from the game's own grain. Rich renderer only."; vis = 0; cost = 0; note = "Rich only"; }
+            else if (settings.boarddetail) { text = "A faint wood relief on the board, made from the game's own grain - it catches the light as the camera moves."; vis = 1; cost = 0; note = "Rich only"; }
+            else { text = "The board shades from flat normals - no relief."; vis = 0; cost = 0; note = "Rich only"; }
             break;
         case 17: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
             text = "Meters: Visual impact is how much an option changes the picture; Performance cost is the rendering work it adds.";
@@ -624,7 +624,11 @@ void SettingsActivate() {
 }
 
 float SettingsTopY() { return winH * 0.62f; }
-float GraphicsTopY() { return winH * 0.70f; } // v1.50.1: with 14 rows the graphics list no longer fits under the shared settings top in a small window, so it starts higher; the settings list keeps its own top
+float GraphicsTopY() { return winH * 0.70f; }
+int GraphicsPitch() { // v1.71.1 (owner's ask): the rows breathe with the window - the pitch grows from the 22 px floor (the 700 px window, where Back just clears the explanation text) up to 30 px as the window gets taller, instead of staying cramped in a big window
+    int p = (int)((GraphicsTopY() - 116.0f) / (GRAPHICS_ROWS - 1));
+    return p < 22 ? 22 : p > 30 ? 30 : p;
+} // v1.50.1: with 14 rows the graphics list no longer fits under the shared settings top in a small window, so it starts higher; the settings list keeps its own top
 float MenuTopY() { return winH * 0.615f; } // v1.52: raised with the tighter 31 px menu spacing (see DrawMenu) so all 13 rows fit above the footer at the default window height
 float PauseTopY() { return winH / 2.0f + 55; }
 
@@ -822,7 +826,7 @@ void DrawGraphics() {
     StrokeTextCentered(winW / 2.0f, winH * 0.76f, "GRAPHICS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
     float topY = GraphicsTopY(); // v1.50.1
     for (int i = 0; i < GRAPHICS_ROWS; i++) {
-        float y = topY - i * 22; // v1.71: 22 px pitch for 18 rows (v1.70 had 24 for 17); RowAt is passed the same 22
+        float y = topY - i * GraphicsPitch(); // v1.71.1: responsive pitch (22-30 by window height); RowAt is passed the same value
         string label = GraphicsRowLabel(i);
         if (i < GRAPHICS_ROWS - 1) {
             DrawSettingRow(winW / 2.0f, y, label, i == graphicsSel, i, big);
@@ -1359,7 +1363,7 @@ void OnMouse(int button, int state_, int x, int y) {
             }
             if (ui == UI_GRAPHICS) {
                 int r;
-                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 22)) {
+                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, GraphicsPitch())) {
                     graphicsSel = r;
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
                     else {
@@ -1416,7 +1420,7 @@ void OnPassiveMotion(int x, int y) {
         if (r != pauseSel) { pauseSel = r; glutPostRedisplay(); }
     } else if (ui == UI_SETTINGS && RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
         if (r != settingsSel) { settingsSel = r; glutPostRedisplay(); }
-    } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 22)) {
+    } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, GraphicsPitch())) {
         if (r != graphicsSel) { graphicsSel = r; glutPostRedisplay(); }
     } else if (ui == UI_TESTS) { // v1.51
         int r = TestsRowAt(x, y);

@@ -1788,3 +1788,17 @@ STAUNTON_ROUGH_FLAT (the full v1.70.1 state - byte-identical
 captures in all four scenes), STAUNTON_GEOM_ONLY,
 STAUNTON_UV_CHECK, STAUNTON_ROUGH_TEST. Brief Rev 5, five review
 rounds; report in the builder's v1.71 folder.
+
+## v1.71.1 — owner's verdict fixes (28 Nov 2026)
+
+Two changes from the owner's visual check of v1.71. (1) The detail
+normal now serves the board only: on the frame, its repeating UVs
+compressed the relief into a chevron moire on the bevel (the
+owner's screenshot). The frame keeps the grain roughness, which
+read correctly. Verified by capture diff: the frame is the only
+thing that changes; tiles and pieces are pixel-identical to
+v1.71, and ROUGH_FLAT parity still holds byte-for-byte.
+(2) The Graphics page breathes with the window: the row pitch is
+responsive (22 px floor at the 700 px window, up to 30 px in a
+tall window - 28 px at 864) instead of staying cramped at 22 in
+fullscreen, per the owner's ask as the page reached 18 rows.
