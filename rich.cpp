@@ -1630,7 +1630,7 @@ bool PostReady() { return postOK; }
 int PostHdrMsaaEffective() { return postMsaaEffective; }
 bool PostHdrMsaaFallback() { return postMsaaFallback; }
 bool PostHdrMsaaActive() { return postMsaaEffective > 0 && postOK && settings.post && RichActive() && soloIdx < 0; }
-bool PostFxaaActive() { return postOK && settings.post && RichActive() && soloIdx < 0 && postFxaaProg != 0 && !PostFxaaEnvOff(); }
+bool PostFxaaActive() { return postOK && settings.post && settings.fxaa && RichActive() && soloIdx < 0 && postFxaaProg != 0 && !PostFxaaEnvOff(); }
 bool PostMsaaBound() { return postMsaaBound; }
 bool PostSkipPresentation() { bool s = postSkipFlag; postSkipFlag = false; return s; }
 bool PostTargetActive() { return g_postBound; }
@@ -1737,7 +1737,7 @@ void PostComposite() {
     }
     // 3) composite: HDR + bloom -> ACES -> gamma -> vignette, into the
     //    LDR intermediate (or straight to the screen if FXAA is absent)
-    bool useFxaa = postFxaaProg != 0 && !PostFxaaEnvOff(); // v1.69: STAUNTON_FXAA=0 is the acceptance matrix's diagnostic kill
+    bool useFxaa = postFxaaProg != 0 && settings.fxaa && !PostFxaaEnvOff(); // v1.69.1: the Graphics FXAA row is the owner's switch; STAUNTON_FXAA=0 remains the diagnostic override
     pPostBindFbo(GL_FRAMEBUFFER, useFxaa ? ldrFbo : 0);
     glViewport(0, 0, w, h);
     pUseProgram(postCompProg);

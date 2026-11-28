@@ -1709,3 +1709,15 @@ captured at the START of each scene's measurement interval; any
 mid-interval effective change invalidates the run). STAUNTON_FXAA=0
 is the acceptance matrix's diagnostic kill. Brief:
 Stage1_HDR_MSAA_Brief.md Rev 5 (four ChatGPT review rounds).
+
+## v1.69.1 — an FXAA switch in the Graphics page (28 Nov 2026)
+
+The owner's ask, mid-way through the Stage 1 acceptance bench:
+comparing MSAA with and without FXAA should not need an environment
+variable. FXAA gains a Graphics row (row 14, under HDR MSAA) and a
+persisted `fxaa` setting; the composite's pass choice and
+PostFxaaActive() read it, so the bench's fxaa_active column stays
+truthful either way. STAUNTON_FXAA=0 remains as a diagnostic
+override. The page goes to 16 rows at a 25 px pitch (Back lands
+where it was). Rendering at the defaults is unchanged - this is a
+switch, not a picture change.
