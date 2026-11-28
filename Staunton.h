@@ -86,6 +86,7 @@ struct Settings {
     int snapmode = -1;   // v1.44 (S2): texel-snap investigation key: -1 = the config table's policy, 0 = unsnapped, 1 = snapped, 2 = snapped + sub-texel sampling correction
     int perftiming = 0;  // v1.48.1: per-pass GPU profiler gate (settings.txt only, no menu row): 0 = off - every profiler entry point returns on this one test and no timer query is ever issued
     int bench = 0;       // v1.66: deterministic benchmark request (settings.txt only, no menu row): one-shot - a 1 is latched at startup, immediately consumed back to 0 on disk and verified, and that one launch runs the fixed benchmark (all four scenes, fixed camera, frozen scene-animation clock, uncapped) and writes benchlog.csv. 0 = the game starts exactly as before
+    char benchlabel[64] = ""; // v1.66.1: the benchmark's build label (settings.txt only): written into benchlog.csv so two builds of the same version (e.g. an A/B pair) can be told apart - set benchlabel=v1.66.1-gate before a run batch. Empty = the CSV falls back to the version string. Persists like any other setting
     int fpscap = 0;      // v1.63: frame-rate cap: 0 = 60, 1 = 120, 2 = unlimited (Graphics tab). The render gate lives in DisplayAll; the 16 ms logic timer is not the only redisplay source (mouse motion posts its own), so without a gate the rate runs away while the camera moves
     int post = 1;        // v1.64: HDR post processing (Graphics tab): 1 = the Rich world renders into a float target and is finished by one composite (bloom, the same ACES curve, gamma, vignette) plus an FXAA pass; 0 = Rich draws straight to the screen exactly as v1.63 did. Rich-only; Classic never engages it, and any init failure falls back to the direct Rich path silently
     int culltight = 0;   // v1.49: tight-cascade caster culling (a Graphics option since v1.50.1, unlabelled in v1.55): 0 = off (the default) - the tight map receives every caster, exactly as before; 1 = casters certainly outside the tight frustum are skipped in the tight passes only. Pixel-identical either way; it only avoids drawing what the tight map cannot see
@@ -322,7 +323,11 @@ extern const int GRAPHICS_ROWS;
 void SaveSettings();
 bool FileReplace(const char* tmpPath, const char* finalPath); // v1.61.1: checked atomic replace (MoveFileEx on Windows, rename on POSIX); the old file survives a failed replace
 void LoadSettings();
-float SceneAnimSeconds(); // v1.66: the scene-visual animation clock (the Study lamp sway, the Midnight moon and braziers, tree sway, motes). Normal play: the live elapsed seconds, exactly what each consumer read before. Benchmark mode: frozen at phase 0 so every run renders the identical pose. Nothing else reads time through this - the game timer, clocks, AI and frame cap keep the raw elapsed clock
+extern bool benchActive; // v1.66: defined in main.cpp - latched at startup from the one-shot bench=1 (see BenchConsume there)
+inline float SceneAnimSeconds() { // v1.66: the scene-visual animation clock (the Study lamp sway, the Midnight moon and braziers, tree sway, motes). Normal play: the live elapsed seconds, exactly what each consumer read before. Benchmark mode: frozen at phase 0 so every run renders the identical pose. Nothing else reads time through this - the game timer, clocks, AI and frame cap keep the raw elapsed clock. v1.66.1: inline in the header (review) so the normal path carries no cross-unit call
+    if (benchActive) return 0.0f;
+    return glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
+}
 float CamFactor();
 void ToggleFullscreen();
 void MusicStart();

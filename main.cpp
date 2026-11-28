@@ -228,14 +228,9 @@ Settings settings;
 // InitGraphics selects the benchmark callbacks instead of the game's.
 bool benchActive = false;
 
-float SceneAnimSeconds() {
-    // The scene-visual animation clock. Benchmark mode freezes it at
-    // phase 0 so every run renders the identical pose; normal play
-    // returns the live elapsed seconds - exactly what each consumer
-    // read directly before v1.66.
-    if (benchActive) return 0.0f;
-    return glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
-}
+// (SceneAnimSeconds, the scene-visual animation clock, is defined
+// inline in Staunton.h since v1.66.1 so the normal path carries no
+// cross-unit call; it reads the flag above.)
 
 void SaveSettings() {
     // v1.61 (audit): write to a temporary file and rename over the real
@@ -244,12 +239,12 @@ void SaveSettings() {
     // a torn file behind for the next start to half-read
     FILE* f = fopen("settings.txt.tmp", "w");
     if (!f) return;
-    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nbench=%d\n",
+    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nbench=%d\nbenchlabel=%s\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.bench);
+            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.bench, settings.benchlabel);
     // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
     // a failed fprintf meant fclose never ran and the handle leaked. The
     // file is closed unconditionally, and the publish is a checked
@@ -296,6 +291,7 @@ void LoadSettings() {
         else if (sscanf(line, "fpscap=%d", &v) == 1) settings.fpscap = v < 0 ? 0 : v > 2 ? 2 : v; // v1.63
         else if (sscanf(line, "post=%d", &v) == 1) settings.post = v ? 1 : 0; // v1.64
         else if (sscanf(line, "bench=%d", &v) == 1) settings.bench = (v != 0) ? 1 : 0; // v1.66: one-shot benchmark request (consumed at startup)
+        else if (strncmp(line, "benchlabel=", 11) == 0) { strncpy(settings.benchlabel, line + 11, 63); settings.benchlabel[63] = 0; size_t bl = strlen(settings.benchlabel); while (bl && (settings.benchlabel[bl - 1] == '\n' || settings.benchlabel[bl - 1] == '\r')) settings.benchlabel[--bl] = 0; } // v1.66.1: the benchmark's build label
     }
     fclose(f);
 }
@@ -441,6 +437,27 @@ void PerfFrameTick() {
 // process exits. With bench=0 none of this runs: InitGraphics
 // registers the ordinary callbacks, and the only trace in the frame
 // path is the one gate test in DisplayAll.
+// The frame time recorded is an inter-frame interval - rendering,
+// buffer swap and event-loop time together - not a pure GPU
+// execution time, and the benchmark does not measure GPU utilisation.
+// v1.66.1 (review): a benchlabel setting is written into every row so
+// A/B builds of one version can be told apart; a Windows focus-loss
+// guard joins the hidden-window and resolution checks; the VSync
+// record is split into extension/set/reported fields with the status
+// claiming only what the API proves, and a run whose interval could
+// not be set to 0 is marked invalid; the settings snapshot gains the
+// output-affecting fields (the perf overlay is forced off for the
+// run, panel, theme, fullscreen), and the CSV moves to schema 2.
+
+// v1.66.1: GL_SAMPLES is a GL 3.0-era token the owner's Code::Blocks
+// MinGW headers do not define (the v1.66 build error on his machine) -
+// the standing guard rule: any token beyond the GL_TEXTURE4 era is
+// defined in the file that uses it. The value is the specification's.
+#ifndef GL_SAMPLES
+#define GL_SAMPLES 0x80A9
+#endif
+
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.66.1"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
 static const double BENCH_WARMUP_S = 5.0;
 static const double BENCH_MEASURE_S = 30.0;
 static const int BENCH_MAX_SAMPLES = 65536; // >2000 fps sustained for 30 s: unreachable headroom - hitting it invalidates the run rather than truncating silently
@@ -458,10 +475,15 @@ static bool benchSizeKnown = false;
 static int benchFbW = 0, benchFbH = 0;
 // configured values latched before the run's runtime overrides, so
 // the CSV records both what the player had saved and what the run used
-static int benchCfgFpscap = 0, benchCfgPerftiming = 0;
+static int benchCfgFpscap = 0, benchCfgPerftiming = 0, benchCfgPerf = 0;
 static bool benchCfgCine = false;
+static int benchVsyncExtPresent = 0, benchVsyncSetSuccess = 0;
 static int benchVsyncRequested = 0, benchVsyncReported = -1;
 static string benchVsyncStatus = "not attempted";
+#ifdef _WIN32
+static HWND benchHwnd = NULL; // the game window, for the focus-loss guard
+static bool benchFocusSeen = false;
+#endif
 static string benchGlVendor, benchGlRenderer, benchGlVersion;
 static int benchRefreshHz = 0, benchMsaaSamples = 0;
 static string benchRunId, benchTimestamp;
@@ -499,10 +521,28 @@ static void BenchApplySwapInterval() {
     SwapIntervalFn setFn = (SwapIntervalFn)wglGetProcAddress("wglSwapIntervalEXT");
     GetSwapIntervalFn getFn = (GetSwapIntervalFn)wglGetProcAddress("wglGetSwapIntervalEXT");
     benchVsyncRequested = 0;
-    if (!setFn) { benchVsyncStatus = "uncontrolled (WGL_EXT_swap_control unavailable)"; return; }
-    setFn(0);
+    benchVsyncExtPresent = setFn ? 1 : 0;
+    if (!setFn) {
+        benchVsyncStatus = "uncontrolled (WGL_EXT_swap_control unavailable)";
+        BenchInvalidate("VSync could not be controlled (WGL_EXT_swap_control unavailable)");
+        return;
+    }
+    benchVsyncSetSuccess = setFn(0) ? 1 : 0;
     if (getFn) benchVsyncReported = getFn();
-    benchVsyncStatus = (benchVsyncReported == 0) ? "off" : "uncontrolled (interval 0 not in effect)";
+    if (!benchVsyncSetSuccess) {
+        benchVsyncStatus = "uncontrolled (wglSwapIntervalEXT call failed)";
+        BenchInvalidate("VSync could not be disabled (wglSwapIntervalEXT call failed)");
+    } else if (benchVsyncReported == 0) {
+        // the status claims only what the API proves (v1.66.1,
+        // review): a driver control-panel override can still impose
+        // a presentation limit the API cannot see - comparing the
+        // measured FPS against the recorded refresh rate is the
+        // owner's cross-check
+        benchVsyncStatus = "api_reports_zero";
+    } else {
+        benchVsyncStatus = "uncontrolled (interval 0 not in effect)";
+        BenchInvalidate("VSync interval not 0 (a driver or control-panel limit may be in effect)");
+    }
 #else
     benchVsyncRequested = 0;
     benchVsyncReported = -1;
@@ -531,6 +571,9 @@ static void BenchFinalizeScene() {
         for (int i = 0; i < benchSampleCount; i++) totalMs += benchSamples[i];
         r.avgMs = totalMs / benchSampleCount;
         r.avgFps = totalMs > 0.0 ? benchSampleCount * 1000.0 / totalMs : 0.0;
+        // nearest-rank convention (documented, v1.66.1): the rank is
+        // ceil(p x n), 1-based - the formula any future tool must use
+        // to reproduce these percentiles from raw samples
         int i95 = (int)ceil(0.95 * benchSampleCount) - 1;
         int i99 = (int)ceil(0.99 * benchSampleCount) - 1;
         if (i95 < 0) i95 = 0;
@@ -546,19 +589,21 @@ static void BenchFinishRun() {
     { struct stat st; if (stat("benchlog.csv", &st) == 0 && st.st_size > 0) needHeader = false; }
     string out;
     char buf[1024];
-    if (needHeader) out += "run_id,timestamp,schema,version,git_sha,gl_vendor,gl_renderer,gl_version,fb_width,fb_height,refresh_hz,msaa_samples,vsync_requested,vsync_reported,vsync_status,renderer,quality,shadows,sceneshadow,post,mapsize,studymap,snapmode,culltight,anim,cine_configured,fpscap_configured,fpscap_effective,perftiming_configured,perftiming_effective,cam_theta,cam_phi,cam_dist,scene,scene_name,warmup_s,measure_s,frames,avg_ms,avg_fps,p95_ms,p99_ms,frames_over_33ms,frames_over_50ms,valid,invalid_reason\n";
+    if (needHeader) out += "run_id,timestamp,schema,version,git_sha,build_label,gl_vendor,gl_renderer,gl_version,fb_width,fb_height,refresh_hz,msaa_samples,vsync_extension_present,vsync_set_success,vsync_interval_requested,vsync_interval_reported,vsync_status,renderer,quality,shadows,sceneshadow,post,mapsize,studymap,snapmode,culltight,anim,perf_configured,perf_effective,panel,theme,fullscreen_configured,cine_configured,fpscap_configured,fpscap_effective,perftiming_configured,perftiming_effective,cam_theta,cam_phi,cam_dist,scene,scene_name,warmup_s,measure_s,frames,avg_ms,avg_fps,p95_ms,p99_ms,frames_over_33ms,frames_over_50ms,valid,invalid_reason\n";
     const char* rendererName = RichActive() ? "Rich" : "Classic";
     for (int s = 0; s < 4; s++) {
         const BenchSceneResult& r = benchResults[s];
-        snprintf(buf, sizeof(buf), "%s,%s,1,v1.66,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+        snprintf(buf, sizeof(buf), "%s,%s,2,v1.66.1,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.66.1") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
-        snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, benchVsyncRequested, benchVsyncReported);
+        snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;
         out += BenchCsvQ(benchVsyncStatus) + ",";
-        snprintf(buf, sizeof(buf), "%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,off (bench),%d,0,%.1f,%.1f,%.1f,%d,",
+        snprintf(buf, sizeof(buf), "%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,0,%d,%d,%d,%d,%d,off (bench),%d,0,%.1f,%.1f,%.1f,%d,",
                  rendererName, settings.quality, settings.shadows, settings.sceneshadow, settings.post, settings.mapsize,
-                 settings.studymap, settings.snapmode, settings.culltight, settings.anim ? 1 : 0, benchCfgCine ? 1 : 0,
+                 settings.studymap, settings.snapmode, settings.culltight, settings.anim ? 1 : 0, benchCfgPerf,
+                 settings.panel ? 1 : 0, themeIndex, settings.fullscreen ? 1 : 0, benchCfgCine ? 1 : 0,
                  benchCfgFpscap, benchCfgPerftiming, (double)camTheta, (double)camPhi, (double)camDist, s);
         out += buf;
         out += BenchCsvQ(SCENES[s].name) + ",";
@@ -591,6 +636,13 @@ static void BenchOnFrame() {
         benchLastStamp = 0.0;
         return;
     }
+#ifdef _WIN32
+    if (benchHwnd) { // v1.66.1: focus-loss guard - frames measured while another application is foregrounded are not a measurement. Only a loss AFTER the game window has held focus counts, so a launch that is still coming to the front cannot false-fire
+        HWND fg = GetForegroundWindow();
+        if (fg == benchHwnd) benchFocusSeen = true;
+        else if (benchFocusSeen) BenchInvalidate("focus lost during the run");
+    }
+#endif
     if (benchPhase == 0) { // warmup: frames render but are not sampled
         if (now - benchSegStart >= BENCH_WARMUP_S) {
             glFinish(); // drain the warmup's work once, then measure clean - never per frame
@@ -641,6 +693,7 @@ static bool BenchConsume() {
     if (settings.bench != 1) return false;
     benchCfgFpscap = settings.fpscap;
     benchCfgPerftiming = settings.perftiming;
+    benchCfgPerf = settings.perf ? 1 : 0;
     benchCfgCine = settings.cine;
     settings.bench = 0;
     SaveSettings();
@@ -662,6 +715,7 @@ static bool BenchConsume() {
     }
     benchActive = true;
     settings.perftiming = 0; // runtime only, never saved (the save above already preserved the player's value): the profiler's glFinish brackets would poison the frame times
+    settings.perf = false; // runtime only, same treatment (v1.66.1): the run does not measure its own performance overlay
     time_t t0 = time(0);
     struct tm tmv;
 #ifdef _WIN32
@@ -684,6 +738,9 @@ static bool BenchConsume() {
 // on a benchmark launch: the game view on scene 0, a fresh position,
 // no AI, the standard camera locked, and the run's context recorded.
 static void BenchSetup() {
+#ifdef _WIN32
+    benchHwnd = FindWindowA(NULL, STAUNTON_WINDOW_TITLE); // for the focus-loss guard; if the lookup fails the guard simply stays off
+#endif
     ui = UI_GAME;
     settings.scene = 0; // runtime only - the saved scene is untouched
     benchSceneIdx = 0;
@@ -783,7 +840,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.66");
+    glutCreateWindow(STAUNTON_WINDOW_TITLE);
     glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);

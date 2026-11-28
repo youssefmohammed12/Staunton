@@ -1407,3 +1407,52 @@ backlog, and Item 1's keep/revert is decided by an A/B — this build
 vs the same build with rich.cpp swapped to the byte-verified
 pre-gate blob (v1.64.3, d80d3fe9) — three runs each, alternating,
 medians compared. Report: v1.66/Stage_Report_v1.66.md.
+
+## v1.66.1 — benchmark review fixes + the owner's build error (28 Nov 2026)
+
+The owner's first Windows build of v1.66 failed: 'GL_SAMPLES' was not
+declared in main.cpp (BenchSetup) — a GL 3.0-era token the builder's
+MinGW headers define but the owner's Code::Blocks MinGW headers do
+not. Fixed by the standing guard rule: main.cpp now defines GL_SAMPLES
+(0x80A9, the specification value) under #ifndef, in the file that uses
+it. It was the only post-GL_TEXTURE4-era token in the v1.66 additions
+(full audit: GL_VENDOR/GL_RENDERER/GL_VERSION are GL 1.0).
+
+The same release resolves the four points from ChatGPT's v1.66 stage
+review; no rendering or benchmark-architecture change:
+
+- Build identification: a new persisted setting, benchlabel
+  (settings.txt), written into every benchlog.csv row as build_label
+  (CSV schema 2). Empty = the version string. The Item 1 A/B now runs
+  as benchlabel=v1.66.1-gate vs benchlabel=v1.66.1-pre-gate.
+- Focus loss: a Windows guard joins the hidden-window and resolution
+  checks — if the game window held foreground focus and then loses
+  it, the run is marked invalid ("focus lost during the run"). The
+  window is found by its title at setup; if the lookup fails the
+  guard stays off.
+- VSync reporting: the CSV now splits vsync_extension_present,
+  vsync_set_success, vsync_interval_requested and
+  vsync_interval_reported; the status for a reported interval of 0
+  reads api_reports_zero (the status claims only what the API proves;
+  a driver control-panel override is invisible to it — the recorded
+  refresh rate vs the measured FPS is the cross-check). A run whose
+  interval could not be set to 0 on Windows is now marked invalid.
+- Settings snapshot: perf overlay is forced off for the run like
+  perftiming (perf_configured / perf_effective recorded), and panel,
+  theme and fullscreen_configured join the row.
+- Documented per the review: percentiles use the nearest-rank
+  convention (rank = ceil(p x n)); frame times are inter-frame
+  intervals (rendering + swap + event-loop), not pure GPU time;
+  SceneAnimSeconds() is now inline in Staunton.h so the normal path
+  carries no cross-unit call.
+
+Verified by the builder: Linux build clean; MinGW cross-compile of
+all eight translation units clean; benchmark end-to-end run writes
+schema-2 rows with the label round-tripped through settings.txt, the
+one-shot consumed (bench back to 0, every player value preserved),
+perf and perftiming recorded effective 0; normal-mode parity vs the
+v1.65 sources is 0 differing pixels on Rich scenes 0-3 and Classic
+scenes 0-1 (frozen-clock harness). Windows-only paths (the swap
+control and the focus guard) are compile-verified only — first real
+exercise is the owner's build and first run. Report:
+v1.66.1/Stage_Report_v1.66.1.md.
