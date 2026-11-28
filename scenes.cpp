@@ -972,6 +972,18 @@ void DrawGardenDressing(bool soft) {
 #ifndef GL_FRAMEBUFFER_BINDING_SM
 #define GL_FRAMEBUFFER_BINDING_SM 0x8CA6
 #endif
+#ifndef GL_READ_FRAMEBUFFER_SM
+#define GL_READ_FRAMEBUFFER_SM 0x8CA8
+#endif
+#ifndef GL_DRAW_FRAMEBUFFER_SM
+#define GL_DRAW_FRAMEBUFFER_SM 0x8CA9
+#endif
+#ifndef GL_READ_FRAMEBUFFER_BINDING_SM
+#define GL_READ_FRAMEBUFFER_BINDING_SM 0x8CAA
+#endif
+#ifndef GL_DRAW_FRAMEBUFFER_BINDING_SM
+#define GL_DRAW_FRAMEBUFFER_BINDING_SM 0x8CA6
+#endif
 // v1.64 (post stage, step 1): framebuffer save/restore, shared by the
 // shadow passes below. InitShadowMap and RenderShadowMapEx used to end
 // by binding framebuffer 0 unconditionally; once the world renders
@@ -1028,10 +1040,12 @@ typedef void (*PFNGENFBO)(GLsizei, GLuint*);
 typedef void (*PFNBINDFBO)(GLenum, GLuint);
 typedef void (*PFNFBOTEX)(GLenum, GLenum, GLenum, GLuint, GLint);
 typedef GLenum (*PFNCHECKFBO)(GLenum);
+typedef void (*PFNBLITFBO)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
 static PFNGENFBO pGenFramebuffers = 0;
 static PFNBINDFBO pBindFramebuffer = 0;
 static PFNFBOTEX pFramebufferTexture2D = 0;
 static PFNCHECKFBO pCheckFramebufferStatus = 0;
+static PFNBLITFBO pBlitFramebuffer = 0; // v1.67: optional - null (or a failed first blit) keeps the twin re-render below
 static void* SMGetProc(const char* name) {
 #ifdef _WIN32
     return (void*)wglGetProcAddress(name);
@@ -1044,6 +1058,7 @@ static GLuint smTex = 0, smFbo = 0;
 static GLuint smTex2 = 0, smFbo2 = 0; // v1.39: the tight cascade map (Rich only)
 static GLuint smRawTex = 0, smRawFbo = 0, smRawTex2 = 0, smRawFbo2 = 0; // v1.44: raw-depth twins (compare mode off) - true PCSS reads blocker depths from these
 static bool smRawOK = false;
+static bool smBlitOK = true; // v1.67: latched off forever if a depth blit ever reports a GL error - the twin re-render takes over from that frame on
 static bool smTried = false, smOK = false;
 static bool smTightOK = false; // v1.47: the tight map's own verdict - its failure no longer condemns the wide map (audit finding C)
 static int smBuiltSize = 0; // the resolution smTex was built at (v1.33: the map size is a setting)
@@ -1106,6 +1121,7 @@ static bool InitShadowMap() {
         pBindFramebuffer = (PFNBINDFBO)SMGetProc("glBindFramebuffer");
         pFramebufferTexture2D = (PFNFBOTEX)SMGetProc("glFramebufferTexture2D");
         pCheckFramebufferStatus = (PFNCHECKFBO)SMGetProc("glCheckFramebufferStatus");
+        pBlitFramebuffer = (PFNBLITFBO)SMGetProc("glBlitFramebuffer"); // v1.67: optional, deliberately NOT in the required check below - its absence only costs the twin optimisation
         if (!pGenFramebuffers || !pBindFramebuffer || !pFramebufferTexture2D || !pCheckFramebufferStatus || !pActiveTexture) return false;
         pGenFramebuffers(1, &smFbo);
     }
@@ -1404,20 +1420,50 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     g_roomShadowPass = false;
     glPopAttrib();
     PerfTimerEnd(primary ? PT_WIDE_CMP : PT_TIGHT_CMP); // v1.48.1
-    if (rawFbo != 0) { // v1.44: the identical casters from the identical (possibly snapped) viewpoint into the raw-depth twin - the matrices are still loaded, only the target changes
-        PerfTimerBegin(primary ? PT_WIDE_RAW : PT_TIGHT_RAW); // v1.48.1: the raw-depth twin pass
-        pBindFramebuffer(GL_FRAMEBUFFER_SM, rawFbo);
-        glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT);
-        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-        glDisable(GL_LIGHTING);
-        glDisable(GL_TEXTURE_2D);
-        glEnable(GL_POLYGON_OFFSET_FILL);
-        glPolygonOffset(2.0f, 4.0f);
-        glClear(GL_DEPTH_BUFFER_BIT);
-        g_roomShadowPass = true;
-        casters();
-        g_roomShadowPass = false;
-        glPopAttrib();
+    if (rawFbo != 0) { // v1.44: the raw-depth twin of the comparison map - PCSS reads true blocker depths from it
+        PerfTimerBegin(primary ? PT_WIDE_RAW : PT_TIGHT_RAW); // v1.48.1: the raw-depth twin pass (v1.67: whichever way the twin is produced, the segment still prices it)
+        bool blitted = false;
+        if (pBlitFramebuffer && smBlitOK) {
+            // v1.67 (backlog item 2): copy the depths instead of rendering
+            // the casters a second time. The comparison pass has just stored
+            // the final depths in fbo - polygon offset already applied at
+            // rasterisation - and the twin's texture shares its format and
+            // size, so a depth blit reproduces the re-render's contents
+            // exactly. Both framebuffer bindings are saved and restored:
+            // the shadow passes run inside the HDR world render and must
+            // hand back the bindings they found (the v1.64 discipline).
+            while (glGetError() != GL_NO_ERROR) {} // drain: the check below must price THIS blit, not an older error
+            GLint readIn = 0, drawIn = 0;
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_SM, &readIn);
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_SM, &drawIn);
+            pBindFramebuffer(GL_READ_FRAMEBUFFER_SM, fbo);
+            pBindFramebuffer(GL_DRAW_FRAMEBUFFER_SM, rawFbo);
+            pBlitFramebuffer(0, 0, settings.mapsize, settings.mapsize,
+                             0, 0, settings.mapsize, settings.mapsize,
+                             GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+            pBindFramebuffer(GL_READ_FRAMEBUFFER_SM, (GLuint)readIn);
+            pBindFramebuffer(GL_DRAW_FRAMEBUFFER_SM, (GLuint)drawIn);
+            blitted = glGetError() == GL_NO_ERROR;
+            if (!blitted) smBlitOK = false; // unexpected on this driver: never blit again, and fall through to the re-render for THIS frame too
+        }
+        if (!blitted) {
+            // the original v1.44 twin re-render - the fallback when no blit
+            // entry point exists or a blit has failed: the identical casters
+            // from the identical (possibly snapped) viewpoint, only the
+            // target changes (the matrices are still loaded)
+            pBindFramebuffer(GL_FRAMEBUFFER_SM, rawFbo);
+            glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT);
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDisable(GL_LIGHTING);
+            glDisable(GL_TEXTURE_2D);
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            glPolygonOffset(2.0f, 4.0f);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            g_roomShadowPass = true;
+            casters();
+            g_roomShadowPass = false;
+            glPopAttrib();
+        }
         PerfTimerEnd(primary ? PT_WIDE_RAW : PT_TIGHT_RAW); // v1.48.1
     }
     glMatrixMode(GL_MODELVIEW);

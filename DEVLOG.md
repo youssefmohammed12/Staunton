@@ -1585,3 +1585,46 @@ instead of appended); with the fix, the same seed appends - 8 rows
 grow to 12, one header, no rotation file created, new rows valid.
 Linux build clean; MinGW cross-compile of the changed translation
 unit clean. Report: v1.66.5/Stage_Report_v1.66.5.md.
+
+## v1.67 — backlog item 2: the raw-depth twins are blitted, not re-rendered (28 Nov 2026)
+
+Sizing first (owner's benchmark, 28 Nov): a probe build with the
+raw twins disabled priced them at 2.258 ms in the Study (25.2% of
+the frame), 1.672 ms in the Garden (23.3%), 1.562 ms at Midnight
+(22.4%), 0.105 ms in scene 0 - far over the build bar. Item 2
+therefore went ahead: in RenderShadowMapEx, the twin's full caster
+re-render is replaced by a depth glBlitFramebuffer from the
+comparison FBO to the twin FBO. The comparison pass has just
+stored the final depths (polygon offset already applied at
+rasterisation) in a texture of identical format and size, so the
+blit reproduces the re-render's contents exactly.
+
+Discipline, per the backlog review's conditions: the blit entry
+point is loaded through SMGetProc as an OPTIONAL capability (not
+part of the required check); the READ/DRAW framebuffer tokens and
+binding queries are #ifndef-guarded in scenes.cpp; both bindings
+are saved before and restored after the blit (the v1.64
+discipline - shadow passes run inside the HDR world render); the
+error queue is drained before the blit and checked after it, and
+any error latches the blit off permanently. When the entry point
+is absent or latched off, the original re-render runs instead -
+including for the frame whose blit just failed. The perf timers
+still bracket the segment, so wide-raw/tight-raw now price the
+blit (or the fallback) and stay comparable with older logs.
+
+Verified by the builder: Linux build and MinGW cross-compile of
+all eight translation units clean. Rich capture parity against
+the v1.66.5 reference: 0 differing pixels in all four scenes. A
+marker build proved the blit branch is genuinely taken on this
+driver stack (wide and tight). The fallback, tested with the
+entry point forced null, also reproduces the reference exactly
+(0 px, scene 1). Benchmark smoke run: valid rows, version v1.67.
+(One test artifact worth recording: disabling the blit by asking
+the loader for a misspelled name does NOT test the fallback on
+Mesa - glXGetProcAddress returns a no-op stub for unknown names,
+so the pointer is non-null and the twins are never written. The
+forced-null test is the honest one.) The true performance
+recovery is the owner's bench A/B: v1.67 against the v1.66.4/5
+baseline - expected to recover most of the probe delta, less the
+part that was the probe's cheaper PCSS fallback. Report:
+v1.67/Stage_Report_v1.67.md.
