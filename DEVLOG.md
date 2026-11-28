@@ -1344,3 +1344,11 @@ scene 0/2/3 all 0 NaNs (scene 0 was 108 channels / 36 texels); scene-0 capture
 diff vs v1.64.1 confined to the old patch + bloom neighbourhood (other diffs
 were the screen-grab pointer); compiles x5. Full record:
 v1.64.2/NaN_Investigation_Report_v1.64.2.md.
+
+## v1.64.3 — Midnight brazier flicker slowed (owner's word, 28 Nov)
+
+The two braziers' shared flicker ran at sin(bt*11.0)*sin(bt*5.3) — a ~0.6 s
+dominant beat that read as a distracting strobe through the bloom. Rates
+slowed ~3x to 3.7 / 1.9 (scenes.cpp, the v1.35 fire block); the flicker depth
+(0.28) and base (0.82) are unchanged, so the fire's character is the same,
+just calm. Owner judges the rate on his screen; more or less is one number.

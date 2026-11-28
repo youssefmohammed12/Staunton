@@ -2107,7 +2107,7 @@ void DrawScene() {
             const float bx[2] = {-8.1f, 8.1f};
             for (int i = 0; i < 2; i++) {
                 float ph = i * 2.4f;
-                float fl = 0.82f + 0.28f * sinf(bt * 11.0f + ph) * sinf(bt * 5.3f + ph * 1.7f);
+                float fl = 0.82f + 0.28f * sinf(bt * 3.7f + ph) * sinf(bt * 1.9f + ph * 1.7f); // v1.64.3: the flicker rates slowed ~3x at the owner's word (11.0/5.3 read as a distracting strobe, worst through the bloom); depth and base unchanged
                 glDisable(GL_LIGHTING);
                 ShaderFlat();
                 glBegin(GL_TRIANGLE_FAN); // the coal bed: bright heart, dark rim
