@@ -1916,3 +1916,41 @@ default-boot captures byte-identical to the v1.71.1 references
 (the change is inert unless the Low preset is applied); the preset
 path is code-verified, and the owner's in-game Low check - look
 plus GPU under the 90% cap - is the acceptance test.
+
+## v1.75 - Stage 5 L1a cutover: GGX prefilter at 2048 samples (29 Nov 2026)
+
+The L1a checkpoint closed with a promote-2048 verdict (2048->4096 sat
+at the 8-bit floor; 512->2048 is the measured convergence knee), and
+the owner approved the promotion. This build executes the frozen
+cutover sequence exactly:
+
+- rich.cpp: the specular GGX convolution now runs at 2048
+  samples/texel (was 512). Levels 1..7 only; level 0 remains the
+  direct source copy. The irradiance builder is untouched (L1b is a
+  separate lever, still untested).
+- ENV_GGX_ALG_VER 1 -> 2, so every pre-v1.75 env asset fails
+  validation on its metadata and can never be silently paired with
+  the new code.
+- The matching asset was regenerated via STAUNTON_GGXGEN with this
+  build (one-time generation: 73.8 s wall to asset on the build VM)
+  and ships as textures/env_prefiltered.bmp. Its embedded metadata
+  verifies: container 2, GGX alg 2, irradiance alg 1, 128x64, E/pi
+  convention, 1024x1085 container. The chain data is byte-identical
+  to the L1a investigation's 2048 chain - the whole file differs from
+  that asset by exactly one byte, the GGX version field - so what
+  ships is precisely what the checkpoint measured and reviewed.
+- Ordinary startup cache-hits: six verification boots (Rich x4
+  scenes, Classic x2) all loaded the shipped asset, prefilter 2-8 ms
+  against the ~67 s a miss costs. Runtime convolution stays a
+  generation path, never the startup path. Runtime cost of the
+  change is zero by construction: same texture dimensions, same
+  memory (~2 MiB chain), same per-frame work - the samples only ever
+  existed inside the one-time convolution.
+
+Verification: compiles 16/16 (Linux full build + MinGW, all eight
+translation units each). Captures: Rich scenes 0-3 byte-identical to
+the L1a 2048-sample captures; Classic scenes 0 and 2 byte-identical
+to the v1.71.1 references (Classic never reads the env chain). The
+staging asset's checksum was stable across every verification boot.
+Acceptance is the owner's visual check after he pulls; if his eye
+says no, the revert is the v1.74.1 asset + the version constant.

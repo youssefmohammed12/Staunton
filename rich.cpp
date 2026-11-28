@@ -503,8 +503,11 @@ static unsigned long long RichEnvSourceHash(const vector<unsigned char>& rgb) {
 // convention. Any algorithm change bumps its version and invalidates
 // old assets exactly as a source change does. The irradiance strip
 // stores E/pi (see RichBuildIrradiance), pow-2.2 encoded like the rest.
+// v1.75 (Stage 5 L1a): GGX algorithm version 2 = the specular convolution
+// at 2048 samples/texel (was 512 at version 1); pre-v1.75 assets fail
+// validation on the version and are regenerated via STAUNTON_GGXGEN.
 static const int ENV_IRR_W = 128, ENV_IRR_H = 64;
-static const unsigned int ENV_ASSET_CONTAINER_VER = 2, ENV_GGX_ALG_VER = 1,
+static const unsigned int ENV_ASSET_CONTAINER_VER = 2, ENV_GGX_ALG_VER = 2,
                           ENV_IRR_ALG_VER = 1, ENV_IRR_CONVENTION = 1; // 1 = E/pi cosine-weighted average, pow-2.2 storage
 
 // v1.62: diffuse irradiance - a cosine-weighted convolution of the same
@@ -695,7 +698,7 @@ static GLuint RichLoadEnvPrefiltered(const char* path, int& levelsOut, GLuint& i
     for (size_t i = 0; i < (size_t)w * h; i++) {
         out[0][i * 3] = EnvEncode(lin[i].r); out[0][i * 3 + 1] = EnvEncode(lin[i].g); out[0][i * 3 + 2] = EnvEncode(lin[i].b);
     }
-    const int SAMPLES = 512;
+    const int SAMPLES = 2048; // v1.75 (Stage 5 L1a): 2048 = the measured convergence knee (2048->4096 sat at the 8-bit floor); generation is one-time/offline, the shipped asset is precomputed
     for (int L = 1; L < levels; L++) {
         int ow = w >> L, oh = h >> L;
         float rough = (float)L / (float)(levels - 1);
