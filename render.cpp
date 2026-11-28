@@ -280,9 +280,302 @@ float WoodHash(float x, float y) {
     return v - floorf(v);
 }
 
-void MakeWoodTexture(GLuint& tex, float baseR, float baseG, float baseB, float darkR, float darkG, float darkB) {
-    const int S = 256;
-    static unsigned char img[256 * 256 * 3];
+// -------------------- v1.70: mipmapped surface textures + anisotropy --------------------
+// Graphics-ceiling Stage 2 (brief Rev 4 + approval addendum). Every
+// surface texture is uploaded with a full mip chain built on the CPU
+// in FLOATING POINT: level 0 is decoded once, each next level is
+// filtered from the previous float level with an area-weighted box
+// filter over floor-halved dimensions (OpenGL's completeness rule),
+// and a level is encoded to bytes (round-to-nearest) only at upload.
+// The averaging follows the texture's semantic (TexSemantic): colour
+// in linear light (the game's pow-2.2 convention), normals as
+// vectors renormalized with a flat fallback, data raw. Hardware
+// filtering between the stored levels still works on the stored
+// bytes - documented stage limitation; full linear sampling is the
+// sRGB rework, out of scope. Anisotropy is capability-checked and
+// applied through a registry of every surface texture created here:
+// surface textures are created once at startup and never deleted
+// (the deletion paths in this codebase are shadow/post/env only),
+// so the registry never dangles, and a Graphics-row change re-applies
+// live without re-uploading anything.
+#ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
+#endif
+#ifndef GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
+#endif
+
+static bool gAnisoInit = false, gAnisoOK = false;
+static float gAnisoMax = 1.0f;
+static int gAnisoEff = 1;
+static vector<GLuint> gSurfaceTex; // creation order; audited by AnisoAuditRun
+
+static int AnisoComputeEff() {
+    if (!gAnisoOK) return 1;
+    int eff = 1;
+    while (eff * 2 <= settings.aniso && (float)(eff * 2) <= gAnisoMax) eff *= 2;
+    return eff;
+}
+
+static void AnisoEnsureInit() {
+    if (gAnisoInit) return;
+    gAnisoInit = true;
+    // Capability is established explicitly, never assumed from the
+    // token definitions: GL 4.6 core, or the extension by name (ARB
+    // and EXT share the token values used here). Lazy by design -
+    // the first call happens inside the texture helper, when a GL
+    // context exists by construction and settings are loaded.
+    const char* ver = (const char*)glGetString(GL_VERSION);
+    int major = 0, minor = 0;
+    if (ver) sscanf(ver, "%d.%d", &major, &minor);
+    bool core = major > 4 || (major == 4 && minor >= 6);
+    bool ext = false;
+    const char* exts = (const char*)glGetString(GL_EXTENSIONS);
+    if (exts) ext = strstr(exts, "GL_ARB_texture_filter_anisotropic") != nullptr || strstr(exts, "GL_EXT_texture_filter_anisotropic") != nullptr;
+    gAnisoOK = core || ext;
+    if (gAnisoOK) {
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &gAnisoMax);
+        if (gAnisoMax < 1.0f) gAnisoMax = 1.0f;
+        if (getenv("STAUNTON_ANISO_FORCE_MAX4")) gAnisoMax = 4.0f; // diagnostic: exercise the clamp path on hardware whose max is higher
+        gAnisoEff = AnisoComputeEff();
+    }
+    if (getenv("STAUNTON_ANISO_FORCE_OFF")) { gAnisoOK = false; gAnisoEff = 1; } // diagnostic: exercise the unsupported-hardware path anywhere
+}
+
+int AnisoEffective() { AnisoEnsureInit(); return gAnisoEff; }
+bool AnisoSupported() { AnisoEnsureInit(); return gAnisoOK; }
+
+void AnisoApplyAll() {
+    AnisoEnsureInit();
+    gAnisoEff = AnisoComputeEff();
+    if (!gAnisoOK) return; // unsupported: the parameter is never touched (it may not exist)
+    GLint prevUnit = 0, prevBind = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevUnit);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevBind);
+    for (GLuint t : gSurfaceTex) {
+        glBindTexture(GL_TEXTURE_2D, t);
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (float)gAnisoEff);
+    }
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prevBind);
+    glActiveTexture((GLenum)prevUnit);
+}
+
+static void MipDecode(const unsigned char* rgb, size_t n, TexSemantic sem, vector<float>& out) {
+    out.resize(n);
+    if (sem == TEX_COLOUR) { for (size_t i = 0; i < n; i++) out[i] = powf(rgb[i] / 255.0f, 2.2f); }
+    else if (sem == TEX_NORMAL) { for (size_t i = 0; i < n; i++) out[i] = rgb[i] / 255.0f * 2.0f - 1.0f; }
+    else { for (size_t i = 0; i < n; i++) out[i] = rgb[i] / 255.0f; }
+}
+
+static void MipEncode(const vector<float>& in, TexSemantic sem, vector<unsigned char>& out) {
+    out.resize(in.size());
+    for (size_t i = 0; i < in.size(); i++) {
+        float v = in[i], b;
+        if (sem == TEX_COLOUR) { float c = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; b = powf(c, 1.0f / 2.2f) * 255.0f; }
+        else if (sem == TEX_NORMAL) b = (v * 0.5f + 0.5f) * 255.0f;
+        else b = v * 255.0f;
+        int iv = (int)floorf(b + 0.5f); // round-to-nearest in every mode (127.5 -> 128, never 127)
+        out[i] = (unsigned char)(iv < 0 ? 0 : iv > 255 ? 255 : iv);
+    }
+}
+
+static void MipDownsample(const vector<float>& src, int sw, int sh, TexSemantic sem, vector<float>& dst, int& dw, int& dh) {
+    dw = sw / 2; if (dw < 1) dw = 1; // floor-halving: OpenGL's mip dimension rule
+    dh = sh / 2; if (dh < 1) dh = 1;
+    dst.assign((size_t)dw * dh * 3, 0.0f);
+    for (int j = 0; j < dh; j++) {
+        float y0 = (float)j * sh / dh, y1 = (float)(j + 1) * sh / dh;
+        int sy0 = (int)floorf(y0), sy1 = (int)ceilf(y1);
+        if (sy1 > sh) sy1 = sh;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        for (int i = 0; i < dw; i++) {
+            float x0 = (float)i * sw / dw, x1 = (float)(i + 1) * sw / dw;
+            int sx0 = (int)floorf(x0), sx1 = (int)ceilf(x1);
+            if (sx1 > sw) sx1 = sw;
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            double acc[3] = {0.0, 0.0, 0.0}, wsum = 0.0;
+            for (int sy = sy0; sy < sy1; sy++) {
+                float wy = (y1 < (float)(sy + 1) ? y1 : (float)(sy + 1)) - (y0 > (float)sy ? y0 : (float)sy);
+                if (wy <= 0.0f) continue;
+                for (int sx = sx0; sx < sx1; sx++) {
+                    float wx = (x1 < (float)(sx + 1) ? x1 : (float)(sx + 1)) - (x0 > (float)sx ? x0 : (float)sx);
+                    if (wx <= 0.0f) continue;
+                    double wgt = (double)(wx * wy);
+                    wsum += wgt;
+                    const float* p = &src[((size_t)sy * sw + sx) * 3];
+                    acc[0] += p[0] * wgt; acc[1] += p[1] * wgt; acc[2] += p[2] * wgt;
+                }
+            }
+            float* q = &dst[((size_t)j * dw + i) * 3];
+            q[0] = (float)(acc[0] / wsum); q[1] = (float)(acc[1] / wsum); q[2] = (float)(acc[2] / wsum);
+            if (sem == TEX_NORMAL) {
+                float len = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
+                if (len < 1e-6f) { q[0] = 0.0f; q[1] = 0.0f; q[2] = 1.0f; } // opposing normals cancelled: the flat normal, never a NaN
+                else { q[0] /= len; q[1] /= len; q[2] /= len; }
+            }
+        }
+    }
+}
+
+static bool gMipsOff = false, gMipsOffInit = false; // STAUNTON_MIPS_OFF diagnostic: reproduce the pre-stage upload (level 0, GL_LINEAR) for parity captures
+static GLuint CreateSurfaceTexture(const unsigned char* rgb, int w, int h, TexSemantic sem) {
+    AnisoEnsureInit();
+    if (!gMipsOffInit) { gMipsOffInit = true; gMipsOff = getenv("STAUNTON_MIPS_OFF") != nullptr; }
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    if (!tex) return 0;
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, gMipsOff ? GL_LINEAR : GL_LINEAR_MIPMAP_LINEAR);
+    GLint prevAlign = 4;
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &prevAlign);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1); // odd-width RGB rows are not 4-byte aligned
+    if (gMipsOff) { // diagnostic parity path: exactly the pre-stage upload - the caller's own bytes, one level
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, prevAlign);
+        if (gAnisoOK) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (float)gAnisoEff);
+        gSurfaceTex.push_back(tex);
+        return tex;
+    }
+    vector<float> cur;
+    MipDecode(rgb, (size_t)w * h * 3, sem, cur);
+    vector<unsigned char> bytes;
+    int cw = w, ch = h, level = 0;
+    for (;;) { // stream the chain: only the current float level is held
+        MipEncode(cur, sem, bytes);
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGB, cw, ch, 0, GL_RGB, GL_UNSIGNED_BYTE, bytes.data());
+        if (cw == 1 && ch == 1) break;
+        vector<float> nxt;
+        int nw, nh;
+        MipDownsample(cur, cw, ch, sem, nxt, nw, nh);
+        cur.swap(nxt); cw = nw; ch = nh; level++;
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, prevAlign);
+    if (gAnisoOK) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (float)gAnisoEff); // applied at creation; the registry re-applies on change
+    gSurfaceTex.push_back(tex);
+    return tex;
+}
+
+// Magnification parity probe (v1.70 verification addendum, run
+// under STAUNTON_MIP_TEST): draws the board texture MAGNIFIED - a
+// 256x256-texel region stretched over 600x600 pixels, about 2.3x -
+// head-on through the fixed-function path, reads the pixels back
+// and prints an FNV-1a hash. Run once with the mipmapped upload and
+// once with STAUNTON_MIPS_OFF (the pre-stage level-0 upload): the
+// hashes must be identical, because a magnified sample reads level
+// 0 either way. This is the brief's close head-on parity capture,
+// made exact instead of approximate.
+void MipRenderParityProbe() {
+    extern GLuint boardTex;
+    int winW = glutGet(GLUT_WINDOW_WIDTH), winH = glutGet(GLUT_WINDOW_HEIGHT);
+    if (!boardTex || winW < 660 || winH < 660) { fprintf(stderr, "[mipprobe] skipped (window %dx%d)\n", winW, winH); return; }
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, winW, 0, winH, -1, 1);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glDisable(GL_LIGHTING); glDisable(GL_DEPTH_TEST); glDisable(GL_FOG);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, boardTex);
+    glColor3f(1, 1, 1);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0.0f, 0.0f); glVertex2f(50, 50);
+    glTexCoord2f(0.25f, 0.0f); glVertex2f(650, 50);
+    glTexCoord2f(0.25f, 0.25f); glVertex2f(650, 650);
+    glTexCoord2f(0.0f, 0.25f); glVertex2f(50, 650);
+    glEnd();
+    glFlush();
+    static unsigned char px[600 * 600 * 3];
+    glReadPixels(50, 50, 600, 600, GL_RGB, GL_UNSIGNED_BYTE, px);
+    unsigned long long hsh = 1469598103934665603ULL;
+    for (size_t i = 0; i < sizeof(px); i++) { hsh ^= px[i]; hsh *= 1099511628211ULL; }
+    fprintf(stderr, "[mipprobe] magnified board region hash: %llu\n", hsh);
+    glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
+    glPopAttrib();
+}
+
+// The brief's numeric tests, run against the shipped functions
+// (STAUNTON_MIP_TEST=1): colour checker -> 186 (linear average, not
+// the byte average 128), data checker -> 128 (plain average, the
+// discriminating test), normal uniform field exact, the opposing
+// pair (255,127,127)/(0,128,128) cancelling to EXACTLY zero -> the
+// flat fallback (128,128,255), and the NPOT chain 5x3 -> 2x1 -> 1x1
+// conserving the total average exactly (float chain, round once).
+bool MipSelfTest() {
+    int fails = 0;
+    auto check = [&fails](const char* name, bool ok, const char* detail) {
+        fprintf(stderr, "[miptest] %s: %s (%s)\n", name, ok ? "PASS" : "FAIL", detail);
+        if (!ok) fails++;
+    };
+    vector<float> f, g; vector<unsigned char> b; int dw, dh;
+    const unsigned char checker[12] = {0,0,0, 255,255,255, 255,255,255, 0,0,0};
+    MipDecode(checker, 12, TEX_COLOUR, f); MipDownsample(f, 2, 2, TEX_COLOUR, g, dw, dh); MipEncode(g, TEX_COLOUR, b);
+    check("colour checker", dw == 1 && dh == 1 && b[0] == 186 && b[1] == 186 && b[2] == 186, "want 186");
+    MipDecode(checker, 12, TEX_DATA, f); MipDownsample(f, 2, 2, TEX_DATA, g, dw, dh); MipEncode(g, TEX_DATA, b);
+    check("data checker", b[0] == 128 && b[1] == 128 && b[2] == 128, "want 128");
+    const unsigned char flat[12] = {128,128,255, 128,128,255, 128,128,255, 128,128,255};
+    MipDecode(flat, 12, TEX_NORMAL, f); MipDownsample(f, 2, 2, TEX_NORMAL, g, dw, dh); MipEncode(g, TEX_NORMAL, b);
+    check("normal uniform", b[0] == 128 && b[1] == 128 && b[2] == 255, "want (128,128,255)");
+    const unsigned char opp[12] = {255,127,127, 0,128,128, 0,128,128, 255,127,127};
+    MipDecode(opp, 12, TEX_NORMAL, f); MipDownsample(f, 2, 2, TEX_NORMAL, g, dw, dh); MipEncode(g, TEX_NORMAL, b);
+    check("normal opposing -> fallback", b[0] == 128 && b[1] == 128 && b[2] == 255, "want flat (128,128,255)");
+    unsigned char grad[45];
+    for (int i = 0; i < 15; i++) { grad[i * 3] = grad[i * 3 + 1] = grad[i * 3 + 2] = (unsigned char)i; } // 5x3, values 0..14, mean exactly 7
+    MipDecode(grad, 45, TEX_DATA, f); MipDownsample(f, 5, 3, TEX_DATA, g, dw, dh);
+    bool dims = (dw == 2 && dh == 1);
+    int w1 = dw, h1 = dh;
+    MipDownsample(g, w1, h1, TEX_DATA, f, dw, dh); MipEncode(f, TEX_DATA, b);
+    check("npot 5x3 -> 2x1 -> 1x1", dims && dw == 1 && dh == 1 && b[0] == 7, "want dims 2x1 then 1x1, mean 7");
+    fprintf(stderr, "[miptest] %s (%d failures)\n", fails ? "FAILED" : "ALL PASS", fails);
+    return fails == 0;
+}
+
+// STAUNTON_ANISO_AUDIT=1: prove every registered surface texture
+// carries the effective value. Two paths (approval addendum): on
+// supported hardware the driver is asked per texture; on unsupported
+// hardware the extension parameter is never queried or set - the
+// assertion is effective == 1 and a clean error state instead.
+void AnisoAuditRun() {
+    AnisoEnsureInit();
+    while (glGetError() != GL_NO_ERROR) {} // drain: the audit judges its own path only
+    // Direct state-preservation assertion (v1.70 verification
+    // addendum): the active texture unit and its 2D binding must be
+    // identical immediately before and after a registry re-apply.
+    {
+        GLint u0 = 0, b0 = 0, u1 = 0, b1 = 0;
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &u0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &b0);
+        AnisoApplyAll();
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &u1);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &b1);
+        fprintf(stderr, "[anisoaudit] state preservation: unit %d->%d, binding %d->%d, %s\n",
+                (int)u0, (int)u1, (int)b0, (int)b1, (u0 == u1 && b0 == b1) ? "PRESERVED" : "CHANGED");
+    }
+    if (!gAnisoOK) {
+        bool clean = glGetError() == GL_NO_ERROR;
+        fprintf(stderr, "[anisoaudit] UNSUPPORTED path: effective=%d (want 1), errors clean=%s, registered=%d\n",
+                gAnisoEff, clean ? "yes" : "NO", (int)gSurfaceTex.size());
+        return;
+    }
+    GLint prevUnit = 0, prevBind = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevUnit);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevBind);
+    int bad = 0;
+    for (GLuint t : gSurfaceTex) {
+        glBindTexture(GL_TEXTURE_2D, t);
+        GLfloat v = 0.0f;
+        glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, &v);
+        if ((int)v != gAnisoEff) bad++;
+    }
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prevBind);
+    glActiveTexture((GLenum)prevUnit);
+    fprintf(stderr, "[anisoaudit] supported: %d textures, effective=%d, mismatches=%d, errors=%s\n",
+            (int)gSurfaceTex.size(), gAnisoEff, bad, glGetError() == GL_NO_ERROR ? "none" : "PRESENT");
+}
+
+void MakeWoodTexture(GLuint& tex, int S, float baseR, float baseG, float baseB, float darkR, float darkG, float darkB) {
+    static unsigned char img[512 * 512 * 3]; // v1.70: sized for the largest caller (grain at 512); the board woods still generate at 256
     for (int y = 0; y < S; y++) {
         for (int x = 0; x < S; x++) {
             float u = x / (float)S, v = y / (float)S;
@@ -296,19 +589,13 @@ void MakeWoodTexture(GLuint& tex, float baseR, float baseG, float baseB, float d
             img[idx + 2] = (unsigned char)(255 * (darkB + (baseB - darkB) * g) * fine);
         }
     }
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, S, S, 0, GL_RGB, GL_UNSIGNED_BYTE, img);
+    tex = CreateSurfaceTexture(img, S, S, TEX_COLOUR); // v1.70: mipmapped upload (was a bare level-0 GL_LINEAR upload)
 }
 
 // minimal 24-bit BMP reader (textures ship as .bmp - no decoder needed)
 void MakeGrassTexture() {
-    const int S = 256;
-    static unsigned char img[256 * 256 * 3];
+    const int S = 512; // v1.70: 256 -> 512 (the worst minification case in the game gets the resolution with the mip chain)
+    static unsigned char img[512 * 512 * 3];
     for (int y = 0; y < S; y++) {
         for (int x = 0; x < S; x++) {
             float u = x / (float)S, v = y / (float)S;
@@ -320,16 +607,10 @@ void MakeGrassTexture() {
             img[idx + 2] = (unsigned char)(255 * (0.23f + 0.02f * mottle) * blade);
         }
     }
-    glGenTextures(1, &grassTex);
-    glBindTexture(GL_TEXTURE_2D, grassTex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, S, S, 0, GL_RGB, GL_UNSIGNED_BYTE, img);
+    grassTex = CreateSurfaceTexture(img, S, S, TEX_COLOUR); // v1.70: mipmapped upload
 }
 
-GLuint LoadBmpTexture(const char* path) {
+GLuint LoadBmpTexture(const char* path, TexSemantic sem) {
     FILE* f = fopen(path, "rb");
     if (!f) return 0;
     unsigned char hdr[54];
@@ -355,15 +636,7 @@ GLuint LoadBmpTexture(const char* path) {
             dst[0] = px[2]; dst[1] = px[1]; dst[2] = px[0];
         }
     }
-    GLuint tex = 0;
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
-    return tex;
+    return CreateSurfaceTexture(rgb.data(), w, h, sem); // v1.70: mipmapped upload, semantic-aware (Kd colour / nor vectors / arm data)
 }
 
 

@@ -27,15 +27,15 @@ static bool ParseMtl(const string& path, map<string, RoomGroup>& mats) {
         } else if (!cur.empty() && line.rfind("map_Kd ", 0) == 0) {
             string tp = line.substr(7);
             while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
-            mats[cur].tex = LoadBmpTexture(tp.c_str());
+            mats[cur].tex = LoadBmpTexture(tp.c_str(), TEX_COLOUR); // v1.70: the semantic is explicit - one loader serves all three map kinds
         } else if (!cur.empty() && line.rfind("map_nor ", 0) == 0) {
             string tp = line.substr(8);
             while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
-            mats[cur].texNor = LoadBmpTexture(tp.c_str());
+            mats[cur].texNor = LoadBmpTexture(tp.c_str(), TEX_NORMAL); // v1.70: vectors, never gamma-averaged
         } else if (!cur.empty() && line.rfind("map_arm ", 0) == 0) {
             string tp = line.substr(8);
             while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
-            mats[cur].texArm = LoadBmpTexture(tp.c_str());
+            mats[cur].texArm = LoadBmpTexture(tp.c_str(), TEX_DATA); // v1.70: raw channel data
         } else if (!cur.empty() && line.rfind("Kd ", 0) == 0) {
             float r = 1, g = 1, b = 1;
             if (sscanf(line.c_str(), "Kd %f %f %f", &r, &g, &b) == 3) {

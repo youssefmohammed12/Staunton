@@ -1721,3 +1721,32 @@ truthful either way. STAUNTON_FXAA=0 remains as a diagnostic
 override. The page goes to 16 rows at a 25 px pitch (Back lands
 where it was). Rendering at the defaults is unchanged - this is a
 switch, not a picture change.
+
+## v1.70 — graphics-ceiling Stage 2: mipmaps in linear light + anisotropic filtering (28 Nov 2026)
+
+Every surface texture now uploads with a full mip chain built on the
+CPU in floating point (Stage 2 brief Rev 4 + approval addendum;
+ChatGPT's final confirmation: "nothing remains"). The averaging is
+semantic-aware, because one loader serves three texture kinds:
+colour is averaged in linear light (pow-2.2), normals as vectors
+(renormalized, flat fallback when opposing normals cancel), ARM/data
+raw. Dimensions floor-halve per OpenGL's rule and the filter is
+area-weighted, so odd sizes lose nothing. Grain and grass generate
+at 512 (the board woods stay 256 - the chain is their fix).
+Anisotropic filtering joins the Graphics page: capability-checked
+(GL 4.6 core or the ARB/EXT extension), requested vs effective kept
+apart (the saved request is never overwritten by a weaker GPU), the
+row shows 1 as Off and qualifies clamped/unavailable states, and
+changes re-apply live through a registry of the surface textures -
+created once, never deleted, binding preserved. Detection is lazy
+(first texture-helper call): main creates textures on both sides of
+InitRichRenderer, so no single init site sees the whole set.
+Diagnostics, inert unless set: STAUNTON_MIP_TEST (the brief's
+numeric chain tests) and STAUNTON_ANISO_AUDIT (per-texture
+driver-side values, with a no-touch path on unsupported hardware).
+Verification addendum (same day): three inert diagnostics
+(STAUNTON_MIPS_OFF / STAUNTON_ANISO_FORCE_OFF /
+STAUNTON_ANISO_FORCE_MAX4) and a magnification render probe close
+the review's remaining tests - magnified render hash identical
+with and without the chain, forced-unsupported and forced-clamp
+paths exercised, binding preservation asserted directly.

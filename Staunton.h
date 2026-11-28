@@ -91,6 +91,7 @@ struct Settings {
     int post = 1;        // v1.64: HDR post processing (Graphics tab): 1 = the Rich world renders into a float target and is finished by one composite (bloom, the same ACES curve, gamma, vignette) plus an FXAA pass; 0 = Rich draws straight to the screen exactly as v1.63 did. Rich-only; Classic never engages it, and any init failure falls back to the direct Rich path silently
     int hdrmsaa = 4;     // v1.69: HDR MSAA sample count (0/2/4) - the world renders into a multisample HDR target and resolves into the post texture before the composite. 4 is the PROVISIONAL default for the review build; the shipped default is decided at the acceptance gate. Rich + Post only; persisted
     int fxaa = 1;        // v1.69.1: the FXAA pass switch (Graphics row) - the owner's ask: comparing MSAA with and without FXAA must not need an environment variable. The STAUNTON_FXAA=0 diagnostic kill still overrides it. Rich + Post only; persisted
+    int aniso = 8;       // v1.70: anisotropic filtering REQUESTED value (1 = off, 2/4/8) - the hardware may honour less; the effective value is computed from capability and never written back over the request. Both renderers (shared texture loaders); persisted
     int culltight = 0;   // v1.49: tight-cascade caster culling (a Graphics option since v1.50.1, unlabelled in v1.55): 0 = off (the default) - the tight map receives every caster, exactly as before; 1 = casters certainly outside the tight frustum are skipped in the tight passes only. Pixel-identical either way; it only avoids drawing what the tight map cannot see
     // v1.55: the scene-0 shadow-map cache (v1.50) is no longer a setting - it is simply how scene 0 renders, so its field is gone; the v1.54 quantised shadow camera was rejected at its motion gate and is removed entirely
 };
@@ -400,9 +401,28 @@ void BishopShape(bool white);
 void QueenShape();
 void KingShape();
 float WoodHash(float x, float y);
-void MakeWoodTexture(GLuint& tex, float baseR, float baseG, float baseB, float darkR, float darkG, float darkB);
+// v1.70 (graphics-ceiling Stage 2): every surface texture is uploaded
+// with a CPU-built mip chain generated in floating point, and the
+// averaging rule depends on what the texture MEANS - colour is
+// averaged in linear light, normals as vectors (renormalized, flat
+// fallback), ARM/data as raw values. One loader serves all three
+// kinds (the room material loader sends Kd, nor and arm through it),
+// so the semantic is explicit at every call site.
+enum TexSemantic { TEX_COLOUR, TEX_NORMAL, TEX_DATA };
+void MakeWoodTexture(GLuint& tex, int S, float baseR, float baseG, float baseB, float darkR, float darkG, float darkB);
 void MakeGrassTexture();
-GLuint LoadBmpTexture(const char* path);
+GLuint LoadBmpTexture(const char* path, TexSemantic sem = TEX_COLOUR);
+// v1.70: anisotropy state for the Graphics row - capability-checked
+// (GL 4.6 core or ARB/EXT extension), requested vs effective split.
+// Detection is LAZY (first texture-helper call): main creates surface
+// textures on both sides of InitRichRenderer, so no single init site
+// sees the whole set.
+int AnisoEffective();
+bool AnisoSupported();
+void AnisoApplyAll();
+bool MipSelfTest();    // STAUNTON_MIP_TEST diagnostic: the numeric chain tests
+void MipRenderParityProbe(); // STAUNTON_MIP_TEST diagnostic: magnified-texture render hash (mips on vs STAUNTON_MIPS_OFF)
+void AnisoAuditRun();  // STAUNTON_ANISO_AUDIT diagnostic: every registered texture's driver-side value
 void InitRichRenderer();
 bool RichActive();
 bool RichReady();

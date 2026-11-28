@@ -369,7 +369,7 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 16; // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. v1.63: + the frame-rate cap row - 13 rows no longer fit at 34 px above the explanation text, so the page returns to the 31 px pitch (draw and RowAt agree). v1.64: + the post-processing row - 14 rows at 31 px would put Back on top of the explanation text at the default window height, so the pitch tightens to 29 px (draw and RowAt agree). v1.69: + the HDR MSAA row - 15 rows at 29 px would put Back at the explanation line, so the pitch tightens to 27 px, which lands Back within a pixel of where 14 rows at 29 px put it (draw and RowAt agree). v1.69.1: + the FXAA row (the owner's ask - comparing MSAA with and without FXAA must not need an environment variable) - 16 rows at 27 px would crowd the explanation line, so the pitch tightens to 25 px and Back lands at the same height as before (draw and RowAt agree)
+const int GRAPHICS_ROWS = 17; // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. v1.63: + the frame-rate cap row - 13 rows no longer fit at 34 px above the explanation text, so the page returns to the 31 px pitch (draw and RowAt agree). v1.64: + the post-processing row - 14 rows at 31 px would put Back on top of the explanation text at the default window height, so the pitch tightens to 29 px (draw and RowAt agree). v1.69: + the HDR MSAA row - 15 rows at 29 px would put Back at the explanation line, so the pitch tightens to 27 px, which lands Back within a pixel of where 14 rows at 29 px put it (draw and RowAt agree). v1.69.1: + the FXAA row (the owner's ask - comparing MSAA with and without FXAA must not need an environment variable) - 16 rows at 27 px would crowd the explanation line, so the pitch tightens to 25 px and Back lands at the same height as before (draw and RowAt agree). v1.70: + the aniso filtering row - 17 rows at 25 px would crowd the explanation line, so the pitch tightens to 24 px (Back lands at the same height again; draw and RowAt agree)
 
 // The preset architecture (v1.33): a preset is just a named bundle of
 // the four tier options under it. The label is computed live - the
@@ -423,7 +423,15 @@ string GraphicsRowLabel(int i) {
             return s;
         }
         case 14: return string("FXAA: ") + (settings.fxaa ? ((settings.post && RichActive()) ? "On" : "On (inactive)") : "Off"); // v1.69.1: the label follows the effective state, like the rows above it
-        case 15: return "Back";
+        case 15: { // v1.70: the requested value, honestly qualified by the effective state; 1 is displayed as Off, never as a filtering level
+            if (settings.aniso <= 1) return "Aniso filtering: Off";
+            char buf[64];
+            if (!AnisoSupported()) snprintf(buf, sizeof(buf), "Aniso filtering: %dx (unavailable)", settings.aniso);
+            else if (AnisoEffective() < settings.aniso) snprintf(buf, sizeof(buf), "Aniso filtering: %dx (max %dx)", settings.aniso, AnisoEffective());
+            else snprintf(buf, sizeof(buf), "Aniso filtering: %dx", settings.aniso);
+            return string(buf);
+        }
+        case 16: return "Back";
     }
     return "";
 }
@@ -537,7 +545,13 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else if (PostHdrMsaaEffective() > 0) { text = "A final light pass tidies the edges HDR MSAA leaves behind - MSAA does most of this work now."; vis = 1; cost = 1; note = "Rich + Post only"; }
             else { text = "A final light pass softens jagged edges in the finished picture."; vis = 2; cost = 1; note = "Rich + Post only"; }
             break;
-        case 15: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
+        case 15: // v1.70: anisotropic filtering - the meters rate the EFFECTIVE level (what the hardware actually runs), and the row is the one filtering option that works in both renderers
+            if (settings.aniso <= 1) { text = "Textures are sampled plain - distant and angled surfaces shimmer and smear as the camera moves."; vis = 0; cost = 0; }
+            else if (!AnisoSupported()) { text = "This graphics hardware cannot do anisotropic filtering - your setting is saved and returns on hardware that can."; vis = 0; cost = 0; }
+            else if (AnisoEffective() < settings.aniso) { text = "Sharper sampling along angled surfaces, capped by this hardware at the level shown. Works in Classic and Rich."; vis = AnisoEffective() >= 4 ? 2 : 1; cost = 1; note = "Classic + Rich"; }
+            else { text = "Sharper sampling along angled surfaces keeps distant textures clear - the Garden grass and the far side of the board gain most. Works in Classic and Rich."; vis = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : 1; cost = settings.aniso >= 8 ? 2 : 1; note = "Classic + Rich"; }
+            break;
+        case 16: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
             text = "Meters: Visual impact is how much an option changes the picture; Performance cost is the rendering work it adds.";
             break;
     }
@@ -585,6 +599,7 @@ void GraphicsAdjust(int dir) {
         case 12: if (dir != 0) settings.post = settings.post ? 0 : 1; break; // v1.64
         case 13: { static const int mv[3] = {0, 2, 4}; int mi = settings.hdrmsaa >= 4 ? 2 : settings.hdrmsaa == 2 ? 1 : 0; settings.hdrmsaa = mv[(mi + dir + 3) % 3]; break; } // v1.69
         case 14: if (dir != 0) settings.fxaa = settings.fxaa ? 0 : 1; break; // v1.69.1
+        case 15: { static const int av[4] = {1, 2, 4, 8}; int ai = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : settings.aniso >= 2 ? 1 : 0; if (dir != 0) { settings.aniso = av[(ai + dir + 4) % 4]; AnisoApplyAll(); } break; } // v1.70: re-applies live through the texture registry
     }
     SaveSettings();
     EnsureTiersForSettings();
@@ -800,7 +815,7 @@ void DrawGraphics() {
     StrokeTextCentered(winW / 2.0f, winH * 0.76f, "GRAPHICS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
     float topY = GraphicsTopY(); // v1.50.1
     for (int i = 0; i < GRAPHICS_ROWS; i++) {
-        float y = topY - i * 25; // v1.69.1: 25 px pitch for 16 rows (v1.69 had 27 for 15); RowAt is passed the same 25
+        float y = topY - i * 24; // v1.70: 24 px pitch for 17 rows (v1.69.1 had 25 for 16); RowAt is passed the same 24
         string label = GraphicsRowLabel(i);
         if (i < GRAPHICS_ROWS - 1) {
             DrawSettingRow(winW / 2.0f, y, label, i == graphicsSel, i, big);
@@ -1337,7 +1352,7 @@ void OnMouse(int button, int state_, int x, int y) {
             }
             if (ui == UI_GRAPHICS) {
                 int r;
-                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 25)) {
+                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 24)) {
                     graphicsSel = r;
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
                     else {
@@ -1394,7 +1409,7 @@ void OnPassiveMotion(int x, int y) {
         if (r != pauseSel) { pauseSel = r; glutPostRedisplay(); }
     } else if (ui == UI_SETTINGS && RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
         if (r != settingsSel) { settingsSel = r; glutPostRedisplay(); }
-    } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 25)) {
+    } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, 24)) {
         if (r != graphicsSel) { graphicsSel = r; glutPostRedisplay(); }
     } else if (ui == UI_TESTS) { // v1.51
         int r = TestsRowAt(x, y);

@@ -239,12 +239,12 @@ void SaveSettings() {
     // a torn file behind for the next start to half-read
     FILE* f = fopen("settings.txt.tmp", "w");
     if (!f) return;
-    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\nbench=%d\nbenchlabel=%s\n",
+    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nbench=%d\nbenchlabel=%s\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.bench, settings.benchlabel);
+            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.bench, settings.benchlabel);
     // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
     // a failed fprintf meant fclose never ran and the handle leaked. The
     // file is closed unconditionally, and the publish is a checked
@@ -292,6 +292,7 @@ void LoadSettings() {
         else if (sscanf(line, "post=%d", &v) == 1) settings.post = v ? 1 : 0; // v1.64
         else if (sscanf(line, "hdrmsaa=%d", &v) == 1) settings.hdrmsaa = v >= 4 ? 4 : v >= 2 ? 2 : 0; // v1.69: clamped DOWN to the nearest valid count (3 -> 2, 1 -> 0)
         else if (sscanf(line, "fxaa=%d", &v) == 1) settings.fxaa = v ? 1 : 0; // v1.69.1
+        else if (sscanf(line, "aniso=%d", &v) == 1) settings.aniso = v >= 8 ? 8 : v >= 4 ? 4 : v >= 2 ? 2 : 1; // v1.70: the REQUESTED value, snapped to a valid level; hardware limits never write back over it
         else if (sscanf(line, "bench=%d", &v) == 1) settings.bench = (v != 0) ? 1 : 0; // v1.66: one-shot benchmark request (consumed at startup)
         else if (strncmp(line, "benchlabel=", 11) == 0) { strncpy(settings.benchlabel, line + 11, 63); settings.benchlabel[63] = 0; size_t bl = strlen(settings.benchlabel); while (bl && (settings.benchlabel[bl - 1] == '\n' || settings.benchlabel[bl - 1] == '\r')) settings.benchlabel[--bl] = 0; } // v1.66.1: the benchmark's build label
     }
@@ -481,7 +482,7 @@ void PerfFrameTick() {
 #define GL_SAMPLES 0x80A9
 #endif
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.69.1"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.70"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
 static const double BENCH_WARMUP_S = 5.0;
 static const double BENCH_MEASURE_S = 30.0;
 static const int BENCH_MAX_SAMPLES = 65536; // >2000 fps sustained for 30 s: unreachable headroom - hitting it invalidates the run rather than truncating silently
@@ -705,9 +706,9 @@ static void BenchFinishRun() {
     const char* rendererName = RichActive() ? "Rich" : "Classic";
     for (int s = 0; s < 4; s++) {
         const BenchSceneResult& r = benchResults[s];
-        snprintf(buf, sizeof(buf), "%s,%s,3,v1.69.1,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+        snprintf(buf, sizeof(buf), "%s,%s,3,v1.70,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.69.1") + ",";
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.70") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
         snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, r.msaaReq, r.msaaEff, r.msaaActive, r.msaaFallback, r.fxaaActive, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;
@@ -1010,8 +1011,8 @@ void InitGraphics(int argc, char** argv) {
     LoadSettings(); // v1.47 (audit finding D): settings first - LoadModels selects model tiers from them, and the saved preferences must exist before that choice is made
     BenchConsume(); // v1.66: latch and consume a one-shot bench=1 if present (a no-op otherwise); sets benchActive for the callback selection at the end of this function
     LoadModels();
-    MakeWoodTexture(woodLightTex, 0.98f, 0.93f, 0.82f, 0.90f, 0.80f, 0.62f);
-    MakeWoodTexture(woodDarkTex, 0.30f, 0.20f, 0.12f, 0.11f, 0.07f, 0.04f);
+    MakeWoodTexture(woodLightTex, 256, 0.98f, 0.93f, 0.82f, 0.90f, 0.80f, 0.62f); // v1.70: the board woods stay 256 - the mip chain is their minification fix
+    MakeWoodTexture(woodDarkTex, 256, 0.30f, 0.20f, 0.12f, 0.11f, 0.07f, 0.04f);
     {
         const char* pn[7] = {"", "pawn", "knight", "bishop", "rook", "queen", "king"};
         for (int t = 1; t <= 6; t++) {
@@ -1025,8 +1026,10 @@ void InitGraphics(int argc, char** argv) {
     boardTex = LoadBmpTexture("textures/planks.bmp");
     LoadRoomModels();
     InitRichRenderer();
-    MakeWoodTexture(grainTex, 0.96f, 0.96f, 0.96f, 0.83f, 0.83f, 0.83f);
+    MakeWoodTexture(grainTex, 512, 0.96f, 0.96f, 0.96f, 0.83f, 0.83f, 0.83f); // v1.70: the grain grows to 512 (Stage 3 builds on it)
     MakeGrassTexture();
+    if (getenv("STAUNTON_MIP_TEST")) { MipSelfTest(); MipRenderParityProbe(); } // v1.70 diagnostics: the numeric chain tests + the magnification parity probe (inert when unset)
+    if (getenv("STAUNTON_ANISO_AUDIT")) AnisoAuditRun();  // v1.70 diagnostic: every surface texture's driver-side anisotropy
 
     float ambient[4] = {0.25f, 0.25f, 0.25f, 1.0f};
     glLightfv(GL_LIGHT0, GL_AMBIENT, ambient);
