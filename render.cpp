@@ -349,15 +349,20 @@ void AnisoApplyAll() {
     AnisoEnsureInit();
     gAnisoEff = AnisoComputeEff();
     if (!gAnisoOK) return; // unsupported: the parameter is never touched (it may not exist)
-    GLint prevUnit = 0, prevBind = 0;
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevUnit);
+    // v1.70.1: the whole walk stays on the caller's active texture
+    // unit - the binding is saved and restored, the unit is never
+    // switched. (The first cut restored the unit through
+    // glActiveTexture, which the owner's Windows GL headers - GL
+    // 1.1 - do not declare; rich.cpp loads that entry point for the
+    // same reason. Not switching units at all is simpler and makes
+    // unit preservation true by construction.)
+    GLint prevBind = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevBind);
     for (GLuint t : gSurfaceTex) {
         glBindTexture(GL_TEXTURE_2D, t);
         glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (float)gAnisoEff);
     }
     glBindTexture(GL_TEXTURE_2D, (GLuint)prevBind);
-    glActiveTexture((GLenum)prevUnit);
 }
 
 static void MipDecode(const unsigned char* rgb, size_t n, TexSemantic sem, vector<float>& out) {
@@ -540,17 +545,17 @@ void AnisoAuditRun() {
     AnisoEnsureInit();
     while (glGetError() != GL_NO_ERROR) {} // drain: the audit judges its own path only
     // Direct state-preservation assertion (v1.70 verification
-    // addendum): the active texture unit and its 2D binding must be
-    // identical immediately before and after a registry re-apply.
+    // addendum): the current unit's 2D binding must be identical
+    // immediately before and after a registry re-apply. The active
+    // unit itself is preserved by construction - AnisoApplyAll
+    // never switches units (v1.70.1).
     {
-        GLint u0 = 0, b0 = 0, u1 = 0, b1 = 0;
-        glGetIntegerv(GL_ACTIVE_TEXTURE, &u0);
+        GLint b0 = 0, b1 = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &b0);
         AnisoApplyAll();
-        glGetIntegerv(GL_ACTIVE_TEXTURE, &u1);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &b1);
-        fprintf(stderr, "[anisoaudit] state preservation: unit %d->%d, binding %d->%d, %s\n",
-                (int)u0, (int)u1, (int)b0, (int)b1, (u0 == u1 && b0 == b1) ? "PRESERVED" : "CHANGED");
+        fprintf(stderr, "[anisoaudit] state preservation: binding %d->%d, %s\n",
+                (int)b0, (int)b1, b0 == b1 ? "PRESERVED" : "CHANGED");
     }
     if (!gAnisoOK) {
         bool clean = glGetError() == GL_NO_ERROR;
@@ -558,8 +563,7 @@ void AnisoAuditRun() {
                 gAnisoEff, clean ? "yes" : "NO", (int)gSurfaceTex.size());
         return;
     }
-    GLint prevUnit = 0, prevBind = 0;
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevUnit);
+    GLint prevBind = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevBind);
     int bad = 0;
     for (GLuint t : gSurfaceTex) {
@@ -569,7 +573,6 @@ void AnisoAuditRun() {
         if ((int)v != gAnisoEff) bad++;
     }
     glBindTexture(GL_TEXTURE_2D, (GLuint)prevBind);
-    glActiveTexture((GLenum)prevUnit);
     fprintf(stderr, "[anisoaudit] supported: %d textures, effective=%d, mismatches=%d, errors=%s\n",
             (int)gSurfaceTex.size(), gAnisoEff, bad, glGetError() == GL_NO_ERROR ? "none" : "PRESENT");
 }

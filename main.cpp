@@ -482,7 +482,7 @@ void PerfFrameTick() {
 #define GL_SAMPLES 0x80A9
 #endif
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.70"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.70.1"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
 static const double BENCH_WARMUP_S = 5.0;
 static const double BENCH_MEASURE_S = 30.0;
 static const int BENCH_MAX_SAMPLES = 65536; // >2000 fps sustained for 30 s: unreachable headroom - hitting it invalidates the run rather than truncating silently
@@ -706,9 +706,9 @@ static void BenchFinishRun() {
     const char* rendererName = RichActive() ? "Rich" : "Classic";
     for (int s = 0; s < 4; s++) {
         const BenchSceneResult& r = benchResults[s];
-        snprintf(buf, sizeof(buf), "%s,%s,3,v1.70,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+        snprintf(buf, sizeof(buf), "%s,%s,3,v1.70.1,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.70") + ",";
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.70.1") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
         snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, r.msaaReq, r.msaaEff, r.msaaActive, r.msaaFallback, r.fxaaActive, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;

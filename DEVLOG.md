@@ -1750,3 +1750,15 @@ STAUNTON_ANISO_FORCE_MAX4) and a magnification render probe close
 the review's remaining tests - magnified render hash identical
 with and without the chain, forced-unsupported and forced-clamp
 paths exercised, binding preservation asserted directly.
+
+## v1.70.1 — Windows build fix (28 Nov 2026)
+
+v1.70 failed to compile in the owner's Code::Blocks: his Windows
+GL headers stop at GL 1.1, so GL_ACTIVE_TEXTURE / glActiveTexture
+(the texture-unit save/restore in the anisotropy registry walk)
+are undeclared - the builder's newer MinGW headers masked it.
+Fix: the registry walk never switches texture units at all; it
+works on the caller's active unit and saves/restores only its 2D
+binding, which makes unit preservation true by construction. The
+audit's preservation assertion now checks the binding (the only
+state the walk can move). No behaviour change anywhere else.
