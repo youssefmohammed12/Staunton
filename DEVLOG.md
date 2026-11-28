@@ -1802,3 +1802,34 @@ v1.71, and ROUGH_FLAT parity still holds byte-for-byte.
 responsive (22 px floor at the 700 px window, up to 30 px in a
 tall window - 28 px at 864) instead of staying cramped at 22 in
 fullscreen, per the owner's ask as the page reached 18 rows.
+
+## v1.72 - Stage 4 experiment: 4096 shadow maps behind a diagnostic override (28 Nov 2026)
+The ceiling programme's Stage 4 is an experiment, not a feature:
+STAUNTON_MAPSIZE=4096 raises settings.mapsize for the session.
+Placement is load-bearing - the override sits AFTER BenchConsume()
+in InitGraphics, because BenchConsume's SaveSettings (the bench
+one-shot) must serialize the loaded 2048, never the override. The
+block never saves; the load clamp (<=2048) heals any 4096 an
+interactive settings write persists, next boot. When the override
+is active, InitShadowMap prints the ACTUAL allocated texture
+widths (queried, not requested), the FBO verdicts and
+GL_MAX_VIEWPORT_DIMS. Builder verification: compiles clean on
+both toolchains; override-unset captures byte-identical to
+v1.71.1 (Rich s0/s1, Classic s0); at 4096 all four maps measure
+4096 wide on the harness driver (scene 0: tight/raw2 absent by
+design), verdicts as expected, viewport ceiling 16384; the
+settings file still reads 2048 after the sessions. The
+2048-vs-4096 change is small and confined to shadowed regions
+(mean |delta| 0.12-0.31; the Study, the acne-prone scene, changes
+least) - whether it earns its cost is the owner's Quadro verdict
+(GPU under the 90% cap + his eye), per the brief's design.
+Also: a stale comment in render.cpp corrected (InitBoardTextures
+-> InitGraphics).
+Post-review addition (same version): the SaveSettings protection.
+g_fileMapsize is captured at load; while the override is active,
+SaveSettings serializes it instead of the live 4096, so no save
+path (F11, Graphics changes, anything) can persist the override.
+An explicit mapsize choice (row or preset) clears the override
+via MapSizeOverrideClear. Regression-tested: file at 1024, boot
+under the override, forced post-startup save - file still 1024,
+rendering unchanged.

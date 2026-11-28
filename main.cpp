@@ -239,6 +239,10 @@ bool benchActive = false;
 static bool RoughFlatMode() { static int c = -1; if (c < 0) { const char* e = getenv("STAUNTON_ROUGH_FLAT"); c = (e && e[0] == '1') ? 1 : 0; } return c == 1; }
 static bool GeomOnlyMode()  { static int c = -1; if (c < 0) { const char* e = getenv("STAUNTON_GEOM_ONLY");  c = (e && e[0] == '1') ? 1 : 0; } return c == 1; }
 
+static int  g_fileMapsize = -1;     // v1.72: the mapsize that belongs in settings.txt, captured at load; the STAUNTON_MAPSIZE override never touches it
+static bool g_mapsizeOverride = false; // v1.72 EXP: the session override is active - SaveSettings serializes g_fileMapsize, not the live value
+void MapSizeOverrideClear() { if (g_mapsizeOverride) { g_mapsizeOverride = false; g_fileMapsize = settings.mapsize; } } // an explicit choice (row/preset, ui.cpp) becomes the file value
+
 void SaveSettings() {
     // v1.61 (audit): write to a temporary file and rename over the real
     // one, checking the write and close results - the old code wrote
@@ -251,7 +255,7 @@ void SaveSettings() {
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.boarddetail, settings.bench, settings.benchlabel);
+            settings.sceneshadow ? 1 : 0, (g_mapsizeOverride && g_fileMapsize > 0) ? g_fileMapsize : settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.boarddetail, settings.bench, settings.benchlabel);
     // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
     // a failed fprintf meant fclose never ran and the handle leaked. The
     // file is closed unconditionally, and the publish is a checked
@@ -755,7 +759,7 @@ static void BenchFinishRun() {
         const BenchSceneResult& r = benchResults[s];
         snprintf(buf, sizeof(buf), "%s,%s,3,v1.70.1,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.71.1") + ",";
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.72") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
         snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, r.msaaReq, r.msaaEff, r.msaaActive, r.msaaFallback, r.fxaaActive, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;
@@ -1056,7 +1060,12 @@ void InitGraphics(int argc, char** argv) {
     gQuad = gluNewQuadric();
     gluQuadricNormals(gQuad, GLU_SMOOTH);
     LoadSettings(); // v1.47 (audit finding D): settings first - LoadModels selects model tiers from them, and the saved preferences must exist before that choice is made
+    g_fileMapsize = settings.mapsize; // v1.72: the loaded value is the file's value for the whole session, whatever the session does
     BenchConsume(); // v1.66: latch and consume a one-shot bench=1 if present (a no-op otherwise); sets benchActive for the callback selection at the end of this function
+    { // v1.72 EXP (Stage 4): STAUNTON_MAPSIZE=4096 raises the shadow-map size for this session only. The placement after BenchConsume() is load-bearing: its SaveSettings (the bench one-shot) must serialize the loaded value, never the override. While the override is active, SaveSettings itself serializes g_fileMapsize (see its mapsize argument), so no save path - F11, a Graphics change, anything - can persist 4096; the load clamp (<=2048, LoadSettings) remains as a second line of defence.
+        const char* msEnv = getenv("STAUNTON_MAPSIZE");
+        if (msEnv && atoi(msEnv) == 4096) { settings.mapsize = 4096; g_mapsizeOverride = true; printf("[stage4] STAUNTON_MAPSIZE=4096: shadow maps at 4096 for this session (file value %d preserved)\n", g_fileMapsize); fflush(stdout); }
+    }
     LoadModels();
     MakeWoodTexture(woodLightTex, 256, 0.98f, 0.93f, 0.82f, 0.90f, 0.80f, 0.62f); // v1.70: the board woods stay 256 - the mip chain is their minification fix
     MakeWoodTexture(woodDarkTex, 256, 0.30f, 0.20f, 0.12f, 0.11f, 0.07f, 0.04f);
@@ -1078,6 +1087,7 @@ void InitGraphics(int argc, char** argv) {
     MakeGrainArmTexture(frameArmTex, 0.38f, 0.16f, false); // v1.71: centred on the frame's flat 0.38
     MakeGrainNormalTexture(boardNorTex, 0.008f);           // v1.71: strength calibrated by STAUNTON_ROUGH_TEST (mean tilt target 3-6 deg)
     if (getenv("STAUNTON_ROUGH_TEST")) RoughSelfTest();    // v1.71 diagnostic (inert when unset)
+    if (g_mapsizeOverride && getenv("STAUNTON_MAPSIZE_TEST")) { SaveSettings(); printf("[stage4-test] post-startup SaveSettings under the override: file mapsize must read %d\n", g_fileMapsize); fflush(stdout); } // v1.72 regression hook (inert unless both variables are set): exercises the real save path mid-override-session
     MakeGrassTexture();
     if (getenv("STAUNTON_MIP_TEST")) { MipSelfTest(); MipRenderParityProbe(); } // v1.70 diagnostics: the numeric chain tests + the magnification parity probe (inert when unset)
     if (getenv("STAUNTON_ANISO_AUDIT")) AnisoAuditRun();  // v1.70 diagnostic: every surface texture's driver-side anisotropy

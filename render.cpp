@@ -274,7 +274,7 @@ const float MODEL_SHADOW_R[7] = {0, 0.21f, 0.27f, 0.24f, 0.24f, 0.26f, 0.27f};
 // (and the board frame).
 GLuint woodLightTex = 0, woodDarkTex = 0;
 GLuint grainTex = 0, grassTex = 0; // v1.13: neutral grain for squares/stone, mottled grass
-GLuint boardArmTex = 0, frameArmTex = 0, boardNorTex = 0; // v1.71 (Stage 3): generated at startup (InitBoardTextures)
+GLuint boardArmTex = 0, frameArmTex = 0, boardNorTex = 0; // v1.71 (Stage 3): generated at startup (InitGraphics)
 
 float WoodHash(float x, float y) {
     float v = sinf(x * 12.9898f + y * 78.233f) * 43758.5453f;

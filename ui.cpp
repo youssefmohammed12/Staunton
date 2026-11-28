@@ -394,7 +394,7 @@ static void ApplyPreset(int p) {
     settings.shadows = PRESET_VALS[p][0];
     settings.sceneshadow = PRESET_VALS[p][1];
     settings.quality = PRESET_VALS[p][2];
-    settings.mapsize = PRESET_MAPSIZE[PRESET_VALS[p][3]];
+    settings.mapsize = PRESET_MAPSIZE[PRESET_VALS[p][3]]; MapSizeOverrideClear(); // v1.72: an explicit preset choice ends any session override
     settings.hdrmsaa = PRESET_VALS[p][4]; // v1.69
 }
 
@@ -594,7 +594,7 @@ void GraphicsAdjust(int dir) {
         case 1: settings.shadows = (settings.shadows + dir + 3) % 3; break;
         case 2: if (dir != 0) settings.sceneshadow = settings.sceneshadow ? 0 : 1; break;
         case 3: settings.quality = (settings.quality + dir + 3) % 3; break;
-        case 4: settings.mapsize = PRESET_MAPSIZE[(MapSizeIdx() + dir + 3) % 3]; break;
+        case 4: settings.mapsize = PRESET_MAPSIZE[(MapSizeIdx() + dir + 3) % 3]; MapSizeOverrideClear(); break; // v1.72: an explicit row change ends any session override
         case 5: if (dir != 0) settings.anim = !settings.anim; break;
         case 6: if (dir != 0) settings.perf = !settings.perf; break;
         case 7: if (dir != 0) ToggleFullscreen(); break;

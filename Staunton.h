@@ -326,6 +326,7 @@ extern const int GRAPHICS_ROWS;
 
 // ------------------------------ functions ------------------------------
 void SaveSettings();
+void MapSizeOverrideClear(); // v1.72: an explicit mapsize change (Graphics row / preset) ends the STAUNTON_MAPSIZE session override
 bool FileReplace(const char* tmpPath, const char* finalPath); // v1.61.1: checked atomic replace (MoveFileEx on Windows, rename on POSIX); the old file survives a failed replace
 void LoadSettings();
 extern bool benchActive; // v1.66: defined in main.cpp - latched at startup from the one-shot bench=1 (see BenchConsume there)
