@@ -1841,3 +1841,18 @@ one-liners: (1) the override match is now an exact strcmp against
 returns 3 for 4096, so the Graphics page reads Preset: Custom
 during an override session instead of High (the map-size row
 always showed the true 4096). No rendering change.
+
+## v1.73 - 4096 becomes a Graphics-row value (28 Nov 2026)
+The owner's ask: a live toggle beats relaunching with an env var
+when comparing shadow sizes. The Shadow map row now cycles
+512 / 1024 / 2048 / 4096 (PRESET_MAPSIZE extended to four; the
+cycle is mod 4), the load clamp admits 4096, and the row's
+description gains its line ("The finest shadow edges - four
+times the shadow memory of 2048", Visual 3 / Cost 3). Presets
+are unchanged - they still cap at 2048; 4096 reads as Custom,
+and its place in the tier ladder waits for the Very High work.
+The STAUNTON_MAPSIZE override and its SaveSettings protection
+are untouched: an explicit row choice still clears the override
+and becomes the file value. This is the toggle for the owner's
+Stage 4 acceptance comparison, not a default change - 2048
+remains the default and the High preset's value.

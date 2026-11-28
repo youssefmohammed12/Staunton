@@ -294,7 +294,7 @@ void LoadSettings() {
         else if (sscanf(line, "cine=%d", &v) == 1) settings.cine = (v != 0);
         else if (sscanf(line, "rich=%d", &v) == 1) settings.rich = (v != 0);
         else if (sscanf(line, "sceneshadow=%d", &v) == 1) settings.sceneshadow = (v != 0) ? 1 : 0;
-        else if (sscanf(line, "mapsize=%d", &v) == 1) settings.mapsize = (v <= 512) ? 512 : (v <= 1024) ? 1024 : 2048;
+        else if (sscanf(line, "mapsize=%d", &v) == 1) settings.mapsize = (v <= 512) ? 512 : (v <= 1024) ? 1024 : (v <= 2048) ? 2048 : 4096; // v1.73: 4096 is a real Graphics-row value now (the owner's ask - a live toggle for his Stage 4 comparison)
         else if (sscanf(line, "studyshadows=%d", &v) == 1) settings.studymap = (v != 0) ? 1 : 0;
         else if (sscanf(line, "snapmode=%d", &v) == 1) settings.snapmode = max(-1, min(2, v));
         else if (sscanf(line, "perftiming=%d", &v) == 1) settings.perftiming = (v != 0) ? 1 : 0;
@@ -759,7 +759,7 @@ static void BenchFinishRun() {
         const BenchSceneResult& r = benchResults[s];
         snprintf(buf, sizeof(buf), "%s,%s,3,v1.70.1,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.72.1") + ",";
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.73") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
         snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, r.msaaReq, r.msaaEff, r.msaaActive, r.msaaFallback, r.fxaaActive, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;

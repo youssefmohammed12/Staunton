@@ -81,7 +81,7 @@ struct Settings {
     bool cine = false; // cinematic camera (Graphics tab / V, v1.18)
     bool rich = false; // Rich renderer: per-pixel PBR-ish lighting (Graphics tab, v1.20)
     int sceneshadow = 1; // scene shadow map on/off, its own switch (Graphics tab, v1.33)
-    int mapsize = 2048;  // shadow map resolution: 512 / 1024 / 2048 (Graphics tab, v1.33)
+    int mapsize = 2048;  // shadow map resolution: 512 / 1024 / 2048 / 4096 (Graphics tab, v1.33; 4096 added v1.73)
     int studymap = 1;    // v1.44 (S2): in Rich, the Study's furniture shadows come from the shadow map (1) or the v1.42.3 stencil pass (0) - an A/B switch kept until the map passes the owner's motion gate
     int snapmode = -1;   // v1.44 (S2): texel-snap investigation key: -1 = the config table's policy, 0 = unsnapped, 1 = snapped, 2 = snapped + sub-texel sampling correction
     int perftiming = 0;  // v1.48.1: per-pass GPU profiler gate (settings.txt only, no menu row): 0 = off - every profiler entry point returns on this one test and no timer query is ever issued

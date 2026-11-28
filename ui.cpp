@@ -376,9 +376,9 @@ const int GRAPHICS_ROWS = 18; // v1.50.1: the test switches joined the menu; v1.
 // moment any option diverges from every bundle, the preset reads
 // Custom. {shadows, sceneshadow, detail, mapsize index}
 static const int PRESET_VALS[3][5] = { {1, 0, 0, 0, 0}, {2, 1, 1, 1, 2}, {2, 1, 2, 2, 4} }; // v1.69: the fifth component is HDR MSAA (Low Off, Medium 2x, High 4x)
-static const int PRESET_MAPSIZE[3] = {512, 1024, 2048};
+static const int PRESET_MAPSIZE[4] = {512, 1024, 2048, 4096}; // v1.73: the row cycles all four; presets still use indices 0-2 only (4096 waits for the Very High tier, per the end-state menu direction)
 
-static int MapSizeIdx() { return settings.mapsize <= 512 ? 0 : settings.mapsize <= 1024 ? 1 : settings.mapsize <= 2048 ? 2 : 3; } // v1.72.1: 4096 (the session override) is index 3, matching no preset - DetectPreset then honestly reads Custom during an override session instead of High
+static int MapSizeIdx() { return settings.mapsize <= 512 ? 0 : settings.mapsize <= 1024 ? 1 : settings.mapsize <= 2048 ? 2 : 3; } // 4096 is index 3, matching no preset (presets cap at 2048) - DetectPreset honestly reads Custom at 4096
 
 static int CurrentPreset() { // 0 Low, 1 Medium, 2 High, -1 Custom
     int cur[5] = {settings.shadows, settings.sceneshadow, settings.quality, MapSizeIdx(), settings.hdrmsaa};
@@ -490,7 +490,8 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             }
             break;
         case 4:
-            if (settings.mapsize >= 2048) { text = "The sharpest shadow edges."; vis = 2; cost = 2; }
+            if (settings.mapsize >= 4096) { text = "The finest shadow edges - four times the shadow memory of 2048."; vis = 3; cost = 3; }
+            else if (settings.mapsize >= 2048) { text = "The sharpest shadow edges."; vis = 2; cost = 2; }
             else if (settings.mapsize >= 1024) { text = "Softer shadow edges."; vis = 2; cost = 2; }
             else { text = "The softest shadow edges - shadows look faint and blurry."; vis = 1; cost = 2; }
             break;
@@ -594,7 +595,7 @@ void GraphicsAdjust(int dir) {
         case 1: settings.shadows = (settings.shadows + dir + 3) % 3; break;
         case 2: if (dir != 0) settings.sceneshadow = settings.sceneshadow ? 0 : 1; break;
         case 3: settings.quality = (settings.quality + dir + 3) % 3; break;
-        case 4: settings.mapsize = PRESET_MAPSIZE[(MapSizeIdx() + dir + 3) % 3]; MapSizeOverrideClear(); break; // v1.72: an explicit row change ends any session override
+        case 4: settings.mapsize = PRESET_MAPSIZE[(MapSizeIdx() + dir + 4) % 4]; MapSizeOverrideClear(); break; // v1.73: the cycle covers all four sizes; v1.72: an explicit row change ends any session override
         case 5: if (dir != 0) settings.anim = !settings.anim; break;
         case 6: if (dir != 0) settings.perf = !settings.perf; break;
         case 7: if (dir != 0) ToggleFullscreen(); break;

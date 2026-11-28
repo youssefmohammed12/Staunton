@@ -1239,7 +1239,7 @@ static bool InitShadowMap() {
     }
     g_smResGen++; // v1.50: the rebuild path replaced texture contents (or deleted them) - any cached map recorded against the old resources is void
     smBuiltSize = settings.mapsize;
-    if (settings.mapsize == 4096) { // v1.72 EXP (Stage 4 diagnostic; the 4096 size exists only via the STAUNTON_MAPSIZE override): report the ACTUAL allocated widths - smBuiltSize above records the request, not the result - plus the FBO verdicts and the viewport ceiling the shadow renders must fit under
+    if (settings.mapsize == 4096) { // v1.72 EXP (Stage 4 diagnostic; 4096 arrives via the STAUNTON_MAPSIZE override or, since v1.73, the Graphics row): report the ACTUAL allocated dimensions - smBuiltSize above records the request, not the result - plus the FBO verdicts and the viewport ceiling the shadow renders must fit under
         GLint vp[2] = {0, 0}; glGetIntegerv(GL_MAX_VIEWPORT_DIMS, vp);
         char dimBuf[4][24];
         auto texDim = [&dimBuf](GLuint t, int slot) -> const char* { if (!t) { snprintf(dimBuf[slot], 24, "absent"); return dimBuf[slot]; } glBindTexture(GL_TEXTURE_2D, t); GLint w = 0, h = 0; glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w); glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h); snprintf(dimBuf[slot], 24, "%dx%d", (int)w, (int)h); return dimBuf[slot]; };
