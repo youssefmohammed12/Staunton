@@ -453,6 +453,10 @@ void PerfFrameTick() {
 // rotated aside untouched and a fresh file started; the focus guard
 // fails closed on Windows (window not found, or focus never acquired
 // before measurement, marks the run invalid).
+// v1.66.3 (review): the fallback destination (benchlog.schema2.csv)
+// gets the same header validation as benchlog.csv itself - in
+// v1.66.2 it was chosen by file size alone, the same flaw one level
+// down; a foreign-header fallback is now preserved and skipped.
 
 // v1.66.1: GL_SAMPLES is an OpenGL 1.3 token (multisampling) that
 // lives in the extension headers the owner's Code::Blocks MinGW does
@@ -464,7 +468,7 @@ void PerfFrameTick() {
 #define GL_SAMPLES 0x80A9
 #endif
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.66.2"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.66.3"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
 static const double BENCH_WARMUP_S = 5.0;
 static const double BENCH_MEASURE_S = 30.0;
 static const int BENCH_MAX_SAMPLES = 65536; // >2000 fps sustained for 30 s: unreachable headroom - hitting it invalidates the run rather than truncating silently
@@ -595,6 +599,22 @@ static void BenchFinalizeScene() {
     }
 }
 
+// v1.66.3 (review): one header check for every destination the
+// writer can land on - the fallback file gets exactly the same
+// validation as benchlog.csv itself.
+// returns 0 = the file exists and starts with this schema's header
+// (append, no header needed); 1 = absent or empty (write the header
+// first); 2 = exists under a foreign header (never touch it)
+static int BenchCsvState(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return 1;
+    char firstLine[4096];
+    bool got = fgets(firstLine, sizeof(firstLine), f) != NULL;
+    fclose(f);
+    if (!got) return 1;
+    return strcmp(firstLine, BENCH_CSV_HEADER) == 0 ? 0 : 2;
+}
+
 static void BenchFinishRun() {
     // the whole block is built in memory, then appended in one write.
     // v1.66.2 (review): schema migration safeguard - rows are only
@@ -603,45 +623,54 @@ static void BenchFinishRun() {
     // rotated aside untouched and a fresh file is started; if the
     // rotation itself fails, this run goes to a separate schema-2
     // file instead. Neither dataset is ever corrupted.
+    // v1.66.3 (review): the fallback destination is chosen with the
+    // same header validation (BenchCsvState) - a fallback file that
+    // already exists under a foreign header is preserved and skipped,
+    // and the first clean candidate wins.
     const char* benchPath = "benchlog.csv";
     bool needHeader = true;
-    FILE* chk = fopen(benchPath, "rb");
-    if (chk) {
-        char firstLine[4096];
-        if (fgets(firstLine, sizeof(firstLine), chk)) {
-            if (strcmp(firstLine, BENCH_CSV_HEADER) == 0) {
-                needHeader = false; // this schema already: append
-            } else {
-                fclose(chk); chk = NULL;
-                char rotated[64];
-                bool rotatedOk = false;
-                for (int n = 1; n < 100 && !rotatedOk; n++) {
-                    if (n == 1) snprintf(rotated, sizeof(rotated), "benchlog.pre-schema2.csv");
-                    else snprintf(rotated, sizeof(rotated), "benchlog.pre-schema2-%d.csv", n);
-                    FILE* ex = fopen(rotated, "rb");
-                    if (ex) { fclose(ex); continue; }
-                    rotatedOk = (rename(benchPath, rotated) == 0);
-                }
-                if (rotatedOk) printf("[bench] existing benchlog.csv has a different header - rotated to %s, starting a fresh schema-2 file\n", rotated);
-                else {
-                    benchPath = "benchlog.schema2.csv";
-                    struct stat st2;
-                    needHeader = !(stat(benchPath, &st2) == 0 && st2.st_size > 0);
-                    printf("[bench] could not rotate the existing benchlog.csv - writing this run to benchlog.schema2.csv instead\n");
-                }
-            }
+    int csvState = BenchCsvState(benchPath);
+    if (csvState == 0) {
+        needHeader = false; // this schema already: append
+    } else if (csvState == 2) {
+        // foreign header: rotate the file aside untouched
+        char rotated[64];
+        bool rotatedOk = false;
+        for (int n = 1; n < 100 && !rotatedOk; n++) {
+            if (n == 1) snprintf(rotated, sizeof(rotated), "benchlog.pre-schema2.csv");
+            else snprintf(rotated, sizeof(rotated), "benchlog.pre-schema2-%d.csv", n);
+            FILE* ex = fopen(rotated, "rb");
+            if (ex) { fclose(ex); continue; }
+            rotatedOk = (rename(benchPath, rotated) == 0);
         }
-        if (chk) fclose(chk);
+        if (rotatedOk) {
+            printf("[bench] existing benchlog.csv has a different header - rotated to %s, starting a fresh schema-2 file\n", rotated);
+            // benchlog.csv no longer exists: needHeader stays true
+        } else {
+            static char fallback[64];
+            benchPath = NULL;
+            for (int n = 1; n < 100 && !benchPath; n++) {
+                if (n == 1) snprintf(fallback, sizeof(fallback), "benchlog.schema2.csv");
+                else snprintf(fallback, sizeof(fallback), "benchlog.schema2-%d.csv", n);
+                int fs = BenchCsvState(fallback);
+                if (fs == 2) continue; // foreign header there too: preserve it, move on
+                needHeader = (fs == 1);
+                benchPath = fallback;
+            }
+            if (benchPath) printf("[bench] could not rotate the existing benchlog.csv - writing this run to %s instead\n", benchPath);
+            else printf("[bench] ERROR: no clean destination file available - results not written to a file\n");
+        }
     }
+    // csvState == 1: absent or empty - needHeader stays true
     string out;
     char buf[1024];
     if (needHeader) out += BENCH_CSV_HEADER;
     const char* rendererName = RichActive() ? "Rich" : "Classic";
     for (int s = 0; s < 4; s++) {
         const BenchSceneResult& r = benchResults[s];
-        snprintf(buf, sizeof(buf), "%s,%s,2,v1.66.2,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+        snprintf(buf, sizeof(buf), "%s,%s,2,v1.66.3,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.66.2") + ",";
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.66.3") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
         snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;
@@ -658,9 +687,9 @@ static void BenchFinishRun() {
         out += buf;
         out += BenchCsvQ(benchInvalidReason) + "\n";
     }
-    FILE* f = fopen(benchPath, "a");
+    FILE* f = benchPath ? fopen(benchPath, "a") : NULL;
     if (f) { fputs(out.c_str(), f); fclose(f); printf("[bench] results appended to %s (run %s)\n", benchPath, benchRunId.c_str()); }
-    else printf("[bench] ERROR: could not open %s for append\n", benchPath);
+    else if (benchPath) printf("[bench] ERROR: could not open %s for append\n", benchPath);
     for (int s = 0; s < 4; s++) {
         const BenchSceneResult& r = benchResults[s];
         printf("[bench] scene %d (%s): %d frames, avg %.3f ms (%.1f fps), p95 %.3f ms, p99 %.3f ms\n",

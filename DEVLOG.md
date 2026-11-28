@@ -1493,3 +1493,35 @@ valid, one-shot consumed). Capture parity was not re-run: the delta
 touches no normal-path code (diff-audited), per the focused-tests
 rule. Windows-only paths remain compile-verified only. Report:
 v1.66.2/Stage_Report_v1.66.2.md.
+
+## v1.66.3 — CSV fallback gets the same header validation (28 Nov 2026)
+
+One edge case from ChatGPT's v1.66.2 review. In v1.66.2 the fallback
+destination (benchlog.schema2.csv, used when rotating a foreign-
+header benchlog.csv fails) was chosen by file size alone - the same
+flaw the migration safeguard fixed for benchlog.csv itself, one
+level down: a fallback file already existing under a foreign header
+would have received schema-2 rows beneath it.
+
+Fix: one state check, BenchCsvState(path), for every destination -
+0 = exists with this schema's header (append, no header), 1 =
+absent or empty (write the header), 2 = foreign header (never
+touch). When rotation fails, the fallback candidates
+(benchlog.schema2.csv, then -2, -3...) are walked with that check;
+foreign ones are preserved and skipped, the first clean candidate
+wins, and if none is clean the run reports its results to the
+console only rather than corrupt a file.
+
+Verified by the builder, with focused tests matched to the size of
+the change: Linux build clean; MinGW cross-compile of all eight
+translation units clean. Rotation-failure test - all 99 rotation
+names blocked with directories, benchlog.csv seeded with the real
+schema-1 log, benchlog.schema2.csv seeded with a foreign header:
+the run preserved both files byte-identical and wrote to a fresh
+benchlog.schema2-2.csv (schema-2 header, 4 rows). Append test -
+same directory, benchmark durations shrunk in a scratch build only
+(0.5 s warmup / 1 s measurement): the run appended 4 more rows to
+benchlog.schema2-2.csv under its existing header (8 rows, 1 header
+line, 2 run ids). The delta vs v1.66.2 is five hunks inside
+main.cpp's benchmark block (diff-audited; nothing else changed).
+Report: v1.66.3/Stage_Report_v1.66.3.md.
