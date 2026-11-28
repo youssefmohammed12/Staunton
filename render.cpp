@@ -726,7 +726,7 @@ void ComputeLiveScene(LiveScene& L) {
         L.bg[i] = sc.bg[i];
         L.fogCol[i] = sc.fogCol[i];
     }
-    float t = glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
+    float t = SceneAnimSeconds(); // v1.66: the scene-animation clock (frozen at phase 0 in benchmark mode)
     if (sc.kind == 1) { // The Study: a hanging lamp's gentle sway
         L.lightPos[0] += 0.45f * sinf(t * 0.34f); // v1.34.1: the sway slowed ~2.6x (period 7s -> ~18s) - at game speed the moving shadows read as a distraction; the swing itself stays
         L.lightPos[2] += 0.30f * sinf(t * 0.34f + 1.3f);

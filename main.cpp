@@ -222,6 +222,21 @@ int aiThinkMs = -1;
 
 Settings settings;
 
+// v1.66: benchmark-mode state. Latched at startup from a one-shot
+// bench=1 in settings.txt (see BenchConsume, by DisplayAll below);
+// while it is set, the scene-animation clock is frozen and
+// InitGraphics selects the benchmark callbacks instead of the game's.
+bool benchActive = false;
+
+float SceneAnimSeconds() {
+    // The scene-visual animation clock. Benchmark mode freezes it at
+    // phase 0 so every run renders the identical pose; normal play
+    // returns the live elapsed seconds - exactly what each consumer
+    // read directly before v1.66.
+    if (benchActive) return 0.0f;
+    return glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
+}
+
 void SaveSettings() {
     // v1.61 (audit): write to a temporary file and rename over the real
     // one, checking the write and close results - the old code wrote
@@ -229,12 +244,12 @@ void SaveSettings() {
     // a torn file behind for the next start to half-read
     FILE* f = fopen("settings.txt.tmp", "w");
     if (!f) return;
-    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\n",
+    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nbench=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post);
+            settings.sceneshadow ? 1 : 0, settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.bench);
     // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
     // a failed fprintf meant fclose never ran and the handle leaked. The
     // file is closed unconditionally, and the publish is a checked
@@ -280,6 +295,7 @@ void LoadSettings() {
         else if (sscanf(line, "culltight=%d", &v) == 1) settings.culltight = (v != 0) ? 1 : 0;
         else if (sscanf(line, "fpscap=%d", &v) == 1) settings.fpscap = v < 0 ? 0 : v > 2 ? 2 : v; // v1.63
         else if (sscanf(line, "post=%d", &v) == 1) settings.post = v ? 1 : 0; // v1.64
+        else if (sscanf(line, "bench=%d", &v) == 1) settings.bench = (v != 0) ? 1 : 0; // v1.66: one-shot benchmark request (consumed at startup)
     }
     fclose(f);
 }
@@ -406,6 +422,307 @@ void PerfFrameTick() {
     }
 }
 
+// -------------------- benchmark mode (v1.66) --------------------
+// A deterministic measurement run, requested by a one-shot bench=1 in
+// settings.txt (consumed at startup - BenchConsume below). The run
+// visits scenes 0..3 in order from the standard initial position, with
+// the standard camera locked (current and target set equal), the
+// scene-animation clock frozen at phase 0 (SceneAnimSeconds), the
+// software frame cap bypassed, VSync requested off on Windows, and its
+// own continuous-redraw idle callback in place of the 16 ms game
+// timer - the timer chain is never started, so KickTimer (which only
+// revives a chain that has ticked before) stays inert and no logic,
+// chess-clock, AI or camera-easing tick runs. Per scene: 5 s of warmup
+// (frames render but are not sampled), a single glFinish, then 30 s of
+// frame times stamped with a high-resolution clock at DisplayAll
+// entry - each delta is one full frame, swap included. Samples sit in
+// a preallocated buffer; nothing is written to disk during the run.
+// At the end, one block of rows is appended to benchlog.csv and the
+// process exits. With bench=0 none of this runs: InitGraphics
+// registers the ordinary callbacks, and the only trace in the frame
+// path is the one gate test in DisplayAll.
+static const double BENCH_WARMUP_S = 5.0;
+static const double BENCH_MEASURE_S = 30.0;
+static const int BENCH_MAX_SAMPLES = 65536; // >2000 fps sustained for 30 s: unreachable headroom - hitting it invalidates the run rather than truncating silently
+
+static bool benchInvalid = false;
+static string benchInvalidReason;
+static int benchPhase = 0; // 0 warmup, 1 measurement
+static int benchSceneIdx = 0;
+static double benchSegStart = 0.0, benchLastStamp = 0.0;
+static bool benchStarted = false;
+static float benchSamples[BENCH_MAX_SAMPLES];
+static int benchSampleCount = 0;
+static int benchOver33 = 0, benchOver50 = 0;
+static bool benchSizeKnown = false;
+static int benchFbW = 0, benchFbH = 0;
+// configured values latched before the run's runtime overrides, so
+// the CSV records both what the player had saved and what the run used
+static int benchCfgFpscap = 0, benchCfgPerftiming = 0;
+static bool benchCfgCine = false;
+static int benchVsyncRequested = 0, benchVsyncReported = -1;
+static string benchVsyncStatus = "not attempted";
+static string benchGlVendor, benchGlRenderer, benchGlVersion;
+static int benchRefreshHz = 0, benchMsaaSamples = 0;
+static string benchRunId, benchTimestamp;
+
+struct BenchSceneResult {
+    int frames = 0;
+    double avgMs = 0.0, avgFps = 0.0, p95Ms = 0.0, p99Ms = 0.0;
+    int over33 = 0, over50 = 0;
+};
+static BenchSceneResult benchResults[4];
+
+static void BenchInvalidate(const string& why) {
+    if (!benchInvalid) { benchInvalid = true; benchInvalidReason = why; }
+}
+
+static double BenchNowSec() {
+#ifdef _WIN32
+    static LARGE_INTEGER freq = {};
+    static bool haveFreq = false;
+    if (!haveFreq) { QueryPerformanceFrequency(&freq); haveFreq = true; }
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart / (double)(freq.QuadPart ? freq.QuadPart : 1);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1000000000.0;
+#endif
+}
+
+static void BenchApplySwapInterval() {
+#ifdef _WIN32
+    typedef BOOL (WINAPI *SwapIntervalFn)(int);
+    typedef int (WINAPI *GetSwapIntervalFn)();
+    SwapIntervalFn setFn = (SwapIntervalFn)wglGetProcAddress("wglSwapIntervalEXT");
+    GetSwapIntervalFn getFn = (GetSwapIntervalFn)wglGetProcAddress("wglGetSwapIntervalEXT");
+    benchVsyncRequested = 0;
+    if (!setFn) { benchVsyncStatus = "uncontrolled (WGL_EXT_swap_control unavailable)"; return; }
+    setFn(0);
+    if (getFn) benchVsyncReported = getFn();
+    benchVsyncStatus = (benchVsyncReported == 0) ? "off" : "uncontrolled (interval 0 not in effect)";
+#else
+    benchVsyncRequested = 0;
+    benchVsyncReported = -1;
+    benchVsyncStatus = "n/a (non-Windows build)";
+#endif
+}
+
+static string BenchCsvQ(const string& s) {
+    if (s.find_first_of(",\"\n") == string::npos) return s;
+    string out = "\"";
+    for (size_t i = 0; i < s.size(); i++) { if (s[i] == '"') out += "\"\""; else out += s[i]; }
+    out += "\"";
+    return out;
+}
+
+static void BenchFinalizeScene() {
+    BenchSceneResult& r = benchResults[benchSceneIdx];
+    r.frames = benchSampleCount;
+    r.over33 = benchOver33;
+    r.over50 = benchOver50;
+    if (benchSampleCount > 0) {
+        static float sorted[BENCH_MAX_SAMPLES];
+        memcpy(sorted, benchSamples, sizeof(float) * benchSampleCount);
+        sort(sorted, sorted + benchSampleCount);
+        double totalMs = 0.0;
+        for (int i = 0; i < benchSampleCount; i++) totalMs += benchSamples[i];
+        r.avgMs = totalMs / benchSampleCount;
+        r.avgFps = totalMs > 0.0 ? benchSampleCount * 1000.0 / totalMs : 0.0;
+        int i95 = (int)ceil(0.95 * benchSampleCount) - 1;
+        int i99 = (int)ceil(0.99 * benchSampleCount) - 1;
+        if (i95 < 0) i95 = 0;
+        if (i99 < 0) i99 = 0;
+        r.p95Ms = sorted[i95];
+        r.p99Ms = sorted[i99];
+    }
+}
+
+static void BenchFinishRun() {
+    // the whole block is built in memory, then appended in one write
+    bool needHeader = true;
+    { struct stat st; if (stat("benchlog.csv", &st) == 0 && st.st_size > 0) needHeader = false; }
+    string out;
+    char buf[1024];
+    if (needHeader) out += "run_id,timestamp,schema,version,git_sha,gl_vendor,gl_renderer,gl_version,fb_width,fb_height,refresh_hz,msaa_samples,vsync_requested,vsync_reported,vsync_status,renderer,quality,shadows,sceneshadow,post,mapsize,studymap,snapmode,culltight,anim,cine_configured,fpscap_configured,fpscap_effective,perftiming_configured,perftiming_effective,cam_theta,cam_phi,cam_dist,scene,scene_name,warmup_s,measure_s,frames,avg_ms,avg_fps,p95_ms,p99_ms,frames_over_33ms,frames_over_50ms,valid,invalid_reason\n";
+    const char* rendererName = RichActive() ? "Rich" : "Classic";
+    for (int s = 0; s < 4; s++) {
+        const BenchSceneResult& r = benchResults[s];
+        snprintf(buf, sizeof(buf), "%s,%s,1,v1.66,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+        out += buf;
+        out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
+        snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, benchVsyncRequested, benchVsyncReported);
+        out += buf;
+        out += BenchCsvQ(benchVsyncStatus) + ",";
+        snprintf(buf, sizeof(buf), "%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,off (bench),%d,0,%.1f,%.1f,%.1f,%d,",
+                 rendererName, settings.quality, settings.shadows, settings.sceneshadow, settings.post, settings.mapsize,
+                 settings.studymap, settings.snapmode, settings.culltight, settings.anim ? 1 : 0, benchCfgCine ? 1 : 0,
+                 benchCfgFpscap, benchCfgPerftiming, (double)camTheta, (double)camPhi, (double)camDist, s);
+        out += buf;
+        out += BenchCsvQ(SCENES[s].name) + ",";
+        snprintf(buf, sizeof(buf), "%.0f,%.0f,%d,%.4f,%.3f,%.4f,%.4f,%d,%d,%d,",
+                 BENCH_WARMUP_S, BENCH_MEASURE_S, r.frames, r.avgMs, r.avgFps, r.p95Ms, r.p99Ms, r.over33, r.over50, benchInvalid ? 0 : 1);
+        out += buf;
+        out += BenchCsvQ(benchInvalidReason) + "\n";
+    }
+    FILE* f = fopen("benchlog.csv", "a");
+    if (f) { fputs(out.c_str(), f); fclose(f); printf("[bench] results appended to benchlog.csv (run %s)\n", benchRunId.c_str()); }
+    else printf("[bench] ERROR: could not open benchlog.csv for append\n");
+    for (int s = 0; s < 4; s++) {
+        const BenchSceneResult& r = benchResults[s];
+        printf("[bench] scene %d (%s): %d frames, avg %.3f ms (%.1f fps), p95 %.3f ms, p99 %.3f ms\n",
+               s, SCENES[s].name, r.frames, r.avgMs, r.avgFps, r.p95Ms, r.p99Ms);
+    }
+    if (benchInvalid) printf("[bench] run marked INVALID: %s\n", benchInvalidReason.c_str());
+    fflush(stdout);
+    AIThinkShutdown();
+    exit(0);
+}
+
+static void BenchOnFrame() {
+    double now = BenchNowSec();
+    if (!benchStarted) {
+        benchStarted = true;
+        benchSceneIdx = 0;
+        benchPhase = 0;
+        benchSegStart = now;
+        benchLastStamp = 0.0;
+        return;
+    }
+    if (benchPhase == 0) { // warmup: frames render but are not sampled
+        if (now - benchSegStart >= BENCH_WARMUP_S) {
+            glFinish(); // drain the warmup's work once, then measure clean - never per frame
+            benchPhase = 1;
+            benchSegStart = now;
+            benchLastStamp = now;
+            benchSampleCount = 0;
+            benchOver33 = 0;
+            benchOver50 = 0;
+            if (!benchSizeKnown) {
+                benchFbW = glutGet(GLUT_WINDOW_WIDTH);
+                benchFbH = glutGet(GLUT_WINDOW_HEIGHT);
+                if (benchFbW > 0 && benchFbH > 0) benchSizeKnown = true;
+            }
+        }
+        return;
+    }
+    // measurement: the delta since the previous frame's stamp is that
+    // frame's full cost, buffer swap included
+    double dtMs = (now - benchLastStamp) * 1000.0;
+    benchLastStamp = now;
+    if (benchSampleCount < BENCH_MAX_SAMPLES) {
+        benchSamples[benchSampleCount++] = (float)dtMs;
+        if (dtMs > 33.3) benchOver33++;
+        if (dtMs > 50.0) benchOver50++;
+    } else {
+        BenchInvalidate("sample buffer overflow");
+    }
+    if (now - benchSegStart >= BENCH_MEASURE_S) {
+        BenchFinalizeScene();
+        if (benchSceneIdx >= 3) BenchFinishRun(); // never returns
+        benchSceneIdx++;
+        settings.scene = benchSceneIdx; // the menu's own switch: the scene is read from settings every frame
+        benchPhase = 0;
+        benchSegStart = now;
+        benchLastStamp = 0.0;
+    }
+}
+
+// One-shot consumption, called in InitGraphics right after
+// LoadSettings. The persisted flag is cleared through the ordinary
+// SaveSettings and the clear is verified by re-reading the file; if
+// the clear cannot be verified the benchmark aborts and the game
+// starts normally, rather than risk the benchmark re-running on every
+// launch. No other saved setting is altered: the save writes back the
+// values just loaded, with bench as the only changed field.
+static bool BenchConsume() {
+    if (settings.bench != 1) return false;
+    benchCfgFpscap = settings.fpscap;
+    benchCfgPerftiming = settings.perftiming;
+    benchCfgCine = settings.cine;
+    settings.bench = 0;
+    SaveSettings();
+    bool cleared = false;
+    FILE* f = fopen("settings.txt", "r");
+    if (f) {
+        char line[64];
+        cleared = true; // SaveSettings writes every key, bench included
+        while (fgets(line, sizeof(line), f)) {
+            int v;
+            if (sscanf(line, "bench=%d", &v) == 1 && v != 0) cleared = false;
+        }
+        fclose(f);
+    }
+    if (!cleared) {
+        printf("[bench] could not verify the one-shot request was cleared - benchmark aborted, starting normally\n");
+        fflush(stdout);
+        return false;
+    }
+    benchActive = true;
+    settings.perftiming = 0; // runtime only, never saved (the save above already preserved the player's value): the profiler's glFinish brackets would poison the frame times
+    time_t t0 = time(0);
+    struct tm tmv;
+#ifdef _WIN32
+    localtime_s(&tmv, &t0);
+#else
+    localtime_r(&t0, &tmv);
+#endif
+    char idb[32], tsb[32];
+    strftime(idb, sizeof(idb), "%Y%m%d-%H%M%S", &tmv);
+    strftime(tsb, sizeof(tsb), "%Y-%m-%d %H:%M:%S", &tmv);
+    benchRunId = idb;
+    benchTimestamp = tsb;
+    printf("[bench] benchmark run %s: scenes 0-3 in order, %.0f s warmup + %.0f s measurement each, uncapped\n",
+           benchRunId.c_str(), BENCH_WARMUP_S, BENCH_MEASURE_S);
+    fflush(stdout);
+    return true;
+}
+
+// Runs in InitGraphics just before the callbacks are registered, only
+// on a benchmark launch: the game view on scene 0, a fresh position,
+// no AI, the standard camera locked, and the run's context recorded.
+static void BenchSetup() {
+    ui = UI_GAME;
+    settings.scene = 0; // runtime only - the saved scene is untouched
+    benchSceneIdx = 0;
+    Restart(); // the standard initial position: no move played, no animation in flight
+    aiEnabled = false; // runtime only: no AI think can start during the run
+    camTheta = camThetaT = 0.0f; // the standard camera, current and target locked together
+    camPhi = camPhiT = 39.0f;
+    camDist = camDistT = 12.8f;
+    if (!settings.fullscreen) glutReshapeWindow(700, 700); // the fixed benchmark resolution; a fullscreen run records its real size instead
+    BenchApplySwapInterval();
+    const GLubyte* v;
+    v = glGetString(GL_VENDOR); benchGlVendor = v ? (const char*)v : "";
+    v = glGetString(GL_RENDERER); benchGlRenderer = v ? (const char*)v : "";
+    v = glGetString(GL_VERSION); benchGlVersion = v ? (const char*)v : "";
+    GLint msaa = 0;
+    glGetIntegerv(GL_SAMPLES, &msaa);
+    benchMsaaSamples = (int)msaa;
+#ifdef _WIN32
+    DEVMODEA dm = {};
+    dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
+        benchRefreshHz = (int)dm.dmDisplayFrequency;
+#endif
+}
+
+static void BenchIdle() { glutPostRedisplay(); } // the continuous redraw the uncapped measurement needs
+static void BenchNoMouse(int, int, int, int) {}
+static void BenchNoMotion(int, int) {}
+static void BenchNoKeys(unsigned char, int, int) {}
+static void BenchNoSpecial(int, int, int) {}
+static void BenchReshape(int w, int h) {
+    OnReshape(w, h);
+    if (benchSizeKnown && (w != benchFbW || h != benchFbH)) BenchInvalidate("resolution changed mid-run");
+    else if (!benchSizeKnown && w > 0 && h > 0) { benchFbW = w; benchFbH = h; benchSizeKnown = true; }
+}
+static void BenchWindowStatus(int s) {
+    if (s == GLUT_HIDDEN) BenchInvalidate("window hidden or minimised during the run");
+}
+
 void DisplayAll() {
     // v1.63: the frame-rate cap (Graphics: 60 / 120 / Unlimited). The
     // 16 ms logic timer is not the only source of redisplays - mouse
@@ -419,7 +736,9 @@ void DisplayAll() {
     // Logic is untouched: OnTimer still ticks every 16 ms, so
     // animation, clocks and camera easing keep their pace, and the
     // FPS meter counts drawn frames only. Solo mode bypasses the
-    // gate - it steps frames deliberately.
+    // gate - it steps frames deliberately. Benchmark mode (v1.66)
+    // bypasses it too: the run is uncapped by design, and the saved
+    // cap is recorded in benchlog.csv as the configured value.
     // v1.63.1: the intervals are the true fractional ones (1000/60,
     // 1000/120 ms) on a double accumulator - v1.63's whole-millisecond
     // 16/8 ms intervals actually capped at 62.5/125, not the advertised
@@ -427,7 +746,7 @@ void DisplayAll() {
     // ms; with sufficiently frequent redisplays the observed gaps
     // approximate 16/17 or 8/9 ms, while delayed or missed posts can
     // produce longer gaps (comment precision per the v1.63.1 review).
-    if (settings.fpscap != 2 && soloIdx < 0) {
+    if (settings.fpscap != 2 && soloIdx < 0 && !benchActive) {
         static double nextDrawMs = 0.0;
         double interval = settings.fpscap == 1 ? 1000.0 / 120.0 : 1000.0 / 60.0;
         double nowMs = (double)glutGet(GLUT_ELAPSED_TIME);
@@ -435,6 +754,7 @@ void DisplayAll() {
         nextDrawMs += interval;
         if (nextDrawMs <= nowMs) nextDrawMs = nowMs + interval; // fell behind (a stall, an AI think): resync - never burst to catch up
     }
+    if (benchActive) BenchOnFrame(); // v1.66: stamps the frame and drives the run's phases (may end the process at the run's end)
     PerfFrameTick();
     OnDisplay();
     if (ui == UI_MENU) DrawMenu();
@@ -463,7 +783,7 @@ void InitGraphics(int argc, char** argv) {
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(700, 700);
     glutInitWindowPosition(100, 100);
-    glutCreateWindow("Chess - Staunton v1.65");
+    glutCreateWindow("Chess - Staunton v1.66");
     glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
@@ -474,6 +794,7 @@ void InitGraphics(int argc, char** argv) {
     gQuad = gluNewQuadric();
     gluQuadricNormals(gQuad, GLU_SMOOTH);
     LoadSettings(); // v1.47 (audit finding D): settings first - LoadModels selects model tiers from them, and the saved preferences must exist before that choice is made
+    BenchConsume(); // v1.66: latch and consume a one-shot bench=1 if present (a no-op otherwise); sets benchActive for the callback selection at the end of this function
     LoadModels();
     MakeWoodTexture(woodLightTex, 0.98f, 0.93f, 0.82f, 0.90f, 0.80f, 0.62f);
     MakeWoodTexture(woodDarkTex, 0.30f, 0.20f, 0.12f, 0.11f, 0.07f, 0.04f);
@@ -655,17 +976,34 @@ void InitGraphics(int argc, char** argv) {
 #endif
     if (settings.cine) { camPhi = 24.0f; camDist = 10.2f; } // cinematic start framing (v1.18)
     camThetaT = camTheta; camPhiT = camPhi; camDistT = camDist; // test hooks set the camera directly
-    glutDisplayFunc(DisplayAll);
-    glutMouseFunc(OnMouse);
-    glutMotionFunc(OnMotion);
-    glutPassiveMotionFunc(OnPassiveMotion);
-    glutKeyboardFunc(OnKeyboard);
-    glutSpecialFunc(OnSpecial);
-    glutWindowStatusFunc(OnWindowStatus);
-    glutEntryFunc(OnEntry);
-    glutIdleFunc(OnIdle);
-    glutReshapeFunc(OnReshape);
-    glutTimerFunc(16, OnTimer, 0);
+    if (benchActive) BenchSetup(); // v1.66: after the test hooks and the cinematic framing, so the run's conditions are the last word
+    if (benchActive) {
+        // v1.66: the benchmark's own callback set - continuous redraw,
+        // input locked, and NO game timer: the 16 ms chain never
+        // starts, so no logic, chess-clock, AI or camera-easing tick
+        // runs during the measurement
+        glutDisplayFunc(DisplayAll);
+        glutMouseFunc(BenchNoMouse);
+        glutMotionFunc(BenchNoMotion);
+        glutPassiveMotionFunc(BenchNoMotion);
+        glutKeyboardFunc(BenchNoKeys);
+        glutSpecialFunc(BenchNoSpecial);
+        glutWindowStatusFunc(BenchWindowStatus);
+        glutIdleFunc(BenchIdle);
+        glutReshapeFunc(BenchReshape);
+    } else {
+        glutDisplayFunc(DisplayAll);
+        glutMouseFunc(OnMouse);
+        glutMotionFunc(OnMotion);
+        glutPassiveMotionFunc(OnPassiveMotion);
+        glutKeyboardFunc(OnKeyboard);
+        glutSpecialFunc(OnSpecial);
+        glutWindowStatusFunc(OnWindowStatus);
+        glutEntryFunc(OnEntry);
+        glutIdleFunc(OnIdle);
+        glutReshapeFunc(OnReshape);
+        glutTimerFunc(16, OnTimer, 0);
+    }
 #ifdef _WIN32
     SetTimer(nullptr, 1, 100, (TIMERPROC)HeartbeatProc);
 #endif

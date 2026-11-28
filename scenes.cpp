@@ -1947,7 +1947,7 @@ static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, fl
 }
 
 void DrawScene() {
-    g_swayT = glutGet(GLUT_ELAPSED_TIME) / 1000.0f; // v1.46 (S4): one sway time for the whole frame
+    g_swayT = SceneAnimSeconds(); // v1.46 (S4): one sway time for the whole frame; v1.66: read through the scene-animation clock (frozen at phase 0 in benchmark mode)
     const SceneDef& sc = SCENES[settings.scene];
     if (sc.kind == 0) { // v1.45 (S3): no dressing to cast - but Rich piece shadows still need their board-only map (row 0 of the table)
         if (PiecesCastIntoMap()) RenderSceneMap(nullptr, false, CurrentShadowCfg(), true); // v1.50: the one cacheable caller - scene 0's map is pieces-only under a static light
@@ -2030,7 +2030,7 @@ void DrawScene() {
         if (useMap && !RichActive()) { ApplyShadowMap(0.50f, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f); g_boardRecvPending = true; g_boardRecvStrength = 0.50f; } // in Rich the shader does this job (v1.37)
         DrawMotes(settings.quality == 2 ? 130 : settings.quality == 1 ? 65 : 0,
                   lx, ly - 1.3f, lz, 3.4f, 2.6f, 3.4f,
-                  1.0f, 0.90f, 0.70f, 0.16f, 0.055f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // dust hanging in the lamplight, swaying with the lamp
+                  1.0f, 0.90f, 0.70f, 0.16f, 0.055f, SceneAnimSeconds()); // dust hanging in the lamplight, swaying with the lamp
     } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
         bool useMap = settings.sceneshadow == 1 && InitShadowMap(); // v1.37: Rich included
         if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastGarden, useMap, CurrentShadowCfg()); // v1.45 (S3): pieces join this map too
@@ -2054,7 +2054,7 @@ void DrawScene() {
         if (useMap && !RichActive()) { ApplyShadowMap(0.52f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.52f; } // in Rich the shader does this job (v1.37)
         DrawMotes(settings.quality == 2 ? 160 : settings.quality == 1 ? 80 : 0,
                   0, 1.7f, 0, 11.0f, 1.8f, 11.0f,
-                  1.0f, 0.95f, 0.75f, 0.13f, 0.06f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // pollen on the air
+                  1.0f, 0.95f, 0.75f, 0.13f, 0.06f, SceneAnimSeconds()); // pollen on the air
     } else if (sc.kind == 3) { // Midnight (v1.32): an ancient temple courtyard, shadow-mapped from the circling moon
         bool useMap = settings.sceneshadow == 1 && InitShadowMap(); // v1.37: Rich included
         if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastMidnight, useMap, CurrentShadowCfg()); // v1.45 (S3): pieces join this map too
@@ -2103,7 +2103,7 @@ void DrawScene() {
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
         if (settings.quality >= 1) { // the braziers' fire (v1.35): a coal heart, two nested glow fans breathing on a shared flicker, a warm pool on the stone, and a few rising embers - all sprite work, so Rich inherits every bit of it
-            float bt = glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
+            float bt = SceneAnimSeconds(); // v1.66: the scene-animation clock (frozen at phase 0 in benchmark mode)
             const float bx[2] = {-8.1f, 8.1f};
             for (int i = 0; i < 2; i++) {
                 float ph = i * 2.4f;
@@ -2131,7 +2131,7 @@ void DrawScene() {
         if (useMap && !RichActive()) { ApplyShadowMap(0.55f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.55f; } // in Rich the shader does this job (v1.37)
         DrawMotes(settings.quality == 2 ? 90 : settings.quality == 1 ? 45 : 0,
                   0, 2.3f, 0, 9.0f, 2.4f, 9.0f,
-                  0.75f, 0.85f, 1.0f, 0.12f, 0.05f, glutGet(GLUT_ELAPSED_TIME) / 1000.0f); // dust in the moonlight
+                  0.75f, 0.85f, 1.0f, 0.12f, 0.05f, SceneAnimSeconds()); // dust in the moonlight
     }
 }
 

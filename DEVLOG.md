@@ -1364,3 +1364,46 @@ harness: HDR world dumps BIT-EQUAL on all four scenes; captures 0 px post-on
 and 0 px post-off on all four; compiles x5. Performance is UNPROVEN until
 the owner's Quadro measurement — if it shows no gain, the branch comes back
 out. Report: v1.65/Stage_Report_v1.65.md.
+
+## v1.66 — deterministic benchmark mode (28 Nov)
+
+A measurement tool only — no rendering change. A one-shot bench=1 in
+settings.txt (settings.txt-only, like perftiming) is latched at startup,
+consumed back to 0 through the ordinary SaveSettings, and the clear is
+verified by re-reading the file before the run starts; if it cannot be
+verified the benchmark aborts and the game starts normally. A benchmark
+launch selects its own callbacks in InitGraphics: continuous-redraw
+idle, input locked, and NO 16 ms game timer (the chain never starts, so
+KickTimer stays inert and no logic, clock, AI or camera-easing tick
+runs). The run visits scenes 0..3 in order from the standard initial
+position, the standard camera locked (theta 0, phi 39, dist 12.8,
+current and target equal), the software frame cap bypassed (the saved
+cap is recorded as configured), VSync requested off on Windows via
+WGL_EXT_swap_control with the reported interval recorded, and the
+scene-visual animation clock frozen at phase 0 through the new
+SceneAnimSeconds() (the Study lamp, Midnight moon and braziers, tree
+sway, motes — six call sites; the game timer, clocks and AI keep the
+raw elapsed clock). Per scene: 5 s warmup (not sampled), one glFinish,
+then 30 s of frame times stamped at DisplayAll entry with
+QueryPerformanceCounter (clock_gettime off Windows), each delta a full
+frame, swap included. Samples sit in a preallocated buffer — no
+per-frame allocation or file I/O. The per-pass profiler is forced off
+for the run (runtime only; the saved value is preserved and recorded).
+At the end, one block of rows is appended to benchlog.csv (run id,
+timestamp, GL vendor/renderer/version, framebuffer size, refresh rate,
+MSAA samples, VSync requested/reported/status, the full settings
+snapshot with configured-vs-effective where the run overrides, camera,
+and per scene: frames, avg ms, avg FPS from totals, p95, p99, frames
+over 33.3/50 ms, plus a validity flag — a hidden/minimised window or a
+mid-run resolution change marks the run invalid) and the process
+exits. With bench=0 nothing changes: parity vs v1.65 on the builder's
+harness is 0 px on Rich scenes 0–3 (post on) and Classic scenes 0–1;
+all translation units compile under MinGW. Builder's end-to-end run
+(llvmpipe, Classic, quality 1): 452/266/293/310 frames per scene, CSV
+written, one-shot consumption and profiler suppression verified, a
+second launch started the normal game. The first real numbers come
+from the owner's Quadro: v1.66 is the deterministic baseline for the
+backlog, and Item 1's keep/revert is decided by an A/B — this build
+vs the same build with rich.cpp swapped to the byte-verified
+pre-gate blob (v1.64.3, d80d3fe9) — three runs each, alternating,
+medians compared. Report: v1.66/Stage_Report_v1.66.md.
