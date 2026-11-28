@@ -1554,3 +1554,34 @@ fullscreen run is valid=1 and records the real settled size
 700x700, valid=1. Linux build clean; MinGW cross-compile of the
 changed translation unit clean. Report:
 v1.66.4/Stage_Report_v1.66.4.md.
+
+## v1.66.5 — CSV header check defeated by Windows CRLF (28 Nov 2026)
+
+The owner's first VALID baseline run also surfaced this: his
+v1.66.3 log was rotated to benchlog.pre-schema2.csv when v1.66.4
+started, even though both files carry the schema-2 header. The CSV
+is written in text mode, which translates the header constant's
+trailing "\n" to "\r\n" on Windows; BenchCsvState compared the
+returned line with strcmp, so on Windows the game's own header
+never matched and every run would rotate the previous log aside
+instead of appending. Linux writes LF only, so the builder's tests
+never saw it. No data was lost - rotation preserved the file
+intact - but baseline and A/B runs would scatter across files.
+
+Fix: BenchCsvState strips trailing CR/LF from both the returned
+line and the constant before comparing. Genuinely foreign headers
+still mismatch and are still preserved untouched.
+
+Also from that run, the good news: baseline run 1 of 3 is VALID -
+all four rows valid=1, vsync api_reports_zero, framebuffer
+1536x864 (the owner's 1080p panel at 125% Windows scaling, the
+real settled fullscreen size), avg 2.931 / 8.954 / 7.166 /
+6.972 ms - within 0.03 ms of the invalid run's figures, confirming
+that run really had been measuring at fullscreen size.
+
+Verified by the builder with focused tests: the bug was reproduced
+with the v1.66.4 code (a CRLF-seeded schema-2 log was rotated
+instead of appended); with the fix, the same seed appends - 8 rows
+grow to 12, one header, no rotation file created, new rows valid.
+Linux build clean; MinGW cross-compile of the changed translation
+unit clean. Report: v1.66.5/Stage_Report_v1.66.5.md.

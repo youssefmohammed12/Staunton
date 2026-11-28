@@ -461,6 +461,10 @@ void PerfFrameTick() {
 // the first measurement begins instead of latching the first reshape
 // event - a fullscreen window passes through its 700x700 creation
 // size at startup, which latched as final and invalidated the run.
+// v1.66.5 (owner's first valid baseline run): the CSV header check
+// strips line endings before comparing - Windows text mode writes
+// CRLF, so the game's own header never matched exactly there and
+// every run rotated the previous log aside instead of appending.
 
 // v1.66.1: GL_SAMPLES is an OpenGL 1.3 token (multisampling) that
 // lives in the extension headers the owner's Code::Blocks MinGW does
@@ -472,7 +476,7 @@ void PerfFrameTick() {
 #define GL_SAMPLES 0x80A9
 #endif
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.66.4"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.66.5"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
 static const double BENCH_WARMUP_S = 5.0;
 static const double BENCH_MEASURE_S = 30.0;
 static const int BENCH_MAX_SAMPLES = 65536; // >2000 fps sustained for 30 s: unreachable headroom - hitting it invalidates the run rather than truncating silently
@@ -617,7 +621,22 @@ static int BenchCsvState(const char* path) {
     bool got = fgets(firstLine, sizeof(firstLine), f) != NULL;
     fclose(f);
     if (!got) return 1;
-    return strcmp(firstLine, BENCH_CSV_HEADER) == 0 ? 0 : 2;
+    // v1.66.5: compare with line endings stripped on both sides. The
+    // CSV is written in text mode, which translates the header's
+    // trailing "\n" to "\r\n" on Windows; the exact strcmp then
+    // judged the game's own header foreign, so on Windows every run
+    // rotated the previous log aside instead of appending (the
+    // owner's v1.66.4 baseline run rotated his v1.66.3 log to
+    // benchlog.pre-schema2.csv - intact, but scattered). Linux
+    // writes LF only, which is why builder tests never saw it.
+    char want[4096];
+    snprintf(want, sizeof(want), "%s", BENCH_CSV_HEADER);
+    for (int pass = 0; pass < 2; pass++) {
+        char* s = pass == 0 ? firstLine : want;
+        size_t n = strlen(s);
+        while (n > 0 && (s[n - 1] == '\r' || s[n - 1] == '\n')) s[--n] = '\0';
+    }
+    return strcmp(firstLine, want) == 0 ? 0 : 2;
 }
 
 static void BenchFinishRun() {
@@ -673,9 +692,9 @@ static void BenchFinishRun() {
     const char* rendererName = RichActive() ? "Rich" : "Classic";
     for (int s = 0; s < 4; s++) {
         const BenchSceneResult& r = benchResults[s];
-        snprintf(buf, sizeof(buf), "%s,%s,2,v1.66.4,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+        snprintf(buf, sizeof(buf), "%s,%s,2,v1.66.5,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.66.4") + ",";
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.66.5") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
         snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;
