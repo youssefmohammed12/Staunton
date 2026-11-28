@@ -759,7 +759,7 @@ static void BenchFinishRun() {
         const BenchSceneResult& r = benchResults[s];
         snprintf(buf, sizeof(buf), "%s,%s,3,v1.70.1,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.72") + ",";
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.72.1") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
         snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, r.msaaReq, r.msaaEff, r.msaaActive, r.msaaFallback, r.fxaaActive, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;
@@ -1064,7 +1064,7 @@ void InitGraphics(int argc, char** argv) {
     BenchConsume(); // v1.66: latch and consume a one-shot bench=1 if present (a no-op otherwise); sets benchActive for the callback selection at the end of this function
     { // v1.72 EXP (Stage 4): STAUNTON_MAPSIZE=4096 raises the shadow-map size for this session only. The placement after BenchConsume() is load-bearing: its SaveSettings (the bench one-shot) must serialize the loaded value, never the override. While the override is active, SaveSettings itself serializes g_fileMapsize (see its mapsize argument), so no save path - F11, a Graphics change, anything - can persist 4096; the load clamp (<=2048, LoadSettings) remains as a second line of defence.
         const char* msEnv = getenv("STAUNTON_MAPSIZE");
-        if (msEnv && atoi(msEnv) == 4096) { settings.mapsize = 4096; g_mapsizeOverride = true; printf("[stage4] STAUNTON_MAPSIZE=4096: shadow maps at 4096 for this session (file value %d preserved)\n", g_fileMapsize); fflush(stdout); }
+        if (msEnv && strcmp(msEnv, "4096") == 0) { settings.mapsize = 4096; g_mapsizeOverride = true; printf("[stage4] STAUNTON_MAPSIZE=4096: shadow maps at 4096 for this session (file value %d preserved)\n", g_fileMapsize); fflush(stdout); } // v1.72.1: exact string match (review) - atoi would also have accepted "4096abc"
     }
     LoadModels();
     MakeWoodTexture(woodLightTex, 256, 0.98f, 0.93f, 0.82f, 0.90f, 0.80f, 0.62f); // v1.70: the board woods stay 256 - the mip chain is their minification fix

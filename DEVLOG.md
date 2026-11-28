@@ -1833,3 +1833,11 @@ An explicit mapsize choice (row or preset) clears the override
 via MapSizeOverrideClear. Regression-tested: file at 1024, boot
 under the override, forced post-startup save - file still 1024,
 rendering unchanged.
+
+## v1.72.1 - Stage 4 commit-review polish (28 Nov 2026)
+Two non-blocking observations from the v1.72 commit review, both
+one-liners: (1) the override match is now an exact strcmp against
+"4096" (atoi would also have accepted "4096abc"); (2) MapSizeIdx
+returns 3 for 4096, so the Graphics page reads Preset: Custom
+during an override session instead of High (the map-size row
+always showed the true 4096). No rendering change.

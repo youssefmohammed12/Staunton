@@ -378,7 +378,7 @@ const int GRAPHICS_ROWS = 18; // v1.50.1: the test switches joined the menu; v1.
 static const int PRESET_VALS[3][5] = { {1, 0, 0, 0, 0}, {2, 1, 1, 1, 2}, {2, 1, 2, 2, 4} }; // v1.69: the fifth component is HDR MSAA (Low Off, Medium 2x, High 4x)
 static const int PRESET_MAPSIZE[3] = {512, 1024, 2048};
 
-static int MapSizeIdx() { return settings.mapsize <= 512 ? 0 : settings.mapsize <= 1024 ? 1 : 2; }
+static int MapSizeIdx() { return settings.mapsize <= 512 ? 0 : settings.mapsize <= 1024 ? 1 : settings.mapsize <= 2048 ? 2 : 3; } // v1.72.1: 4096 (the session override) is index 3, matching no preset - DetectPreset then honestly reads Custom during an override session instead of High
 
 static int CurrentPreset() { // 0 Low, 1 Medium, 2 High, -1 Custom
     int cur[5] = {settings.shadows, settings.sceneshadow, settings.quality, MapSizeIdx(), settings.hdrmsaa};
