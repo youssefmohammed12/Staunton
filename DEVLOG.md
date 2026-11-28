@@ -1525,3 +1525,32 @@ benchlog.schema2-2.csv under its existing header (8 rows, 1 header
 line, 2 run ids). The delta vs v1.66.2 is five hunks inside
 main.cpp's benchmark block (diff-audited; nothing else changed).
 Report: v1.66.3/Stage_Report_v1.66.3.md.
+
+## v1.66.4 — fullscreen benchmark runs invalidated by the size latch (28 Nov 2026)
+
+The owner's first Quadro benchmark run (v1.66.3, fullscreen) came
+back valid=0 on every row: "resolution changed mid-run", with the
+framebuffer recorded as 700x700 despite fullscreen being on. Root
+cause: BenchReshape latched the FIRST reshape event as the run's
+size - the window's 700x700 creation size - and the fullscreen
+switch landing a moment later then counted as a mid-run change.
+All builder tests were windowed, so this never showed here. (The
+run otherwise proved the machinery on real hardware: Quadro T1000,
+Rich/High, vsync api_reports_zero with 341/111/140/143 FPS against
+a 60 Hz display - genuinely uncapped. Its frame times are NOT a
+baseline: the run is invalid and its recorded size is wrong.)
+
+Fix: the resolution guard now arms when the first measurement
+begins. Until then, reshape events simply re-latch the size (the
+window settling into fullscreen is startup, not a mid-run change);
+the arming also snapshots the settled size via glutGet. Once armed,
+any size change invalidates exactly as before, for every scene.
+
+Verified by the builder with focused tests: the bug was first
+reproduced with the v1.66.3 code (fullscreen run under Xvfb:
+700x700 recorded, valid=0, same reason). With the fix, the same
+fullscreen run is valid=1 and records the real settled size
+(1024x1024, the Xvfb screen), and a windowed run still records
+700x700, valid=1. Linux build clean; MinGW cross-compile of the
+changed translation unit clean. Report:
+v1.66.4/Stage_Report_v1.66.4.md.

@@ -457,6 +457,10 @@ void PerfFrameTick() {
 // gets the same header validation as benchlog.csv itself - in
 // v1.66.2 it was chosen by file size alone, the same flaw one level
 // down; a foreign-header fallback is now preserved and skipped.
+// v1.66.4 (owner's first Quadro run): the resolution guard arms when
+// the first measurement begins instead of latching the first reshape
+// event - a fullscreen window passes through its 700x700 creation
+// size at startup, which latched as final and invalidated the run.
 
 // v1.66.1: GL_SAMPLES is an OpenGL 1.3 token (multisampling) that
 // lives in the extension headers the owner's Code::Blocks MinGW does
@@ -468,7 +472,7 @@ void PerfFrameTick() {
 #define GL_SAMPLES 0x80A9
 #endif
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.66.3"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.66.4"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
 static const double BENCH_WARMUP_S = 5.0;
 static const double BENCH_MEASURE_S = 30.0;
 static const int BENCH_MAX_SAMPLES = 65536; // >2000 fps sustained for 30 s: unreachable headroom - hitting it invalidates the run rather than truncating silently
@@ -483,6 +487,7 @@ static float benchSamples[BENCH_MAX_SAMPLES];
 static int benchSampleCount = 0;
 static int benchOver33 = 0, benchOver50 = 0;
 static bool benchSizeKnown = false;
+static bool benchSizeArmed = false; // v1.66.4: the resolution guard arms when the first measurement begins
 static int benchFbW = 0, benchFbH = 0;
 // configured values latched before the run's runtime overrides, so
 // the CSV records both what the player had saved and what the run used
@@ -668,9 +673,9 @@ static void BenchFinishRun() {
     const char* rendererName = RichActive() ? "Rich" : "Classic";
     for (int s = 0; s < 4; s++) {
         const BenchSceneResult& r = benchResults[s];
-        snprintf(buf, sizeof(buf), "%s,%s,2,v1.66.3,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+        snprintf(buf, sizeof(buf), "%s,%s,2,v1.66.4,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
         out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.66.3") + ",";
+        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.66.4") + ",";
         out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
         snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
         out += buf;
@@ -723,6 +728,11 @@ static void BenchOnFrame() {
 #ifdef _WIN32
             if (!benchFocusSeen) BenchInvalidate("game window never held foreground focus"); // v1.66.2 (review): fail closed - measurement may not begin on a window that was never foregrounded
 #endif
+            if (!benchSizeArmed) { // v1.66.4: arm the resolution guard on the settled size (the first measurement only; the flag persists across scenes)
+                benchSizeArmed = true;
+                int cw = glutGet(GLUT_WINDOW_WIDTH), ch = glutGet(GLUT_WINDOW_HEIGHT);
+                if (cw > 0 && ch > 0) { benchFbW = cw; benchFbH = ch; benchSizeKnown = true; }
+            }
             glFinish(); // drain the warmup's work once, then measure clean - never per frame
             benchPhase = 1;
             benchSegStart = now;
@@ -852,8 +862,16 @@ static void BenchNoKeys(unsigned char, int, int) {}
 static void BenchNoSpecial(int, int, int) {}
 static void BenchReshape(int w, int h) {
     OnReshape(w, h);
-    if (benchSizeKnown && (w != benchFbW || h != benchFbH)) BenchInvalidate("resolution changed mid-run");
-    else if (!benchSizeKnown && w > 0 && h > 0) { benchFbW = w; benchFbH = h; benchSizeKnown = true; }
+    if (w <= 0 || h <= 0) return;
+    // v1.66.4: until the guard arms (the first measurement begins),
+    // sizes simply re-latch. At startup the window passes through its
+    // 700x700 creation size before a fullscreen switch lands, and
+    // latching that first event as final made every fullscreen run
+    // report "resolution changed mid-run" (the owner's first Quadro
+    // run, 28 Nov: recorded 700x700, all rows invalid). Once armed,
+    // any size change invalidates, exactly as before.
+    if (!benchSizeArmed) { benchFbW = w; benchFbH = h; benchSizeKnown = true; }
+    else if (w != benchFbW || h != benchFbH) BenchInvalidate("resolution changed mid-run");
 }
 static void BenchWindowStatus(int s) {
     if (s == GLUT_HIDDEN) BenchInvalidate("window hidden or minimised during the run");
