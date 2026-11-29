@@ -1622,6 +1622,17 @@ void OnIdle() {
     // restart it. A healthy chain ticks every ~16 ms and never trips this.
     int now = glutGet(GLUT_ELAPSED_TIME);
     if (lastTickMs != 0 && now - lastTickMs > 150) OnTimer(0);
+    // v1.80: above the 60 cap, the 16 ms timer chain cannot post
+    // draws fast enough for DisplayAll's frame gate to admit them -
+    // the gate can only skip draws, never create them, so 120 and
+    // Unlimited used to sit at the chain's ~62 posts/s until input
+    // events posted extras (the owner's report: the rate only moved
+    // while the camera moved). Idle posts supply the missing draws:
+    // the gate still thins them to the 120 cap, and Unlimited draws
+    // continuously - the same pattern the benchmark's idle uses.
+    // Solo mode steps its frames deliberately and is left alone;
+    // bench mode never registers this callback at all.
+    if (settings.fpscap != 0 && soloIdx < 0) glutPostRedisplay();
 }
 
 void OnTimer(int) {

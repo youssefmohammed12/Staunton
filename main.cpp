@@ -816,7 +816,7 @@ static void BenchAppendRow(string& out, const BenchSceneResult& r, int s, const 
                            int shadows, int sceneshadow, int post, int mapsize, int studymap, int culltight, int fxaaReq, int boarddetail) {
     char buf[1024];
     const char* rendererName = RichActive() ? "Rich" : "Classic";
-    snprintf(buf, sizeof(buf), "%s,%s,4,v1.79,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+    snprintf(buf, sizeof(buf), "%s,%s,4,v1.80,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
     out += buf;
     out += BenchCsvQ(label) + ",";
     out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
@@ -896,7 +896,7 @@ static void BenchFinishRun() {
             }
     } else {
         for (int s = 0; s < 4; s++)
-            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.79",
+            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.80",
                            settings.shadows, settings.sceneshadow, settings.post, settings.mapsize, settings.studymap, settings.culltight, settings.fxaa, settings.boarddetail);
     }
     FILE* f = benchPath ? fopen(benchPath, "a") : NULL;
@@ -1204,6 +1204,10 @@ void DisplayAll() {
     // ms; with sufficiently frequent redisplays the observed gaps
     // approximate 16/17 or 8/9 ms, while delayed or missed posts can
     // produce longer gaps (comment precision per the v1.63.1 review).
+    // v1.80: the gate thins draws but cannot create them - above the
+    // 60 cap, OnIdle posts the extra redisplays this gate admits
+    // (before v1.80 the 16 ms timer chain's ~62 posts/s was the real
+    // ceiling for 120 and Unlimited alike).
     if (settings.fpscap != 2 && soloIdx < 0 && !benchActive) {
         static double nextDrawMs = 0.0;
         double interval = settings.fpscap == 1 ? 1000.0 / 120.0 : 1000.0 / 60.0;

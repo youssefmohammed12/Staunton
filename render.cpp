@@ -1057,7 +1057,7 @@ void DrawBoard() {
     int checkSq = -1;
     if (InCheck(state, state.wt)) checkSq = FindKing(state, state.wt);
     bool hintActive = (hintTo >= 0 && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs);
-    bool grain = (settings.quality >= 1 && grainTex != 0);
+    bool grain = (grainTex != 0); // v1.80: the grain is the board's albedo, not a quality economy - gating it off below Medium (the pre-v1.80 condition) left the tiles at flat white, harness-measured at +43% luminance on empty squares (Low vs Medium), which is the washed-out shining Low the owner reported. The shadow system was measured innocent (a shadows-off pair showed the identical gap). Low's economies are the map size, MSAA, the model tier and the shadow filtering - not the board's surface.
     if (grain) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, grainTex); }
     else RichBindWhite();
     if (settings.quality == 2) { // lacquered tiles catch the light

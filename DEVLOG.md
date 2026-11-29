@@ -2136,3 +2136,39 @@ hi tier loaded exactly once, at BenchSetup, before the first
 configuration applied. The run wrote 78 rows at schema 4,
 quality stamped 2 throughout, all invalid with the FAST
 reason - the new marking working as designed.
+
+## v1.80 — 2026-11-29 — the settings audit's two fixes: Low's board grain, and the fpscap above 60
+
+Owner-approved ("fix both") after the audit's manual micro-checks
+and the measured Low-sheen diagnosis.
+
+1. THE LOW SHEEN IS THE BOARD GRAIN. Harness diagnosis (Garden,
+   Rich, quality 0 vs 1, everything else held equal): Low's whole
+   frame +12% luminance, the white-pieces zone +29%, the empty
+   centre squares +43%, the grass pixel-identical. A second pair
+   with shadows completely OFF showed the identical gap - the
+   shadow system (probe heuristic included) is innocent. The
+   cause: DrawBoard gated the grain texture to quality >= 1, so
+   at Low the tiles rendered at flat white albedo. The grain is
+   the board's surface, not a quality economy: the gate is gone
+   (grain applies wherever the texture loaded). Verified by
+   capture: Low's centre squares 177.9 -> 127.7 (Medium 124.0),
+   pieces zone 151.1 -> 121.7 (Medium 117.2); the residual ~3%
+   is the tier's legitimate shading differences. Stage 5's Low
+   acceptance is now met on the measured evidence; the owner's
+   in-game look is the final word.
+2. FPSCAP 120 / UNLIMITED NEVER EXCEEDED ~60 (owner report,
+   mechanism proven from source): the cap is a throttle-only
+   gate in DisplayAll - it can skip draws, never create them -
+   and draws were posted only by the 16 ms timer chain (~62/s)
+   plus input events, which is why the rate rose only while the
+   camera moved. OnIdle now posts redisplays whenever the cap
+   is above 60 (solo mode excluded; bench never registers this
+   callback): the gate still thins them to exactly 120, and
+   Unlimited draws continuously - the same pattern the
+   benchmark's idle callback uses. The 60 path is byte-for-byte
+   the old behaviour (no idle posts at fpscap 0 - verified with
+   a diagnostic counter build; the post path verified firing
+   at fpscap 2. The harness renders at ~30 FPS under llvmpipe
+   and cannot rate-test above that; the owner's in-game check
+   is the rate proof). No GL usage; Linux + MinGW builds clean.
