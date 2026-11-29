@@ -1525,6 +1525,19 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     g_cullArmed = false; // v1.49: disarmed before any visible drawing can happen
 }
 
+// v1.78: the effective shadow-resource state, for the benchmark's
+// CSV. Mirrors the render path's own conditions exactly: the raw
+// twins exist per texture, their shared build verdict is smRawOK,
+// and PCSS is active precisely when RenderShadowMap's raw gate
+// (Rich + quality >= 1 + smRawOK) hands the shader a raw texture.
+void ShadowResourceState(int* wideOk, int* tightOk, int* rawWideOk, int* rawTightOk, int* pcssActive) {
+    *wideOk = smOK ? 1 : 0;
+    *tightOk = smTightOK ? 1 : 0;
+    *rawWideOk = (smRawOK && smRawTex != 0) ? 1 : 0;
+    *rawTightOk = (smRawOK && smRawTex2 != 0) ? 1 : 0;
+    *pcssActive = (RichActive() && settings.quality >= 1 && smRawOK && smRawTex != 0) ? 1 : 0;
+}
+
 static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg, bool cacheable) {
     float corrW[2] = {0.0f, 0.0f}, corrT[2] = {0.0f, 0.0f};
     // v1.47 (design 5.9, audit finding A): the Rich tier policy - Low runs

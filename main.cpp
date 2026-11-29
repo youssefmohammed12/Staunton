@@ -577,6 +577,10 @@ struct BenchSceneResult {
     // interval effective change invalidates the run instead of
     // rewriting a scene's row (see BenchOnFrame)
     int msaaReq = 0, msaaEff = 0, msaaActive = 0, msaaFallback = 0, fxaaActive = 0;
+    // v1.78 (schema 4): the shadow resources' effective state at the
+    // same measurement-open snapshot - allocation verdicts, so a row
+    // can distinguish "4096 requested" from "4096 map actually built"
+    int shWide = 0, shTight = 0, shRawWide = 0, shRawTight = 0, shPcss = 0;
 };
 static int benchMsaaSnapEff = 0; // v1.69: the effective count the live measurement must keep matching
 static BenchSceneResult benchResults[4];
@@ -588,16 +592,18 @@ static BenchSceneResult benchResults[4];
 // itself: each entry below is applied live at a segment boundary
 // (every audited field is read per frame or rebuilds on change, per
 // the audit's part 1 trace), the dressed scenes 1-3 are measured
-// under it (5 s warmup + 20 s measurement), and the whole table runs
+// under it (5 s warmup + 18 s measurement), and the whole table runs
 // twice - the second pass in reverse order, so thermal drift over
 // the ~28-minute run lands on both sides of every comparison. The
 // Board (scene 0) is not swept: none of the audited configurations
 // is a Board question, and its cache is priced separately. Rows are
 // stamped from a per-configuration snapshot taken when the
 // configuration was applied, under the label auditmx/<name> p<pass>.
-// One launch, no settings edits between configurations; the
-// player's own settings are the base every entry starts from, and
-// only the run's runtime copies change - nothing is saved back.
+// One launch, no settings edits between configurations; the base
+// every entry starts from is the audit's canonical baseline (forced
+// in BenchConsume, v1.78 - inherited player values could silently
+// duplicate a configuration), and only the run's runtime copies
+// change - nothing is saved back.
 struct BenchMatrixCfg { const char* name; int shadows, sceneshadow, studymap, mapsize, post, fxaa, hdrmsaa, boarddetail, culltight; }; // -1 = keep the launched (base) value
 static const BenchMatrixCfg BENCH_MATRIX[] = {
     { "base",      -1, -1, -1,   -1, -1, -1, -1, -1, -1 },
@@ -605,21 +611,24 @@ static const BenchMatrixCfg BENCH_MATRIX[] = {
     { "nopieces",   0, -1, -1,   -1, -1, -1, -1, -1, -1 },
     { "stencil",   -1, -1,  0,   -1, -1, -1, -1, -1, -1 },
     { "map512",    -1, -1, -1,  512, -1, -1, -1, -1, -1 },
+    { "map1024",   -1, -1, -1, 1024, -1, -1, -1, -1, -1 },
     { "map4096",   -1, -1, -1, 4096, -1, -1, -1, -1, -1 },
     { "nodetail",  -1, -1, -1,   -1, -1, -1, -1,  0, -1 },
     { "nopost",    -1, -1, -1,   -1,  0, -1, -1, -1, -1 },
     { "nofxaa",    -1, -1, -1,   -1, -1,  0, -1, -1, -1 },
+    { "msaa2",     -1, -1, -1,   -1, -1, -1,  2, -1, -1 },
     { "msaa4",     -1, -1, -1,   -1, -1, -1,  4, -1, -1 },
     { "culltight", -1, -1, -1,   -1, -1, -1, -1, -1,  1 },
 };
-static const int BENCH_MATRIX_COUNT = 11;
+static const int BENCH_MATRIX_COUNT = 13;
 struct BenchCfgFields { int shadows, sceneshadow, studymap, mapsize, post, fxaa, hdrmsaa, boarddetail, culltight; };
 static BenchCfgFields benchMxBase; // the launched values, captured in BenchConsume before any entry applies
 static bool benchMatrix = false;
+static bool benchMxRichChecked = false; // v1.78: the first measurement-open verifies Rich actually activated (a rich=1 setting alone does not prove it)
 static int benchMxPass = 0, benchMxPos = 0; // pass 0/1; position within the pass (pass 1 walks the table in reverse)
-static BenchSceneResult benchMxResults[2][11][3]; // [pass][config][scene - 1]
+static BenchSceneResult benchMxResults[2][13][3]; // [pass][config][scene - 1]
 struct BenchMxSnap { BenchCfgFields f; char label[64]; };
-static BenchMxSnap benchMxSnap[2][11]; // [pass][config], recorded when the configuration was applied
+static BenchMxSnap benchMxSnap[2][13]; // [pass][config], recorded when the configuration was applied
 static int BenchMatrixCfgAt(int pass, int pos) { return pass == 0 ? pos : (BENCH_MATRIX_COUNT - 1 - pos); }
 static void BenchMatrixApply(int pass, int cfg) {
     const BenchMatrixCfg& c = BENCH_MATRIX[cfg];
@@ -675,8 +684,10 @@ static bool BenchAdvance() { // advance to the next segment; true = the run is c
 // v1.66.2 (review): the schema header lives in one constant so the
 // write path and the migration check in BenchFinishRun can never
 // drift apart. v1.69: schema 3 - five HDR MSAA / FXAA columns after
-// msaa_samples (which keeps its GLUT meaning)
-static const char BENCH_CSV_HEADER[] = "run_id,timestamp,schema,version,git_sha,build_label,gl_vendor,gl_renderer,gl_version,fb_width,fb_height,refresh_hz,msaa_samples,hdr_msaa_requested,hdr_msaa_effective,hdr_msaa_active,hdr_msaa_fallback,fxaa_active,vsync_extension_present,vsync_set_success,vsync_interval_requested,vsync_interval_reported,vsync_status,renderer,quality,shadows,sceneshadow,post,mapsize,studymap,snapmode,culltight,anim,perf_configured,perf_effective,panel,theme,fullscreen_configured,cine_configured,fpscap_configured,fpscap_effective,perftiming_configured,perftiming_effective,cam_theta,cam_phi,cam_dist,scene,scene_name,warmup_s,measure_s,frames,avg_ms,avg_fps,p95_ms,p99_ms,frames_over_33ms,frames_over_50ms,valid,invalid_reason\n";
+// msaa_samples (which keeps its GLUT meaning). v1.78: schema 4 -
+// fxaa_requested joins fxaa_active, five effective shadow-resource
+// columns follow it, and boarddetail joins the configuration fields
+static const char BENCH_CSV_HEADER[] = "run_id,timestamp,schema,version,git_sha,build_label,gl_vendor,gl_renderer,gl_version,fb_width,fb_height,refresh_hz,msaa_samples,hdr_msaa_requested,hdr_msaa_effective,hdr_msaa_active,hdr_msaa_fallback,fxaa_requested,fxaa_active,shadow_wide_ok,shadow_tight_ok,shadow_raw_wide_ok,shadow_raw_tight_ok,shadow_pcss_active,vsync_extension_present,vsync_set_success,vsync_interval_requested,vsync_interval_reported,vsync_status,renderer,quality,shadows,sceneshadow,post,mapsize,studymap,snapmode,culltight,boarddetail,anim,perf_configured,perf_effective,panel,theme,fullscreen_configured,cine_configured,fpscap_configured,fpscap_effective,perftiming_configured,perftiming_effective,cam_theta,cam_phi,cam_dist,scene,scene_name,warmup_s,measure_s,frames,avg_ms,avg_fps,p95_ms,p99_ms,frames_over_33ms,frames_over_50ms,valid,invalid_reason\n";
 
 static void BenchInvalidate(const string& why) {
     if (!benchInvalid) { benchInvalid = true; benchInvalidReason = why; }
@@ -802,19 +813,19 @@ static int BenchCsvState(const char* path) {
 // per-configuration snapshot for a matrix run); everything else on
 // the row is run-wide state that neither mode changes mid-run.
 static void BenchAppendRow(string& out, const BenchSceneResult& r, int s, const char* label,
-                           int shadows, int sceneshadow, int post, int mapsize, int studymap, int culltight) {
+                           int shadows, int sceneshadow, int post, int mapsize, int studymap, int culltight, int fxaaReq, int boarddetail) {
     char buf[1024];
     const char* rendererName = RichActive() ? "Rich" : "Classic";
-    snprintf(buf, sizeof(buf), "%s,%s,3,v1.77,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+    snprintf(buf, sizeof(buf), "%s,%s,4,v1.78,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
     out += buf;
     out += BenchCsvQ(label) + ",";
     out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
-    snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, r.msaaReq, r.msaaEff, r.msaaActive, r.msaaFallback, r.fxaaActive, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
+    snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, r.msaaReq, r.msaaEff, r.msaaActive, r.msaaFallback, fxaaReq, r.fxaaActive, r.shWide, r.shTight, r.shRawWide, r.shRawTight, r.shPcss, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
     out += buf;
     out += BenchCsvQ(benchVsyncStatus) + ",";
-    snprintf(buf, sizeof(buf), "%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,0,%d,%d,%d,%d,%d,off (bench),%d,0,%.1f,%.1f,%.1f,%d,",
+    snprintf(buf, sizeof(buf), "%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,0,%d,%d,%d,%d,%d,off (bench),%d,0,%.1f,%.1f,%.1f,%d,",
              rendererName, settings.quality, shadows, sceneshadow, post, mapsize,
-             studymap, settings.snapmode, culltight, settings.anim ? 1 : 0, benchCfgPerf,
+             studymap, settings.snapmode, culltight, boarddetail, settings.anim ? 1 : 0, benchCfgPerf,
              settings.panel ? 1 : 0, themeIndex, settings.fullscreen ? 1 : 0, benchCfgCine ? 1 : 0,
              benchCfgFpscap, benchCfgPerftiming, (double)camTheta, (double)camPhi, (double)camDist, s);
     out += buf;
@@ -831,7 +842,7 @@ static void BenchFinishRun() {
     // ever appended under this exact header. An existing benchlog.csv
     // whose first line differs (e.g. a schema-1 file from v1.66) is
     // rotated aside untouched and a fresh file is started; if the
-    // rotation itself fails, this run goes to a separate schema-3
+    // rotation itself fails, this run goes to a separate schema-4
     // file instead. Neither dataset is ever corrupted.
     // v1.66.3 (review): the fallback destination is chosen with the
     // same header validation (BenchCsvState) - a fallback file that
@@ -847,21 +858,21 @@ static void BenchFinishRun() {
         char rotated[64];
         bool rotatedOk = false;
         for (int n = 1; n < 100 && !rotatedOk; n++) {
-            if (n == 1) snprintf(rotated, sizeof(rotated), "benchlog.pre-schema3.csv");
-            else snprintf(rotated, sizeof(rotated), "benchlog.pre-schema3-%d.csv", n);
+            if (n == 1) snprintf(rotated, sizeof(rotated), "benchlog.pre-schema4.csv");
+            else snprintf(rotated, sizeof(rotated), "benchlog.pre-schema4-%d.csv", n);
             FILE* ex = fopen(rotated, "rb");
             if (ex) { fclose(ex); continue; }
             rotatedOk = (rename(benchPath, rotated) == 0);
         }
         if (rotatedOk) {
-            printf("[bench] existing benchlog.csv has a different header - rotated to %s, starting a fresh schema-3 file\n", rotated);
+            printf("[bench] existing benchlog.csv has a different header - rotated to %s, starting a fresh schema-4 file\n", rotated);
             // benchlog.csv no longer exists: needHeader stays true
         } else {
             static char fallback[64];
             benchPath = NULL;
             for (int n = 1; n < 100 && !benchPath; n++) {
-                if (n == 1) snprintf(fallback, sizeof(fallback), "benchlog.schema3.csv");
-                else snprintf(fallback, sizeof(fallback), "benchlog.schema3-%d.csv", n);
+                if (n == 1) snprintf(fallback, sizeof(fallback), "benchlog.schema4.csv");
+                else snprintf(fallback, sizeof(fallback), "benchlog.schema4-%d.csv", n);
                 int fs = BenchCsvState(fallback);
                 if (fs == 2) continue; // foreign header there too: preserve it, move on
                 needHeader = (fs == 1);
@@ -881,12 +892,12 @@ static void BenchFinishRun() {
                 const BenchMxSnap& sn = benchMxSnap[p][cfg];
                 for (int s = 1; s <= 3; s++)
                     BenchAppendRow(out, benchMxResults[p][cfg][s - 1], s, sn.label,
-                                   sn.f.shadows, sn.f.sceneshadow, sn.f.post, sn.f.mapsize, sn.f.studymap, sn.f.culltight);
+                                   sn.f.shadows, sn.f.sceneshadow, sn.f.post, sn.f.mapsize, sn.f.studymap, sn.f.culltight, sn.f.fxaa, sn.f.boarddetail);
             }
     } else {
         for (int s = 0; s < 4; s++)
-            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.77",
-                           settings.shadows, settings.sceneshadow, settings.post, settings.mapsize, settings.studymap, settings.culltight);
+            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.78",
+                           settings.shadows, settings.sceneshadow, settings.post, settings.mapsize, settings.studymap, settings.culltight, settings.fxaa, settings.boarddetail);
     }
     FILE* f = benchPath ? fopen(benchPath, "a") : NULL;
     if (f) { fputs(out.c_str(), f); fclose(f); printf("[bench] results appended to %s (run %s)\n", benchPath, benchRunId.c_str()); }
@@ -942,6 +953,10 @@ static void BenchOnFrame() {
                 if (cw > 0 && ch > 0) { benchFbW = cw; benchFbH = ch; benchSizeKnown = true; }
             }
             glFinish(); // drain the warmup's work once, then measure clean - never per frame
+            if (benchMatrix && !benchMxRichChecked) { // v1.78: by the first measurement-open, frames have rendered - if Rich was ever going to activate, it has; if it has not, every matrix comparison would be measuring the wrong renderer
+                benchMxRichChecked = true;
+                if (!RichActive()) BenchInvalidate("audit matrix requires the Rich renderer (Rich did not activate)");
+            }
             { // v1.69: the measurement interval opens - snapshot the HDR MSAA / FXAA state this scene's row will report (start-of-interval configuration by definition)
                 BenchSceneResult& sr = BenchResultSlot();
                 sr.msaaReq = settings.hdrmsaa;
@@ -949,6 +964,7 @@ static void BenchOnFrame() {
                 sr.msaaActive = PostHdrMsaaActive() ? 1 : 0;
                 sr.msaaFallback = PostHdrMsaaFallback() ? 1 : 0;
                 sr.fxaaActive = PostFxaaActive() ? 1 : 0;
+                ShadowResourceState(&sr.shWide, &sr.shTight, &sr.shRawWide, &sr.shRawTight, &sr.shPcss); // v1.78: the shadow resources' effective state joins the same snapshot
                 benchMsaaSnapEff = sr.msaaEff;
             }
             benchPhase = 1;
@@ -1014,11 +1030,27 @@ static bool BenchConsume() {
     benchCfgPerf = settings.perf ? 1 : 0;
     benchCfgCine = settings.cine;
     bool wantMatrix = settings.benchmatrix == 1; // v1.77: latched with the bench request, cleared with it below
-    benchMxBase.shadows = settings.shadows; benchMxBase.sceneshadow = settings.sceneshadow;
-    benchMxBase.studymap = settings.studymap; benchMxBase.mapsize = settings.mapsize;
-    benchMxBase.post = settings.post; benchMxBase.fxaa = settings.fxaa;
-    benchMxBase.hdrmsaa = settings.hdrmsaa; benchMxBase.boarddetail = settings.boarddetail;
-    benchMxBase.culltight = settings.culltight;
+    if (wantMatrix) {
+        // v1.78 (checkpoint review): the matrix base is the audit's
+        // canonical baseline, NOT whatever the player happens to run.
+        // Inherited values could silently turn a configuration into a
+        // duplicate of the base (a 4096 player map under map4096, a 4x
+        // MSAA request under msaa4) and the comparison would measure
+        // nothing while looking like data. The audited fields are
+        // therefore forced to the baseline the audit's comparisons are
+        // defined against; everything else stays the player's.
+        benchMxBase.shadows = 2; benchMxBase.sceneshadow = 1;
+        benchMxBase.studymap = 1; benchMxBase.mapsize = 2048;
+        benchMxBase.post = 1; benchMxBase.fxaa = 1;
+        benchMxBase.hdrmsaa = 0; benchMxBase.boarddetail = 1;
+        benchMxBase.culltight = 0;
+    } else {
+        benchMxBase.shadows = settings.shadows; benchMxBase.sceneshadow = settings.sceneshadow;
+        benchMxBase.studymap = settings.studymap; benchMxBase.mapsize = settings.mapsize;
+        benchMxBase.post = settings.post; benchMxBase.fxaa = settings.fxaa;
+        benchMxBase.hdrmsaa = settings.hdrmsaa; benchMxBase.boarddetail = settings.boarddetail;
+        benchMxBase.culltight = settings.culltight;
+    }
     settings.bench = 0;
     settings.benchmatrix = 0;
     SaveSettings();
@@ -1041,7 +1073,25 @@ static bool BenchConsume() {
     }
     benchActive = true;
     benchMatrix = wantMatrix; // v1.77
-    if (benchMatrix) benchMeasureS = 20.0; // the matrix trades segment length for configuration count (see the matrix block)
+    if (benchMatrix) {
+        benchMeasureS = 18.0; // v1.78: 13 configurations x 3 scenes x 2 passes at 5 + 18 s lands just under the owner's 30-minute budget
+        // v1.78 (checkpoint review): preflight. The comparisons are
+        // defined for the Rich renderer, and the diagnostic
+        // environment overrides would silently falsify specific
+        // configurations (an FXAA override makes base and nofxaa
+        // identical; a map-size override fights the matrix's own
+        // values). Either condition marks the run invalid with the
+        // reason recorded, in the benchmark's existing language.
+        if (!settings.rich) BenchInvalidate("audit matrix requires the Rich renderer (rich=0 in settings)");
+        static const char* mxTraps[] = { "STAUNTON_FXAA", "STAUNTON_MAPSIZE", "STAUNTON_ROUGH_FLAT", "STAUNTON_GEOM_ONLY" };
+        for (int i = 0; i < 4; i++) {
+            if (getenv(mxTraps[i])) {
+                char rb[128];
+                snprintf(rb, sizeof(rb), "diagnostic override %s is set - it would falsify the audit matrix", mxTraps[i]);
+                BenchInvalidate(rb);
+            }
+        }
+    }
     if (getenv("STAUNTON_BENCH_FAST")) { benchWarmupS = 0.5; benchMeasureS = 1.0; } // diagnostic only: a shortened run records its real durations in the CSV, so it can never pass for a full one
     settings.perftiming = 0; // runtime only, never saved (the save above already preserved the player's value): the profiler's glFinish brackets would poison the frame times
     settings.perf = false; // runtime only, same treatment (v1.66.1): the run does not measure its own performance overlay
@@ -1077,6 +1127,7 @@ static void BenchSetup() {
     if (benchMatrix) { // v1.77: the matrix starts on the first dressed scene under the first configuration
         benchMxPass = 0;
         benchMxPos = 0;
+        settings.quality = 2; // v1.78: runtime only - the audit's comparisons are defined at High (the tight cascade and the tier resources exist only there); the saved value is untouched
         BenchMatrixApply(0, BenchMatrixCfgAt(0, 0));
         settings.scene = 1; // runtime only - the saved scene is untouched
         benchSceneIdx = 1;

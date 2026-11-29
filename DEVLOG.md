@@ -2055,3 +2055,53 @@ behaviour-neutral at 1024).
   benchmatrix=0. A classic bench=1 run still writes its four
   scene rows unchanged. Frame counts in the harness are nominal
   (software GL); the measurement itself is the owner's run.
+
+## v1.78 - 2026-11-29 - Audit matrix hardening (checkpoint review fixes)
+
+Bench tooling only; no gameplay or rendering change. The
+checkpoint review of v1.77 accepted the 66-segment machinery but
+flagged measurement-coverage gaps; this version closes them
+before the owner's run.
+
+- **Forced audit baseline.** The matrix base is no longer the
+  player's launched settings: BenchConsume forces the audited
+  fields to the canonical baseline the comparisons are defined
+  against (Projected pieces, scene shadows On, Study map On,
+  mapsize 2048, post On, FXAA On, HDR MSAA 0, board detail On,
+  culltight Off), and BenchSetup forces quality High for the run
+  (runtime only - nothing is ever saved back). An inherited value
+  equal to a tested value would otherwise silently duplicate a
+  configuration and call it data.
+- **Preflight invalidation.** A matrix run with rich=0, with Rich
+  failing to activate by the first measurement, or with any
+  diagnostic override set (STAUNTON_FXAA, STAUNTON_MAPSIZE,
+  STAUNTON_ROUGH_FLAT, STAUNTON_GEOM_ONLY) completes but writes
+  every row invalid with the reason recorded.
+- **CSV schema 4.** fxaa_requested joins fxaa_active;
+  boarddetail joins the configuration columns; five effective
+  shadow-resource columns (shadow_wide_ok, shadow_tight_ok,
+  shadow_raw_wide_ok, shadow_raw_tight_ok, shadow_pcss_active)
+  are snapshotted at measurement-open via the new scenes-side
+  ShadowResourceState() accessor, which mirrors the render
+  path's own gates - requested and effective state are now both
+  on the record. An older benchlog.csv rotates aside untouched
+  (benchlog.pre-schema4.csv), as with earlier schema bumps.
+- **Two more configurations:** map1024 and msaa2 join the table
+  (13 configurations). Segment measurement drops to 18 s so the
+  full run stays inside the owner's 30-minute budget
+  (13 x 3 scenes x 23 s x 2 passes = ~30 min).
+- The methodology (ABBA two-pass instead of the brief's original
+  A/B/A + B/A/B triples, per the owner's twice-not-three-times
+  constraint) is recorded as working note 7 in
+  Settings_Audit_Brief.md; the owner's explicit acceptance of
+  the substitution was requested with this version.
+
+Verified: Linux and MinGW builds clean. Harness FAST matrix run
+from a deliberately wrong settings file (mapsize 4096, MSAA 4,
+shadows/FXAA/post off): 78 rows, the base stamps the forced
+baseline exactly, pass 2 reversed, every configuration's
+columns correct, shadow-resource columns all reporting the
+allocated state. A STAUNTON_FXAA=0 matrix run wrote all 78 rows
+invalid with the override named. The classic bench still writes
+its 4 rows, now at schema 4. The T1000 numbers themselves
+remain the owner's run to produce.
