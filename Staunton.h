@@ -96,6 +96,13 @@ struct Settings {
     int boarddetail = 1; // v1.71 (Stage 3): the generated wood detail normal on the board (Rich only; v1.71.1: board only - on the frame it moired; the ARM grain roughness covers both and is NOT toggled by this); persisted
     int autopreset = 0;  // v1.81: 1 = the active preset state is Recommended (picked on the Preset row, or applied by the first run); cleared the moment a bundled option's value actually changes by hand - never by the game itself after that first application
     int rectier = 0;     // v1.81: the tier RecommendTier() last resolved to (0 Low .. 3 Very High) - meaningful only while autopreset is 1; persisted so the Recommended label survives restarts without re-guessing the hardware
+    int resw = 0;        // v1.82: the resolution preference - (0,0) = Native; validated at load as an exact ladder pair (RES_LADDER), anything else resolves to Native for the session. A preference is NOT an applied mode and NOT a confirmation (the plan's three distinct concepts)
+    int resh = 0;        // v1.82: see resw
+    int confw = 0;       // v1.82: the fullscreen confirmation record - the mode the user accepted: dimensions...
+    int confh = 0;       // v1.82: ...height
+    int confbpp = 0;     // v1.82: ...bit depth
+    int confrate = 0;    // v1.82: ...and rate identity: >0 = that many Hz, -1 = the hardware-default option was the accepted one, 0 = no record
+    string confmon;      // v1.82: ...on this physical monitor (its device-interface name, from the two-level EnumDisplayDevicesA); empty = no record. Compared complete and exact - a truncated or missing identity means confirmation required
     int culltight = 0;   // v1.49: tight-cascade caster culling (a Graphics option since v1.50.1, unlabelled in v1.55): 0 = off (the default) - the tight map receives every caster, exactly as before; 1 = casters certainly outside the tight frustum are skipped in the tight passes only. Pixel-identical either way; it only avoids drawing what the tight map cannot see
     // v1.55: the scene-0 shadow-map cache (v1.50) is no longer a setting - it is simply how scene 0 renders, so its field is gone; the v1.54 quantised shadow camera was rejected at its motion gate and is removed entirely
 };
@@ -331,6 +338,25 @@ extern const int GRAPHICS_ROWS;
 bool SaveSettings(); // v1.81: reports the checked save's end-to-end success (temp write + close + replace) - most callers ignore it; the first-run path checks it
 void ApplyPreset(int p); // v1.81: the nine-option preset bundles (ui.cpp) - non-static so the first run in LoadSettings can apply Recommended before LoadModels
 int RecommendTier(); // v1.81: the hardware guess for the Recommended preset (ui.cpp): renderer string + GLUT-reported display size
+
+// v1.82: the resolution machinery (main.cpp; the Win32 display-mode core is
+// Windows-only). The preference lives in Settings (resw/resh); applied modes,
+// the confirmation transaction and restoration live behind these calls so
+// ui.cpp never touches a display mode directly.
+extern const int RES_LADDER[7][2]; // the Resolution row's cycle: {0,0} Native first, then ascending
+extern int gNativeDispW, gNativeDispH; // the display size captured at startup BEFORE any mode application - RecommendTier's stable input for the whole session (0 = not captured yet)
+void ResApplyChoice(int w, int h); // the Resolution row's entry point: windowed apply+save, Native handling, or the fullscreen confirmation transaction
+bool ResConfirmActive(); // a fullscreen mode change is verifying or awaiting the user's answer - input is modal while true
+void ResConfirmAnswer(bool keep); // Enter / Esc during the confirmation
+int ResConfirmPhase(); // 0 none, 1 verifying, 2 awaiting the answer (the countdown runs once the overlay has been presented)
+void ResConfirmPendingSize(int& w, int& h);
+int ResConfirmSecondsLeft();
+void ResConfirmFramePresented(); // DisplayAll reports the swap of a frame that drew the overlay - the countdown starts at presentation, not at the draw call
+void ResConfirmTick(); // DisplayAll drives the verification deadline and the countdown timeout here
+const char* ResStatusText(); // the last resolution problem, for the row's description ("" when none)
+bool ResWindowedCapped(); // the stored windowed size does not fit the current monitor's work area
+void ShutdownGame(); // display restoration, then AIThinkShutdown - every exit path and the window close go through it
+void DrawResConfirmOverlay(); // ui.cpp: the modal confirmation prompt, drawn over everything
 void MapSizeOverrideClear(); // v1.72: an explicit mapsize change (Graphics row / preset) ends the STAUNTON_MAPSIZE session override
 bool FileReplace(const char* tmpPath, const char* finalPath); // v1.61.1: checked atomic replace (MoveFileEx on Windows, rename on POSIX); the old file survives a failed replace
 void LoadSettings();

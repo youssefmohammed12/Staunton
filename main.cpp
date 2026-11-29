@@ -1,6 +1,9 @@
 #include "Staunton.h"
 #include <GL/freeglut_ext.h> // glutCloseFunc (v1.42.1)
 #include <cerrno> // v1.81: errno/ENOENT for the first-run test in LoadSettings - included explicitly, not relied on indirectly
+#include <chrono> // v1.82: steady_clock for the confirmation countdown and the verification deadline (monotonic, never frame counts)
+#include <map> // v1.82: the per-device session-original display modes
+#include <vector> // v1.82: the retained DEVMODE buffers (public struct + driver-private bytes)
 
 // v1.42.2: on hybrid-GPU laptops (integrated + discrete graphics), ask
 // the driver for the discrete card. These two exported symbols are the
@@ -245,6 +248,11 @@ static bool g_mapsizeOverride = false; // v1.72 EXP: the session override is act
 void MapSizeOverrideClear() { if (g_mapsizeOverride) { g_mapsizeOverride = false; g_fileMapsize = settings.mapsize; } } // an explicit choice (row/preset, ui.cpp) becomes the file value
 
 static bool gFirstRunApplied = false; // v1.81: LoadSettings applied the Recommended preset on a genuine first run - InitGraphics re-applies aniso once the texture registry exists
+static bool gFirstRunPending = false; // v1.82: phase 1 of the split loader saw ENOENT - phase 2 (CompleteSettingsLoad, context current) performs the v1.81 first-run application
+
+const int RES_LADDER[7][2] = { {0, 0}, {1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160} }; // v1.82: Native first, then ascending (the plan's settled ladder)
+static bool ResIsLadderPair(int w, int h) { for (int i = 1; i < 7; i++) if (RES_LADDER[i][0] == w && RES_LADDER[i][1] == h) return true; return false; }
+int gNativeDispW = 0, gNativeDispH = 0; // v1.82: captured in InitGraphics before any mode application
 
 bool SaveSettings() {
     // v1.61 (audit): write to a temporary file and rename over the real
@@ -253,12 +261,12 @@ bool SaveSettings() {
     // a torn file behind for the next start to half-read
     FILE* f = fopen("settings.txt.tmp", "w");
     if (!f) return false;
-    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nautopreset=%d\nrectier=%d\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
+    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nautopreset=%d\nrectier=%d\nresw=%d\nresh=%d\nconfw=%d\nconfh=%d\nconfbpp=%d\nconfrate=%d\nconfmon=%s\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, (g_mapsizeOverride && g_fileMapsize > 0) ? g_fileMapsize : settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.boarddetail, settings.autopreset, settings.rectier, settings.bench, settings.benchlabel, settings.benchmatrix);
+            settings.sceneshadow ? 1 : 0, (g_mapsizeOverride && g_fileMapsize > 0) ? g_fileMapsize : settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.boarddetail, settings.autopreset, settings.rectier, settings.resw, settings.resh, settings.confw, settings.confh, settings.confbpp, settings.confrate, settings.confmon.c_str(), settings.bench, settings.benchlabel, settings.benchmatrix);
     // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
     // a failed fprintf meant fclose never ran and the handle leaked. The
     // file is closed unconditionally, and the publish is a checked
@@ -280,26 +288,22 @@ bool FileReplace(const char* tmpPath, const char* finalPath) {
 }
 
 void LoadSettings() {
+    // v1.82: PHASE 1 of the split loader - parse and validate only, NO GL
+    // calls, so InitGraphics can run it before the window exists (the saved
+    // windowed size and the bench latch must be known before creation).
+    // The GL-dependent completion is CompleteSettingsLoad() below.
     FILE* f = fopen("settings.txt", "r");
     if (!f) {
-        // v1.81: a genuinely absent settings file (ENOENT - any other failure is a
-        // permissions/IO problem, NOT a first run) means this is the first launch:
-        // guess the hardware tier and apply the Recommended preset once, here -
-        // the GL context is current (the window was created above) and LoadModels
-        // has not run yet, so it loads the recommended detail tier from the start.
-        // The setup counts as committed only if the checked save lands; if it
-        // fails, the next launch is still a first run and tries again. After this
-        // one application the game never re-guesses: the user's own choices,
-        // whatever they become, persist exactly as left.
-        if (errno == ENOENT) {
-            settings.autopreset = 1;
-            settings.rectier = RecommendTier();
-            ApplyPreset(settings.rectier);
-            if (SaveSettings()) gFirstRunApplied = true;
-        }
+        // v1.81's first-run detection, unchanged in substance: a genuinely
+        // absent file (ENOENT - any other failure is a permissions/IO
+        // problem, NOT a first run) marks a first launch. v1.82 only
+        // RECORDS it here; the application itself needs the GL context and
+        // happens in phase 2, still before LoadModels.
+        if (errno == ENOENT) gFirstRunPending = true;
         return;
     }
-    char line[64];
+    char line[256]; // v1.82 (Rev 6, A1): was 64 - a confmon= line carries a 128-char monitor interface name; the identity is compared complete and exact, so the buffer must never truncate it
+    char monbuf[256];
     while (fgets(line, sizeof(line), f)) {
         int v;
         if (sscanf(line, "music=%d", &v) == 1) settings.musicVol = max(0, min(100, v));
@@ -328,11 +332,38 @@ void LoadSettings() {
         else if (sscanf(line, "boarddetail=%d", &v) == 1) settings.boarddetail = v ? 1 : 0; // v1.71
         else if (sscanf(line, "autopreset=%d", &v) == 1) settings.autopreset = v ? 1 : 0; // v1.81
         else if (sscanf(line, "rectier=%d", &v) == 1) settings.rectier = v < 0 ? 0 : v > 3 ? 3 : v; // v1.81
+        else if (sscanf(line, "resw=%d", &v) == 1) settings.resw = v; // v1.82: validated as a pair after the loop
+        else if (sscanf(line, "resh=%d", &v) == 1) settings.resh = v; // v1.82
+        else if (sscanf(line, "confw=%d", &v) == 1) settings.confw = v; // v1.82: the confirmation record
+        else if (sscanf(line, "confh=%d", &v) == 1) settings.confh = v; // v1.82
+        else if (sscanf(line, "confbpp=%d", &v) == 1) settings.confbpp = v; // v1.82
+        else if (sscanf(line, "confrate=%d", &v) == 1) settings.confrate = v; // v1.82
+        else if (sscanf(line, "confmon=%255[^\n\r]", monbuf) == 1) settings.confmon = monbuf; // v1.82: the complete interface name; a truncated line cannot match the pattern's full field and simply leaves the record empty (confirmation required)
         else if (sscanf(line, "bench=%d", &v) == 1) settings.bench = (v != 0) ? 1 : 0; // v1.66: one-shot benchmark request (consumed at startup)
         else if (sscanf(line, "benchmatrix=%d", &v) == 1) settings.benchmatrix = (v != 0) ? 1 : 0; // v1.77: one-shot audit-matrix request (consumed with bench)
         else if (strncmp(line, "benchlabel=", 11) == 0) { strncpy(settings.benchlabel, line + 11, 63); settings.benchlabel[63] = 0; size_t bl = strlen(settings.benchlabel); while (bl && (settings.benchlabel[bl - 1] == '\n' || settings.benchlabel[bl - 1] == '\r')) settings.benchlabel[--bl] = 0; } // v1.66.1: the benchmark's build label
     }
+    // v1.82 (approval consistency check): resw/resh are a validated PAIR -
+    // (0,0) Native or one exact ladder pair. A missing, mismatched or
+    // arbitrary pair resolves to Native for the session rather than
+    // producing an invented window size or mode request; the file itself
+    // is not rewritten here.
+    if (!((settings.resw == 0 && settings.resh == 0) || ResIsLadderPair(settings.resw, settings.resh))) { settings.resw = 0; settings.resh = 0; }
     fclose(f);
+}
+
+static void CompleteSettingsLoad() {
+    // v1.82: PHASE 2 of the split loader - runs where LoadSettings used to
+    // be called (context current, before LoadModels). v1.81's first-run
+    // application, verbatim: guess the hardware tier and apply Recommended
+    // once; committed only if the checked save lands (a failed save leaves
+    // the next launch a first run); never re-guessed afterwards.
+    if (!gFirstRunPending) return;
+    gFirstRunPending = false;
+    settings.autopreset = 1;
+    settings.rectier = RecommendTier();
+    ApplyPreset(settings.rectier);
+    if (SaveSettings()) gFirstRunApplied = true;
 }
 
 float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 2 ? 1.7f : 1.0f; }
@@ -341,21 +372,404 @@ float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 
 bool fullscreenOn = false;
 int savedWinX = 80, savedWinY = 80, savedWinW = 700, savedWinH = 700;
 
-void ToggleFullscreen() {
-    if (!fullscreenOn) {
-        savedWinX = glutGet(GLUT_WINDOW_X);
-        savedWinY = glutGet(GLUT_WINDOW_Y);
-        savedWinW = glutGet(GLUT_WINDOW_WIDTH);
-        savedWinH = glutGet(GLUT_WINDOW_HEIGHT);
-        fullscreenOn = true;
-        glutFullScreen();
-    } else {
-        fullscreenOn = false;
-        glutReshapeWindow(savedWinW, savedWinH);
-        glutPositionWindow(savedWinX, savedWinY);
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.82"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
+
+// ============================ v1.82: resolution ============================
+// The plan's three concepts, kept separate in code as in the document:
+// the PREFERENCE (settings.resw/resh), the APPLIED MODE (the Win32 block
+// below), and the CONFIRMATION RECORD (settings.conf*). The display-mode
+// core is Windows-only; on other builds a fullscreen resolution behaves
+// as Native (the window simply fills the display's own mode), which is
+// also all the Linux harness can exercise.
+
+static string gResStatus; // the last resolution problem, shown on the Resolution row until another choice succeeds
+static void ResSetStatus(const string& s) { gResStatus = s; glutPostRedisplay(); }
+const char* ResStatusText() { return gResStatus.c_str(); }
+void RestoreAllDisplayModes(); // defined below; the atexit registration inside the Win32 block needs it early
+
+static void ResWindowedSizeFor(int& w, int& h); // below, after the monitor helpers
+
+#ifdef _WIN32
+// A retained display mode: the full DEVMODEA buffer - the public struct
+// PLUS up to 8192 bytes of driver-private data (dmDriverExtra). The
+// capacity is declared BEFORE every enumeration call, as the API
+// requires; a driver needing more makes the mode unusable (fail safe).
+struct ModeBuf {
+    vector<unsigned char> data;
+    ModeBuf() : data(sizeof(DEVMODEA) + 8192) { reset(); }
+    void reset() { memset(data.data(), 0, data.size()); dm()->dmSize = sizeof(DEVMODEA); dm()->dmDriverExtra = 8192; }
+    DEVMODEA* dm() { return (DEVMODEA*)data.data(); }
+    const DEVMODEA* dm() const { return (const DEVMODEA*)data.data(); }
+};
+
+static map<string, ModeBuf> gOrigModes; // device name -> the mode that device ran before Staunton first changed it this session (ENUM_CURRENT_SETTINGS captures)
+static string gFsDevice;                // the device carrying Staunton's applied fullscreen mode, when one is applied
+static bool gFsModeApplied = false;
+
+static HWND GameHwnd() { static HWND h = NULL; if (!h) h = FindWindowA(NULL, STAUNTON_WINDOW_TITLE); return h; }
+
+// Two-level enumeration (approval guardrail 1): the adapter whose
+// DeviceName matches the window's monitor gives the API device name;
+// enumerating ITS monitors with EDD_GET_DEVICE_INTERFACE_NAME gives the
+// physical monitor's persistent identity. Anything short of exactly one
+// reliable identity returns "" and confirmations are never reused.
+static bool ResResolveDevice(string& devName, string& monId) {
+    devName.clear(); monId.clear();
+    HWND hwnd = GameHwnd();
+    if (!hwnd) return false;
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXA mi; mi.cbSize = sizeof(mi);
+    if (!mon || !GetMonitorInfoA(mon, &mi)) return false;
+    DISPLAY_DEVICEA ad; memset(&ad, 0, sizeof(ad)); ad.cb = sizeof(ad);
+    bool found = false;
+    for (DWORD i = 0; EnumDisplayDevicesA(NULL, i, &ad, 0); i++) {
+        if (strcmp(ad.DeviceName, mi.szDevice) == 0) { found = true; break; }
+        memset(&ad, 0, sizeof(ad)); ad.cb = sizeof(ad);
     }
-    settings.fullscreen = fullscreenOn;
-    SaveSettings();
+    if (!found) return false;
+    devName = ad.DeviceName; // the enumerated adapter name - the only kind ChangeDisplaySettingsExA accepts
+    DISPLAY_DEVICEA md; memset(&md, 0, sizeof(md)); md.cb = sizeof(md);
+    if (EnumDisplayDevicesA(ad.DeviceName, 0, &md, EDD_GET_DEVICE_INTERFACE_NAME) && md.DeviceID[0]) monId = md.DeviceID;
+    return true;
+}
+
+static bool ResCaptureCurrent(const string& dev, ModeBuf& out) {
+    out.reset();
+    return EnumDisplaySettingsExA(dev.c_str(), ENUM_CURRENT_SETTINGS, out.dm(), 0) != 0;
+}
+
+// Candidate selection (plan section 5 + Rev 6 A3): fields are trusted
+// only when dmFields says they were populated; the current bit depth is
+// preferred; the highest EXPLICIT refresh wins, where 0/1 (or an absent
+// frequency field) is the hardware-default sentinel, never a literal rate.
+static bool ResFindCandidate(const string& dev, int w, int h, ModeBuf& out, int& outBpp, int& outRateId) {
+    ModeBuf cur; int curBpp = 0;
+    if (ResCaptureCurrent(dev, cur)) curBpp = (int)cur.dm()->dmBitsPerPel;
+    bool have = false; int bestScore = -1;
+    for (DWORD i = 0; ; i++) {
+        ModeBuf c;
+        if (!EnumDisplaySettingsExA(dev.c_str(), (int)i, c.dm(), 0)) break;
+        DEVMODEA* d = c.dm();
+        DWORD need = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+        if ((d->dmFields & need) != need) continue;
+        if ((int)d->dmPelsWidth != w || (int)d->dmPelsHeight != h) continue;
+        if (d->dmDriverExtra > 8192) continue; // cannot retain it whole - fail safe
+        bool rateExplicit = (d->dmFields & DM_DISPLAYFREQUENCY) && d->dmDisplayFrequency > 1;
+        int rateId = rateExplicit ? (int)d->dmDisplayFrequency : -1;
+        int score = 0;
+        if ((int)d->dmBitsPerPel == curBpp) score += 100000; // current depth first
+        else score += (int)d->dmBitsPerPel;                  // else the deepest available
+        score += rateExplicit ? (int)d->dmDisplayFrequency : 0; // explicit rates outrank the default option
+        if (!have || score > bestScore) { have = true; bestScore = score; out = c; outBpp = (int)d->dmBitsPerPel; outRateId = rateId; }
+    }
+    return have;
+}
+
+static bool ResTestMode(const string& dev, ModeBuf& m) {
+    return ChangeDisplaySettingsExA(dev.c_str(), m.dm(), NULL, CDS_TEST, NULL) == DISP_CHANGE_SUCCESSFUL;
+}
+static bool ResApplyModeRaw(const string& dev, ModeBuf& m) {
+    m.dm()->dmFields &= ~DM_POSITION; // approval guardrail 2: a resolution change never moves the monitor in the virtual desktop
+    return ChangeDisplaySettingsExA(dev.c_str(), m.dm(), NULL, CDS_FULLSCREEN, NULL) == DISP_CHANGE_SUCCESSFUL;
+}
+static bool ResRestoreModeRaw(const string& dev, ModeBuf& m) {
+    m.dm()->dmFields &= ~DM_POSITION;
+    return ChangeDisplaySettingsExA(dev.c_str(), m.dm(), NULL, 0, NULL) == DISP_CHANGE_SUCCESSFUL;
+}
+static void ResCaptureOriginal(const string& dev) { // before the changing call, never after (Rev 6 A4)
+    if (gOrigModes.find(dev) == gOrigModes.end()) { ModeBuf cur; if (ResCaptureCurrent(dev, cur)) gOrigModes[dev] = cur; }
+}
+static void ResRegisterAtexit() {
+    static bool done = false;
+    if (!done) { done = true; atexit(RestoreAllDisplayModes); }
+}
+#endif // _WIN32
+
+// The pending confirmation transaction. The pending values live HERE,
+// never in settings, until Enter commits them through a checked save -
+// so no ordinary save path (GraphicsAdjust's included) can commit them.
+enum ResTxState { RTX_NONE, RTX_VERIFYING, RTX_ARMED, RTX_PENDING };
+struct ResTx {
+    ResTxState state = RTX_NONE;
+    string device, monId;
+    int w = 0, h = 0, bpp = 0, rateId = 0;
+    bool fromFullscreenChange = false; // the resolution was changed while already fullscreen (Esc restores the old preference too - trivially true here, since settings were never overwritten)
+    int oldResw = 0, oldResh = 0;      // the preference as it was when the transaction opened - the commit path's rollback target on a failed save
+    int oldConfW = 0, oldConfH = 0, oldConfBpp = 0, oldConfRate = 0; string oldConfMon; // the record as it was, for the failed-save rollback
+    chrono::steady_clock::time_point verifyDeadline, deadline;
+#ifdef _WIN32
+    ModeBuf prevMode; bool prevValid = false; // the mode active immediately before this transaction (captured before the changing call)
+    ModeBuf appliedMode;                      // the candidate that was applied (kept for the commit path's bookkeeping)
+#endif
+};
+static ResTx gTx;
+
+bool ResConfirmActive() { return gTx.state != RTX_NONE; }
+int ResConfirmPhase() { return gTx.state == RTX_NONE ? 0 : gTx.state == RTX_VERIFYING ? 1 : 2; }
+void ResConfirmPendingSize(int& w, int& h) { w = gTx.w; h = gTx.h; }
+int ResConfirmSecondsLeft() {
+    if (gTx.state != RTX_PENDING) return 15;
+    double s = chrono::duration<double>(gTx.deadline - chrono::steady_clock::now()).count();
+    int v = (int)ceil(s); return v < 0 ? 0 : v > 15 ? 15 : v;
+}
+
+static void ResRollback(const string& status) {
+#ifdef _WIN32
+    if (gTx.prevValid) ResRestoreModeRaw(gTx.device, gTx.prevMode);
+#endif
+    gTx.state = RTX_NONE;
+    if (!status.empty()) ResSetStatus(status);
+    glutPostRedisplay();
+}
+
+void ResConfirmAnswer(bool keep) {
+    if (gTx.state != RTX_PENDING) return; // answers count once the prompt has been presented (the gate swallows everything else meanwhile)
+    if (!keep) { ResRollback(""); return; }
+    // Commit: the preference (already-fullscreen case) and the confirmation
+    // record, through ONE checked save. A failed save rolls back exactly
+    // like Esc - and restores the previous record, never a half-written one.
+    settings.resw = gTx.w; settings.resh = gTx.h;
+    settings.confw = gTx.w; settings.confh = gTx.h; settings.confbpp = gTx.bpp; settings.confrate = gTx.rateId; settings.confmon = gTx.monId;
+    if (!SaveSettings()) {
+        settings.resw = gTx.oldResw; settings.resh = gTx.oldResh; // the preference as it was when the transaction opened (for an entry transaction that IS the pending size - it was legitimately saved earlier and stays)
+        settings.confw = gTx.oldConfW; settings.confh = gTx.oldConfH; settings.confbpp = gTx.oldConfBpp; settings.confrate = gTx.oldConfRate; settings.confmon = gTx.oldConfMon;
+        ResRollback("Could not save the confirmation - reverted.");
+        return;
+    }
+#ifdef _WIN32
+    gFsDevice = gTx.device; gFsModeApplied = true;
+#endif
+    gTx.state = RTX_NONE;
+    gResStatus.clear();
+    glutPostRedisplay();
+}
+
+void ResConfirmFramePresented() {
+    // Approval guardrail 3: the countdown starts only after a frame that
+    // drew the overlay has actually been SWAPPED to the screen.
+    if (gTx.state == RTX_ARMED) { gTx.state = RTX_PENDING; gTx.deadline = chrono::steady_clock::now() + chrono::seconds(15); }
+}
+
+void ResConfirmTick() {
+    if (gTx.state == RTX_VERIFYING) {
+        int cw = glutGet(GLUT_WINDOW_WIDTH), ch = glutGet(GLUT_WINDOW_HEIGHT);
+        // Verification (plan 5.1): the display-change and reshape events
+        // have had their chance (bounded deadline); the client size and
+        // the app's own reshape state must both agree with the new mode.
+        if (cw == gTx.w && ch == gTx.h && winW == gTx.w && winH == gTx.h) gTx.state = RTX_ARMED;
+        else if (chrono::steady_clock::now() > gTx.verifyDeadline) ResRollback("That resolution did not take effect - reverted.");
+    } else if (gTx.state == RTX_PENDING) {
+        if (chrono::steady_clock::now() > gTx.deadline) ResRollback(""); // timeout = Esc; an entry transaction leaves the game fullscreen at the restored (original) mode - Native by construction
+    }
+}
+
+void RestoreAllDisplayModes() { // the central, idempotent restoration (shutdown + atexit safeguard)
+#ifdef _WIN32
+    if (gTx.state != RTX_NONE && gTx.prevValid) ResRestoreModeRaw(gTx.device, gTx.prevMode); // pending first (plan 5.3 order)
+    gTx.state = RTX_NONE;
+    for (auto& kv : gOrigModes) ResRestoreModeRaw(kv.first, kv.second);
+    gFsModeApplied = false;
+#endif
+}
+
+void ShutdownGame() {
+    RestoreAllDisplayModes();
+    AIThinkShutdown();
+}
+
+#ifdef _WIN32
+// Starts a fullscreen mode application for (w,h): confirmed modes apply
+// directly; unconfirmed ones open the transaction. Returns false when
+// the mode could not be applied at all (the caller proceeds at Native).
+static bool ResBeginMode(int w, int h, bool fromFullscreenChange) {
+    string dev, monId;
+    if (!ResResolveDevice(dev, monId)) { ResSetStatus("Could not identify the display - resolution unchanged."); return false; }
+    ModeBuf cand; int bpp = 0, rateId = 0;
+    if (!ResFindCandidate(dev, w, h, cand, bpp, rateId) || !ResTestMode(dev, cand)) { ResSetStatus("That resolution is not supported by your display."); return false; }
+    bool confirmed = !monId.empty() && settings.confmon == monId && settings.confw == w && settings.confh == h && settings.confbpp == bpp && settings.confrate == rateId;
+    ResCaptureOriginal(dev); // before the changing call, never after
+    ModeBuf prev; bool prevOk = ResCaptureCurrent(dev, prev);
+    ModeBuf apply = cand;
+    if (!ResApplyModeRaw(dev, apply)) { ResSetStatus("The display refused that resolution."); return false; }
+    ResRegisterAtexit();
+    if (confirmed) { gFsDevice = dev; gFsModeApplied = true; return true; }
+    gTx.state = RTX_VERIFYING;
+    gTx.device = dev; gTx.monId = monId; gTx.w = w; gTx.h = h; gTx.bpp = bpp; gTx.rateId = rateId;
+    gTx.fromFullscreenChange = fromFullscreenChange;
+    gTx.oldResw = settings.resw; gTx.oldResh = settings.resh;
+    gTx.oldConfW = settings.confw; gTx.oldConfH = settings.confh; gTx.oldConfBpp = settings.confbpp; gTx.oldConfRate = settings.confrate; gTx.oldConfMon = settings.confmon;
+    gTx.prevMode = prev; gTx.prevValid = prevOk;
+    gTx.appliedMode = apply;
+    gTx.verifyDeadline = chrono::steady_clock::now() + chrono::seconds(2);
+    glutPostRedisplay();
+    return true;
+}
+#endif // _WIN32
+
+void ResApplyChoice(int w, int h) {
+    if (benchActive) return; // the bench never reaches the menu, but the contract is absolute: no mode work during a run
+    if (fullscreenOn) {
+#ifdef _WIN32
+        if (w == 0) {
+            // Native while fullscreen (plan A2): no countdown - restore the
+            // device's original mode, persist (0,0); a failed save restores
+            // the previous mode and preference.
+            int ow = settings.resw, oh = settings.resh;
+            ModeBuf cur; bool hadMode = gFsModeApplied && ResCaptureCurrent(gFsDevice, cur);
+            if (gFsModeApplied) {
+                auto it = gOrigModes.find(gFsDevice);
+                if (it == gOrigModes.end() || !ResRestoreModeRaw(gFsDevice, it->second)) { ResSetStatus("Could not restore your display's original resolution."); return; }
+                gFsModeApplied = false;
+            }
+            settings.resw = 0; settings.resh = 0;
+            if (!SaveSettings()) {
+                settings.resw = ow; settings.resh = oh;
+                if (hadMode) { ModeBuf back = cur; if (ResApplyModeRaw(gFsDevice, back)) gFsModeApplied = true; }
+                ResSetStatus("Could not save - resolution unchanged.");
+                return;
+            }
+            gResStatus.clear();
+            return;
+        }
+        // A custom size while fullscreen. If it is the confirmed mode for
+        // this display it applies directly and the new preference is saved
+        // (A2 - with rollback on save failure); otherwise the transaction
+        // opens and settings stay untouched until Enter.
+        {
+            string dev, monId; ModeBuf cand; int bpp = 0, rateId = 0;
+            bool confirmed = ResResolveDevice(dev, monId) && ResFindCandidate(dev, w, h, cand, bpp, rateId)
+                && !monId.empty() && settings.confmon == monId && settings.confw == w && settings.confh == h && settings.confbpp == bpp && settings.confrate == rateId;
+            if (confirmed) {
+                ModeBuf cur; bool hadCur = ResCaptureCurrent(dev, cur);
+                int ow = settings.resw, oh = settings.resh;
+                if (ResBeginMode(w, h, true)) { // applies directly (record matches)
+                    settings.resw = w; settings.resh = h;
+                    if (!SaveSettings()) {
+                        settings.resw = ow; settings.resh = oh;
+                        if (hadCur) { ModeBuf back = cur; ResRestoreModeRaw(dev, back); }
+                        gFsModeApplied = hadCur;
+                        ResSetStatus("Could not save - resolution unchanged.");
+                    } else gResStatus.clear();
+                }
+                return;
+            }
+        }
+        ResBeginMode(w, h, true);
+        return;
+#else
+        settings.resw = w; settings.resh = h; SaveSettings(); // non-Windows: fullscreen is the display's own mode - the preference is bookkeeping only
+        return;
+#endif
+    }
+    // Windowed: resize immediately, save immediately; a failed save
+    // reverts BOTH the preference and the window dimensions (A2).
+    int ow = settings.resw, oh = settings.resh;
+    settings.resw = w; settings.resh = h;
+    int cw, ch; ResWindowedSizeFor(cw, ch); glutReshapeWindow(cw, ch);
+    if (!SaveSettings()) {
+        settings.resw = ow; settings.resh = oh;
+        ResWindowedSizeFor(cw, ch); glutReshapeWindow(cw, ch);
+        ResSetStatus("Could not save the resolution - reverted.");
+    } else gResStatus.clear();
+}
+
+// Entering fullscreen with a saved custom preference: the mode goes on
+// BEFORE the window goes fullscreen (plan 5.1 order); a bench run and
+// Native never touch the display mode (plan section 6).
+static void ResEnterFullscreenMode() {
+    if (benchActive || settings.resw <= 0) return;
+#ifdef _WIN32
+    ResBeginMode(settings.resw, settings.resh, false);
+#endif
+}
+
+// Leaving fullscreen (plan 5.2): restore the current device's original
+// mode FIRST, keep its record, leave the confirmation record untouched -
+// re-entry with the confirmed mode then needs no countdown. A failed
+// restore keeps the game fullscreen and says so.
+static bool ResLeaveFullscreenMode() {
+#ifdef _WIN32
+    if (!gFsModeApplied) return true;
+    auto it = gOrigModes.find(gFsDevice);
+    if (it == gOrigModes.end()) { gFsModeApplied = false; return true; }
+    ModeBuf orig = it->second;
+    if (!ResRestoreModeRaw(gFsDevice, orig)) { ResSetStatus("Could not restore your display resolution - still fullscreen. Try again."); return false; }
+    gFsModeApplied = false;
+#endif
+    return true;
+}
+
+// The windowed size the preference asks for, capped so the OUTER window
+// fits the target monitor's work area (plan section 8). At startup the
+// monitor is the one under the intended position (100,100); afterwards
+// it is the window's monitor. Non-Windows: the GLUT screen size stands in.
+static void ResCappedSize(int wantW, int wantH, int& outW, int& outH, bool startup) {
+    outW = wantW; outH = wantH;
+#ifdef _WIN32
+    HMONITOR mon = NULL;
+    if (startup || !GameHwnd()) { POINT pt; pt.x = 100; pt.y = 100; mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST); }
+    else mon = MonitorFromWindow(GameHwnd(), MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi; mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoA(mon, &mi)) {
+        int fw = 2 * (GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER));
+        int fh = 2 * (GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER)) + GetSystemMetrics(SM_CYCAPTION); // SM_CXPADDEDBORDER is the one padded-border metric - it serves both axes
+        int aw = (int)(mi.rcWork.right - mi.rcWork.left) - fw, ah = (int)(mi.rcWork.bottom - mi.rcWork.top) - fh;
+        if (aw > 0 && outW > aw) outW = aw;
+        if (ah > 0 && outH > ah) outH = ah;
+    }
+#else
+    int sw = glutGet(GLUT_SCREEN_WIDTH), sh = glutGet(GLUT_SCREEN_HEIGHT);
+    if (sw > 0 && outW > sw) outW = sw;
+    if (sh > 0 && outH > sh) outH = sh;
+#endif
+    if (outW < 200) outW = 200;
+    if (outH < 200) outH = 200;
+}
+static void ResWindowedSizeFor(int& w, int& h) {
+    int wantW = settings.resw > 0 ? settings.resw : 700, wantH = settings.resh > 0 ? settings.resh : 700;
+    ResCappedSize(wantW, wantH, w, h, false);
+}
+static void ResInitialWindowSize(int& w, int& h) {
+    int wantW = settings.resw > 0 ? settings.resw : 700, wantH = settings.resh > 0 ? settings.resh : 700;
+    ResCappedSize(wantW, wantH, w, h, true);
+}
+bool ResWindowedCapped() {
+    if (fullscreenOn) return false;
+    int wantW = settings.resw > 0 ? settings.resw : 700, wantH = settings.resh > 0 ? settings.resh : 700;
+    int w, h; ResCappedSize(wantW, wantH, w, h, false);
+    return w != wantW || h != wantH;
+}
+
+void EnterFullscreen() {
+    savedWinX = glutGet(GLUT_WINDOW_X);
+    savedWinY = glutGet(GLUT_WINDOW_Y);
+    savedWinW = glutGet(GLUT_WINDOW_WIDTH);
+    savedWinH = glutGet(GLUT_WINDOW_HEIGHT);
+    ResEnterFullscreenMode(); // v1.82: the saved custom mode goes on first (plan 5.1 order); bench and Native skip it entirely
+    fullscreenOn = true;
+    glutFullScreen();
+}
+
+bool LeaveFullscreen() {
+    if (!ResLeaveFullscreenMode()) return false; // v1.82 (plan 5.2): the desktop mode is restored BEFORE any window maths - a failed restore keeps the game fullscreen
+    fullscreenOn = false;
+    int w, h; ResWindowedSizeFor(w, h); // the CURRENT selected size, recomputed against the restored work area - never the stale captured size
+    glutReshapeWindow(w, h);
+    int px = savedWinX, py = savedWinY;
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+    glutPositionWindow(px, py);
+    return true;
+}
+
+void ToggleFullscreen() {
+    bool was = fullscreenOn;
+    if (!fullscreenOn) EnterFullscreen();
+    else LeaveFullscreen();
+    if (fullscreenOn != was) {
+        settings.fullscreen = fullscreenOn;
+        SaveSettings(); // persists the fullscreen flag - never a pending resolution (a transaction's values live outside settings until they commit)
+    }
     glutPostRedisplay();
 }
 
@@ -557,7 +971,6 @@ void PerfFrameTick() {
 #define GL_SAMPLES 0x80A9
 #endif
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.81"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
 static const double BENCH_WARMUP_S = 5.0;
 static const double BENCH_MEASURE_S = 30.0;
 static double benchWarmupS = BENCH_WARMUP_S, benchMeasureS = BENCH_MEASURE_S; // v1.77: variables, so matrix mode (and the STAUNTON_BENCH_FAST diagnostic) can shorten segments; the CSV prints these values, so a shortened run stays self-describing
@@ -839,7 +1252,7 @@ static void BenchAppendRow(string& out, const BenchSceneResult& r, int s, const 
                            int shadows, int sceneshadow, int post, int mapsize, int studymap, int culltight, int fxaaReq, int boarddetail) {
     char buf[1024];
     const char* rendererName = RichActive() ? "Rich" : "Classic";
-    snprintf(buf, sizeof(buf), "%s,%s,4,v1.81,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+    snprintf(buf, sizeof(buf), "%s,%s,4,v1.82,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
     out += buf;
     out += BenchCsvQ(label) + ",";
     out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
@@ -919,7 +1332,7 @@ static void BenchFinishRun() {
             }
     } else {
         for (int s = 0; s < 4; s++)
-            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.81",
+            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.82",
                            settings.shadows, settings.sceneshadow, settings.post, settings.mapsize, settings.studymap, settings.culltight, settings.fxaa, settings.boarddetail);
     }
     FILE* f = benchPath ? fopen(benchPath, "a") : NULL;
@@ -944,7 +1357,7 @@ static void BenchFinishRun() {
     }
     if (benchInvalid) printf("[bench] run marked INVALID: %s\n", benchInvalidReason.c_str());
     fflush(stdout);
-    AIThinkShutdown();
+    ShutdownGame(); // v1.82: display restoration joins the AI shutdown on every exit path (it includes AIThinkShutdown)
     exit(0);
 }
 
@@ -1239,6 +1652,7 @@ void DisplayAll() {
         nextDrawMs += interval;
         if (nextDrawMs <= nowMs) nextDrawMs = nowMs + interval; // fell behind (a stall, an AI think): resync - never burst to catch up
     }
+    ResConfirmTick(); // v1.82: the confirmation verification deadline and countdown timeout advance every frame, drawn or not
     if (benchActive) BenchOnFrame(); // v1.66: stamps the frame and drives the run's phases (may end the process at the run's end)
     PerfFrameTick();
     OnDisplay();
@@ -1256,7 +1670,10 @@ void DisplayAll() {
         DrawPromoPicker();
         if (paused) DrawPause();
     }
+    bool resOverlayDrawn = ResConfirmPhase() != 0; // v1.82: the modal confirmation prompt draws over everything, game and menus alike
+    if (resOverlayDrawn) DrawResConfirmOverlay();
     glutSwapBuffers();
+    if (resOverlayDrawn) ResConfirmFramePresented(); // the countdown starts at presentation (post-swap), never at the draw call
 }
 
 #ifdef _WIN32
@@ -1270,10 +1687,13 @@ static void CALLBACK HeartbeatProc(HWND, UINT, UINT_PTR, DWORD) { KickTimer(); }
 void InitGraphics(int argc, char** argv) {
     glutInit(&argc, argv);
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
-    glutInitWindowSize(700, 700);
+    LoadSettings(); // v1.82 phase 1: parse only, GL-independent - the saved windowed size and the bench request must be known BEFORE the window exists (the two-phase split; phase 2 runs below where this call used to sit)
+    int initW = 700, initH = 700;
+    if (!settings.bench) ResInitialWindowSize(initW, initH); // the loaded preference, work-area capped; Native keeps 700x700, and a bench run always starts 700x700 (plan section 6)
+    glutInitWindowSize(initW, initH);
     glutInitWindowPosition(100, 100);
     glutCreateWindow(STAUNTON_WINDOW_TITLE);
-    glutCloseFunc(AIThinkShutdown); // v1.42.1: the window X must stop the AI worker too - a joinable std::thread destroyed at exit would terminate the process
+    glutCloseFunc(ShutdownGame); // v1.42.1's AI shutdown, extended by v1.82: the window X also restores any display mode Staunton changed
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
@@ -1282,7 +1702,8 @@ void InitGraphics(int argc, char** argv) {
 
     gQuad = gluNewQuadric();
     gluQuadricNormals(gQuad, GLU_SMOOTH);
-    LoadSettings(); // v1.47 (audit finding D): settings first - LoadModels selects model tiers from them, and the saved preferences must exist before that choice is made
+    gNativeDispW = glutGet(GLUT_SCREEN_WIDTH); gNativeDispH = glutGet(GLUT_SCREEN_HEIGHT); // v1.82: captured before ANY mode application (a saved-fullscreen launch included) - RecommendTier reads this cache all session, so a resolution change can never feed back into the guess
+    CompleteSettingsLoad(); // v1.82 phase 2 / v1.47 (audit finding D): settings first - LoadModels selects model tiers from them, and the saved preferences must exist before that choice is made
     g_fileMapsize = settings.mapsize; // v1.72: the loaded value is the file's value for the whole session, whatever the session does
     BenchConsume(); // v1.66: latch and consume a one-shot bench=1 if present (a no-op otherwise); sets benchActive for the callback selection at the end of this function
     { // v1.72 EXP (Stage 4): STAUNTON_MAPSIZE=4096 raises the shadow-map size for this session only. The placement after BenchConsume() is load-bearing: its SaveSettings (the bench one-shot) must serialize the loaded value, never the override. While the override is active, SaveSettings itself serializes g_fileMapsize (see its mapsize argument), so no save path - F11, a Graphics change, anything - can persist 4096; the load clamp (<=2048, LoadSettings) remains as a second line of defence.
@@ -1322,7 +1743,7 @@ void InitGraphics(int argc, char** argv) {
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
 
     if (gFirstRunApplied) AnisoApplyAll(); // v1.81: the first run's Recommended application ran before any texture existed - re-apply its aniso level to the completed registry
-    if (settings.fullscreen) { fullscreenOn = true; glutFullScreen(); }
+    if (settings.fullscreen) EnterFullscreen(); // v1.82: through the mode-aware entry (a bench run still enters plainly - ResEnterFullscreenMode skips it)
     Restart();
     MusicStart();
 #ifdef TESTPROMO

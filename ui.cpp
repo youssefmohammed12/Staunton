@@ -313,7 +313,7 @@ void MenuActivate() {
         case 8: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; break;
         case 9: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; break;
         case 10: controlsReturn = 0; ui = UI_CONTROLS; break;
-        case 11: AIThinkShutdown(); exit(0); break;
+        case 11: ShutdownGame(); exit(0); break; // v1.82: the central shutdown (display restoration + AI) replaces the direct call on every quit path
     }
     glutPostRedisplay();
 }
@@ -331,7 +331,7 @@ void PauseActivate() {
         case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
         case 4: Restart(); paused = false; break;
         case 5: paused = false; ui = UI_MENU; break;
-        case 6: AIThinkShutdown(); exit(0); break;
+        case 6: ShutdownGame(); exit(0); break; // v1.82: the central shutdown (display restoration + AI) replaces the direct call on every quit path
     }
     glutPostRedisplay();
 }
@@ -370,7 +370,7 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 18; // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. v1.63: + the frame-rate cap row - 13 rows no longer fit at 34 px above the explanation text, so the page returns to the 31 px pitch (draw and RowAt agree). v1.64: + the post-processing row - 14 rows at 31 px would put Back on top of the explanation text at the default window height, so the pitch tightens to 29 px (draw and RowAt agree). v1.69: + the HDR MSAA row - 15 rows at 29 px would put Back at the explanation line, so the pitch tightens to 27 px, which lands Back within a pixel of where 14 rows at 29 px put it (draw and RowAt agree). v1.69.1: + the FXAA row (the owner's ask - comparing MSAA with and without FXAA must not need an environment variable) - 16 rows at 27 px would crowd the explanation line, so the pitch tightens to 25 px and Back lands at the same height as before (draw and RowAt agree). v1.70: + the aniso filtering row - 17 rows at 25 px would crowd the explanation line, so the pitch tightens to 24 px (Back lands at the same height again; draw and RowAt agree). v1.71: + the board detail row - 18 rows at 24 px would crowd the explanation line, so the pitch tightens to 22 px (draw and RowAt agree)
+const int GRAPHICS_ROWS = 19; // v1.82: + the resolution row beside Fullscreen - the pitch floor drops to 20 px so 19 rows still clear the explanation text at the default window height (the 1280x720 capture is the acceptance check) // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. v1.63: + the frame-rate cap row - 13 rows no longer fit at 34 px above the explanation text, so the page returns to the 31 px pitch (draw and RowAt agree). v1.64: + the post-processing row - 14 rows at 31 px would put Back on top of the explanation text at the default window height, so the pitch tightens to 29 px (draw and RowAt agree). v1.69: + the HDR MSAA row - 15 rows at 29 px would put Back at the explanation line, so the pitch tightens to 27 px, which lands Back within a pixel of where 14 rows at 29 px put it (draw and RowAt agree). v1.69.1: + the FXAA row (the owner's ask - comparing MSAA with and without FXAA must not need an environment variable) - 16 rows at 27 px would crowd the explanation line, so the pitch tightens to 25 px and Back lands at the same height as before (draw and RowAt agree). v1.70: + the aniso filtering row - 17 rows at 25 px would crowd the explanation line, so the pitch tightens to 24 px (Back lands at the same height again; draw and RowAt agree). v1.71: + the board detail row - 18 rows at 24 px would crowd the explanation line, so the pitch tightens to 22 px (draw and RowAt agree)
 
 // The preset architecture (v1.33; v1.81 the end-state): a preset is a named
 // bundle of the NINE graphics options under it - every quality option the
@@ -471,9 +471,12 @@ int RecommendTier() {
     else if (has("uhd graphics") || has("hd graphics") || has("vega 3") || has("vega 6") || has("intel")) tier = 0;
     else tier = 1; // unknown: Medium
     // A very large display drops the guess one tier: MSAA and post costs
-    // scale with pixels. GLUT reports 0 for a dimension it cannot give -
-    // then the adjustment is skipped entirely (never the window size).
-    int sw = glutGet(GLUT_SCREEN_WIDTH), sh = glutGet(GLUT_SCREEN_HEIGHT);
+    // scale with pixels. The dimensions are the ones captured at startup
+    // BEFORE any display-mode change (v1.82's cache) - a resolution the
+    // user picked since can never feed back into this guess. Zero (not
+    // captured) skips the adjustment entirely, as an unreadable GLUT
+    // size did before - never the window size.
+    int sw = gNativeDispW, sh = gNativeDispH;
     if (sw > 0 && sh > 0 && (long long)sw * (long long)sh >= 8294400LL && tier > 0) tier--;
     return tier;
 }
@@ -488,12 +491,13 @@ string GraphicsRowLabel(int i) {
         case 5: return string("Piece animation: ") + (settings.anim ? "On" : "Off");
         case 6: return string("Performance overlay: ") + (settings.perf ? "On" : "Off");
         case 7: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
-        case 8: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
-        case 9: return string("Renderer: ") + (settings.rich ? (RichReady() ? "Rich (Beta)" : "Rich (unavailable - Classic)") : "Classic"); // v1.41: the label follows the renderer actually in use, not just the setting
-        case 10: return string("Tight culling: ") + (settings.culltight ? "On" : "Off"); // v1.55: an ordinary option now - no test label
-        case 11: return string("Frame rate: ") + (settings.fpscap == 0 ? "60" : settings.fpscap == 1 ? "120" : "Unlimited"); // v1.63
-        case 12: return string("Post processing: ") + (settings.post ? (PostReady() ? "On" : "On (unavailable)") : "Off"); // v1.64: the label follows the pipeline actually in use, like the Renderer row - On with failed resources would be a lie
-        case 13: { // v1.69: the label follows the EFFECTIVE state, like the Post row - the bare request would lie after a step-down or a session latch
+        case 8: { if (settings.resw <= 0) return string("Resolution: Native"); char rb[40]; snprintf(rb, sizeof(rb), "Resolution: %dx%d", settings.resw, settings.resh); return string(rb); } // v1.82
+        case 9: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
+        case 10: return string("Renderer: ") + (settings.rich ? (RichReady() ? "Rich (Beta)" : "Rich (unavailable - Classic)") : "Classic"); // v1.41: the label follows the renderer actually in use, not just the setting
+        case 11: return string("Tight culling: ") + (settings.culltight ? "On" : "Off"); // v1.55: an ordinary option now - no test label
+        case 12: return string("Frame rate: ") + (settings.fpscap == 0 ? "60" : settings.fpscap == 1 ? "120" : "Unlimited"); // v1.63
+        case 13: return string("Post processing: ") + (settings.post ? (PostReady() ? "On" : "On (unavailable)") : "Off"); // v1.64: the label follows the pipeline actually in use, like the Renderer row - On with failed resources would be a lie
+        case 14: { // v1.69: the label follows the EFFECTIVE state, like the Post row - the bare request would lie after a step-down or a session latch
             string s = string("HDR MSAA: ") + (settings.hdrmsaa == 0 ? string("Off") : to_string(settings.hdrmsaa) + "x");
             if (settings.hdrmsaa > 0) {
                 if (PostHdrMsaaActive()) { if (PostHdrMsaaEffective() != settings.hdrmsaa) s += " (" + to_string(PostHdrMsaaEffective()) + "x active)"; }
@@ -502,8 +506,8 @@ string GraphicsRowLabel(int i) {
             }
             return s;
         }
-        case 14: return string("FXAA: ") + (settings.fxaa ? ((settings.post && RichActive()) ? "On" : "On (inactive)") : "Off"); // v1.69.1: the label follows the effective state, like the rows above it
-        case 15: { // v1.70: the requested value, honestly qualified by the effective state; 1 is displayed as Off, never as a filtering level
+        case 15: return string("FXAA: ") + (settings.fxaa ? ((settings.post && RichActive()) ? "On" : "On (inactive)") : "Off"); // v1.69.1: the label follows the effective state, like the rows above it
+        case 16: { // v1.70: the requested value, honestly qualified by the effective state; 1 is displayed as Off, never as a filtering level
             if (settings.aniso <= 1) return "Aniso filtering: Off";
             char buf[64];
             if (!AnisoSupported()) snprintf(buf, sizeof(buf), "Aniso filtering: %dx (unavailable)", settings.aniso);
@@ -511,8 +515,8 @@ string GraphicsRowLabel(int i) {
             else snprintf(buf, sizeof(buf), "Aniso filtering: %dx", settings.aniso);
             return string(buf);
         }
-        case 16: return string("Board detail: ") + (settings.boarddetail ? "On" : "Off"); // v1.71 (Stage 3): the generated wood relief on board + frame (Rich only)
-        case 17: return "Back";
+        case 17: return string("Board detail: ") + (settings.boarddetail ? "On" : "Off"); // v1.71 (Stage 3): the generated wood relief on board + frame (Rich only)
+        case 18: return "Back";
     }
     return "";
 }
@@ -589,33 +593,41 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             if (fullscreenOn) { text = "Plays on the whole screen."; vis = 0; cost = 0; note = "Follows your screen size"; }
             else { text = "Plays in a window."; vis = 0; cost = 0; note = "Follows your screen size"; }
             break;
-        case 8:
+        case 8: { // v1.82: the resolution - one preference governing both modes; the honest states (a problem, the windowed cap) outrank the generic sentence
+            static char rbuf[180];
+            const char* st = ResStatusText();
+            if (st[0]) { snprintf(rbuf, sizeof(rbuf), "%s", st); text = rbuf; vis = 4; cost = 3; note = "Display"; }
+            else if (ResWindowedCapped()) { text = "Windowed size is capped by your desktop - fullscreen can still use the full size."; vis = 4; cost = 3; note = "Display"; }
+            else if (settings.resw <= 0) { text = "Native: the window is 700x700 and fullscreen uses your display's own resolution."; vis = 4; cost = 3; note = "Display"; }
+            else { snprintf(rbuf, sizeof(rbuf), "Windowed mode uses %dx%d; fullscreen switches the display to it, with a 15-second confirmation.", settings.resw, settings.resh); text = rbuf; vis = 4; cost = 3; note = "Display"; }
+            break; }
+        case 9:
             if (settings.cine) { text = "Moves the gameplay camera to a lower, closer, table-level view."; vis = 3; cost = 0; note = "None"; }
             else { text = "The gameplay camera sits at the standard higher, wider view."; vis = 0; cost = 0; note = "None"; }
             break;
-        case 9:
+        case 10:
             if (RichActive()) { text = "Soft shadows and lit materials - the full modern look."; vis = 5; cost = 4; }
             else if (settings.rich) { text = "Rich could not start on this machine, so the game is using Classic."; vis = 5; cost = 1; }
             else { text = "The original flat look - simple shading, no soft shadows."; vis = 5; cost = 1; }
             break;
-        case 10: // v1.58 (review): culling only arms inside the tight cascade's render, and the tight cascade exists only under Rich + High detail (and never in scene 0, whose cascades are one) - so the row now says whether it is doing anything under the current settings, and an active culling rates Cost 1: its per-object checks are real CPU work even though no GPU gain was measured
+        case 11: // v1.58 (review): culling only arms inside the tight cascade's render, and the tight cascade exists only under Rich + High detail (and never in scene 0, whose cascades are one) - so the row now says whether it is doing anything under the current settings, and an active culling rates Cost 1: its per-object checks are real CPU work even though no GPU gain was measured
             if (settings.culltight) {
                 if (RichActive() && settings.quality == 2) { text = "In Rich + High scenes with a close-up map, skips objects outside it. It trades CPU checks for fewer draws."; vis = 0; cost = 1; note = "No measured GPU gain"; } // v1.59 (review): the qualification is load-bearing - scene 0's two cascades are the same frustum, so it has no close-up map and culling never runs there even at Rich + High. Kept short on purpose: a centred string wider than the window puts its raster position off-screen and GL draws none of it
                 else { text = "Only works with Rich + High detail - no effect under the current settings."; vis = 0; cost = 0; }
             }
             else { text = "Everything is drawn into every shadow map, seen or not."; vis = 0; cost = 0; }
             break;
-        case 11: // v1.63: the cap gates DRAWING only - the game's logic timer still ticks every 16 ms at every value, so animation and clocks never change pace; what changes is how much GPU work a fast mouse (or a high-refresh screen) can demand
+        case 12: // v1.63: the cap gates DRAWING only - the game's logic timer still ticks every 16 ms at every value, so animation and clocks never change pace; what changes is how much GPU work a fast mouse (or a high-refresh screen) can demand
             if (settings.fpscap == 0) { text = "At most 60 frames a second, however fast you move the camera."; vis = 0; cost = 0; note = "Least GPU work"; }
             else if (settings.fpscap == 1) { text = "At most 120 frames a second - extra draws during fast input; camera easing still updates on the 16 ms logic timer."; vis = 1; cost = 0; note = "More GPU work"; } // v1.63.1: honest wording - camera easing runs on the 16 ms logic timer at every cap, so 120 adds draws, not camera updates (review); v1.63.2: the timer's nominal rate is 62.5/s, not 60 - the text names the timer instead of a rate (review)
             else { text = "No cap - frames render as fast as events and the screen allow."; vis = 1; cost = 0; note = "Most GPU work"; }
             break;
-        case 12: // v1.64: Post is Rich-only finishing - under Classic (or with Rich unavailable) it does nothing, and the row says so rather than rating a picture it is not producing (the v1.57 effective-renderer rule)
+        case 13: // v1.64: Post is Rich-only finishing - under Classic (or with Rich unavailable) it does nothing, and the row says so rather than rating a picture it is not producing (the v1.57 effective-renderer rule)
             if (!settings.post) { text = "Rich draws straight to the screen, as it always has."; vis = 0; cost = 0; }
             else if (RichActive()) { text = "Bloom on the brightest highlights, the tone curve and a soft vignette in one finishing pass, then FXAA smoothing."; vis = 2; cost = 2; note = "Rich only"; }
             else { text = "Only works with the Rich renderer - no effect under the current settings."; vis = 0; cost = 0; }
             break;
-        case 13: // v1.69: HDR MSAA smooths the HDR picture's edges before the tone map, inside the Rich + Post path only - under anything else the row says so (the v1.57 effective-renderer rule, the Post row's pattern). The meters rate the count actually in use
+        case 14: // v1.69: HDR MSAA smooths the HDR picture's edges before the tone map, inside the Rich + Post path only - under anything else the row says so (the v1.57 effective-renderer rule, the Post row's pattern). The meters rate the count actually in use
             if (settings.hdrmsaa == 0) { text = settings.fxaa ? "The HDR picture is drawn once per pixel - FXAA alone softens the edges afterwards." : "Drawn once per pixel, and FXAA is off too - edges are shown raw, with no smoothing at all."; vis = 0; cost = 0; }
             else if (!settings.post || !RichActive()) { text = "Only works with Rich + Post processing - no effect under the current settings."; vis = 0; cost = 0; }
             else if (PostHdrMsaaFallback() && PostHdrMsaaEffective() == 0) { text = "This machine could not give the HDR picture a multisample target - single-sample this session."; vis = 0; cost = 0; }
@@ -623,24 +635,24 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else if (settings.hdrmsaa == 2) { text = "The HDR picture is sampled twice per pixel - steadier edges on pieces, board and furniture."; vis = 2; cost = 1; note = "Rich + Post only"; }
             else { text = "The HDR picture is sampled four times per pixel - the cleanest edges, above all in motion."; vis = 3; cost = 2; note = "Rich + Post only"; }
             break;
-        case 14: // v1.69.1: the FXAA switch the owner asked for - with HDR MSAA on, MSAA does most of the edge work and the row says so; the meters rate the pass as it runs
+        case 15: // v1.69.1: the FXAA switch the owner asked for - with HDR MSAA on, MSAA does most of the edge work and the row says so; the meters rate the pass as it runs
             if (!settings.fxaa) { text = "The finished picture is shown exactly as the tone map leaves it - no softening pass."; vis = 0; cost = 0; }
             else if (!settings.post || !RichActive()) { text = "Only works with Rich + Post processing - no effect under the current settings."; vis = 0; cost = 0; }
             else if (PostHdrMsaaEffective() > 0) { text = "A final light pass tidies the edges HDR MSAA leaves behind - MSAA does most of this work now."; vis = 1; cost = 1; note = "Rich + Post only"; }
             else { text = "A final light pass softens jagged edges in the finished picture."; vis = 2; cost = 1; note = "Rich + Post only"; }
             break;
-        case 15: // v1.70: anisotropic filtering - the meters rate the EFFECTIVE level (what the hardware actually runs), and the row is the one filtering option that works in both renderers
+        case 16: // v1.70: anisotropic filtering - the meters rate the EFFECTIVE level (what the hardware actually runs), and the row is the one filtering option that works in both renderers
             if (settings.aniso <= 1) { text = "Textures are sampled plain - distant and angled surfaces shimmer and smear as the camera moves."; vis = 0; cost = 0; }
             else if (!AnisoSupported()) { text = "This graphics hardware cannot do anisotropic filtering - your setting is saved and returns on hardware that can."; vis = 0; cost = 0; }
             else if (AnisoEffective() < settings.aniso) { text = "Sharper sampling along angled surfaces, capped by this hardware at the level shown. Works in Classic and Rich."; vis = AnisoEffective() >= 4 ? 2 : 1; cost = 1; note = "Classic + Rich"; }
             else { text = "Sharper sampling along angled surfaces keeps distant textures clear - the Garden grass and the far side of the board gain most. Works in Classic and Rich."; vis = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : 1; cost = settings.aniso >= 8 ? 2 : 1; note = "Classic + Rich"; }
             break;
-        case 16: // v1.71 (Stage 3): the detail normal experiment - a generated relief from the game's own grain; Rich only, and deliberately losable
+        case 17: // v1.71 (Stage 3): the detail normal experiment - a generated relief from the game's own grain; Rich only, and deliberately losable
             if (!RichActive()) { text = "A faint wood relief on the board, made from the game's own grain. Rich renderer only."; vis = 0; cost = 0; note = "Rich only"; }
             else if (settings.boarddetail) { text = "A faint wood relief on the board, made from the game's own grain - it catches the light as the camera moves."; vis = 1; cost = 0; note = "Rich only"; }
             else { text = "The board shades from flat normals - no relief."; vis = 0; cost = 0; note = "Rich only"; }
             break;
-        case 17: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
+        case 18: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
             text = "Meters: Visual impact is how much an option changes the picture; Performance cost is the rendering work it adds.";
             break;
     }
@@ -687,15 +699,21 @@ void GraphicsAdjust(int dir) {
         case 5: if (dir != 0) settings.anim = !settings.anim; break;
         case 6: if (dir != 0) settings.perf = !settings.perf; break;
         case 7: if (dir != 0) ToggleFullscreen(); break;
-        case 8: if (dir != 0) { settings.cine = !settings.cine; ApplyCinematic(); } break;
-        case 9: if (dir != 0) settings.rich = !settings.rich; break;
-        case 10: if (dir != 0) settings.culltight = settings.culltight ? 0 : 1; break;
-        case 11: settings.fpscap = (settings.fpscap + dir + 3) % 3; break; // v1.63
-        case 12: if (dir != 0) settings.post = settings.post ? 0 : 1; break; // v1.64
-        case 13: { static const int mv[3] = {0, 2, 4}; int mi = settings.hdrmsaa >= 4 ? 2 : settings.hdrmsaa == 2 ? 1 : 0; settings.hdrmsaa = mv[(mi + dir + 3) % 3]; break; } // v1.69
-        case 14: if (dir != 0) settings.fxaa = settings.fxaa ? 0 : 1; break; // v1.69.1
-        case 15: { static const int av[4] = {1, 2, 4, 8}; int ai = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : settings.aniso >= 2 ? 1 : 0; if (dir != 0) { settings.aniso = av[(ai + dir + 4) % 4]; AnisoApplyAll(); } break; } // v1.70: re-applies live through the texture registry
-        case 16: if (dir != 0) settings.boarddetail = settings.boarddetail ? 0 : 1; break; // v1.71: read live by the board block every frame - no apply step needed
+        case 8: { // v1.82: cycle the ladder (Native first, then ascending); main.cpp's ResApplyChoice owns what applying means per mode - this row never saves a pending value itself (see the save guard at the end of this function)
+            int idx = 0;
+            for (int i = 1; i < 7; i++) if (RES_LADDER[i][0] == settings.resw && RES_LADDER[i][1] == settings.resh) idx = i;
+            int ni = (idx + dir + 7) % 7;
+            ResApplyChoice(RES_LADDER[ni][0], RES_LADDER[ni][1]);
+            break; }
+        case 9: if (dir != 0) { settings.cine = !settings.cine; ApplyCinematic(); } break;
+        case 10: if (dir != 0) settings.rich = !settings.rich; break;
+        case 11: if (dir != 0) settings.culltight = settings.culltight ? 0 : 1; break;
+        case 12: settings.fpscap = (settings.fpscap + dir + 3) % 3; break; // v1.63
+        case 13: if (dir != 0) settings.post = settings.post ? 0 : 1; break; // v1.64
+        case 14: { static const int mv[3] = {0, 2, 4}; int mi = settings.hdrmsaa >= 4 ? 2 : settings.hdrmsaa == 2 ? 1 : 0; settings.hdrmsaa = mv[(mi + dir + 3) % 3]; break; } // v1.69
+        case 15: if (dir != 0) settings.fxaa = settings.fxaa ? 0 : 1; break; // v1.69.1
+        case 16: { static const int av[4] = {1, 2, 4, 8}; int ai = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : settings.aniso >= 2 ? 1 : 0; if (dir != 0) { settings.aniso = av[(ai + dir + 4) % 4]; AnisoApplyAll(); } break; } // v1.70: re-applies live through the texture registry
+        case 17: if (dir != 0) settings.boarddetail = settings.boarddetail ? 0 : 1; break; // v1.71: read live by the board block every frame - no apply step needed
     }
     // v1.81: leaving Recommended is a consequence of CHANGING a bundled
     // value, not of touching its row - a no-op adjust (a toggle pressed
@@ -708,7 +726,12 @@ void GraphicsAdjust(int dir) {
         int presetAfter[9]; PresetFields(presetAfter);
         for (int k = 0; k < 9; k++) if (presetAfter[k] != presetBefore[k]) { settings.autopreset = 0; break; }
     }
-    SaveSettings();
+    // v1.82 (plan 5.3): while a fullscreen resolution confirmation is
+    // pending, this function's unconditional save must not run for the
+    // Resolution row - the transaction commits through its own checked
+    // save on Enter, and only then. (The pending values never enter
+    // settings early, so any OTHER row's save remains safe.)
+    if (!(graphicsSel == 8 && ResConfirmActive())) SaveSettings();
     EnsureTiersForSettings();
     glutPostRedisplay();
 }
@@ -727,7 +750,7 @@ float SettingsTopY() { return winH * 0.62f; }
 float GraphicsTopY() { return winH * 0.70f; }
 int GraphicsPitch() { // v1.71.1 (owner's ask): the rows breathe with the window - the pitch grows from the 22 px floor (the 700 px window, where Back just clears the explanation text) up to 30 px as the window gets taller, instead of staying cramped in a big window
     int p = (int)((GraphicsTopY() - 116.0f) / (GRAPHICS_ROWS - 1));
-    return p < 22 ? 22 : p > 30 ? 30 : p;
+    return p < 20 ? 20 : p > 30 ? 30 : p; // v1.82: the floor was 22 - with 19 rows the formula gives ~20.7 at the default height, and a 22 floor would push Back onto the explanation text
 } // v1.50.1: with 14 rows the graphics list no longer fits under the shared settings top in a small window, so it starts higher; the settings list keeps its own top
 float MenuTopY() { return winH * 0.615f; } // v1.52: raised with the tighter 31 px menu spacing (see DrawMenu) so all 13 rows fit above the footer at the default window height
 float PauseTopY() { return winH / 2.0f + 55; }
@@ -855,7 +878,7 @@ void DrawMenu() {
         TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
     else
         TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.81", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
+    TextCentered(winW / 2.0f, 10, "Staunton v1.82", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
     EndOverlay();
 }
 
@@ -916,6 +939,28 @@ void DrawSettings() {
     TextCentered(winW / 2.0f, 28, "Left / Right to change a setting - saved automatically", small, 0.55f, 0.57f, 0.53f);
     TextCentered(winW / 2.0f, 10, "Esc to go back", small, 0.40f, 0.42f, 0.38f);
     EndOverlay();
+}
+
+void DrawResConfirmOverlay() {
+    // v1.82: the modal fullscreen-resolution confirmation, drawn over
+    // everything (DisplayAll calls it last, right before the swap; the
+    // countdown starts only once a frame carrying this has been swapped).
+    int phase = ResConfirmPhase();
+    if (!phase) return;
+    void* big = GLUT_BITMAP_HELVETICA_18;
+    void* small = GLUT_BITMAP_HELVETICA_12;
+    Veil(0.72f);
+    if (phase == 1) {
+        TextCentered(winW / 2.0f, winH * 0.52f, "Applying display mode...", big, 1.0f, 0.98f, 0.92f);
+        return;
+    }
+    int w, h; ResConfirmPendingSize(w, h);
+    char buf[96];
+    snprintf(buf, sizeof(buf), "Display resolution: %d x %d", w, h);
+    StrokeTextCentered(winW / 2.0f, winH * 0.60f, buf, 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
+    TextCentered(winW / 2.0f, winH * 0.52f, "Enter - keep this resolution      Esc - revert", big, 1.0f, 0.98f, 0.92f);
+    snprintf(buf, sizeof(buf), "Reverting in %d s", ResConfirmSecondsLeft());
+    TextCentered(winW / 2.0f, winH * 0.45f, buf, small, 0.85f, 0.86f, 0.80f);
 }
 
 void DrawGraphics() {
@@ -1411,6 +1456,7 @@ void PickSquare(int x, int y) {
 }
 
 void OnMouse(int button, int state_, int x, int y) {
+    if (ResConfirmActive()) return; // v1.82: modal - clicks do nothing during a confirmation
     KickTimer();
     if (button == 3 && state_ == GLUT_DOWN) {
         camDistT -= 1.0f * CamFactor(); if (camDistT < 6.0f) camDistT = 6.0f;
@@ -1548,6 +1594,11 @@ void OnMotion(int x, int y) {
 }
 
 void OnKeyboard(unsigned char key, int, int) {
+    if (ResConfirmActive()) { // v1.82: the confirmation is modal from the moment the transaction opens (verification included) - only Enter and Esc exist until it resolves
+        if (key == 13 || key == '\r') ResConfirmAnswer(true);
+        else if (key == 27) ResConfirmAnswer(false);
+        return;
+    }
     KickTimer();
     if (ui == UI_CONTROLS) {
         ui = (controlsReturn == 1) ? UI_GAME : UI_MENU;
@@ -1650,6 +1701,7 @@ void OnKeyboard(unsigned char key, int, int) {
 }
 
 void OnSpecial(int key, int, int) {
+    if (ResConfirmActive()) return; // v1.82: modal - no special key (F11 included) acts during a confirmation
     KickTimer();
     if (key == GLUT_KEY_F11) { ToggleFullscreen(); return; }
     if (ui == UI_MENU) {

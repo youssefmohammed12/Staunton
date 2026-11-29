@@ -2222,3 +2222,68 @@ untouched even with a hand-changed value; a v1.80 settings file
 boots unchanged; a diagnostic build shows RecommendTier identical
 with aniso forced 1 vs 8; a Garden capture renders clean. The menu
 cycling itself is the owner's in-game acceptance.
+
+## v1.82 — 2026-11-29 — the Resolution option (plan Rev 5 + Rev 6 addendum, approved for implementation)
+
+The game had no resolution setting at all (700x700 window, native-only
+fullscreen). Built exactly to the six-round reviewed plan; the three
+approval guardrails and two consistency checks are in.
+
+1. THE SETTING: resw/resh persisted, (0,0) = Native. One row on the
+   Graphics page beside Fullscreen (19 rows; pitch floor 20 px).
+   Ladder: Native, 1280x720, 1366x768, 1600x900, 1920x1080, 2560x1440,
+   3840x2160. Load validates the pair - anything but (0,0) or an exact
+   ladder pair resolves to Native for the session. Windowed changes
+   resize + save immediately (a failed save reverts both); the applied
+   windowed size is capped to the monitor's work area (outer rect),
+   the stored value keeps the request, the row says when capped.
+2. TWO-PHASE STARTUP: LoadSettings is split - phase 1 parses only
+   (GL-independent, line buffer 64 -> 256 for the monitor identity),
+   before glutInitWindowSize; phase 2 (CompleteSettingsLoad) performs
+   v1.81's first-run Recommended application where the old call sat,
+   semantics verbatim. The bench latch is read from phase 1: bench
+   starts 700x700, keeps its fullscreen preference, never touches a
+   display mode or the saved preference.
+3. ROUTE A (Windows): modes are applied with ChangeDisplaySettingsExA
+   under freeglut fullscreen. Device resolution is two-level
+   (EnumDisplayDevicesA adapter for the API name; its child monitor
+   with EDD_GET_DEVICE_INTERFACE_NAME for the persistent physical
+   identity). Candidates are dmFields-validated, current-bit-depth
+   first, highest explicit refresh (0/1/absent = the default option);
+   CDS_TEST before CDS_FULLSCREEN; DM_POSITION is stripped so a mode
+   change never moves the monitor. DEVMODEs are retained as full
+   buffers (8192 bytes of driver-extra capacity, declared before each
+   enumeration; oversize = unusable, fail safe); originals are
+   captured with ENUM_CURRENT_SETTINGS, per device, before the
+   changing call.
+4. THE CONFIRMATION TRANSACTION: an unconfirmed fullscreen mode opens
+   a pending transaction - the values live outside settings until
+   Enter commits them through one checked save (record + preference);
+   Esc, the 15 s timeout (steady_clock), a failed save, or a failed
+   runtime verification (client size + winW/winH must agree within a
+   2 s deadline) all roll back to the pending-previous mode. The
+   countdown starts only after a frame drawing the overlay has been
+   SWAPPED; input is modal from the transaction's first moment. The
+   confirmation record (monitor identity + w/h/bpp/rate-identity)
+   skips the countdown only on an exact match. Native never asks:
+   it restores the device's session-original mode, in and out of
+   fullscreen, and the record survives it.
+5. LIFECYCLE: leaving fullscreen restores the device's original mode
+   BEFORE the windowed size is recomputed against the restored work
+   area (a failed restore keeps the game fullscreen and says so);
+   shutdown restores pending-then-originals on every device via the
+   central ShutdownGame (both Quit paths, BenchFinish, the extended
+   glutCloseFunc) plus an atexit safeguard registered at the first
+   mode application.
+6. RECOMMENDED INDEPENDENCE: the display size RecommendTier reads is
+   captured once at startup, before any mode application - a chosen
+   resolution can never feed back into the guess.
+
+Verified: Linux + MinGW builds clean (all 8 TUs, the Win32 core
+included); no new GL. Harness: a saved 1280x720 starts the window at
+1280x720 (the engine log's HDR line); an invalid pair (9999x123)
+resolves to Native 700x700; a first run through the split loader
+writes the v1.81 Low bundle + autopreset exactly as before; a Garden
+capture renders clean. Everything display-mode is Windows-only by
+construction - the owner's Windows acceptance list in the plan is
+the proof for that half, as the plan states.
