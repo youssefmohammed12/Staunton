@@ -3,6 +3,7 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <condition_variable> // v1.84.3: the test synchronization hooks
 #include <chrono>
 #include <random>
 
@@ -1324,9 +1325,55 @@ struct SearchActivityGuard {
 bool AISearching() { return aiSearching; }
 bool HintSearching() { return hintSearching; }
 
+// -------------------- test synchronization hooks (v1.84.3) -------
+// Inert in the game: nothing outside engine_tests.cpp ever arms
+// them, and the hold points return immediately when unarmed. They
+// exist because the contention interleavings must be FORCED, not
+// observed (the v1.84.2 review's remaining finding): a worker held
+// at one of these latches provably holds searchMutex at a known
+// point, and a hint worker that has signalled it is about to block
+// provably cannot acquire the mutex while the AI is latched - so
+// the test sequences below are deterministic by construction.
+struct SearchTestHook {
+    std::mutex m;
+    std::condition_variable cv;
+    bool aiArm = false, aiHeld = false, aiRelease = false;
+    bool hintArm = false, hintHeld = false, hintRelease = false;
+    bool hintWaiting = false; // the hint worker is at (or blocked on) the searchMutex acquisition
+};
+static SearchTestHook g_testHook;
+void TestHookArmAIHold() { std::lock_guard<std::mutex> lk(g_testHook.m); g_testHook.aiArm = true; g_testHook.aiRelease = false; }
+void TestHookArmHintHold() { std::lock_guard<std::mutex> lk(g_testHook.m); g_testHook.hintArm = true; g_testHook.hintRelease = false; }
+bool TestHookAIHeld() { std::lock_guard<std::mutex> lk(g_testHook.m); return g_testHook.aiHeld; }
+bool TestHookHintHeld() { std::lock_guard<std::mutex> lk(g_testHook.m); return g_testHook.hintHeld; }
+bool TestHookHintWaiting() { std::lock_guard<std::mutex> lk(g_testHook.m); return g_testHook.hintWaiting; }
+void TestHookReleaseAI() { { std::lock_guard<std::mutex> lk(g_testHook.m); g_testHook.aiRelease = true; } g_testHook.cv.notify_all(); }
+void TestHookReleaseHint() { { std::lock_guard<std::mutex> lk(g_testHook.m); g_testHook.hintRelease = true; } g_testHook.cv.notify_all(); }
+void TestHookReleaseAll() {
+    { std::lock_guard<std::mutex> lk(g_testHook.m); g_testHook.aiArm = false; g_testHook.hintArm = false; g_testHook.aiRelease = true; g_testHook.hintRelease = true; }
+    g_testHook.cv.notify_all();
+}
+static void TestHookHoldAI() { // the AI worker's hold point - called with searchMutex held
+    std::unique_lock<std::mutex> lk(g_testHook.m);
+    if (!g_testHook.aiArm) return;
+    g_testHook.aiHeld = true;
+    g_testHook.cv.notify_all();
+    g_testHook.cv.wait(lk, [] { return g_testHook.aiRelease; });
+    g_testHook.aiHeld = false; g_testHook.aiArm = false; g_testHook.aiRelease = false;
+}
+static void TestHookHoldHint() { // the hint worker's hold point - called with searchMutex held
+    std::unique_lock<std::mutex> lk(g_testHook.m);
+    if (!g_testHook.hintArm) return;
+    g_testHook.hintHeld = true;
+    g_testHook.cv.notify_all();
+    g_testHook.cv.wait(lk, [] { return g_testHook.hintRelease; });
+    g_testHook.hintHeld = false; g_testHook.hintArm = false; g_testHook.hintRelease = false;
+}
+
 static bool ComputeAIMove(const GameState& pos, const string& hist, int level, Move& out, int& msOut) {
     std::lock_guard<std::mutex> searchLock(searchMutex);
     SearchActivityGuard activity(aiSearching); // v1.84.2: held for the whole computation, every return path included
+    TestHookHoldAI(); // v1.84.3: the deterministic tests may latch the AI here, provably holding searchMutex
     long long t0 = NowMs(); // v1.84 (E3): the budget clock starts AFTER the mutex is held - time spent queued behind a hint search is not thinking time (previously t0 preceded the lock and a wait silently ate the budget)
     searchAborted = false; // v1.42.1: reset once, here - a shutdown arriving mid-search is never undone by an iteration
     Move bookMove;
@@ -1463,6 +1510,7 @@ static void HintSearchRun(const GameState& pos, int epoch) {
     searchAborted = false;
     searchNodes = 0;
     searchDeadlineMs = NowMs() + 600;
+    TestHookHoldHint(); // v1.84.3: the deterministic tests may latch the hint here - after its deadline is set, before any root move is searched
     g_searchPath.clear(); // v1.61: seed the search path with the root position
     g_searchPath.push_back(SearchKey(pos));
     vector<Move> mv = LegalMoves(pos, pos.wt);
@@ -1489,8 +1537,10 @@ static void HintSearchRun(const GameState& pos, int epoch) {
 }
 
 static void HintThreadMain(GameState pos, int epoch) {
+    { std::lock_guard<std::mutex> lk(g_testHook.m); g_testHook.hintWaiting = true; g_testHook.cv.notify_all(); } // v1.84.3: the deterministic tests observe the queueing here - while the AI is latched this worker cannot proceed past the next line's lock
     {
         std::lock_guard<std::mutex> searchLock(searchMutex); // blocks HERE, on the worker - never on the GLUT thread
+        { std::lock_guard<std::mutex> lk(g_testHook.m); g_testHook.hintWaiting = false; }
         // Re-check shutdown and staleness AFTER acquiring the mutex,
         // BEFORE touching any shared search state: a stale queued
         // request simply exits.
@@ -1534,6 +1584,7 @@ void HintService() {
 }
 
 void AIThinkShutdown() {
+    TestHookReleaseAll(); // v1.84.3: a latched test worker is released before any join, so shutdown can never hang on a hook
     searchCancel = true; // dedicated flag: nothing in the search ever clears it
     searchAborted = true;
     if (aiThread.joinable()) aiThread.join();

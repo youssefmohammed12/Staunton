@@ -2458,3 +2458,44 @@ the owner's, on Windows.
   byte-identical in size to v1.84.1's. Windows acceptance (the
   v1.83 section 4 list, a rollback's verified finish, and the
   in-game hint protocol) remains the owner's.
+
+## v1.84.3 — Deterministic test synchronization · 29 Nov 2026
+
+- ChatGPT's v1.84.2 review accepted all six substantive
+  corrections and left one finding: the contention tests observed
+  the workers' searching states, but a point-in-time observation
+  is not a guarantee - a worker could finish between the
+  observation and the test's next action. Fixed at the owner's
+  instruction; the resolution work is untouched, exactly as the
+  review scoped it.
+- A latch-based test hook now lives in engine.cpp (TestHookArm /
+  Held / Waiting / Release over a mutex + condition variable),
+  inert in the game - nothing outside engine_tests.cpp ever arms
+  it, and the hold points return immediately when unarmed, so
+  production search behaviour is unchanged. The AI worker can be
+  latched inside ComputeAIMove while provably holding
+  searchMutex; the hint worker signals when it is about to block
+  on the mutex and can be latched inside HintSearchRun just after
+  its deadline is set. AIThinkShutdown releases all latches
+  before joining, so a test can never hang shutdown.
+- The contention tests now run as FORCED sequences. (a) Queued
+  hint: AI latched -> hint established waiting -> position
+  invalidated while both are pinned -> AI released -> the queued
+  hint takes the mutex, sees the stale epoch and exits without
+  searching. (b) Active hint: hint latched inside its search ->
+  invalidated while pinned -> released -> its first tick aborts.
+  The v1.84.2 positive delivery test is kept unchanged.
+- Two direct regressions the review asked for. (d) The
+  no-completed-root-move case, driven by the DEADLINE itself: the
+  test binary's GLUT clock double is now controllable; with the
+  hint latched after its deadline is set, the clock is advanced
+  far past 600 ms and the latch released - the first root search
+  dies on its first tick and the unevaluated first move is not
+  published. (e) The game-over guard: a hint worker completes a
+  real result for an unchanged position (epoch still matching),
+  the game is ended before delivery, and HintService must
+  discard it.
+- Engine tests: 70/70, run twice for stability. Linux and MinGW
+  builds clean; harness boot smoke clean; Garden capture
+  byte-identical in size to v1.84.2's. Windows acceptance remains
+  the owner's.

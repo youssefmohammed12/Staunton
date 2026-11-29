@@ -32,7 +32,8 @@
 Settings settings;
 void Snd(int) {}
 void glutPostRedisplay() {}
-int glutGet(int) { return 0; }
+static int g_testElapsedMs = 0; // v1.84.3: the tests' controllable clock - engine.cpp's NowMs reads GLUT_ELAPSED_TIME through this double. Frozen at 0 for every test except the deadline regression (v1.84.3 test d), which advances it deliberately and puts it back.
+int glutGet(int) { return g_testElapsedMs; }
 
 static int g_checks = 0, g_failures = 0;
 static void Check(bool ok, const char* name) {
@@ -478,15 +479,16 @@ int main(int, char**) {
         Check(Search(rootPos, 3, -200000, 200000, 0) == -100000 + 4,
               "v1.84.2: the engine SELECTS the delaying defence over the fast mate");
     }
-    // ---------- hint worker contention (v1.84, E3; deterministic v1.84.2) ----------
+    // ---------- hint worker contention (v1.84 E3; forced interleavings v1.84.3) ----------
     {
-        // v1.84.2 (v1.84 review finding 2): the v1.84 versions of
-        // these tests ASSUMED the interleavings they claimed to cover
-        // (back-to-back starts, a fixed sleep to "let the search get
-        // going"). These versions ESTABLISH them: each worker's
-        // searching state is observed and asserted before the test
-        // proceeds, so a scenario that cannot be established fails
-        // loudly instead of passing through a different one.
+        // v1.84.3: the v1.84 tests assumed their interleavings and
+        // the v1.84.2 tests observed them - but an observed state is
+        // point-in-time, and the worker could finish between the
+        // observation and the test's next action. These versions
+        // FORCE every interleaving with the latch hooks: a latched
+        // worker provably holds searchMutex at a known point, and a
+        // queued worker provably cannot acquire it while the holder
+        // is latched. Nothing here relies on a sleep landing well.
         const char* kiwipete[8] = {
             "r...k..r", "p.ppqpb.", "bn..pnp.", "...PN...",
             ".p..P...", "..N..Q.p", "PPPBBPPP", "R...K..R"
@@ -494,49 +496,59 @@ int main(int, char**) {
         state = Pos(kiwipete, true, 15, -1);
         gameOver = false; promoPending = false; anim.active = false; reviewing = false; // earlier blocks may have ended a game - ShowHint's guards must pass for the test to mean anything
         aiEnabled = false; // hints are allowed; AIThinkStart is driven directly below
-        aiLevel = 2;       // Hard: the 1500 ms budget holds the mutex while the hint queues
-        // (a) the AI is PROVEN to be searching under searchMutex
-        // before the hint is even spawned, so the hint genuinely
-        // queues behind it -> the position is invalidated -> the AI
-        // completes -> the queued hint takes the mutex and exits
-        // WITHOUT searching, so no hint is ever displayed for the
-        // old position.
+        aiLevel = 2;       // Hard: the AI's search is the mutex holder in (a)
+        // (a) the queued hint, forced: the AI is LATCHED inside its
+        // search -> the hint is established WAITING for the mutex ->
+        // the position is invalidated while both are pinned -> the
+        // AI is released and completes -> the queued hint takes the
+        // mutex, sees the stale epoch and exits WITHOUT searching,
+        // so no hint is ever displayed for the old position.
+        TestHookArmAIHold();
         AIThinkStart();
-        bool aiSeen = false;
-        for (int i = 0; i < 500 && !aiSeen; i++) { if (AISearching()) aiSeen = true; else std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
-        Check(aiSeen, "v1.84.2: the AI worker is observed searching before the hint queues behind it");
+        bool aiHeld = false;
+        for (int i = 0; i < 500 && !aiHeld; i++) { if (TestHookAIHeld()) aiHeld = true; else std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        Check(aiHeld, "v1.84.3: the AI worker is latched inside its search, holding searchMutex");
         ShowHint();        // the worker spawns and blocks on searchMutex
+        bool hintWaiting = false;
+        for (int i = 0; i < 500 && !hintWaiting; i++) { if (TestHookHintWaiting()) hintWaiting = true; else std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        Check(hintWaiting, "v1.84.3: the hint worker is established waiting for searchMutex");
         vector<Move> mv = LegalMoves(state, state.wt);
-        if (!mv.empty()) DoMove(mv[0], true); // invalidates BOTH epochs mid-flight
+        if (!mv.empty()) DoMove(mv[0], true); // invalidates BOTH epochs while the AI is still latched and the hint still queued
+        TestHookReleaseAI();
         for (int i = 0; i < 400 && AIThinkBusy(); i++) { // up to ~8 s for the AI to finish
             AIThinkService();
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
-        for (int i = 0; i < 25; i++) { // the AI thread has ended, so the mutex is free: the queued hint takes it, sees the stale epoch and exits - give it a settle window, servicing throughout
+        for (int i = 0; i < 25; i++) { // the queued hint takes the mutex, sees the stale epoch and exits - service throughout
             HintService();
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         Check(hintText.empty() && hintFrom == -1,
-              "v1.84: a hint queued behind the AI and invalidated never displays");
-        // (b) the hint is PROVEN to be actively searching before the
-        // invalidation lands: it must abort and its result must never
-        // land. (The no-delay property for the next AI search is
-        // structural - the tick checks the thread-local epoch every
-        // 1024 nodes - and is covered by the in-game protocol; here
-        // the correctness core is asserted.)
+              "v1.84.3: a hint queued behind the AI and invalidated never displays");
+        // (b) the active hint, forced: the hint worker is LATCHED
+        // inside HintSearchRun -> the position is invalidated while
+        // it is pinned -> it is released and its first search tick
+        // sees the stale epoch and aborts. With no completed root
+        // move it publishes nothing, and the service's epoch check
+        // discards anything that remained. (The no-delay property
+        // for the next AI search is structural - the tick checks
+        // the thread-local epoch every 1024 nodes - and is covered
+        // by the in-game protocol.)
         state = Pos(kiwipete, true, 15, -1);
+        TestHookArmHintHold();
         ShowHint();
-        bool hintSeen = false;
-        for (int i = 0; i < 500 && !hintSeen; i++) { if (HintSearching()) hintSeen = true; else std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
-        Check(hintSeen, "v1.84.2: the hint worker is observed searching before it is invalidated");
+        bool hintHeld = false;
+        for (int i = 0; i < 500 && !hintHeld; i++) { if (TestHookHintHeld()) hintHeld = true; else std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        Check(hintHeld, "v1.84.3: the hint worker is latched inside its search");
         vector<Move> mv2 = LegalMoves(state, state.wt);
-        if (!mv2.empty()) DoMove(mv2[0], true); // the epoch bump aborts the hint's search
+        if (!mv2.empty()) DoMove(mv2[0], true); // the epoch bump lands while the hint is pinned
+        TestHookReleaseHint();
         for (int i = 0; i < 100; i++) {
             HintService();
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         Check(hintText.empty() && hintFrom == -1,
-              "v1.84: a hint invalidated mid-search never displays");
+              "v1.84.3: a hint invalidated while latched in its search never displays");
         // (c) the positive path (v1.84.2): a hint requested for an
         // unchanged position is DELIVERED, and the delivered move is
         // legal in that position. The rejection tests above are only
@@ -552,7 +564,52 @@ int main(int, char**) {
         for (const Move& m : LegalMoves(state, state.wt)) if (m.from == hintFrom && m.to == hintTo) legal = true;
         Check(hintFrom >= 0 && !hintText.empty() && legal,
               "v1.84.2: a hint for an unchanged position is delivered and is a legal move");
-        AIThinkShutdown(); // joins both workers - nothing outlives the process
+        // (d) the no-completed-root-move regression (v1.84 review
+        // finding 1), exercised through the DEADLINE itself: the
+        // hint worker is latched just after its 600 ms deadline is
+        // set, the test advances the controllable clock far past it
+        // and releases the latch - the first root search aborts on
+        // its first tick, no root move completes, and the
+        // unevaluated first ordered move must NOT be published.
+        state = Pos(kiwipete, true, 15, -1);
+        hintText.clear(); hintFrom = -1; hintTo = -1;
+        TestHookArmHintHold();
+        ShowHint();
+        bool heldD = false;
+        for (int i = 0; i < 500 && !heldD; i++) { if (TestHookHintHeld()) heldD = true; else std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        Check(heldD, "v1.84.3: the hint worker is latched after its deadline is set (deadline regression)");
+        g_testElapsedMs = 1000000; // far past the 600 ms hint budget - every search tick now sees the deadline expired
+        TestHookReleaseHint();
+        for (int i = 0; i < 50; i++) { // full service, well past the worker's completion
+            HintService();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        g_testElapsedMs = 0;
+        Check(hintText.empty() && hintFrom == -1,
+              "v1.84.3: a hint whose first root search dies on the deadline publishes nothing");
+        // (e) the game-over delivery guard (v1.84 review finding 3):
+        // the hint worker completes a REAL result for an unchanged
+        // position - the epoch still matches, so without the guard
+        // this publishes - and only THEN does the game end (resign /
+        // agreed draw move no piece). HintService must discard it.
+        state = Pos(kiwipete, true, 15, -1);
+        hintText.clear(); hintFrom = -1; hintTo = -1;
+        ShowHint();
+        bool seenSearching = false;
+        for (int i = 0; i < 500 && !seenSearching; i++) { if (HintSearching()) seenSearching = true; else std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        bool searchSettled = false;
+        for (int i = 0; i < 500 && !searchSettled; i++) { if (seenSearching && !HintSearching()) searchSettled = true; else std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        Check(searchSettled, "v1.84.3: the hint worker completed a real search before the game ends (game-over regression)");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100)); // the worker sets its done flag immediately after the search - let the result be fully pending
+        gameOver = true; // the game ends BEFORE the result is serviced; no move, no epoch bump
+        for (int i = 0; i < 50; i++) {
+            HintService();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        gameOver = false;
+        Check(hintText.empty() && hintFrom == -1,
+              "v1.84.3: a finished hint is discarded when the game has ended before delivery");
+        AIThinkShutdown(); // releases any latch, then joins both workers - nothing outlives the process
     }
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures;

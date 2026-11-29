@@ -421,6 +421,11 @@ void AIThinkStart();
 bool AIThinkBusy();
 bool AISearching(); // v1.84.2: true while the AI worker holds searchMutex in its computation - the deterministic contention tests assert on it
 bool HintSearching(); // v1.84.2: true while the hint worker holds searchMutex in its search
+// v1.84.3: latch-based test synchronization - engine_tests.cpp arms
+// and releases these; nothing in the game ever does.
+void TestHookArmAIHold(); void TestHookArmHintHold();
+bool TestHookAIHeld(); bool TestHookHintHeld(); bool TestHookHintWaiting();
+void TestHookReleaseAI(); void TestHookReleaseHint(); void TestHookReleaseAll();
 void AIThinkService();
 bool AIPendingMove(Move& out, int& msOut);
 void AIPendingConsume();
