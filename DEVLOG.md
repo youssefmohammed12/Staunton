@@ -2105,3 +2105,34 @@ allocated state. A STAUNTON_FXAA=0 matrix run wrote all 78 rows
 invalid with the override named. The classic bench still writes
 its 4 rows, now at schema 4. The T1000 numbers themselves
 remain the owner's run to produce.
+
+## v1.79 - 2026-11-29 - Tier top-up for the forced High (checkpoint review fix)
+
+Bench tooling only. The checkpoint review of v1.78 found the
+one case the forced baseline did not cover: LoadModels() runs
+during InitGraphics, before BenchSetup(), and
+EnsureTiersForSettings() only loads the high-detail piece
+models at quality High - so a run launched from a saved Low or
+Medium would have measured with the base model set under rows
+stamped High (ActivePieceList falls back when the hi lists are
+absent). The owner's own saved quality is High, so his run
+would not have hit it; the force exists to make the run
+independent of saved state, and now it is.
+
+- BenchSetup's matrix branch calls EnsureTiersForSettings()
+  immediately after the quality override - the same on-demand
+  top-up the settings UI makes when the player raises quality
+  mid-session (ui.cpp).
+- STAUNTON_BENCH_FAST matrix runs are now marked invalid with
+  the reason recorded: a diagnostic run's rows carry their real
+  durations, but they must never be mistaken for audit
+  evidence. (The classic bench is unchanged.)
+
+Verified: Linux and MinGW builds clean. A diagnostic build
+(printf inside LoadTierHi, diagnostic only - never shipped)
+ran the FAST matrix from a saved quality of Low with shadows
+Off, a state in which LoadModels loads the base tier only: the
+hi tier loaded exactly once, at BenchSetup, before the first
+configuration applied. The run wrote 78 rows at schema 4,
+quality stamped 2 throughout, all invalid with the FAST
+reason - the new marking working as designed.

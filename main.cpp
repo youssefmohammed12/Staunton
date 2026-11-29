@@ -816,7 +816,7 @@ static void BenchAppendRow(string& out, const BenchSceneResult& r, int s, const 
                            int shadows, int sceneshadow, int post, int mapsize, int studymap, int culltight, int fxaaReq, int boarddetail) {
     char buf[1024];
     const char* rendererName = RichActive() ? "Rich" : "Classic";
-    snprintf(buf, sizeof(buf), "%s,%s,4,v1.78,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+    snprintf(buf, sizeof(buf), "%s,%s,4,v1.79,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
     out += buf;
     out += BenchCsvQ(label) + ",";
     out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
@@ -896,7 +896,7 @@ static void BenchFinishRun() {
             }
     } else {
         for (int s = 0; s < 4; s++)
-            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.78",
+            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.79",
                            settings.shadows, settings.sceneshadow, settings.post, settings.mapsize, settings.studymap, settings.culltight, settings.fxaa, settings.boarddetail);
     }
     FILE* f = benchPath ? fopen(benchPath, "a") : NULL;
@@ -1083,6 +1083,7 @@ static bool BenchConsume() {
         // values). Either condition marks the run invalid with the
         // reason recorded, in the benchmark's existing language.
         if (!settings.rich) BenchInvalidate("audit matrix requires the Rich renderer (rich=0 in settings)");
+        if (getenv("STAUNTON_BENCH_FAST")) BenchInvalidate("STAUNTON_BENCH_FAST diagnostic run - segment durations shortened, not audit evidence"); // v1.79 (checkpoint review): a FAST run's rows carry their real durations, but nothing that fast should ever be mistaken for the audit's numbers
         static const char* mxTraps[] = { "STAUNTON_FXAA", "STAUNTON_MAPSIZE", "STAUNTON_ROUGH_FLAT", "STAUNTON_GEOM_ONLY" };
         for (int i = 0; i < 4; i++) {
             if (getenv(mxTraps[i])) {
@@ -1128,6 +1129,7 @@ static void BenchSetup() {
         benchMxPass = 0;
         benchMxPos = 0;
         settings.quality = 2; // v1.78: runtime only - the audit's comparisons are defined at High (the tight cascade and the tier resources exist only there); the saved value is untouched
+        EnsureTiersForSettings(); // v1.79 (checkpoint review): LoadModels ran during InitGraphics, BEFORE this override - without the top-up, a saved Low/Medium would leave the high-detail piece models unloaded and ActivePieceList would silently fall back to the base set under rows stamped High. This is the same on-demand call the settings UI makes when the player raises quality mid-session.
         BenchMatrixApply(0, BenchMatrixCfgAt(0, 0));
         settings.scene = 1; // runtime only - the saved scene is untouched
         benchSceneIdx = 1;
