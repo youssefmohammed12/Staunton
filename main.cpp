@@ -372,7 +372,7 @@ float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 
 bool fullscreenOn = false;
 int savedWinX = 80, savedWinY = 80, savedWinW = 700, savedWinH = 700;
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.84.1"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.84.2"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
 
 // ============================ v1.83: resolution ============================
 // The rework (plan: Resolution_Rework_Plan_v1.83.md, Rev 3 + Rev 4
@@ -462,12 +462,18 @@ static bool ResSameMode(const ModeBuf& a, const ModeBuf& b) {
     // Refresh (v1.84.1, review finding 1): when BOTH records carry a
     // concrete rate they must agree - otherwise a mode restored at a
     // different refresh would read as "the original is back" and the
-    // applied-mode bookkeeping would skip a restore still owed. When
-    // either side reports no concrete rate, no difference can be
-    // proven, so the rate cannot veto the match.
+    // applied-mode bookkeeping would skip a restore still owed.
+    // v1.84.2 (v1.84.1 review finding 3): when exactly ONE side
+    // carries a concrete rate, identity is UNPROVEN - and this
+    // comparison backs the restoration bookkeeping, where unproven
+    // must read as "not identical": the conservative answer costs at
+    // most one extra checked restore, the optimistic one can skip a
+    // restore that is actually owed. (The DEFAULT candidate policy
+    // in ResReadbackMatches is a different question and is unchanged.)
     bool xRate = (x->dmFields & DM_DISPLAYFREQUENCY) && x->dmDisplayFrequency > 1;
     bool yRate = (y->dmFields & DM_DISPLAYFREQUENCY) && y->dmDisplayFrequency > 1;
-    if (xRate && yRate && x->dmDisplayFrequency != y->dmDisplayFrequency) return false;
+    if (xRate && yRate) return x->dmDisplayFrequency == y->dmDisplayFrequency;
+    if (xRate != yRate) return false;
     return true;
 }
 
@@ -696,6 +702,7 @@ struct ResRecovery {
     string device;
     ModeBuf target;
     chrono::steady_clock::time_point nextTry;
+    bool refitOwed = false; // v1.84.2 (v1.84.1 review finding 1): a fullscreen refit is owed when the target lands - remembered HERE, because on a first fullscreen entry the transaction never committed and gFsDevice was never assigned, so the tick cannot infer it from the bookkeeping
 };
 static ResRecovery gRecovery;
 static const char* RES_RECOVERY_STATUS = "Your previous resolution could not be restored - still trying. Resolution changes are paused.";
@@ -706,6 +713,7 @@ static void ResEnterRecovery(const string& dev, const ModeBuf& target) {
     gRecovery.device = dev;
     gRecovery.target = target;
     gRecovery.nextTry = chrono::steady_clock::now() + chrono::seconds(1);
+    gRecovery.refitOwed = true; // every current entry path is a fullscreen context (a row change, a fullscreen entry, a rollback, a Native restore) - the tick re-verifies the window is actually fullscreen before arming anything
     ResSetStatus(RES_RECOVERY_STATUS);
 }
 static void ResRecoveryTick() {
@@ -716,19 +724,21 @@ static void ResRecoveryTick() {
     if (ResTryRestoreChecked(dev, gRecovery.target)) {
         ModeBuf landed = gRecovery.target;
         gRecovery.active = false;
-        bool wasApplied = false;
-        if (gFsDevice == dev) { // refresh the applied-mode bookkeeping for what actually landed
-            auto it = gOrigModes.find(dev);
-            wasApplied = !(it != gOrigModes.end() && ResSameMode(it->second, landed));
-            gFsModeApplied = wasApplied;
-        }
-        // v1.84.1 (review finding 2): restoring the mode is not the
-        // whole recovery - the fullscreen window may still be fitted
-        // to the failed attempt's size. When the window is fullscreen
-        // on this device and no transaction is open, owe it a
-        // refit-only FINISH pass at the restored size, verified like
-        // any other completion; the restored status lands with it.
-        if (gFsDevice == dev && glutGet(GLUT_FULL_SCREEN) == 1 && !ResConfirmActive()) {
+        bool refitOwed = gRecovery.refitOwed;
+        gRecovery.refitOwed = false;
+        auto oit = gOrigModes.find(dev);
+        bool wasApplied = !(oit != gOrigModes.end() && ResSameMode(oit->second, landed)); // computed for any device: a FINISH pass armed below borrows it even when gFsDevice was never assigned (the first-entry path, v1.84.2)
+        if (gFsDevice == dev) gFsModeApplied = wasApplied; // refresh the applied-mode bookkeeping for what actually landed
+        // v1.84.1 (review finding 2) + v1.84.2 (v1.84.1 review
+        // finding 1): restoring the mode is not the whole recovery -
+        // the fullscreen window may still be fitted to the failed
+        // attempt's size. When a refit is owed, the window is
+        // fullscreen and no transaction is open, arm a refit-only
+        // FINISH pass at the restored size, verified like any other
+        // completion; the restored status lands with it. The owed
+        // flag - not gFsDevice - carries this, so the first-entry
+        // failure (where nothing ever committed) is covered too.
+        if (refitOwed && glutGet(GLUT_FULL_SCREEN) == 1 && !ResConfirmActive()) {
             ResArmFinish(dev, landed, wasApplied, "Your display resolution has been restored.", dev);
             return;
         }
@@ -764,6 +774,8 @@ struct ResTx {
 #ifdef _WIN32
     ModeBuf prevMode; bool prevValid = false; // the mode active immediately before this transaction (captured before the changing call - mandatory, plan 2.7)
     ModeBuf appliedMode;                      // the candidate that was applied
+    ModeBuf finishTarget; bool finishTargetValid = false; // TK_FINISH: the mode the pass must end at, preserved so a mode-side verification failure can re-prove it instead of settling on an unverified display (v1.84.2)
+    bool finishRetried = false;               // TK_FINISH: the single re-prove + refit retry has been spent
 #endif
 };
 static ResTx gTx;
@@ -802,6 +814,7 @@ static void ResArmFinish(const string& dev, const ModeBuf& target, bool wasAppli
     gTx.rateId = ((td->dmFields & DM_DISPLAYFREQUENCY) && td->dmDisplayFrequency > 1) ? (int)td->dmDisplayFrequency : -1;
     gTx.pendingStatus = status;
     gTx.prevValid = wasApplied;
+    gTx.finishTarget = target; gTx.finishTargetValid = true; // v1.84.2: preserved for ResFinishFail's mode-failure path
     ResTxBeginRefit();
 }
 
@@ -816,11 +829,28 @@ static void ResFinishComplete() {
     glutPostRedisplay();
 }
 
-// A FINISH pass whose final proof failed. The mode side was already
-// proven by the checked restore that armed the pass, so the
-// bookkeeping settles on that known state; only the wording reports
-// the failure, in the established FINISH vocabulary.
+// A FINISH pass whose final proof failed. A GEOMETRY failure is
+// settled here: the mode side was proven by the checked restore that
+// armed the pass, so the bookkeeping settles on that known state and
+// only the wording reports the failure, in the established FINISH
+// vocabulary. A MODE failure is different (v1.84.2, v1.84.1 review
+// finding 2): the read-back contradicts the restore, so the display
+// is NOT known to be at the target - the target is re-proven with a
+// checked restore, one refit retry is allowed if it lands, and
+// recovery takes the target if it cannot be proven at all. The
+// bookkeeping never settles on an unverified mode.
 static void ResFinishFail(const string& failKind) {
+    if (failKind == "mode" && gTx.finishTargetValid) {
+        string dev = gTx.device, szDevice = gTx.szDevice;
+        ModeBuf target = gTx.finishTarget;
+        bool wasApplied = gTx.prevValid;
+        string st = gTx.pendingStatus;
+        bool retried = gTx.finishRetried;
+        if (!ResTryRestoreChecked(dev, target) || retried) { gTx.state = RTX_NONE; ResEnterRecovery(dev, target); return; }
+        ResArmFinish(dev, target, wasApplied, st, szDevice);
+        gTx.finishRetried = true;
+        return;
+    }
     char buf[160];
     if (failKind == "fit") snprintf(buf, sizeof(buf), "The window did not fit %dx%d - reverted.", gTx.w, gTx.h);
     else snprintf(buf, sizeof(buf), "%dx%d did not take effect - reverted.", gTx.w, gTx.h);

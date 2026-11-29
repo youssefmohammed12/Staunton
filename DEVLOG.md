@@ -2398,3 +2398,63 @@ the owner's, on Windows.
   Garden capture is byte-identical in size to v1.84's - rendering
   untouched. The Windows acceptance (now covering the v1.83 section
   4 list plus a rollback's verified finish) remains the owner's.
+
+## v1.84.2 — Review corrections, both reviews · 29 Nov 2026
+
+- ChatGPT's reviews of v1.84 (four findings) and v1.84.1 (three
+  findings) landed together; all seven were verified against the
+  source and fixed in one push at the owner's instruction.
+- Hint publish gate (v1.84 F1): HintSearchRun published the first
+  ordered root move even when the deadline expired during its
+  search, unevaluated. A root move now counts only when its search
+  completed; with no completed root move there is no hint.
+- Deterministic contention tests (v1.84 F2): the v1.84 tests
+  assumed their interleavings (back-to-back starts, a fixed sleep).
+  The workers now expose observable searching state (AISearching /
+  HintSearching, set under searchMutex for exactly the search
+  span); the tests poll and ASSERT those states before proceeding,
+  and a new positive test proves a hint for an unchanged position
+  is delivered and legal.
+- Hint after game over (v1.84 F3): HintService now rechecks
+  gameOver before publishing - resigning or agreeing a draw ends
+  the game without moving a piece, so the epoch cannot catch it.
+- Mate-delay selection test (v1.84 F4): the formula tests scored
+  positions but never made the engine choose. New test: the
+  mate-in-3 net plus a black rook on b8 - 1...Ka7 walks into 2.Qa6
+  mate at ply 2, 1...Rc8 delays it to ply 4, and Search must
+  return the delayed value. (The first hand-designed position
+  failed against the engine - a rook interposition line did not
+  mate as analysed - so the shipped position was found and
+  verified with the engine itself as the oracle.)
+- Recovery refit context (v1.84.1 F1, the priority): the recovery
+  tick armed its FINISH pass only when gFsDevice already named the
+  device - never true on a FIRST fullscreen entry, where nothing
+  committed. ResRecovery now remembers refitOwed itself, set at
+  every (fullscreen-context) entry into recovery, and the tick
+  arms on that flag; the applied-state value is computed for the
+  FINISH pass even when gFsDevice was never assigned.
+- FINISH mode failure (v1.84.1 F2): ResFinishFail settled the
+  bookkeeping even when verification had failed on the MODE.
+  FINISH transactions now preserve their target mode; a mode-side
+  failure re-proves it with a checked restore, allows one refit
+  retry if it lands, and hands the target to recovery if it
+  cannot be proven - the bookkeeping never settles on an
+  unverified mode. Geometry-only failures keep the previous
+  behaviour, as the review allowed.
+- Conservative rate identity (v1.84.1 F3): ResSameMode treated a
+  one-sided unknown refresh rate as identical. For restoration
+  bookkeeping, unproven now reads as not identical - the cost is
+  at most one extra checked restore. The DEFAULT candidate policy
+  in ResReadbackMatches is unchanged.
+- Benchmark evidence: Benchmarks_v1.84.md (new in the repo)
+  preserves the full Experiment A and B tables - re-measured for
+  this push against the hash-verified pre-v1.84 engine and the
+  current one: 2.5-3.1x fixed-depth speedup, scores identical,
+  node deltas within ±3.5%, and Experiment B again failing the
+  depth-5 gate, so Hard stays at depth 4.
+- Engine tests: 65/65 (59 + deterministic-state asserts, the
+  positive hint test, the three selection asserts). Linux and
+  MinGW builds clean; harness boot smoke clean; Garden capture
+  byte-identical in size to v1.84.1's. Windows acceptance (the
+  v1.83 section 4 list, a rollback's verified finish, and the
+  in-game hint protocol) remains the owner's.

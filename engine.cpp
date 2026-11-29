@@ -1311,8 +1311,22 @@ bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, i
 // state touched and nothing applied - safe to run on a worker thread.
 // The search control block is shared with ShowHint, so it runs under
 // searchMutex; only one search exists at any moment.
+// v1.84.2 (v1.84 review finding 2): observable search activity, so
+// tests can ESTABLISH that a worker is searching under searchMutex
+// instead of assuming it from timing. Set by the workers themselves
+// for exactly the span they hold the mutex in a search.
+static std::atomic<bool> aiSearching{false}, hintSearching{false};
+struct SearchActivityGuard {
+    std::atomic<bool>& flag;
+    explicit SearchActivityGuard(std::atomic<bool>& f) : flag(f) { flag = true; }
+    ~SearchActivityGuard() { flag = false; }
+};
+bool AISearching() { return aiSearching; }
+bool HintSearching() { return hintSearching; }
+
 static bool ComputeAIMove(const GameState& pos, const string& hist, int level, Move& out, int& msOut) {
     std::lock_guard<std::mutex> searchLock(searchMutex);
+    SearchActivityGuard activity(aiSearching); // v1.84.2: held for the whole computation, every return path included
     long long t0 = NowMs(); // v1.84 (E3): the budget clock starts AFTER the mutex is held - time spent queued behind a hint search is not thinking time (previously t0 preceded the lock and a wait silently ate the budget)
     searchAborted = false; // v1.42.1: reset once, here - a shutdown arriving mid-search is never undone by an iteration
     Move bookMove;
@@ -1444,6 +1458,7 @@ void HintInvalidate() {
 static void HintSearchRun(const GameState& pos, int epoch) {
     // searchMutex is HELD by the caller for the whole search. The
     // 600 ms budget starts here - after the mutex (E3 rule).
+    SearchActivityGuard activity(hintSearching); // v1.84.2: observable for the deterministic contention tests
     tlHintEpoch = epoch;
     searchAborted = false;
     searchNodes = 0;
@@ -1455,16 +1470,19 @@ static void HintSearchRun(const GameState& pos, int epoch) {
         OrderMoves(pos, mv);
         int bestScore = -2000000;
         Move best = mv[0];
+        bool haveBest = false; // v1.84.2 (v1.84 review finding 1): a root move counts only when its search COMPLETED - if the deadline expires during the first one, there is no hint, never the unevaluated first move in the ordering
         for (size_t i = 0; i < mv.size(); i++) {
             GameState child = pos;
             Apply(child, mv[i]);
             int sc = -Search(child, 2, -2000000, 2000000, 1);
             if (searchAborted) break; // deadline (the normal completion), staleness, or shutdown - the service arbitrates which results may land
-            if (sc > bestScore) { bestScore = sc; best = mv[i]; }
+            if (!haveBest || sc > bestScore) { bestScore = sc; best = mv[i]; haveBest = true; }
         }
-        hintFoundFrom = best.from;
-        hintFoundTo = best.to;
-        hintFoundText = "Hint: " + Notation(pos, best, mv);
+        if (haveBest) {
+            hintFoundFrom = best.from;
+            hintFoundTo = best.to;
+            hintFoundText = "Hint: " + Notation(pos, best, mv);
+        }
     }
     searchDeadlineMs = 4000000000000LL;
     tlHintEpoch = -1;
@@ -1506,6 +1524,7 @@ void HintService() {
     hintThread.join();
     hintBusy = false;
     if (hintWorkerEpoch != hintEpoch.load()) return; // the position changed while it thought - the result is stale
+    if (gameOver) return; // v1.84.2 (v1.84 review finding 3): the game may have ENDED while the worker searched (resign, agreed draw) - that changes no position, so the epoch cannot catch it; a hint never lands on a finished game
     if (hintFoundFrom < 0) return;
     hintFrom = hintFoundFrom;
     hintTo = hintFoundTo;

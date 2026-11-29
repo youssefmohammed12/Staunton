@@ -419,6 +419,8 @@ bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, i
 // snapshot; the main thread starts it, services it and applies the move
 void AIThinkStart();
 bool AIThinkBusy();
+bool AISearching(); // v1.84.2: true while the AI worker holds searchMutex in its computation - the deterministic contention tests assert on it
+bool HintSearching(); // v1.84.2: true while the hint worker holds searchMutex in its search
 void AIThinkService();
 bool AIPendingMove(Move& out, int& msOut);
 void AIPendingConsume();

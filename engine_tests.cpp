@@ -446,12 +446,47 @@ int main(int, char**) {
         Check(Quiescence(ic, -200000, 200000, 0) > -90000,
               "v1.84: quiescence searches quiet evasions when in check");
     }
-    // ---------- hint worker contention (v1.84, E3) ----------
+    // ---------- mate-delay SELECTION (v1.84.2, v1.84 review finding 4) ----------
     {
-        // (a) the AI owns searchMutex -> a hint queues behind it ->
-        // the position is invalidated -> the AI completes -> the
-        // queued hint takes the mutex and exits WITHOUT searching, so
-        // no hint is ever displayed for the old position.
+        // The formula tests above score positions; this one makes the
+        // engine CHOOSE. The net is the verified mate-in-3 position
+        // plus a black rook on b8, Black to move. Every defence loses
+        // by force, but at different distances: 1...Ka7 walks into
+        // 2.Qa6 mate at ply 2 (b8 is blocked by Black's own rook and
+        // a6 is defended by Kb5), while 1...Rc8 vacates b8 and delays
+        // the same mate to ply 4 (2.Qa6+ Kb8 3.Qxb7). A search that
+        // prefers the delayed mate returns -MATE_SCORE + 4 at the
+        // root; one that takes the fast line returns -MATE_SCORE + 2.
+        // (Position and values verified against the engine itself.)
+        const char* root[8] = {
+            "kr......", ".p......", "...Q...R", ".K......",
+            "....B...", "........", "........", "........"
+        };
+        const char* fast[8] = { // after 1...Ka7: Qa6 is mate at ply 2
+            ".r......", "kp......", "...Q...R", ".K......",
+            "....B...", "........", "........", "........"
+        };
+        const char* delay[8] = { // after 1...Rc8: Qa6+ Kb8 Qxb7 mates at ply 4
+            "k.r.....", ".p......", "...Q...R", ".K......",
+            "....B...", "........", "........", "........"
+        };
+        GameState fastPos = Pos(fast, true, 0, -1), delayPos = Pos(delay, true, 0, -1), rootPos = Pos(root, false, 0, -1);
+        Check(Search(fastPos, 1, -200000, 200000, 1) == 100000 - 2,
+              "v1.84.2: the fast defence is mated at ply 2");
+        Check(Search(delayPos, 2, -200000, 200000, 1) == 100000 - 4,
+              "v1.84.2: vacating b8 delays the mate to ply 4");
+        Check(Search(rootPos, 3, -200000, 200000, 0) == -100000 + 4,
+              "v1.84.2: the engine SELECTS the delaying defence over the fast mate");
+    }
+    // ---------- hint worker contention (v1.84, E3; deterministic v1.84.2) ----------
+    {
+        // v1.84.2 (v1.84 review finding 2): the v1.84 versions of
+        // these tests ASSUMED the interleavings they claimed to cover
+        // (back-to-back starts, a fixed sleep to "let the search get
+        // going"). These versions ESTABLISH them: each worker's
+        // searching state is observed and asserted before the test
+        // proceeds, so a scenario that cannot be established fails
+        // loudly instead of passing through a different one.
         const char* kiwipete[8] = {
             "r...k..r", "p.ppqpb.", "bn..pnp.", "...PN...",
             ".p..P...", "..N..Q.p", "PPPBBPPP", "R...K..R"
@@ -460,11 +495,20 @@ int main(int, char**) {
         gameOver = false; promoPending = false; anim.active = false; reviewing = false; // earlier blocks may have ended a game - ShowHint's guards must pass for the test to mean anything
         aiEnabled = false; // hints are allowed; AIThinkStart is driven directly below
         aiLevel = 2;       // Hard: the 1500 ms budget holds the mutex while the hint queues
+        // (a) the AI is PROVEN to be searching under searchMutex
+        // before the hint is even spawned, so the hint genuinely
+        // queues behind it -> the position is invalidated -> the AI
+        // completes -> the queued hint takes the mutex and exits
+        // WITHOUT searching, so no hint is ever displayed for the
+        // old position.
         AIThinkStart();
+        bool aiSeen = false;
+        for (int i = 0; i < 500 && !aiSeen; i++) { if (AISearching()) aiSeen = true; else std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        Check(aiSeen, "v1.84.2: the AI worker is observed searching before the hint queues behind it");
         ShowHint();        // the worker spawns and blocks on searchMutex
         vector<Move> mv = LegalMoves(state, state.wt);
         if (!mv.empty()) DoMove(mv[0], true); // invalidates BOTH epochs mid-flight
-        for (int i = 0; i < 200 && AIThinkBusy(); i++) { // up to ~4 s for the AI to finish
+        for (int i = 0; i < 400 && AIThinkBusy(); i++) { // up to ~8 s for the AI to finish
             AIThinkService();
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
@@ -474,14 +518,17 @@ int main(int, char**) {
         }
         Check(hintText.empty() && hintFrom == -1,
               "v1.84: a hint queued behind the AI and invalidated never displays");
-        // (b) an active hint is invalidated mid-search: it must abort
-        // and its result must never land. (The no-delay property for
-        // the next AI search is structural - the tick checks the
-        // thread-local epoch every 1024 nodes - and is covered by the
-        // in-game protocol; here the correctness core is asserted.)
+        // (b) the hint is PROVEN to be actively searching before the
+        // invalidation lands: it must abort and its result must never
+        // land. (The no-delay property for the next AI search is
+        // structural - the tick checks the thread-local epoch every
+        // 1024 nodes - and is covered by the in-game protocol; here
+        // the correctness core is asserted.)
         state = Pos(kiwipete, true, 15, -1);
         ShowHint();
-        std::this_thread::sleep_for(std::chrono::milliseconds(100)); // let the search get going
+        bool hintSeen = false;
+        for (int i = 0; i < 500 && !hintSeen; i++) { if (HintSearching()) hintSeen = true; else std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        Check(hintSeen, "v1.84.2: the hint worker is observed searching before it is invalidated");
         vector<Move> mv2 = LegalMoves(state, state.wt);
         if (!mv2.empty()) DoMove(mv2[0], true); // the epoch bump aborts the hint's search
         for (int i = 0; i < 100; i++) {
@@ -490,6 +537,21 @@ int main(int, char**) {
         }
         Check(hintText.empty() && hintFrom == -1,
               "v1.84: a hint invalidated mid-search never displays");
+        // (c) the positive path (v1.84.2): a hint requested for an
+        // unchanged position is DELIVERED, and the delivered move is
+        // legal in that position. The rejection tests above are only
+        // meaningful if the normal path demonstrably works.
+        state = Pos(kiwipete, true, 15, -1);
+        hintText.clear(); hintFrom = -1; hintTo = -1;
+        ShowHint();
+        for (int i = 0; i < 500 && hintFrom < 0; i++) {
+            HintService();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        bool legal = false;
+        for (const Move& m : LegalMoves(state, state.wt)) if (m.from == hintFrom && m.to == hintTo) legal = true;
+        Check(hintFrom >= 0 && !hintText.empty() && legal,
+              "v1.84.2: a hint for an unchanged position is delivered and is a legal move");
         AIThinkShutdown(); // joins both workers - nothing outlives the process
     }
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
