@@ -590,6 +590,17 @@ void RowBar(float cx, float baselineY);
 void StrokeTextCentered(float cx, float y, const char* s, float scale, float r, float g, float b, float width);
 void SettingArrowCentres(float cx, const string& label, void* font, float& leftCx, float& rightCx);
 void DrawSettingRow(float cx, float y, const string& label, bool selected, int rowIdx, void* font);
+// v1.85 (UI remake Phase 0): the text backend lives in ui_text.cpp -
+// SDF atlas + shader where the context allows, baked bitmap atlases
+// below that, GLUT as the floor. Init reports the selected backend;
+// shutdown is idempotent and safe after partial init.
+enum UITextBackend { UI_TEXT_GLUT = 0, UI_TEXT_BITMAP = 1, UI_TEXT_SDF = 2 };
+UITextBackend UITextInit();
+void UITextShutdown();
+UITextBackend UITextActiveBackend();
+void UITextDraw(float x, float baselineY, float sizePx, int weight, float r, float g, float b, float a, const char* text);
+void UITextDrawCentered(float cx, float baselineY, float sizePx, int weight, float r, float g, float b, float a, const char* text);
+float UITextWidth(const char* text, float sizePx, int weight);
 void DrawMenu();
 void DrawControls();
 void DrawSettings();

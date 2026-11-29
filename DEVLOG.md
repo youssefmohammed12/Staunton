@@ -2499,3 +2499,53 @@ the owner's, on Windows.
   builds clean; harness boot smoke clean; Garden capture
   byte-identical in size to v1.84.2's. Windows acceptance remains
   the owner's.
+
+## v1.85 — UI remake Phase 0: the font pipeline · 29 Nov 2026
+
+- The total UI remake opens with its foundation, per the
+  approved brief (A+B direction, geometric sans, restrained
+  red) and ChatGPT's review conditions. New module ui_text.cpp
+  owns all font work; the screens never touch a font again.
+- Backends, explicitly reported at startup: SDF (Manrope
+  Regular + SemiBold baked as signed distance fields at 48 px,
+  6 px padding, edge 128, distance scale 21.17, both weights in
+  ONE shared 1024x1024 GL_ALPHA atlas, drawn through a small
+  GLSL 120 shader with fwidth smoothing and the true edge
+  threshold 128/255 - every shader entry point behind a loaded
+  pointer, with the wgl sentinel values rejected), BITMAP
+  (antialiased atlases at 16/24/48 px, fixed-function quads,
+  STAUNTON_UI_TEXT_FORCE_BITMAP=1 selects it for testing), and
+  GLUT (the original bitmap behaviour) as the floor. The gate
+  is capability, never RichActive: Classic gets the shader path
+  whenever the context supports it, and no failure can block
+  startup. stb_truetype is vendored at v1.28; the fonts and
+  their OFL license live in fonts/.
+- Drawing and UITextWidth share one metrics story per backend
+  (advances + GPOS-aware kerning extracted at bake time; the
+  TTF buffers are freed once the tables exist). Sizes are
+  specified at the 700 px reference height and scale with the
+  window, so 720p and fullscreen hold the design's proportions.
+- Scope held exactly: DrawMenu alone converts - title,
+  subtitle, rows, status and version lines - at UNCHANGED
+  positions and colours, so the proof isolates the renderer.
+  The menu's setting rows get a menu-only renderer and the
+  menu mouse branch computes its arrow centres on the new
+  metrics; the shared DrawSettingRow/SettingArrowCentres still
+  serve Settings and Graphics untouched. UITextShutdown is
+  wired into ShutdownGame (idempotent, context alive).
+  Staunton.cbp lists the new file.
+
+- Pre-push correction pass (ChatGPT's Phase 0 review, same
+  evening): (1) glActiveTexture is now a module-private,
+  sentinel-checked pointer - the shared Rich pointer is never
+  touched, since Rich's loader does not reject the wgl sentinel
+  values and non-null there never proved callable. (2) The SDF
+  draw saves unit 0's texture binding AFTER switching to unit
+  0; the first version saved it before and would have restored
+  the wrong unit's binding into unit 0 (latent at the current
+  seam, wrong in principle). (3) Kerning extraction rebuilt on
+  stbtt_GetCodepointKernAdvance over all 95x95 pairs: the
+  legacy-table query the first version used exposes no GPOS
+  pairs and reported none, where 763 nonzero pairs per weight
+  actually exist (AV -2.46 px, To -2.81 px at the reference).
+  Startup now reports the pair counts. No font change.

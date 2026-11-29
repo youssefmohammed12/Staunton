@@ -372,7 +372,7 @@ float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 
 bool fullscreenOn = false;
 int savedWinX = 80, savedWinY = 80, savedWinW = 700, savedWinH = 700;
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.84.3"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.85"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
 
 // ============================ v1.83: resolution ============================
 // The rework (plan: Resolution_Rework_Plan_v1.83.md, Rev 3 + Rev 4
@@ -1080,6 +1080,7 @@ void RestoreAllDisplayModes() { // the central restoration (shutdown + atexit sa
 
 void ShutdownGame() {
     RestoreAllDisplayModes();
+    UITextShutdown(); // v1.85: the font atlases and text program die while the GL context still exists (idempotent - several exit routes land here)
     AIThinkShutdown();
 }
 
@@ -2263,6 +2264,7 @@ void InitGraphics(int argc, char** argv) {
     boardTex = LoadBmpTexture("textures/planks.bmp");
     LoadRoomModels();
     InitRichRenderer();
+    UITextInit(); // v1.85 (UI remake Phase 0): the font backend initialises after Rich - window and context exist, capability is known; any failure degrades to bitmap/GLUT text and never blocks startup
     MakeWoodTexture(grainTex, 512, 0.96f, 0.96f, 0.96f, 0.83f, 0.83f, 0.83f); // v1.70: the grain grows to 512 (Stage 3 builds on it)
     MakeGrainArmTexture(boardArmTex, 0.85f, 0.20f, true);  // v1.71 (Stage 3): grain ARM centred on the board's flat 0.85
     MakeGrainArmTexture(frameArmTex, 0.38f, 0.16f, false); // v1.71: centred on the frame's flat 0.38

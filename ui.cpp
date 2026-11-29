@@ -865,31 +865,75 @@ void DrawSettingRow(float cx, float y, const string& label, bool selected, int r
     Text(rightCx - wL / 2 + nudge + popR, y, ">", font, ar, ag, ab);
 }
 
+// ---------------- v1.85 (UI remake Phase 0): the menu on the new text backend ----------------
+// The menu converts alone in Phase 0: it gets its OWN row renderer
+// and arrow metrics on the UIText API, while the shared
+// DrawSettingRow / SettingArrowCentres above stay untouched for
+// Settings and Graphics until their phases. Draw and hit-testing
+// must agree, so the mouse handler's menu branch uses
+// MenuArrowCentres too.
+static const float MENU_TEXT_SIZE = 18.0f;
+
+static void MenuArrowCentres(float cx, const string& label, float& leftCx, float& rightCx) {
+    float wLabel = UITextWidth(label.c_str(), MENU_TEXT_SIZE, 0);
+    float wL = UITextWidth("<", MENU_TEXT_SIZE, 0), wR = UITextWidth(">", MENU_TEXT_SIZE, 0);
+    float gap = UITextWidth("  ", MENU_TEXT_SIZE, 0);
+    float x0 = cx - (wL + gap + wLabel + gap + wR) / 2;
+    leftCx = x0 + wL / 2;
+    rightCx = x0 + wL + gap + wLabel + gap + wR / 2;
+}
+
+// DrawSettingRow's twin for the menu: same geometry, same colours,
+// same arrow breathing/pop - only the text calls differ.
+static void DrawMenuSettingRow(float cx, float y, const string& label, bool selected, int rowIdx) {
+    float leftCx, rightCx;
+    MenuArrowCentres(cx, label, leftCx, rightCx);
+    float wL = UITextWidth("<", MENU_TEXT_SIZE, 0);
+    int now = glutGet(GLUT_ELAPSED_TIME);
+    float nudge = 0, popL = 0, popR = 0;
+    if (selected) {
+        nudge = sinf(now * 0.006f) * 1.6f;
+        if (rowIdx == arrowPopRow && now - arrowPopStartMs < 220) {
+            float k = 1.0f - (now - arrowPopStartMs) / 220.0f;
+            if (arrowPopDir < 0) popL = -5.0f * k;
+            else if (arrowPopDir > 0) popR = 5.0f * k;
+        }
+        RowBar(cx, y);
+    }
+    float tr = selected ? 1.0f : 0.72f, tg = selected ? 0.98f : 0.74f, tb = selected ? 0.92f : 0.70f;
+    float ar = selected ? 0.92f : 0.72f, ag = selected ? 0.74f : 0.74f, ab = selected ? 0.42f : 0.70f;
+    UITextDraw(leftCx - wL / 2 - nudge + popL, y, MENU_TEXT_SIZE, 0, ar, ag, ab, 1.0f, "<");
+    UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, tr, tg, tb, 1.0f, label.c_str());
+    UITextDraw(rightCx - wL / 2 + nudge + popR, y, MENU_TEXT_SIZE, 0, ar, ag, ab, 1.0f, ">");
+}
+
 void DrawMenu() {
-    void* big = GLUT_BITMAP_HELVETICA_18;
-    void* small = GLUT_BITMAP_HELVETICA_12;
     BeginOverlay();
     Veil(0.55f);
-    StrokeTextCentered(winW / 2.0f, winH * 0.70f, "STAUNTON", 0.55f, 0.98f, 0.95f, 0.85f, 2.5f);
-    TextCentered(winW / 2.0f, winH * 0.70f - 30, "a game of chess", small, 0.78f, 0.80f, 0.74f);
+    // v1.85: the whole menu draws through the text backend - the
+    // title at display size in Semibold, rows at body size, the
+    // small lines at 12. Positions and colours are v1.84.3's; only
+    // the letterforms changed (that isolation is the Phase 0 proof).
+    UITextDrawCentered(winW / 2.0f, winH * 0.70f, 46, 1, 0.98f, 0.95f, 0.85f, 1.0f, "STAUNTON");
+    UITextDrawCentered(winW / 2.0f, winH * 0.70f - 30, 12, 0, 0.78f, 0.80f, 0.74f, 1.0f, "a game of chess");
     float topY = MenuTopY();
     for (int i = 0; i < MENU_ROWS; i++) {
         float y = topY - i * 31; // v1.52: menu-only spacing (RowAt takes the same 31) - at 34 the 13th row fell below the window
         string label = MenuRowLabel(i);
         if (MenuRowIsSetting(i)) {
-            DrawSettingRow(winW / 2.0f, y, label, i == menuSel, i, big);
+            DrawMenuSettingRow(winW / 2.0f, y, label, i == menuSel, i);
         } else if (i == menuSel) {
             RowBar(winW / 2.0f, y);
-            TextCentered(winW / 2.0f, y, label, big, 1.0f, 0.98f, 0.92f);
+            UITextDrawCentered(winW / 2.0f, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, label.c_str());
         } else {
-            TextCentered(winW / 2.0f, y, label, big, 0.72f, 0.74f, 0.70f);
+            UITextDrawCentered(winW / 2.0f, y, MENU_TEXT_SIZE, 0, 0.72f, 0.74f, 0.70f, 1.0f, label.c_str());
         }
     }
     if (!menuStatus.empty()) // v1.52: the status takes the hint line's slot - below the rows it collided with the version line once the rows moved up
-        TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
+        UITextDrawCentered(winW / 2.0f, 28, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     else
-        TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.84.3", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
+        UITextDrawCentered(winW / 2.0f, 28, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
+    UITextDrawCentered(winW / 2.0f, 10, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.85");
     EndOverlay();
 }
 
@@ -1489,7 +1533,7 @@ void OnMouse(int button, int state_, int x, int y) {
                     menuSel = r;
                     if (MenuRowIsSetting(r)) {
                         float lc, rc;
-                        SettingArrowCentres(winW / 2.0f, MenuRowLabel(r), GLUT_BITMAP_HELVETICA_18, lc, rc);
+                        MenuArrowCentres(winW / 2.0f, MenuRowLabel(r), lc, rc); // v1.85: the menu's arrows are hit-tested on the NEW text metrics, matching DrawMenuSettingRow - the shared SettingArrowCentres still serves Settings/Graphics
                         if (fabsf((float)x - lc) <= 26) MenuAdjust(-1);
                         else if (fabsf((float)x - rc) <= 26) MenuAdjust(1);
                     } else MenuActivate();
