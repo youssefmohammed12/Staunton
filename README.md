@@ -1,6 +1,6 @@
 # Staunton
 
-A complete 3D chess game in C++ (eight source files around a shared header) — full rules, a built-in
+A complete 3D chess game in C++ (eight C++ source files around a shared header) — full rules, a built-in
 engine opponent, and real Staunton piece models rendered with OpenGL/GLUT.
 
 Personal project by Youssef Mohamed. Private for now.
@@ -77,8 +77,9 @@ On Projected, the pieces cast real projected shadows from the scene's light — 
 2. Open the included Code::Blocks project, `Staunton.cbp`. (To build
    without it: create an **Empty project** — not the GLUT wizard — and add
    the eight source files `main.cpp`, `engine.cpp`, `render.cpp`,
-   `scenes.cpp`, `rich.cpp`, `ui.cpp`, `audio.cpp` and the shared header
-   `Staunton.h`.)
+   `scenes.cpp`, `rich.cpp`, `ui.cpp`, `ui_text.cpp`, `audio.cpp` and the shared header
+   `Staunton.h`. (`ui_text.cpp` also needs the vendored `stb_truetype.h`
+   beside it.)
 3. Project → Build options → (project name) → Linker settings → add, in
    this order: `freeglut`, `opengl32`, `glu32`. Also add `-pthread` to
    both the compiler and linker options (the included project already
@@ -86,7 +87,9 @@ On Projected, the pieces cast real projected shadows from the scene's light — 
 4. Keep the asset folders next to the project (they are the working
    directory when running from the IDE; for a standalone .exe they sit
    beside the executable, together with `freeglut.dll`): `models/`,
-   `models-hi/`, `models-lo/`, `models-room/`, `textures/`, `sounds/`.
+   `models-hi/`, `models-lo/`, `models-room/`, `textures/`, `sounds/`,
+   `fonts/` (the Manrope text fonts; without them the game still runs
+   on its built-in GLUT text fallback).
 5. Build & run (F9).
 
 ## Credits

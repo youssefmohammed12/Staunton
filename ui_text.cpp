@@ -173,6 +173,30 @@ GLint  g_locAtlas = -1, g_locEdge = -1, g_locColor = -1;
 
 int MapChar(int cp) { return (cp >= kFirstChar && cp < kFirstChar + kNumChars) ? cp : '?'; }
 
+// Decodes ONE character from a UTF-8 string and advances p past
+// it. A valid multi-byte sequence yields its codepoint; MapChar
+// then maps anything outside printable ASCII to a single '?', so
+// one unsupported character costs exactly one replacement glyph
+// in BOTH measuring and drawing (v1.85.1: the first version
+// iterated raw bytes, so a two-byte character drew and measured
+// as "??" - and the review noted the two could drift apart;
+// every consumer now shares this one iterator). A malformed or
+// stray byte yields one out-of-range value and consumes 1 byte.
+int NextChar(const char*& p) {
+    unsigned char c = (unsigned char)*p;
+    if (c < 0x80) { p++; return c; }
+    int extra = (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : -1;
+    if (extra < 0) { p++; return 0x110000; }
+    int cp = c & (0x7F >> (extra + 1));
+    for (int i = 1; i <= extra; i++) {
+        unsigned char cc = (unsigned char)p[i];
+        if ((cc & 0xC0) != 0x80) { p++; return 0x110000; }
+        cp = (cp << 6) | (cc & 0x3F);
+    }
+    p += extra + 1;
+    return cp;
+}
+
 float Kern48(const FontFace& face, int cp1, int cp2) {
     int key = (MapChar(cp1) << 8) | MapChar(cp2);
     auto it = face.kern48.find(key);
@@ -395,19 +419,23 @@ float StringAdvance(const FontFace& face, int weight, const char* text, float ef
     float total = 0.0f;
     if (g_backend == UI_TEXT_SDF) {
         float us = effSize / kSdfHeight;
-        for (const char* p = text; *p; p++) {
-            int cp = MapChar((unsigned char)*p);
+        const char* p = text; int prevCp = 0;
+        while (*p) {
+            int cp = MapChar(NextChar(p));
+            if (prevCp) total += Kern48(face, prevCp, cp) * us;
             total += face.sdf[cp].adv * us;
-            if (p[1]) total += Kern48(face, cp, (unsigned char)p[1]) * us;
+            prevCp = cp;
         }
     } else { // UI_TEXT_BITMAP (GLUT handled by its own caller)
         int s = 2;
         for (int i = 0; i < 3; i++) if (effSize <= (float)kBitmapSizes[i]) { s = i; break; }
         float bs = effSize / (float)kBitmapSizes[s];
-        for (const char* p = text; *p; p++) {
-            int cp = MapChar((unsigned char)*p);
+        const char* p = text; int prevCp = 0;
+        while (*p) {
+            int cp = MapChar(NextChar(p));
+            if (prevCp) total += Kern48(face, prevCp, cp) * (effSize / kSdfHeight);
             total += face.baked[s][cp - kFirstChar].xadvance * bs;
-            if (p[1]) total += Kern48(face, cp, (unsigned char)p[1]) * (effSize / kSdfHeight);
+            prevCp = cp;
         }
     }
     (void)weight;
@@ -488,8 +516,15 @@ float UITextWidth(const char* text, float sizePx, int weight) {
     if (weight < 0 || weight >= kWeights) weight = 0;
     float eff = EffectiveSize(sizePx);
     if (g_backend == UI_TEXT_GLUT) {
+        // measured through the SAME decoded sequence the draw loop
+        // emits (v1.85.1: glutBitmapLength on the raw string priced
+        // non-ASCII bytes at GLUT's own widths while the draw loop
+        // printed '?' for them - centering drifted on such strings)
         void* font = GlutFontFor(eff);
-        return (float)glutBitmapLength(font, (const unsigned char*)text);
+        float total = 0.0f;
+        const char* p = text;
+        while (*p) total += (float)glutBitmapWidth(font, MapChar(NextChar(p)));
+        return total;
     }
     return StringAdvance(g_faces[weight], weight, text, eff);
 }
@@ -503,10 +538,11 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
 
     if (g_backend == UI_TEXT_GLUT) {
         void* font = GlutFontFor(eff);
-        glColor3f(r, g, b);
+        glColor4f(r, g, b, a); // v1.85.1: was glColor3f - the GLUT backend silently dropped the caller's alpha
         glRasterPos2f(x, baselineY);
-        for (const char* p = text; *p; p++)
-            glutBitmapCharacter(font, MapChar((unsigned char)*p));
+        const char* p = text;
+        while (*p)
+            glutBitmapCharacter(font, MapChar(NextChar(p)));
         return;
     }
 
@@ -533,8 +569,10 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
         float us = eff / kSdfHeight;
         float penX = x;
         glBegin(GL_QUADS);
-        for (const char* p = text; *p; p++) {
-            int cp = MapChar((unsigned char)*p);
+        const char* p = text; int prevCp = 0;
+        while (*p) {
+            int cp = MapChar(NextChar(p));
+            if (prevCp) penX += Kern48(face, prevCp, cp) * us;
             const SdfGlyph& gl = face.sdf[cp];
             if (gl.w > 0 && gl.h > 0) {
                 float x0 = penX + gl.xoff * us, x1 = x0 + gl.w * us;
@@ -545,7 +583,7 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
                 glTexCoord2f(gl.u0, gl.v1); glVertex2f(x0, yB);
             }
             penX += gl.adv * us;
-            if (p[1]) penX += Kern48(face, cp, (unsigned char)p[1]) * us;
+            prevCp = cp;
         }
         glEnd();
         glBindTexture(GL_TEXTURE_2D, (GLuint)prevBinding0);
@@ -572,8 +610,10 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
         glColor4f(r, g, b, a);
         float penX = x;
         glBegin(GL_QUADS);
-        for (const char* p = text; *p; p++) {
-            int cp = MapChar((unsigned char)*p);
+        const char* p = text; int prevCp = 0;
+        while (*p) {
+            int cp = MapChar(NextChar(p));
+            if (prevCp) penX += Kern48(face, prevCp, cp) * (eff / kSdfHeight);
             const stbtt_bakedchar& c = face.baked[s][cp - kFirstChar];
             float x0 = penX + c.xoff * bs, x1 = x0 + (c.x1 - c.x0) * bs;
             float yT = baselineY - c.yoff * bs, yB = yT - (c.y1 - c.y0) * bs;
@@ -584,7 +624,7 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
             glTexCoord2f(u1, v1); glVertex2f(x1, yB);
             glTexCoord2f(u0, v1); glVertex2f(x0, yB);
             penX += c.xadvance * bs;
-            if (p[1]) penX += Kern48(face, cp, (unsigned char)p[1]) * (eff / kSdfHeight);
+            prevCp = cp;
         }
         glEnd();
         glBindTexture(GL_TEXTURE_2D, (GLuint)prevBinding);

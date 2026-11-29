@@ -2549,3 +2549,22 @@ the owner's, on Windows.
   pairs and reported none, where 763 nonzero pairs per weight
   actually exist (AV -2.46 px, To -2.81 px at the reference).
   Startup now reports the pair counts. No font change.
+
+## v1.85.1 - Phase 0 source-review fixes (29 Nov)
+
+- UTF-8 iteration unified: a shared decoder (NextChar) now feeds
+  every measure and draw loop in all three backends. One
+  unsupported codepoint costs exactly one '?' everywhere; the
+  GLUT width path previously measured the raw string with
+  glutBitmapLength while its draw loop printed '?' per byte, so
+  centering drifted on non-ASCII strings. Kerning now applies
+  between decoded characters via a previous-char pattern.
+  Focused probe (GLUT backend widths): 2/3/4-byte sequences and
+  a malformed lone lead byte each price identically to the same
+  string with a literal '?'; ASCII unchanged. 6/6 pass.
+- GLUT draw honours the caller's alpha (glColor4f; was
+  glColor3f) - the three backends now agree on fading before
+  the Phase 4 animation work relies on it.
+- README: the manual build list names ui_text.cpp (and notes
+  the vendored stb_truetype.h), and the asset-folder list names
+  fonts/ with its fallback behaviour.
