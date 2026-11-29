@@ -491,7 +491,12 @@ string GraphicsRowLabel(int i) {
         case 5: return string("Piece animation: ") + (settings.anim ? "On" : "Off");
         case 6: return string("Performance overlay: ") + (settings.perf ? "On" : "Off");
         case 7: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
-        case 8: { if (settings.resw <= 0) return string("Resolution: Native"); char rb[40]; snprintf(rb, sizeof(rb), "Resolution: %dx%d", settings.resw, settings.resh); return string(rb); } // v1.82
+        case 8: { // v1.83 (plan 2.5): while a transaction is open the row shows the ATTEMPTED size and its stage - the saved preference underneath stays untouched until a commit
+            if (ResConfirmActive()) { int pw, ph; ResConfirmPendingSize(pw, ph); char rb[64];
+                if (pw <= 0) snprintf(rb, sizeof(rb), "Resolution: Native (%s)", ResConfirmPhase() == 1 ? "checking..." : "confirming...");
+                else snprintf(rb, sizeof(rb), "Resolution: %dx%d (%s)", pw, ph, ResConfirmPhase() == 1 ? "checking..." : "confirming...");
+                return string(rb); }
+            if (settings.resw <= 0) return string("Resolution: Native"); char rb[40]; snprintf(rb, sizeof(rb), "Resolution: %dx%d", settings.resw, settings.resh); return string(rb); }
         case 9: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
         case 10: return string("Renderer: ") + (settings.rich ? (RichReady() ? "Rich (Beta)" : "Rich (unavailable - Classic)") : "Classic"); // v1.41: the label follows the renderer actually in use, not just the setting
         case 11: return string("Tight culling: ") + (settings.culltight ? "On" : "Off"); // v1.55: an ordinary option now - no test label
@@ -593,13 +598,19 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             if (fullscreenOn) { text = "Plays on the whole screen."; vis = 0; cost = 0; note = "Follows your screen size"; }
             else { text = "Plays in a window."; vis = 0; cost = 0; note = "Follows your screen size"; }
             break;
-        case 8: { // v1.82: the resolution - one preference governing both modes; the honest states (a problem, the windowed cap) outrank the generic sentence
-            static char rbuf[180];
+        case 8: { // v1.83: the honest states outrank the generic sentence - a live transaction, a stored problem, the windowed cap, an over-ceiling or unoffered size (named, never a surprise), a confirmed size (no countdown), then the generic sentence
+            static char rbuf[220];
             const char* st = ResStatusText();
-            if (st[0]) { snprintf(rbuf, sizeof(rbuf), "%s", st); text = rbuf; vis = 4; cost = 3; note = "Display"; }
+            if (ResConfirmActive()) { text = ResConfirmPhase() == 1 ? "Switching the display - the new mode is being checked before you are asked." : "The new mode is on screen. Enter keeps it; Esc or the countdown running out reverts it."; vis = 4; cost = 3; note = "Display"; }
+            else if (st[0]) { snprintf(rbuf, sizeof(rbuf), "%s", st); text = rbuf; vis = 4; cost = 3; note = "Display"; }
             else if (ResWindowedCapped()) { text = "Windowed size is capped by your desktop - fullscreen can still use the full size."; vis = 4; cost = 3; note = "Display"; }
             else if (settings.resw <= 0) { text = "Native: the window is 700x700 and fullscreen uses your display's own resolution."; vis = 4; cost = 3; note = "Display"; }
-            else { snprintf(rbuf, sizeof(rbuf), "Windowed mode uses %dx%d; fullscreen switches the display to it, with a 15-second confirmation.", settings.resw, settings.resh); text = rbuf; vis = 4; cost = 3; note = "Display"; }
+            else { int cw = 0, ch = 0;
+                if (ResAboveCeiling(settings.resw, settings.resh, cw, ch)) { snprintf(rbuf, sizeof(rbuf), "Larger than your display's %dx%d - windowed use only; fullscreen will refuse it by name.", cw, ch); text = rbuf; }
+                else if (ResIsConfirmed(settings.resw, settings.resh)) { snprintf(rbuf, sizeof(rbuf), "Windowed mode uses %dx%d; fullscreen switches the display to it directly - already confirmed on this monitor.", settings.resw, settings.resh); text = rbuf; }
+                else if (!ResModeOffered(settings.resw, settings.resh)) { snprintf(rbuf, sizeof(rbuf), "Your display does not offer %dx%d - windowed use only; fullscreen will refuse it by name.", settings.resw, settings.resh); text = rbuf; }
+                else { snprintf(rbuf, sizeof(rbuf), "Windowed mode uses %dx%d; fullscreen switches the display to it, with a 15-second confirmation.", settings.resw, settings.resh); text = rbuf; }
+                vis = 4; cost = 3; note = "Display"; }
             break; }
         case 9:
             if (settings.cine) { text = "Moves the gameplay camera to a lower, closer, table-level view."; vis = 3; cost = 0; note = "None"; }
@@ -878,7 +889,7 @@ void DrawMenu() {
         TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
     else
         TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.82.1", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
+    TextCentered(winW / 2.0f, 10, "Staunton v1.83", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
     EndOverlay();
 }
 

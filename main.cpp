@@ -302,8 +302,8 @@ void LoadSettings() {
         if (errno == ENOENT) gFirstRunPending = true;
         return;
     }
-    char line[256]; // v1.82 (Rev 6, A1): was 64 - a confmon= line carries a 128-char monitor interface name; the identity is compared complete and exact, so the buffer must never truncate it
-    char monbuf[256];
+    char line[512]; // v1.83 (plan 2.8): widened from v1.82's 256 - the confmon identity is now the DisplayConfig monitorDevicePath as UTF-8; compared complete and exact, so the buffer must never truncate it
+    char monbuf[512];
     while (fgets(line, sizeof(line), f)) {
         int v;
         if (sscanf(line, "music=%d", &v) == 1) settings.musicVol = max(0, min(100, v));
@@ -338,7 +338,7 @@ void LoadSettings() {
         else if (sscanf(line, "confh=%d", &v) == 1) settings.confh = v; // v1.82
         else if (sscanf(line, "confbpp=%d", &v) == 1) settings.confbpp = v; // v1.82
         else if (sscanf(line, "confrate=%d", &v) == 1) settings.confrate = v; // v1.82
-        else if (sscanf(line, "confmon=%255[^\n\r]", monbuf) == 1) settings.confmon = monbuf; // v1.82: the complete interface name; a truncated line cannot match the pattern's full field and simply leaves the record empty (confirmation required)
+        else if (sscanf(line, "confmon=%511[^\n\r]", monbuf) == 1) settings.confmon = monbuf; // v1.82: the complete interface name; a truncated line cannot match the pattern's full field and simply leaves the record empty (confirmation required)
         else if (sscanf(line, "bench=%d", &v) == 1) settings.bench = (v != 0) ? 1 : 0; // v1.66: one-shot benchmark request (consumed at startup)
         else if (sscanf(line, "benchmatrix=%d", &v) == 1) settings.benchmatrix = (v != 0) ? 1 : 0; // v1.77: one-shot audit-matrix request (consumed with bench)
         else if (strncmp(line, "benchlabel=", 11) == 0) { strncpy(settings.benchlabel, line + 11, 63); settings.benchlabel[63] = 0; size_t bl = strlen(settings.benchlabel); while (bl && (settings.benchlabel[bl - 1] == '\n' || settings.benchlabel[bl - 1] == '\r')) settings.benchlabel[--bl] = 0; } // v1.66.1: the benchmark's build label
@@ -372,15 +372,29 @@ float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 
 bool fullscreenOn = false;
 int savedWinX = 80, savedWinY = 80, savedWinW = 700, savedWinH = 700;
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.82.1"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.83"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
 
-// ============================ v1.82: resolution ============================
-// The plan's three concepts, kept separate in code as in the document:
-// the PREFERENCE (settings.resw/resh), the APPLIED MODE (the Win32 block
-// below), and the CONFIRMATION RECORD (settings.conf*). The display-mode
-// core is Windows-only; on other builds a fullscreen resolution behaves
-// as Native (the window simply fills the display's own mode), which is
-// also all the Linux harness can exercise.
+// ============================ v1.83: resolution ============================
+// The rework (plan: Resolution_Rework_Plan_v1.83.md, Rev 3 + Rev 4
+// addendum + final guardrails). What changed from v1.82's machinery:
+// the ceiling is the monitor's PREFERRED physical mode (DisplayConfig),
+// never the largest enumerated mode; the fullscreen window is refitted
+// by a three-stage asynchronous state machine (leave -> resize -> enter,
+// each stage completing on observed state, never on assumed timing);
+// verification reads the actual display mode back with dmFields
+// validation and proves screen-space coverage on the intended monitor;
+// confirmed modes refit and verify too (only the countdown is waived,
+// and their preference save waits for verification - guardrail B);
+// captures are mandatory before any apply; rollback targets are
+// per-operation (the pending-previous for a transaction, the
+// session-original for Native / leaving / shutdown); a failed
+// restoration is a persistent recovery state, never a reported
+// "reverted"; REFUSED_CLEAN means no mode change occurred - proven by
+// read-back where a changing call was attempted (guardrail A).
+// The three concepts stay separate in code as in the plan: the
+// PREFERENCE (settings.resw/resh), the APPLIED MODE (the Win32 block),
+// the CONFIRMATION RECORD (settings.conf*). The display-mode core is
+// Windows-only; elsewhere a fullscreen resolution behaves as Native.
 
 static string gResStatus; // the last resolution problem, shown on the Resolution row until another choice succeeds
 static void ResSetStatus(const string& s) { gResStatus = s; glutPostRedisplay(); }
@@ -408,18 +422,67 @@ static bool gFsModeApplied = false;
 
 static HWND GameHwnd() { static HWND h = NULL; if (!h) h = FindWindowA(NULL, STAUNTON_WINDOW_TITLE); return h; }
 
-// Two-level enumeration (approval guardrail 1): the adapter whose
-// DeviceName matches the window's monitor gives the API device name;
-// enumerating ITS monitors with EDD_GET_DEVICE_INTERFACE_NAME gives the
-// physical monitor's persistent identity. Anything short of exactly one
-// reliable identity returns "" and confirmations are never reused.
-static bool ResResolveDevice(string& devName, string& monId) {
-    devName.clear(); monId.clear();
+static bool ResCaptureCurrent(const string& dev, ModeBuf& out) {
+    out.reset();
+    return EnumDisplaySettingsExA(dev.c_str(), ENUM_CURRENT_SETTINGS, out.dm(), 0) != 0;
+}
+
+// A read-back of the live mode with dmFields validation (addendum A5):
+// a field is trusted only when its flag says the API populated it. The
+// refresh is -1 when no concrete frequency is reported - 0/1 are the
+// DEFAULT sentinel, never a literal rate.
+struct ModeReadback { bool ok = false; int w = 0, h = 0, bpp = 0, rate = -1; };
+static ModeReadback ResReadCurrent(const string& dev) {
+    ModeReadback r;
+    ModeBuf cur;
+    if (!ResCaptureCurrent(dev, cur)) return r;
+    const DEVMODEA* d = cur.dm();
+    DWORD f = d->dmFields;
+    if (!(f & DM_PELSWIDTH) || !(f & DM_PELSHEIGHT) || !(f & DM_BITSPERPEL)) return r;
+    r.w = (int)d->dmPelsWidth; r.h = (int)d->dmPelsHeight; r.bpp = (int)d->dmBitsPerPel;
+    if ((f & DM_DISPLAYFREQUENCY) && d->dmDisplayFrequency > 1) r.rate = (int)d->dmDisplayFrequency;
+    r.ok = true;
+    return r;
+}
+static bool ResReadbackMatches(const ModeBuf& m, const ModeReadback& r) {
+    const DEVMODEA* d = m.dm();
+    return r.ok && r.w == (int)d->dmPelsWidth && r.h == (int)d->dmPelsHeight && r.bpp == (int)d->dmBitsPerPel;
+}
+static bool ResSameMode(const ModeBuf& a, const ModeBuf& b) {
+    const DEVMODEA* x = a.dm(); const DEVMODEA* y = b.dm();
+    return x->dmPelsWidth == y->dmPelsWidth && x->dmPelsHeight == y->dmPelsHeight && x->dmBitsPerPel == y->dmBitsPerPel;
+}
+
+// The monitor behind the game window, resolved once per adapter for the
+// session (plan 2.8): the persistent physical identity and the preferred
+// physical mode come from the Display Configuration path whose SOURCE
+// name matches the window monitor's GDI device name - one mechanism for
+// both, so they can never disagree about which monitor they describe.
+struct ResMonitorInfo {
+    string szDevice;      // the window monitor's GDI device name (the ChangeDisplaySettingsExA-side identity)
+    string monId;         // the target's monitorDevicePath as UTF-8; "" = unavailable or ambiguous (fail closed)
+    int prefW = 0, prefH = 0; // the target's preferred physical mode; 0 = unavailable
+};
+static map<string, ResMonitorInfo> gMonCache; // adapter DeviceName -> resolved info
+
+static bool WideToUtf8(const wchar_t* in, string& out) {
+    out.clear();
+    int need = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, in, -1, NULL, 0, NULL, NULL);
+    if (need <= 1) return false; // conversion failed (or the string was empty) - identity unavailable, never substituted (addendum A4)
+    vector<char> buf(need);
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, in, -1, buf.data(), need, NULL, NULL) != need) return false;
+    out = buf.data();
+    return true;
+}
+
+static bool ResResolveDevice(string& devName, ResMonitorInfo& info) {
+    devName.clear(); info = ResMonitorInfo();
     HWND hwnd = GameHwnd();
     if (!hwnd) return false;
     HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFOEXA mi; mi.cbSize = sizeof(mi);
     if (!mon || !GetMonitorInfoA(mon, &mi)) return false;
+    info.szDevice = mi.szDevice;
     DISPLAY_DEVICEA ad; memset(&ad, 0, sizeof(ad)); ad.cb = sizeof(ad);
     bool found = false;
     for (DWORD i = 0; EnumDisplayDevicesA(NULL, i, &ad, 0); i++) {
@@ -428,14 +491,61 @@ static bool ResResolveDevice(string& devName, string& monId) {
     }
     if (!found) return false;
     devName = ad.DeviceName; // the enumerated adapter name - the only kind ChangeDisplaySettingsExA accepts
-    DISPLAY_DEVICEA md; memset(&md, 0, sizeof(md)); md.cb = sizeof(md);
-    if (EnumDisplayDevicesA(ad.DeviceName, 0, &md, EDD_GET_DEVICE_INTERFACE_NAME) && md.DeviceID[0]) monId = md.DeviceID;
+    auto cit = gMonCache.find(devName);
+    if (cit != gMonCache.end()) { info.monId = cit->second.monId; info.prefW = cit->second.prefW; info.prefH = cit->second.prefH; return true; }
+    // The DisplayConfig walk. Buffer sizing races the topology, so an
+    // ERROR_INSUFFICIENT_BUFFER retries the whole sizing+query pair
+    // (bounded) instead of reading as "no monitor".
+    wchar_t szDevW[64];
+    MultiByteToWideChar(CP_ACP, 0, mi.szDevice, -1, szDevW, 64);
+    for (int attempt = 0; attempt < 3; attempt++) {
+        UINT32 nPaths = 0, nModes = 0;
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &nPaths, &nModes) != ERROR_SUCCESS) break;
+        vector<DISPLAYCONFIG_PATH_INFO> paths(nPaths);
+        vector<DISPLAYCONFIG_MODE_INFO> modes(nModes);
+        LONG rc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &nPaths, paths.data(), &nModes, modes.data(), NULL);
+        if (rc == ERROR_INSUFFICIENT_BUFFER) continue;
+        if (rc != ERROR_SUCCESS) break;
+        int matches = 0; bool ambiguous = false;
+        string theId; int pw = 0, ph = 0;
+        for (UINT32 i = 0; i < nPaths; i++) {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME sn; memset(&sn, 0, sizeof(sn));
+            sn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME; sn.header.size = sizeof(sn);
+            sn.header.adapterId = paths[i].sourceInfo.adapterId; sn.header.id = paths[i].sourceInfo.id;
+            if (DisplayConfigGetDeviceInfo(&sn.header) != ERROR_SUCCESS) continue;
+            if (wcscmp(sn.viewGdiDeviceName, szDevW) != 0) continue;
+            DISPLAYCONFIG_TARGET_DEVICE_NAME tn; memset(&tn, 0, sizeof(tn));
+            tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME; tn.header.size = sizeof(tn);
+            tn.header.adapterId = paths[i].targetInfo.adapterId; tn.header.id = paths[i].targetInfo.id;
+            if (DisplayConfigGetDeviceInfo(&tn.header) != ERROR_SUCCESS) continue;
+            string idu;
+            if (!WideToUtf8(tn.monitorDevicePath, idu)) continue;
+            DISPLAYCONFIG_TARGET_PREFERRED_MODE pm; memset(&pm, 0, sizeof(pm));
+            pm.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE; pm.header.size = sizeof(pm);
+            pm.header.adapterId = paths[i].targetInfo.adapterId; pm.header.id = paths[i].targetInfo.id;
+            int tw = 0, th = 0;
+            if (DisplayConfigGetDeviceInfo(&pm.header) == ERROR_SUCCESS && pm.width > 0 && pm.height > 0) { tw = (int)pm.width; th = (int)pm.height; }
+            if (matches == 0) { theId = idu; pw = tw; ph = th; }
+            else if (idu != theId) ambiguous = true; // a DIFFERENT physical target shares this source (clone) - fail closed, never guess
+            matches++;
+        }
+        if (matches > 0 && !ambiguous) { info.monId = theId; info.prefW = pw; info.prefH = ph; }
+        break;
+    }
+    gMonCache[devName] = info;
     return true;
 }
 
-static bool ResCaptureCurrent(const string& dev, ModeBuf& out) {
-    out.reset();
-    return EnumDisplaySettingsExA(dev.c_str(), ENUM_CURRENT_SETTINGS, out.dm(), 0) != 0;
+// The ceiling for one device (plan 2.1): its preferred physical mode,
+// else the session-original's dimensions as the conservative fallback.
+// Never the largest enumerated mode.
+static bool ResCeilingDims(const string& dev, const ResMonitorInfo& info, int& cw, int& ch) {
+    if (info.prefW > 0 && info.prefH > 0) { cw = info.prefW; ch = info.prefH; return true; }
+    auto it = gOrigModes.find(dev);
+    if (it != gOrigModes.end()) { cw = (int)it->second.dm()->dmPelsWidth; ch = (int)it->second.dm()->dmPelsHeight; return true; }
+    ModeReadback r = ResReadCurrent(dev);
+    if (r.ok) { cw = r.w; ch = r.h; return true; }
+    return false;
 }
 
 // Candidate selection (plan section 5 + Rev 6 A3): fields are trusted
@@ -465,75 +575,296 @@ static bool ResFindCandidate(const string& dev, int w, int h, ModeBuf& out, int&
     return have;
 }
 
+// A resolution change never moves the monitor in the virtual desktop and
+// never rotates it (plan 2.6): both fields are stripped from every
+// candidate before it is tested, applied or restored.
+static void ResStripFields(ModeBuf& m) { m.dm()->dmFields &= ~(DM_POSITION | DM_DISPLAYORIENTATION); }
 static bool ResTestMode(const string& dev, ModeBuf& m) {
+    ResStripFields(m);
     return ChangeDisplaySettingsExA(dev.c_str(), m.dm(), NULL, CDS_TEST, NULL) == DISP_CHANGE_SUCCESSFUL;
 }
 static bool ResApplyModeRaw(const string& dev, ModeBuf& m) {
-    m.dm()->dmFields &= ~DM_POSITION; // approval guardrail 2: a resolution change never moves the monitor in the virtual desktop
+    ResStripFields(m);
     return ChangeDisplaySettingsExA(dev.c_str(), m.dm(), NULL, CDS_FULLSCREEN, NULL) == DISP_CHANGE_SUCCESSFUL;
 }
 static bool ResRestoreModeRaw(const string& dev, ModeBuf& m) {
-    m.dm()->dmFields &= ~DM_POSITION;
+    ResStripFields(m);
     return ChangeDisplaySettingsExA(dev.c_str(), m.dm(), NULL, 0, NULL) == DISP_CHANGE_SUCCESSFUL;
 }
-static void ResCaptureOriginal(const string& dev) { // before the changing call, never after (Rev 6 A4)
-    if (gOrigModes.find(dev) == gOrigModes.end()) { ModeBuf cur; if (ResCaptureCurrent(dev, cur)) gOrigModes[dev] = cur; }
+// A restore counts as successful only when a field-validated read-back
+// shows the target mode actually active (addendum A5) - an API success
+// return alone never clears a recovery or completes a rollback.
+static bool ResTryRestoreChecked(const string& dev, const ModeBuf& targetIn) {
+    ModeBuf t = targetIn;
+    if (!ResRestoreModeRaw(dev, t)) return false;
+    return ResReadbackMatches(targetIn, ResReadCurrent(dev));
+}
+static bool ResCaptureOriginal(const string& dev) { // before the changing call, never after (Rev 6 A4); v1.83: the result is reported - capture is a precondition, not a courtesy (plan 2.7)
+    if (gOrigModes.find(dev) != gOrigModes.end()) return true;
+    ModeBuf cur;
+    if (!ResCaptureCurrent(dev, cur)) return false;
+    gOrigModes[dev] = cur;
+    return true;
 }
 static void ResRegisterAtexit() {
     static bool done = false;
     if (!done) { done = true; atexit(RestoreAllDisplayModes); }
 }
+
+// The confirmation-record match (plan 2.3's rate rule): an explicit
+// candidate rate must equal the record exactly; a DEFAULT-policy
+// candidate pre-matches only a DEFAULT record - against a record
+// holding an effective rate its landing rate is unknowable in advance,
+// so it runs the transaction and re-records.
+static bool ResRecordMatches(const string& monId, int w, int h, int bpp, int rateId) {
+    if (monId.empty() || settings.confmon != monId || settings.confw != w || settings.confh != h || settings.confbpp != bpp) return false;
+    if (rateId > 0) return settings.confrate == rateId;
+    return settings.confrate == -1;
+}
 #endif // _WIN32
 
-// The pending confirmation transaction. The pending values live HERE,
-// never in settings, until Enter commits them through a checked save -
-// so no ordinary save path (GraphicsAdjust's included) can commit them.
-enum ResTxState { RTX_NONE, RTX_VERIFYING, RTX_ARMED, RTX_PENDING };
+// The three UI queries share one cached lookup: the row's description
+// renders every frame while the row is selected, and a candidate
+// enumeration per frame would be real churn. The cache refreshes at
+// most twice a second; the APPLY paths never use it - they resolve and
+// enumerate fresh, on the click.
+#ifdef _WIN32
+struct ResQueryCache { int w = -1, h = -1; bool offered = false, confirmed = false, above = false; int cw = 0, ch = 0; DWORD tick = 0; };
+static void ResQueryMode(int w, int h, ResQueryCache& q) {
+    DWORD now = GetTickCount();
+    if (q.w == w && q.h == h && now - q.tick < 500) return;
+    q.w = w; q.h = h; q.tick = now;
+    q.offered = false; q.confirmed = false; q.above = false; q.cw = 0; q.ch = 0;
+    string dev; ResMonitorInfo info; ModeBuf cand; int bpp = 0, rateId = 0;
+    if (!ResResolveDevice(dev, info)) return;
+    if (ResCeilingDims(dev, info, q.cw, q.ch) && (w > q.cw || h > q.ch)) { q.above = true; return; }
+    if (!ResFindCandidate(dev, w, h, cand, bpp, rateId)) return;
+    q.offered = true;
+    q.confirmed = ResRecordMatches(info.monId, w, h, bpp, rateId);
+}
+#endif // _WIN32
+
+bool ResIsConfirmed(int w, int h) { // the row's description shares this one rule with the apply paths (which re-derive it fresh inside ResOpenModeTx)
+#ifdef _WIN32
+    static ResQueryCache q; ResQueryMode(w, h, q); return q.confirmed;
+#else
+    (void)w; (void)h; return false;
+#endif
+}
+bool ResModeOffered(int w, int h) {
+#ifdef _WIN32
+    static ResQueryCache q; ResQueryMode(w, h, q); return q.offered;
+#else
+    (void)w; (void)h; return false;
+#endif
+}
+bool ResAboveCeiling(int w, int h, int& ceilW, int& ceilH) {
+    ceilW = 0; ceilH = 0;
+#ifdef _WIN32
+    static ResQueryCache q; ResQueryMode(w, h, q); ceilW = q.cw; ceilH = q.ch; return q.above;
+#else
+    (void)w; (void)h; return false;
+#endif
+}
+
+#ifdef _WIN32
+// The restoration recovery state (plan 2.7): entered when a restore
+// call fails or its read-back disagrees. It holds the device and THE
+// FAILED OPERATION'S target - never a global default - and retries on
+// the frame tick until a checked restore lands. While it is active no
+// new resolution transaction may open.
+struct ResRecovery {
+    bool active = false;
+    string device;
+    ModeBuf target;
+    chrono::steady_clock::time_point nextTry;
+};
+static ResRecovery gRecovery;
+static const char* RES_RECOVERY_STATUS = "Your previous resolution could not be restored - still trying. Resolution changes are paused.";
+static void ResEnterRecovery(const string& dev, const ModeBuf& target) {
+    gRecovery.active = true;
+    gRecovery.device = dev;
+    gRecovery.target = target;
+    gRecovery.nextTry = chrono::steady_clock::now() + chrono::seconds(1);
+    ResSetStatus(RES_RECOVERY_STATUS);
+}
+static void ResRecoveryTick() {
+    if (!gRecovery.active) return;
+    if (chrono::steady_clock::now() < gRecovery.nextTry) return;
+    gRecovery.nextTry = chrono::steady_clock::now() + chrono::seconds(1);
+    string dev = gRecovery.device;
+    if (ResTryRestoreChecked(dev, gRecovery.target)) {
+        ModeBuf landed = gRecovery.target;
+        gRecovery.active = false;
+        if (gFsDevice == dev) { // refresh the applied-mode bookkeeping for what actually landed
+            auto it = gOrigModes.find(dev);
+            gFsModeApplied = !(it != gOrigModes.end() && ResSameMode(it->second, landed));
+        }
+        ResSetStatus("Your display resolution has been restored.");
+    }
+}
+#endif // _WIN32
+
+// The pending transaction. The pending values live HERE, never in
+// settings, until a commit saves them through a checked save - so no
+// ordinary save path can commit them. v1.83 states: REFIT (the
+// three-stage window refit), VERIFYING (mode + coverage proof), ARMED
+// (verified, the prompt drawn but not yet presented), PENDING (the
+// countdown, running from presentation). Kinds: ROW (a change while
+// fullscreen), ENTRY (a custom preference applied on fullscreen
+// entry), NATIVE (restoring the session-original in fullscreen),
+// FINISH (a refit-only completion after a rollback - the mode is
+// already where it belongs; only the window must catch up).
+enum ResTxState { RTX_NONE, RTX_REFIT, RTX_VERIFYING, RTX_ARMED, RTX_PENDING };
+enum ResTxKind { TK_ROW, TK_ENTRY, TK_NATIVE, TK_FINISH };
 struct ResTx {
     ResTxState state = RTX_NONE;
-    string device, monId;
-    int w = 0, h = 0, bpp = 0, rateId = 0;
-    bool fromFullscreenChange = false; // the resolution was changed while already fullscreen (Esc restores the old preference too - trivially true here, since settings were never overwritten)
-    int oldResw = 0, oldResh = 0;      // the preference as it was when the transaction opened - the commit path's rollback target on a failed save
+    ResTxKind kind = TK_ROW;
+    bool confirmed = false; // the record matched at open: the countdown is waived, the refit and verification are NOT (plan 2.4)
+    string device, szDevice, monId;
+    int w = 0, h = 0, bpp = 0, rateId = 0; // rateId: the requested refresh POLICY (-1 = DEFAULT, the driver chooses)
+    int effRate = -1;                     // the effective rate read back at verification (-1 = not reported)
+    int oldResw = 0, oldResh = 0;         // the preference as it was when the transaction opened
     int oldConfW = 0, oldConfH = 0, oldConfBpp = 0, oldConfRate = 0; string oldConfMon; // the record as it was, for the failed-save rollback
-    chrono::steady_clock::time_point verifyDeadline, deadline;
+    int refitStage = 0; bool refitCalled = false; // 0 LEAVE, 1 RESIZE, 2 ENTER - each issues its call once and completes on observed state
+    chrono::steady_clock::time_point refitDeadline, verifyDeadline, deadline;
+    string pendingStatus; // TK_FINISH: the failure wording to show once the window has caught up ("" = stay silent, e.g. an Esc rollback)
 #ifdef _WIN32
-    ModeBuf prevMode; bool prevValid = false; // the mode active immediately before this transaction (captured before the changing call)
-    ModeBuf appliedMode;                      // the candidate that was applied (kept for the commit path's bookkeeping)
+    ModeBuf prevMode; bool prevValid = false; // the mode active immediately before this transaction (captured before the changing call - mandatory, plan 2.7)
+    ModeBuf appliedMode;                      // the candidate that was applied
 #endif
 };
 static ResTx gTx;
 
 bool ResConfirmActive() { return gTx.state != RTX_NONE; }
-int ResConfirmPhase() { return gTx.state == RTX_NONE ? 0 : gTx.state == RTX_VERIFYING ? 1 : 2; }
-void ResConfirmPendingSize(int& w, int& h) { w = gTx.w; h = gTx.h; }
+int ResConfirmPhase() { return gTx.state == RTX_NONE ? 0 : (gTx.state == RTX_REFIT || gTx.state == RTX_VERIFYING) ? 1 : 2; }
+void ResConfirmPendingSize(int& w, int& h) { if (gTx.kind == TK_NATIVE) { w = 0; h = 0; } else { w = gTx.w; h = gTx.h; } }
 int ResConfirmSecondsLeft() {
     if (gTx.state != RTX_PENDING) return 15;
     double s = chrono::duration<double>(gTx.deadline - chrono::steady_clock::now()).count();
     int v = (int)ceil(s); return v < 0 ? 0 : v > 15 ? 15 : v;
 }
 
-static void ResRollback(const string& status) {
 #ifdef _WIN32
-    if (gTx.prevValid) ResRestoreModeRaw(gTx.device, gTx.prevMode);
-#endif
-    gTx.state = RTX_NONE;
-    if (!status.empty()) ResSetStatus(status);
+// Starts the refit stages toward the transaction's current (w,h).
+static void ResTxBeginRefit() {
+    gTx.state = RTX_REFIT;
+    gTx.refitStage = 0;
+    gTx.refitCalled = false;
+    gTx.refitDeadline = chrono::steady_clock::now() + chrono::seconds(2);
     glutPostRedisplay();
 }
 
+// Rolls the transaction back to its pending-previous mode: a CHECKED
+// restore, then a refit-only FINISH pass so the window catches up with
+// the restored mode while the game stays fullscreen. A failed restore
+// is never called "reverted" - it enters the recovery state with the
+// pending-previous as its target (plan 2.7's table).
+static void ResTxRollbackStart(const string& reason) {
+    string dev = gTx.device;
+    ModeBuf prev = gTx.prevMode;
+    bool prevOk = gTx.prevValid;
+    if (!prevOk || !ResTryRestoreChecked(dev, prev)) { gTx.state = RTX_NONE; ResEnterRecovery(dev, prev); return; }
+    int pw = (int)prev.dm()->dmPelsWidth, ph = (int)prev.dm()->dmPelsHeight;
+    bool wasApplied = true; // after a successful rollback the applied state is whatever prev is relative to the device original
+    auto it = gOrigModes.find(dev);
+    if (it != gOrigModes.end() && ResSameMode(it->second, prev)) wasApplied = false;
+    gTx = ResTx();
+    gTx.kind = TK_FINISH;
+    gTx.device = dev; gTx.w = pw; gTx.h = ph;
+    gTx.pendingStatus = reason;
+    gTx.prevValid = wasApplied; // TK_FINISH borrows this field: whether a custom mode remains applied at the finish size
+    ResTxBeginRefit();
+}
+
+// Verification passed (or, for TK_FINISH, never applied). Commits the
+// transaction kind's bookkeeping - including its checked save, which
+// happens ONLY now, after the refit and verification (guardrail B).
+static void ResCommitTx() {
+    if (gTx.kind == TK_ROW && gTx.confirmed) {
+        int ow = gTx.oldResw, oh = gTx.oldResh;
+        settings.resw = gTx.w; settings.resh = gTx.h;
+        if (!SaveSettings()) {
+            settings.resw = ow; settings.resh = oh;
+            ResTxRollbackStart("Could not save - resolution unchanged."); // checked restore + the window's refit back, or recovery - never a bare mode restore
+            return;
+        }
+    } else if (gTx.kind == TK_NATIVE) {
+        int ow = gTx.oldResw, oh = gTx.oldResh;
+        settings.resw = 0; settings.resh = 0;
+        if (!SaveSettings()) {
+            settings.resw = ow; settings.resh = oh;
+            // addendum A2: the save failing after a successful restore
+            // rolls back to the pending-previous (the custom mode that
+            // was active) through the full rollback path.
+            ResTxRollbackStart("Could not save - resolution unchanged.");
+            return;
+        }
+        gFsModeApplied = false; // the desktop is back at its session-original mode
+    }
+    // TK_ENTRY (either flavour) and unconfirmed kinds have nothing to
+    // save here: an entry's preference was already persisted, and an
+    // unconfirmed ROW commits through ResConfirmAnswer instead.
+    if (gTx.kind == TK_ROW || gTx.kind == TK_ENTRY) { gFsDevice = gTx.device; gFsModeApplied = true; }
+    gTx.state = RTX_NONE;
+    gResStatus.clear();
+    glutPostRedisplay();
+}
+
+// A verification or refit failure. The wording distinguishes a mode
+// that did not take effect from a window that did not fit (plan 2.5);
+// a Native failure after its restore succeeded re-applies the
+// pending-previous instead (addendum A2).
+static void ResTxFail(const string& failKind) {
+    char buf[160];
+    if (failKind == "fit") snprintf(buf, sizeof(buf), "The window did not fit %dx%d - reverted.", gTx.w, gTx.h);
+    else snprintf(buf, sizeof(buf), "%dx%d did not take effect - reverted.", gTx.w, gTx.h);
+    string reason = buf;
+    if (gTx.kind == TK_NATIVE) {
+        // the display sits at the session-original; rolling back means
+        // re-applying the custom mode that was active before.
+        string dev = gTx.device;
+        ModeBuf prev = gTx.prevMode;
+        ModeBuf apply = prev;
+        bool ok = gTx.prevValid && ResApplyModeRaw(dev, apply) && ResReadbackMatches(prev, ResReadCurrent(dev));
+        if (!ok) { gTx.state = RTX_NONE; ResEnterRecovery(dev, prev); return; }
+        int pw = (int)prev.dm()->dmPelsWidth, ph = (int)prev.dm()->dmPelsHeight;
+        gTx = ResTx();
+        gTx.kind = TK_FINISH; gTx.device = dev; gTx.w = pw; gTx.h = ph;
+        gTx.pendingStatus = reason;
+        gTx.prevValid = true; // a custom mode is applied at the finish size
+        ResTxBeginRefit();
+        return;
+    }
+    ResTxRollbackStart(reason);
+}
+#endif // _WIN32
+
 void ResConfirmAnswer(bool keep) {
     if (gTx.state != RTX_PENDING) return; // answers count once the prompt has been presented (the gate swallows everything else meanwhile)
-    if (!keep) { ResRollback(""); return; }
-    // Commit: the preference (already-fullscreen case) and the confirmation
-    // record, through ONE checked save. A failed save rolls back exactly
-    // like Esc - and restores the previous record, never a half-written one.
-    settings.resw = gTx.w; settings.resh = gTx.h;
-    settings.confw = gTx.w; settings.confh = gTx.h; settings.confbpp = gTx.bpp; settings.confrate = gTx.rateId; settings.confmon = gTx.monId;
+    if (!keep) {
+#ifdef _WIN32
+        ResTxRollbackStart(""); // Esc: silent, exactly as v1.82
+#else
+        gTx.state = RTX_NONE;
+#endif
+        return;
+    }
+    // Commit: the preference (ROW) and/or the confirmation record,
+    // through ONE checked save. A failed save rolls back exactly like
+    // Esc - and restores the previous record, never a half-written one.
+    if (gTx.kind == TK_ROW) { settings.resw = gTx.w; settings.resh = gTx.h; }
+    settings.confw = gTx.w; settings.confh = gTx.h; settings.confbpp = gTx.bpp;
+    settings.confrate = gTx.effRate > 0 ? gTx.effRate : -1; // the EFFECTIVE rate when Windows reported one (plan 2.3)
+    settings.confmon = gTx.monId;
     if (!SaveSettings()) {
-        settings.resw = gTx.oldResw; settings.resh = gTx.oldResh; // the preference as it was when the transaction opened (for an entry transaction that IS the pending size - it was legitimately saved earlier and stays)
+        settings.resw = gTx.oldResw; settings.resh = gTx.oldResh;
         settings.confw = gTx.oldConfW; settings.confh = gTx.oldConfH; settings.confbpp = gTx.oldConfBpp; settings.confrate = gTx.oldConfRate; settings.confmon = gTx.oldConfMon;
-        ResRollback("Could not save the confirmation - reverted.");
+#ifdef _WIN32
+        ResTxRollbackStart("Could not save the confirmation - reverted.");
+#else
+        gTx.state = RTX_NONE;
+#endif
         return;
     }
 #ifdef _WIN32
@@ -550,24 +881,107 @@ void ResConfirmFramePresented() {
     if (gTx.state == RTX_ARMED) { gTx.state = RTX_PENDING; gTx.deadline = chrono::steady_clock::now() + chrono::seconds(15); }
 }
 
-void ResConfirmTick() {
-    if (gTx.state == RTX_VERIFYING) {
-        int cw = glutGet(GLUT_WINDOW_WIDTH), ch = glutGet(GLUT_WINDOW_HEIGHT);
-        // Verification (plan 5.1): the display-change and reshape events
-        // have had their chance (bounded deadline); the client size and
-        // the app's own reshape state must both agree with the new mode.
-        if (cw == gTx.w && ch == gTx.h && winW == gTx.w && winH == gTx.h) gTx.state = RTX_ARMED;
-        else if (chrono::steady_clock::now() > gTx.verifyDeadline) ResRollback("That resolution did not take effect - reverted.");
-    } else if (gTx.state == RTX_PENDING) {
-        if (chrono::steady_clock::now() > gTx.deadline) ResRollback(""); // timeout = Esc; an entry transaction leaves the game fullscreen at the restored (original) mode - Native by construction
+#ifdef _WIN32
+// The three refit stages (plan 2.2): each issues ONE FreeGLUT call,
+// returns to the event loop, and completes only on its OBSERVED state -
+// the design assumes no synchronous behaviour from any FreeGLUT build.
+// At a cold start the window is windowed, so LEAVE is satisfied
+// immediately and no exit event is ever waited for.
+static void ResRefitTick() {
+    if (chrono::steady_clock::now() > gTx.refitDeadline) {
+        if (gTx.kind == TK_FINISH) { // the mode is already correct; only the window failed to catch up - say so and stop
+            char buf[160]; snprintf(buf, sizeof(buf), "The window did not fit %dx%d - reverted.", gTx.w, gTx.h);
+            gTx.state = RTX_NONE;
+            ResSetStatus(buf);
+            return;
+        }
+        ResTxFail("fit");
+        return;
+    }
+    if (gTx.refitStage == 0) { // LEAVE
+        if (glutGet(GLUT_FULL_SCREEN) == 0) { gTx.refitStage = 1; gTx.refitCalled = false; }
+        else if (!gTx.refitCalled) { glutLeaveFullScreen(); gTx.refitCalled = true; }
+    } else if (gTx.refitStage == 1) { // RESIZE
+        if (!gTx.refitCalled) { glutReshapeWindow(gTx.w, gTx.h); gTx.refitCalled = true; }
+        else if (winW == gTx.w && winH == gTx.h) { gTx.refitStage = 2; gTx.refitCalled = false; }
+    } else { // ENTER
+        if (glutGet(GLUT_FULL_SCREEN) == 1) {
+            if (gTx.kind == TK_FINISH) { // the rollback's window catch-up is done
+                gFsDevice = gTx.device;
+                gFsModeApplied = gTx.prevValid; // borrowed at rollback start: a custom mode remains applied
+                string st = gTx.pendingStatus;
+                gTx.state = RTX_NONE;
+                if (!st.empty()) ResSetStatus(st); else gResStatus.clear();
+                glutPostRedisplay();
+                return;
+            }
+            gTx.state = RTX_VERIFYING; // verification gets a FRESH budget after the refit (plan 2.2)
+            gTx.verifyDeadline = chrono::steady_clock::now() + chrono::seconds(2);
+            glutPostRedisplay();
+            return;
+        }
+        if (!gTx.refitCalled) { glutFullScreen(); gTx.refitCalled = true; }
     }
 }
 
-void RestoreAllDisplayModes() { // the central, idempotent restoration (shutdown + atexit safeguard)
+// Verification (plan 2.3 + addendum A5): the mode read-back (fields
+// validated), the refresh rule (an explicit policy must match exactly;
+// a DEFAULT policy accepts whatever valid rate the driver landed on),
+// the client size, the app's reshape state, and real screen-space
+// coverage on the intended monitor.
+static bool ResVerifyNow(string& failKind) {
+    ModeReadback r = ResReadCurrent(gTx.device);
+    if (!r.ok || r.w != gTx.w || r.h != gTx.h || r.bpp != gTx.bpp) { failKind = "mode"; return false; }
+    if (gTx.rateId > 0 && r.rate != gTx.rateId) { failKind = "mode"; return false; }
+    gTx.effRate = r.rate;
+    int cw = glutGet(GLUT_WINDOW_WIDTH), ch = glutGet(GLUT_WINDOW_HEIGHT);
+    if (cw != gTx.w || ch != gTx.h || winW != gTx.w || winH != gTx.h) { failKind = "fit"; return false; }
+    HWND hwnd = GameHwnd();
+    if (!hwnd) { failKind = "fit"; return false; }
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXA mi; mi.cbSize = sizeof(mi);
+    if (!mon || !GetMonitorInfoA(mon, &mi)) { failKind = "fit"; return false; }
+    if (gTx.szDevice != mi.szDevice) { failKind = "fit"; return false; } // still on the intended physical monitor
+    RECT cr;
+    if (!GetClientRect(hwnd, &cr)) { failKind = "fit"; return false; }
+    POINT tl{cr.left, cr.top}, br{cr.right, cr.bottom};
+    ClientToScreen(hwnd, &tl); ClientToScreen(hwnd, &br);
+    if (tl.x != mi.rcMonitor.left || tl.y != mi.rcMonitor.top || br.x != mi.rcMonitor.right || br.y != mi.rcMonitor.bottom) { failKind = "fit"; return false; }
+    return true;
+}
+#endif // _WIN32
+
+void ResConfirmTick() {
 #ifdef _WIN32
-    if (gTx.state != RTX_NONE && gTx.prevValid) ResRestoreModeRaw(gTx.device, gTx.prevMode); // pending first (plan 5.3 order)
+    ResRecoveryTick(); // an active recovery retries on the frame tick, transaction or not
+    if (gTx.state == RTX_REFIT) { ResRefitTick(); return; }
+    if (gTx.state == RTX_VERIFYING) {
+        string failKind;
+        if (ResVerifyNow(failKind)) {
+            if (gTx.confirmed || gTx.kind == TK_NATIVE) ResCommitTx(); // verified and accepted - no countdown (plan 2.4, addendum A2)
+            else gTx.state = RTX_ARMED; // the prompt may arm; the countdown starts at its presentation
+        }
+        else if (chrono::steady_clock::now() > gTx.verifyDeadline) ResTxFail(failKind);
+        return;
+    }
+#endif
+    if (gTx.state == RTX_PENDING) {
+        if (chrono::steady_clock::now() > gTx.deadline) {
+#ifdef _WIN32
+            ResTxRollbackStart(""); // timeout = Esc; an entry transaction leaves the game fullscreen at the restored mode
+#else
+            gTx.state = RTX_NONE;
+#endif
+        }
+    }
+}
+
+void RestoreAllDisplayModes() { // the central restoration (shutdown + atexit safeguard), in addendum A3's order
+#ifdef _WIN32
+    if (gRecovery.active) { ModeBuf t = gRecovery.target; ResRestoreModeRaw(gRecovery.device, t); gRecovery.active = false; } // one best-effort attempt at an outstanding recovery target first
+    if (gTx.state != RTX_NONE && gTx.prevValid) { ModeBuf p = gTx.prevMode; ResRestoreModeRaw(gTx.device, p); } // then a live transaction's pending-previous
     gTx.state = RTX_NONE;
-    for (auto& kv : gOrigModes) ResRestoreModeRaw(kv.first, kv.second);
+    for (auto& kv : gOrigModes) { ModeBuf o = kv.second; ResRestoreModeRaw(kv.first, o); } // the ultimate objective: every changed device back to its session-original
     gFsModeApplied = false;
 #endif
 }
@@ -578,31 +992,96 @@ void ShutdownGame() {
 }
 
 #ifdef _WIN32
-// Starts a fullscreen mode application for (w,h): confirmed modes apply
-// directly; unconfirmed ones open the transaction. Returns false when
-// the mode could not be applied at all (the caller proceeds at Native).
-static bool ResBeginMode(int w, int h, bool fromFullscreenChange) {
-    string dev, monId;
-    if (!ResResolveDevice(dev, monId)) { ResSetStatus("Could not identify the display - resolution unchanged."); return false; }
+enum ResTxOpen { TXO_REFUSED, TXO_STARTED, TXO_RECOVERY };
+// Opens a ROW or ENTRY transaction for (w,h): every refusal before the
+// changing call is REFUSED_CLEAN by construction; a failed changing
+// call earns that label only when a field-validated read-back PROVES
+// the previous mode intact - otherwise the recovery state opens with
+// the pending-previous retained (guardrail A).
+static ResTxOpen ResOpenModeTx(ResTxKind kind, int w, int h) {
+    if (gRecovery.active) { ResSetStatus(RES_RECOVERY_STATUS); return TXO_REFUSED; }
+    if (gTx.state != RTX_NONE) return TXO_REFUSED; // defensive - the modal input gate already prevents a second open
+    string dev; ResMonitorInfo info;
+    if (!ResResolveDevice(dev, info)) { ResSetStatus("Could not identify the display - resolution unchanged."); return TXO_REFUSED; }
+    int cw = 0, ch = 0;
+    if (ResCeilingDims(dev, info, cw, ch) && (w > cw || h > ch)) {
+        char buf[160]; snprintf(buf, sizeof(buf), "%dx%d is larger than your display's %dx%d - not available.", w, h, cw, ch);
+        ResSetStatus(buf);
+        return TXO_REFUSED;
+    }
     ModeBuf cand; int bpp = 0, rateId = 0;
-    if (!ResFindCandidate(dev, w, h, cand, bpp, rateId) || !ResTestMode(dev, cand)) { ResSetStatus("That resolution is not supported by your display."); return false; }
-    bool confirmed = !monId.empty() && settings.confmon == monId && settings.confw == w && settings.confh == h && settings.confbpp == bpp && settings.confrate == rateId;
-    ResCaptureOriginal(dev); // before the changing call, never after
-    ModeBuf prev; bool prevOk = ResCaptureCurrent(dev, prev);
+    if (!ResFindCandidate(dev, w, h, cand, bpp, rateId)) {
+        char buf[128]; snprintf(buf, sizeof(buf), "%dx%d is not offered by your display.", w, h);
+        ResSetStatus(buf);
+        return TXO_REFUSED;
+    }
+    bool confirmed = ResRecordMatches(info.monId, w, h, bpp, rateId);
+    ModeBuf prev; // the mandatory captures, BEFORE the changing call (plan 2.7)
+    if (!ResCaptureOriginal(dev) || !ResCaptureCurrent(dev, prev)) { ResSetStatus("Could not record your current resolution - unchanged."); return TXO_REFUSED; }
     ModeBuf apply = cand;
-    if (!ResApplyModeRaw(dev, apply)) { ResSetStatus("The display refused that resolution."); return false; }
+    if (!ResTestMode(dev, apply)) {
+        char buf[128]; snprintf(buf, sizeof(buf), "Your display refused %dx%d.", w, h);
+        ResSetStatus(buf);
+        return TXO_REFUSED;
+    }
+    if (!ResApplyModeRaw(dev, apply)) {
+        if (ResReadbackMatches(prev, ResReadCurrent(dev))) {
+            char buf[128]; snprintf(buf, sizeof(buf), "Your display refused %dx%d.", w, h);
+            ResSetStatus(buf);
+            return TXO_REFUSED;
+        }
+        ResEnterRecovery(dev, prev);
+        return TXO_RECOVERY;
+    }
     ResRegisterAtexit();
-    if (confirmed) { gFsDevice = dev; gFsModeApplied = true; return true; }
-    gTx.state = RTX_VERIFYING;
-    gTx.device = dev; gTx.monId = monId; gTx.w = w; gTx.h = h; gTx.bpp = bpp; gTx.rateId = rateId;
-    gTx.fromFullscreenChange = fromFullscreenChange;
+    gTx = ResTx();
+    gTx.kind = kind; gTx.confirmed = confirmed;
+    gTx.device = dev; gTx.szDevice = info.szDevice; gTx.monId = info.monId;
+    gTx.w = w; gTx.h = h; gTx.bpp = bpp; gTx.rateId = rateId;
     gTx.oldResw = settings.resw; gTx.oldResh = settings.resh;
     gTx.oldConfW = settings.confw; gTx.oldConfH = settings.confh; gTx.oldConfBpp = settings.confbpp; gTx.oldConfRate = settings.confrate; gTx.oldConfMon = settings.confmon;
-    gTx.prevMode = prev; gTx.prevValid = prevOk;
+    gTx.prevMode = prev; gTx.prevValid = true;
     gTx.appliedMode = apply;
-    gTx.verifyDeadline = chrono::steady_clock::now() + chrono::seconds(2);
-    glutPostRedisplay();
-    return true;
+    ResTxBeginRefit();
+    return TXO_STARTED;
+}
+
+// Native while fullscreen (addendum A2): restore the session-original,
+// then the SAME refit + verification pipeline as any other mode change
+// - only the countdown is skipped. The (0,0) save happens last, at
+// commit; its failure rolls back to the pending-previous.
+static void ResBeginNativeTx() {
+    if (!gFsModeApplied) { // the desktop already runs its original mode - preference bookkeeping only
+        int ow = settings.resw, oh = settings.resh;
+        settings.resw = 0; settings.resh = 0;
+        if (!SaveSettings()) { settings.resw = ow; settings.resh = oh; ResSetStatus("Could not save - resolution unchanged."); return; }
+        gResStatus.clear();
+        return;
+    }
+    if (gRecovery.active) { ResSetStatus(RES_RECOVERY_STATUS); return; }
+    if (gTx.state != RTX_NONE) return;
+    string dev = gFsDevice;
+    auto it = gOrigModes.find(dev);
+    if (it == gOrigModes.end()) { ResSetStatus("Could not restore your display's original resolution."); return; } // unreachable under mandatory capture - and never permission to proceed as if nothing were owed
+    ModeBuf orig = it->second;
+    ModeBuf prev;
+    if (!ResCaptureCurrent(dev, prev)) { ResSetStatus("Could not record your current resolution - unchanged."); return; }
+    if (!ResTryRestoreChecked(dev, orig)) { ResEnterRecovery(dev, orig); return; } // the restoration itself failed: the recovery target IS the session-original (A2)
+    ResRegisterAtexit();
+    gTx = ResTx();
+    gTx.kind = TK_NATIVE; gTx.confirmed = true; // routes verification success straight to commit - no countdown, ever
+    gTx.device = dev;
+    HWND hwnd = GameHwnd();
+    HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : NULL;
+    MONITORINFOEXA mi; mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoA(mon, &mi)) gTx.szDevice = mi.szDevice;
+    const DEVMODEA* od = orig.dm();
+    gTx.w = (int)od->dmPelsWidth; gTx.h = (int)od->dmPelsHeight; gTx.bpp = (int)od->dmBitsPerPel;
+    gTx.rateId = ((od->dmFields & DM_DISPLAYFREQUENCY) && od->dmDisplayFrequency > 1) ? (int)od->dmDisplayFrequency : -1;
+    gTx.oldResw = settings.resw; gTx.oldResh = settings.resh;
+    gTx.prevMode = prev; gTx.prevValid = true;
+    gTx.appliedMode = orig;
+    ResTxBeginRefit();
 }
 #endif // _WIN32
 
@@ -610,51 +1089,8 @@ void ResApplyChoice(int w, int h) {
     if (benchActive) return; // the bench never reaches the menu, but the contract is absolute: no mode work during a run
     if (fullscreenOn) {
 #ifdef _WIN32
-        if (w == 0) {
-            // Native while fullscreen (plan A2): no countdown - restore the
-            // device's original mode, persist (0,0); a failed save restores
-            // the previous mode and preference.
-            int ow = settings.resw, oh = settings.resh;
-            ModeBuf cur; bool hadMode = gFsModeApplied && ResCaptureCurrent(gFsDevice, cur);
-            if (gFsModeApplied) {
-                auto it = gOrigModes.find(gFsDevice);
-                if (it == gOrigModes.end() || !ResRestoreModeRaw(gFsDevice, it->second)) { ResSetStatus("Could not restore your display's original resolution."); return; }
-                gFsModeApplied = false;
-            }
-            settings.resw = 0; settings.resh = 0;
-            if (!SaveSettings()) {
-                settings.resw = ow; settings.resh = oh;
-                if (hadMode) { ModeBuf back = cur; if (ResApplyModeRaw(gFsDevice, back)) gFsModeApplied = true; }
-                ResSetStatus("Could not save - resolution unchanged.");
-                return;
-            }
-            gResStatus.clear();
-            return;
-        }
-        // A custom size while fullscreen. If it is the confirmed mode for
-        // this display it applies directly and the new preference is saved
-        // (A2 - with rollback on save failure); otherwise the transaction
-        // opens and settings stay untouched until Enter.
-        {
-            string dev, monId; ModeBuf cand; int bpp = 0, rateId = 0;
-            bool confirmed = ResResolveDevice(dev, monId) && ResFindCandidate(dev, w, h, cand, bpp, rateId)
-                && !monId.empty() && settings.confmon == monId && settings.confw == w && settings.confh == h && settings.confbpp == bpp && settings.confrate == rateId;
-            if (confirmed) {
-                ModeBuf cur; bool hadCur = ResCaptureCurrent(dev, cur);
-                int ow = settings.resw, oh = settings.resh;
-                if (ResBeginMode(w, h, true)) { // applies directly (record matches)
-                    settings.resw = w; settings.resh = h;
-                    if (!SaveSettings()) {
-                        settings.resw = ow; settings.resh = oh;
-                        if (hadCur) { ModeBuf back = cur; ResRestoreModeRaw(dev, back); }
-                        gFsModeApplied = hadCur;
-                        ResSetStatus("Could not save - resolution unchanged.");
-                    } else gResStatus.clear();
-                }
-                return;
-            }
-        }
-        ResBeginMode(w, h, true);
+        if (w == 0) { ResBeginNativeTx(); return; }
+        ResOpenModeTx(TK_ROW, w, h); // confirmed or not is decided inside, by the one record rule; the save waits for verification (guardrail B)
         return;
 #else
         settings.resw = w; settings.resh = h; SaveSettings(); // non-Windows: fullscreen is the display's own mode - the preference is bookkeeping only
@@ -673,28 +1109,37 @@ void ResApplyChoice(int w, int h) {
     } else gResStatus.clear();
 }
 
-// Entering fullscreen with a saved custom preference: the mode goes on
-// BEFORE the window goes fullscreen (plan 5.1 order); a bench run and
-// Native never touch the display mode (plan section 6).
-static void ResEnterFullscreenMode() {
-    if (benchActive || settings.resw <= 0) return;
+// Entering fullscreen with a saved custom preference (addendum A1's
+// tri-state): 0 = NO_MODE (Native or the bench - the caller follows the
+// plain path, including its own glutFullScreen); 1 = MACHINE_OWNS (a
+// custom application is underway - the caller must NOT issue its own
+// glutFullScreen; REFIT_ENTER performs the actual entry); 2 = PLAIN
+// (refused clean, or recovery opened - enter plainly at the current
+// desktop mode; a named status is already set).
+static int ResEnterFullscreenMode() {
+    if (benchActive || settings.resw <= 0) return 0;
 #ifdef _WIN32
-    ResBeginMode(settings.resw, settings.resh, false);
+    return ResOpenModeTx(TK_ENTRY, settings.resw, settings.resh) == TXO_STARTED ? 1 : 2;
+#else
+    return 0;
 #endif
 }
 
-// Leaving fullscreen (plan 5.2): restore the current device's original
-// mode FIRST, keep its record, leave the confirmation record untouched -
-// re-entry with the confirmed mode then needs no countdown. A failed
-// restore keeps the game fullscreen and says so.
+// Leaving fullscreen (plan 5.2 + 2.7): restore the current device's
+// original mode FIRST - checked, with its read-back - keep its record,
+// leave the confirmation record untouched. A failed restore keeps the
+// game fullscreen and says so; a missing record (unreachable under
+// mandatory capture) is a failure, never permission to proceed.
 static bool ResLeaveFullscreenMode() {
 #ifdef _WIN32
     if (!gFsModeApplied) return true;
     auto it = gOrigModes.find(gFsDevice);
-    if (it == gOrigModes.end()) { gFsModeApplied = false; return true; }
+    if (it == gOrigModes.end()) { ResSetStatus("Could not restore your display resolution - still fullscreen. Try again."); return false; }
+    if (gRecovery.active && gRecovery.device == gFsDevice) ResRecoveryTick(); // one immediate retry of an outstanding recovery target before the leave's own restore
     ModeBuf orig = it->second;
-    if (!ResRestoreModeRaw(gFsDevice, orig)) { ResSetStatus("Could not restore your display resolution - still fullscreen. Try again."); return false; }
+    if (!ResTryRestoreChecked(gFsDevice, orig)) { ResSetStatus("Could not restore your display resolution - still fullscreen. Try again."); return false; }
     gFsModeApplied = false;
+    if (gRecovery.active && gRecovery.device == gFsDevice) gRecovery.active = false; // the desktop is home at its session-original - the recovery's purpose is fulfilled
 #endif
     return true;
 }
@@ -745,13 +1190,13 @@ void EnterFullscreen() {
     savedWinY = glutGet(GLUT_WINDOW_Y);
     savedWinW = glutGet(GLUT_WINDOW_WIDTH);
     savedWinH = glutGet(GLUT_WINDOW_HEIGHT);
-    ResEnterFullscreenMode(); // v1.82: the saved custom mode goes on first (plan 5.1 order); bench and Native skip it entirely
+    int entry = ResEnterFullscreenMode(); // v1.83 (addendum A1): exclusive ownership - on a machine-owned entry the state machine's REFIT_ENTER performs the actual glutFullScreen
     fullscreenOn = true;
-    glutFullScreen();
+    if (entry != 1) glutFullScreen();
 }
 
 bool LeaveFullscreen() {
-    if (!ResLeaveFullscreenMode()) return false; // v1.82 (plan 5.2): the desktop mode is restored BEFORE any window maths - a failed restore keeps the game fullscreen
+    if (!ResLeaveFullscreenMode()) return false; // the desktop mode is restored BEFORE any window maths - a failed restore keeps the game fullscreen
     fullscreenOn = false;
     int w, h; ResWindowedSizeFor(w, h); // the CURRENT selected size, recomputed against the restored work area - never the stale captured size
     glutReshapeWindow(w, h);
@@ -1252,7 +1697,7 @@ static void BenchAppendRow(string& out, const BenchSceneResult& r, int s, const 
                            int shadows, int sceneshadow, int post, int mapsize, int studymap, int culltight, int fxaaReq, int boarddetail) {
     char buf[1024];
     const char* rendererName = RichActive() ? "Rich" : "Classic";
-    snprintf(buf, sizeof(buf), "%s,%s,4,v1.82.1,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+    snprintf(buf, sizeof(buf), "%s,%s,4,v1.83,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
     out += buf;
     out += BenchCsvQ(label) + ",";
     out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
@@ -1332,7 +1777,7 @@ static void BenchFinishRun() {
             }
     } else {
         for (int s = 0; s < 4; s++)
-            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.82.1",
+            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.83",
                            settings.shadows, settings.sceneshadow, settings.post, settings.mapsize, settings.studymap, settings.culltight, settings.fxaa, settings.boarddetail);
     }
     FILE* f = benchPath ? fopen(benchPath, "a") : NULL;
@@ -1670,7 +2115,7 @@ void DisplayAll() {
         DrawPromoPicker();
         if (paused) DrawPause();
     }
-    bool resOverlayDrawn = ResConfirmPhase() != 0; // v1.82: the modal confirmation prompt draws over everything, game and menus alike
+    bool resOverlayDrawn = ResConfirmPhase() == 2; // v1.83: the prompt draws only once the mode is verified (phases: 1 = refit/checking - the row label carries that stage - 2 = awaiting the answer)
     if (resOverlayDrawn) DrawResConfirmOverlay();
     glutSwapBuffers();
     if (resOverlayDrawn) ResConfirmFramePresented(); // the countdown starts at presentation (post-swap), never at the draw call

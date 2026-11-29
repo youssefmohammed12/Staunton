@@ -2301,3 +2301,30 @@ findings needed no code: preset detection stays exact-match by the
 owner's decision, and silent save failures in ordinary settings
 changes are a broader settings-system item, parked for the UI
 remake era.
+
+## v1.83 — 2026-11-29 — Resolution rework: the fullscreen switch rebuilt
+
+Implements Resolution_Rework_Plan_v1.83.md (Rev 3 + Rev 4 addendum +
+final guardrails; four ChatGPT review rounds) after v1.82's
+fullscreen switch failed its first Windows test. The ceiling is now
+the monitor's preferred physical mode via DisplayConfig (session-
+original fallback; never the largest enumerated mode), resolved by
+matching the active path's source name to the window monitor - the
+same target supplies the persistent identity (monitorDevicePath,
+persisted losslessly as UTF-8) and fails closed on clone ambiguity.
+The window refit is a three-stage asynchronous state machine
+(leave/resize/enter, each completing on observed state).
+Verification reads the actual mode back with dmFields validation,
+applies the DEFAULT-vs-effective refresh rule, and proves
+screen-space coverage on the intended monitor. Confirmed modes
+refit and verify too; their preference save waits for verification.
+Captures are mandatory; rollback targets are per-operation; a
+failed restoration is a persistent recovery state that retries on
+the frame tick and never reports itself "reverted". Entry is
+tri-state: the state machine owns custom-mode entry exclusively.
+REFUSED_CLEAN means no mode change occurred - proven by read-back
+where a changing call was attempted. Every failure names its size.
+The windowed path is untouched. Windows-only machinery: the
+builder's Linux checks cover the builds and the windowed
+regression; the mode-switching half is proven only by the owner's
+Windows acceptance (plan section 4).
