@@ -2754,3 +2754,7 @@ Brief: UI_Phase1_Shell_Menu_Brief.md incl. section 9 + 9.6.
   Recommended clear-on-change, the v1.83 resolution
   transaction and its save guard, save-on-adjust semantics.
   ui_text.cpp untouched.
+
+## v1.88.1 - owner acceptance fixes for Phase 3 (30 Nov)
+
+Owner-reported on the ZBook: (1) hover highlight feels off from the mouse on the menu and the Settings/Graphics pages - the cursor below a row still selects it; (2) the Graphics page feels compacted. Diagnosis from source: the Phase 3 hit bands tiled symmetrically around each row's text baseline while the glyphs and the selection wash sit above it (wash centre = baseline + 7.5 ref px), so every band sat ~7.5 ref px too low - worst at the Graphics pitch of 20.16, where the band's top also cut through the glyphs and the 31-tall wash overlapped the neighbouring rows. The shell's tiles were closer ([-13, +23]) but off-centre by the same logic. Fixes: hit bands and tiles on ALL row surfaces (menu, pause, Settings, Graphics) now centre on the wash centre (layout-owned bandOff), and page washes clamp to the pitch (washH = min(31, pitch - 4)) so a highlight can never bleed into a neighbour. Graphics reserves tightened - rows start at h - 196 (was 210) and the detail block sits lower (descBase 84, meters at 44/22, reserve 96, was 117) - pitch 20.16 -> 22.05 ref px. Both layout validators assert the shifted tiling and the layout-owned reserve. No adjust, content or behaviour change.

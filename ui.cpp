@@ -913,6 +913,7 @@ struct SettingsLayout {
     float hitX0 = 0, hitX1 = 0, labelX = 0, arrowL = 0, arrowR = 0, valueCx = 0;
     float rowBase[19] = { 0 };
     float descBase = 0, descLineH = 0;
+    float regionBottom = 0, bandOff = 0, washH = 0; // v1.88.1: hit bands centre on bandOff (the wash centre), washes clamp to the pitch
     float meterLabelBase = 0, meterBlockY = 0, meterBlockW = 0, meterBlockH = 0, meterBlockPitch = 0, meterNoteBase = 0, meterOff = 0;
     float foot1Base = 0, foot2Base = 0;
 };
@@ -929,17 +930,20 @@ static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
     L.labelX = cx - 296 * s;
     L.arrowL = cx - 40 * s; L.arrowR = cx + 276 * s; // fixed by the layout - never measured from a value
     L.valueCx = (L.arrowL + L.arrowR) / 2;
-    L.descBase = 104 * s; L.descLineH = 17 * s;
-    L.meterLabelBase = 62 * s; L.meterBlockY = 40 * s;
+    L.descBase = 84 * s; L.descLineH = 16 * s; // v1.88.1: the detail block sits lower, returning height to the Graphics rows
+    L.meterLabelBase = 44 * s; L.meterBlockY = 22 * s;
     L.meterBlockW = 16 * s; L.meterBlockH = 9 * s; L.meterBlockPitch = 21 * s;
-    L.meterNoteBase = 41 * s; L.meterOff = 118 * s;
+    L.meterNoteBase = 23 * s; L.meterOff = 118 * s;
     L.foot1Base = 24 * s; L.foot2Base = 9 * s;
     float firstRow, regionBottom, maxPitch;
     if (kind == 0) { firstRow = h - 266 * s; regionBottom = 44 * s; maxPitch = 34 * s; }  // the old Settings top (winH x 0.62) and pitch cap
-    else { firstRow = h - 210 * s; regionBottom = 117 * s; maxPitch = 30 * s; }           // the old Graphics top (winH x 0.70); the bottom reserves the two-line detail area
+    else { firstRow = h - 196 * s; regionBottom = 96 * s; maxPitch = 30 * s; }            // v1.88.1: rows start higher and the detail reserve shrank (desc top ~94) - pitch 20.16 -> 22.05
+    L.regionBottom = regionBottom;
     float p = (firstRow - regionBottom) / (L.rows - 0.5f); // the last row's band must clear the reserved region below
     float minPitch = 20 * s;
     L.pitch = p < minPitch ? minPitch : p > maxPitch ? maxPitch : p;
+    L.bandOff = 7.5f * s; // the historical wash centre above the baseline - bands and washes both centre here (v1.88.1)
+    L.washH = 31 * s < L.pitch - 4 * s ? 31 * s : L.pitch - 4 * s; // a wash never reaches the neighbouring rows'' tiles
     for (int i = 0; i < L.rows; i++) L.rowBase[i] = firstRow - i * L.pitch;
     return L;
 }
@@ -981,8 +985,8 @@ static int WrapDescLines(const string& text, int w, int h, string out[2]) {
 static int PageRowAt(const SettingsLayout& L, float mx, float gy) {
     if (mx < L.hitX0 || mx > L.hitX1) return -1;
     for (int i = 0; i < L.rows; i++) {
-        float b = L.rowBase[i];
-        if (gy >= b - L.pitch / 2 && gy < b + L.pitch / 2) return i;
+        float c = L.rowBase[i] + L.bandOff; // v1.88.1: the band centres on the row's visual centre, not its baseline
+        if (gy >= c - L.pitch / 2 && gy < c + L.pitch / 2) return i;
     }
     return -1;
 }
@@ -1007,9 +1011,10 @@ static void DrawPageRow(const SettingsLayout& L, const string& label, const stri
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glColor4f(0.72f, 0.55f, 0.25f, 0.38f);
+        float wc = y + L.bandOff, wh = L.washH / 2; // v1.88.1: centred on the band centre, height clamped to the pitch
         glBegin(GL_QUADS);
-            glVertex2f(L.hitX0, y - 8 * L.s); glVertex2f(L.hitX1, y - 8 * L.s);
-            glVertex2f(L.hitX1, y + 23 * L.s); glVertex2f(L.hitX0, y + 23 * L.s);
+            glVertex2f(L.hitX0, wc - wh); glVertex2f(L.hitX1, wc - wh);
+            glVertex2f(L.hitX1, wc + wh); glVertex2f(L.hitX0, wc + wh);
         glEnd();
         glDisable(GL_BLEND);
     }
@@ -1138,16 +1143,16 @@ static void ValidateSettingsLayout() {
             if (!fail[0] && (L.hitX0 < 0 || L.hitX1 > w || L.titleBase > h || L.foot2Base < 0))
                 snprintf(fail, sizeof(fail), "kind %d geometry escapes the window", kind);
             for (int i = 1; i < L.rows && !fail[0]; i++) {
-                float prevBot = L.rowBase[i - 1] - L.pitch / 2, thisTop = L.rowBase[i] + L.pitch / 2;
+                float prevBot = L.rowBase[i - 1] + L.bandOff - L.pitch / 2, thisTop = L.rowBase[i] + L.bandOff + L.pitch / 2;
                 if (fabsf(prevBot - thisTop) > 0.6f) snprintf(fail, sizeof(fail), "kind %d hit bands do not tile exactly at row %d", kind, i);
             }
             float tol = 26 * s;
             if (!fail[0] && (L.arrowL - tol < L.hitX0 || L.arrowR + tol > L.hitX1 || L.arrowL + tol >= L.arrowR - tol))
                 snprintf(fail, sizeof(fail), "kind %d arrow zones escape the hit rect or overlap", kind);
             if (!fail[0] && kind == 1) {
-                float bandBot = L.rowBase[L.rows - 1] - L.pitch / 2;
-                if (bandBot < 117 * s - 0.6f) snprintf(fail, sizeof(fail), "last row band bottom %.0f above the detail reserve %.0f", bandBot, 117 * s);
-                else if (L.rowBase[L.rows - 1] - 8 * s < L.descBase + 12 * s - 0.6f)
+                float bandBot = L.rowBase[L.rows - 1] + L.bandOff - L.pitch / 2;
+                if (bandBot < L.regionBottom - 0.6f) snprintf(fail, sizeof(fail), "last row band bottom %.0f above the detail reserve %.0f", bandBot, L.regionBottom);
+                else if (L.rowBase[L.rows - 1] + L.bandOff - L.washH / 2 < L.descBase + 12 * s - 0.6f)
                     snprintf(fail, sizeof(fail), "last row wash crowds the description");
             }
         }
@@ -1437,8 +1442,8 @@ static int ShellStopAt(const ShellLayout& L, float mx, float gy) {
     if (mx < L.px0 + 28 * L.s || mx > L.px1 - 28 * L.s) return -1;
     for (int stop = 0; stop < L.stops; stop++) {
         if (L.kind == 0 && stop == 0) continue;
-        float b = L.rowBase[stop];
-        if (gy >= b - 13 * L.s && gy < b + 23 * L.s) return stop;
+        float c = L.rowBase[stop] + 7.5f * L.s; // v1.88.1: tile centres on the wash centre (was [-13, +23] around the baseline)
+        if (gy >= c - 18 * L.s && gy < c + 18 * L.s) return stop;
     }
     return -1;
 }
@@ -1471,16 +1476,16 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
     for (int stop = 0; stop < L.stops && !fail; stop++) {
         if (L.kind == 0 && stop == 0) continue;
         float b = L.rowBase[stop];
-        if (b - 13 * s < L.py0 || b + 23 * s > L.py1) fail = "a row tile escapes the panel";
+        if (b - 10.5f * s < L.py0 || b + 25.5f * s > L.py1) fail = "a row tile escapes the panel";
     }
     for (int stop = 1; stop < L.stops && !fail; stop++) {
         if (L.kind == 0 && stop == 1) continue; // Main's stop 1 tile starts below the cards, not below stop 0
-        float prevBottom = L.rowBase[stop - 1] - 13 * s, thisTop = L.rowBase[stop] + 23 * s;
+        float prevBottom = L.rowBase[stop - 1] - 10.5f * s, thisTop = L.rowBase[stop] + 25.5f * s;
         if (fabsf(prevBottom - thisTop) > 0.6f) fail = "row tiles do not tile exactly (overlap or gap)";
     }
     if (!fail && kind == 0) {
         if (L.cardBot < L.py0 || L.cardTop > L.py1) fail = "cards escape the panel";
-        else if (L.cardBot <= L.rowBase[1] + 23 * s) fail = "cards overlap the first row tile";
+        else if (L.cardBot <= L.rowBase[1] + 25.5f * s) fail = "cards overlap the first row tile";
         else {
             const char* lines[6] = { "Deep colours, stencil shadows,", "the original look",
                                      "Rendered light, soft shadows,", "the full room",
@@ -1657,7 +1662,7 @@ void DrawMenu() {
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
-    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.88");
+    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.88.1");
     EndOverlay();
 }
 
