@@ -2708,3 +2708,49 @@ Brief: UI_Phase1_Shell_Menu_Brief.md incl. section 9 + 9.6.
   timing/service, marker conditions. Game-over panel,
   promotion picker, perf readout and the Phase 3 pages are
   untouched.
+
+## v1.88 - UI remake Phase 3: Settings + Graphics pages
+- Both pages migrate to Manrope: plain uppercase SemiBold
+  titles (28), split label/value rows (19), descriptions (14),
+  meter labels (11) and notes (12), footers (12) - nominal
+  sizes throughout, measured via UITextWidthAtHeight.
+- One pure layout per page (ComputeSettingsLayout, kind 0/1)
+  feeds draw, hit-testing and the validator. Pitch is computed
+  from the space between the reserved regions, bounded in
+  reference px (Settings max 34, Graphics 20-30); the old
+  GraphicsPitch clamp dance and the fixed 34 are gone.
+- Rows are split columns: the label is left-anchored and the
+  value sits in a fixed right-hand column whose arrow centres
+  come from the layout, never from the value's width - cycling
+  Preset, Resolution or Renderer now moves nothing but the
+  value text. Back stays a centred, non-adjustable item. The
+  arrow nudge/pop is unchanged.
+- Hit bands are pitch tiles that meet exactly and never
+  overlap; the old RowAt bands (~33 px at a ~21 px pitch)
+  could select the wrong row in the overlap. Arrow zones use
+  the scaled 26 ref px tolerance, contained in the row band.
+  RowAt / SettingArrowCentres / DrawSettingRow / the old
+  top/pitch helpers are retired.
+- The detail area's geometry comes from the layout; a
+  description that exceeds the window wraps to a second line
+  (space reserved) instead of spilling. DrawMeter's blocks
+  stay immediate-mode quads sized by the layout.
+- The parked settings-audit fixes land, all conditional on
+  the state actually in effect: scene-shadows Off text (with
+  a "Piece map remains" note while piece shadows are
+  Projected), the neutral Rich description, and renderer-
+  conditional Off texts for Post, HDR MSAA and FXAA (Classic
+  is never described as drawing an HDR picture). Board detail
+  is cost 1 when active in Rich (it binds the board normal
+  texture; no measurement ever proved zero), note "Board
+  only"; the stale board+frame label comment is corrected.
+- A print-only [settings-layout] validator exercises every
+  conditional GraphicsRowDesc branch under controlled
+  fixtures (asserting text, Visual/Cost and note), the
+  longest labels/values against the fixed columns, exact
+  band tiling, and every description's wrap at 700x700,
+  1280x720 and 1536x864: OK at all three.
+- Behaviour frozen: every adjust path, the preset cycle and
+  Recommended clear-on-change, the v1.83 resolution
+  transaction and its save guard, save-on-adjust semantics.
+  ui_text.cpp untouched.

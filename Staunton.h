@@ -584,15 +584,11 @@ void GraphicsBack();
 void GraphicsAdjust(int dir);
 void GraphicsActivate();
 void SettingsActivate();
-float SettingsTopY();
-bool RowAt(int mx, int my, float topY, int rows, int& row, int spacing = 34); // v1.52: the main menu passes a tighter spacing - 13 rows no longer fit at 34
 void BeginOverlay();
 void EndOverlay();
 void Veil(float a);
 void RowBar(float cx, float baselineY);
 void StrokeTextCentered(float cx, float y, const char* s, float scale, float r, float g, float b, float width);
-void SettingArrowCentres(float cx, const string& label, void* font, float& leftCx, float& rightCx);
-void DrawSettingRow(float cx, float y, const string& label, bool selected, int rowIdx, void* font);
 // v1.85 (UI remake Phase 0): the text backend lives in ui_text.cpp -
 // SDF atlas + shader where the context allows, baked bitmap atlases
 // below that, GLUT as the floor. Init reports the selected backend;

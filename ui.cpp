@@ -734,7 +734,7 @@ string GraphicsRowLabel(int i) {
             else snprintf(buf, sizeof(buf), "Aniso filtering: %dx", settings.aniso);
             return string(buf);
         }
-        case 17: return string("Board detail: ") + (settings.boarddetail ? "On" : "Off"); // v1.71 (Stage 3): the generated wood relief on board + frame (Rich only)
+        case 17: return string("Board detail: ") + (settings.boarddetail ? "On" : "Off"); // v1.71 (Stage 3): the generated wood relief on the board only (Rich only; v1.71.1 limited it to the board - the frame keeps the ARM grain, which this switch does not toggle)
         case 18: return "Back";
     }
     return "";
@@ -781,7 +781,8 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             break;
         case 2:
             if (settings.sceneshadow) { text = "The room, furniture and scenery cast shadows too."; vis = 2; cost = RichActive() ? 3 : 2; }
-            else { text = "Only the pieces cast shadows - the room stays unshadowed."; vis = 0; cost = 0; note = "None"; }
+            else if (settings.shadows == 0) { text = "Nothing casts shadows - neither the room nor the pieces."; vis = 0; cost = 0; note = "None"; } // v1.88 (Phase 3, audit case 2): with piece shadows also Off, nothing casts at all
+            else { text = "Only the pieces cast shadows - the room stays unshadowed."; vis = 0; cost = 0; note = settings.shadows == 2 ? "Piece map remains" : "None"; } // v1.88: while piece shadows are Projected the shared map still runs for them - the note says so instead of claiming None
             break;
         case 3:
             if (RichActive()) {
@@ -831,7 +832,7 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else { text = "The gameplay camera sits at the standard higher, wider view."; vis = 0; cost = 0; note = "None"; }
             break;
         case 10:
-            if (RichActive()) { text = "Soft shadows and lit materials - the full modern look."; vis = 5; cost = 4; }
+            if (RichActive()) { text = "Per-pixel lighting and the Rich material-rendering path."; vis = 5; cost = 4; } // v1.88 (Phase 3, audit case 10): a rendering mode, not a quality tier - no "full modern look"
             else if (settings.rich) { text = "Rich could not start on this machine, so the game is using Classic."; vis = 5; cost = 1; }
             else { text = "The original flat look - simple shading, no soft shadows."; vis = 5; cost = 1; }
             break;
@@ -848,12 +849,16 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else { text = "No cap - frames render as fast as events and the screen allow."; vis = 1; cost = 0; note = "Most GPU work"; }
             break;
         case 13: // v1.64: Post is Rich-only finishing - under Classic (or with Rich unavailable) it does nothing, and the row says so rather than rating a picture it is not producing (the v1.57 effective-renderer rule)
-            if (!settings.post) { text = "Rich draws straight to the screen, as it always has."; vis = 0; cost = 0; }
+            if (!settings.post) { if (RichActive()) { text = "Rich draws directly to the screen without the finishing pass."; } else { text = "Post processing is a Rich-only path - inactive with Classic."; } vis = 0; cost = 0; } // v1.88 (Phase 3, audit case 13): the Off text follows the renderer actually running - under Classic there is no finishing pass to skip
             else if (RichActive()) { text = "Bloom on the brightest highlights, the tone curve and a soft vignette in one finishing pass, then FXAA smoothing."; vis = 2; cost = 2; note = "Rich only"; }
             else { text = "Only works with the Rich renderer - no effect under the current settings."; vis = 0; cost = 0; }
             break;
         case 14: // v1.69: HDR MSAA smooths the HDR picture's edges before the tone map, inside the Rich + Post path only - under anything else the row says so (the v1.57 effective-renderer rule, the Post row's pattern). The meters rate the count actually in use
-            if (settings.hdrmsaa == 0) { text = settings.fxaa ? "The HDR picture is drawn once per pixel - FXAA alone softens the edges afterwards." : "Drawn once per pixel, and FXAA is off too - edges are shown raw, with no smoothing at all."; vis = 0; cost = 0; }
+            if (settings.hdrmsaa == 0) { // v1.88 (Phase 3, audit case 14): the Off text is conditional - outside Rich + Post there is no HDR picture to describe
+                if (!settings.post || !RichActive()) { text = "HDR MSAA is used only with Rich + Post processing - inactive under the current settings."; }
+                else if (settings.fxaa) { text = "Single-sample HDR rendering - FXAA provides the finishing edge smoothing."; }
+                else { text = "Single-sample HDR rendering, with no FXAA finishing pass."; }
+                vis = 0; cost = 0; }
             else if (!settings.post || !RichActive()) { text = "Only works with Rich + Post processing - no effect under the current settings."; vis = 0; cost = 0; }
             else if (PostHdrMsaaFallback() && PostHdrMsaaEffective() == 0) { text = "This machine could not give the HDR picture a multisample target - single-sample this session."; vis = 0; cost = 0; }
             else if (PostHdrMsaaEffective() > 0 && PostHdrMsaaEffective() < settings.hdrmsaa) { text = "Running at 2x this session - the requested count could not be allocated here."; vis = 2; cost = 1; note = "Rich + Post only"; }
@@ -861,7 +866,10 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else { text = "The HDR picture is sampled four times per pixel - the cleanest edges, above all in motion."; vis = 3; cost = 2; note = "Rich + Post only"; }
             break;
         case 15: // v1.69.1: the FXAA switch the owner asked for - with HDR MSAA on, MSAA does most of the edge work and the row says so; the meters rate the pass as it runs
-            if (!settings.fxaa) { text = "The finished picture is shown exactly as the tone map leaves it - no softening pass."; vis = 0; cost = 0; }
+            if (!settings.fxaa) { // v1.88 (Phase 3, audit case 15): the tone-map sentence only where a tone map runs (Rich + Post)
+                if (settings.post && RichActive()) { text = "The finished picture is shown exactly as the tone map leaves it - no softening pass."; }
+                else { text = "FXAA applies only to Rich + Post processing - inactive under the current settings."; }
+                vis = 0; cost = 0; }
             else if (!settings.post || !RichActive()) { text = "Only works with Rich + Post processing - no effect under the current settings."; vis = 0; cost = 0; }
             else if (PostHdrMsaaEffective() > 0) { text = "A final light pass tidies the edges HDR MSAA leaves behind - MSAA does most of this work now."; vis = 1; cost = 1; note = "Rich + Post only"; }
             else { text = "A final light pass softens jagged edges in the finished picture."; vis = 2; cost = 1; note = "Rich + Post only"; }
@@ -874,7 +882,7 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             break;
         case 17: // v1.71 (Stage 3): the detail normal experiment - a generated relief from the game's own grain; Rich only, and deliberately losable
             if (!RichActive()) { text = "A faint wood relief on the board, made from the game's own grain. Rich renderer only."; vis = 0; cost = 0; note = "Rich only"; }
-            else if (settings.boarddetail) { text = "A faint wood relief on the board, made from the game's own grain - it catches the light as the camera moves."; vis = 1; cost = 0; note = "Rich only"; }
+            else if (settings.boarddetail) { text = "A faint wood relief on the board, made from the game's own grain - it catches the light as the camera moves."; vis = 1; cost = 1; note = "Board only"; } // v1.88 (Phase 3, audit case 17): cost 1 - enabling it binds the board normal texture and enables the Rich surface path; no Stage 3 measurement ever proved zero
             else { text = "The board shades from flat normals - no relief."; vis = 0; cost = 0; note = "Rich only"; }
             break;
         case 18: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
@@ -883,23 +891,340 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
     }
 }
 
+// ---------------- v1.88 (UI remake Phase 3): Settings + Graphics ----------------
+// One pure layout per page (kind 0 = Settings, 1 = Graphics),
+// computed from the window size alone; draw, hit-testing and the
+// validator all consume it. Rows are split into a left-anchored
+// label and a value in a FIXED right-hand column: the arrow
+// centres come from the layout, never from the value string's
+// width, so cycling a value moves nothing but the value text
+// (the old rows measured their arrows off the whole combined
+// string, and both arrows jumped sideways on every change).
+// Hit bands are pitch tiles: adjacent bands meet exactly and
+// never overlap (the old RowAt bands were ~33 px tall at a
+// ~21 px Graphics pitch, so a click in the overlap selected
+// the wrong row). Text is Manrope via the Phase 0 module at
+// nominal sizes; geometry scales by s = h/700, unclamped.
+struct SettingsLayout {
+    int kind = 0;
+    float s = 1;
+    int rows = 0;
+    float titleBase = 0, pitch = 0;
+    float hitX0 = 0, hitX1 = 0, labelX = 0, arrowL = 0, arrowR = 0, valueCx = 0;
+    float rowBase[19] = { 0 };
+    float descBase = 0, descLineH = 0;
+    float meterLabelBase = 0, meterBlockY = 0, meterBlockW = 0, meterBlockH = 0, meterBlockPitch = 0, meterNoteBase = 0, meterOff = 0;
+    float foot1Base = 0, foot2Base = 0;
+};
+
+static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
+    SettingsLayout L;
+    L.kind = kind;
+    float s = h / 700.0f;
+    L.s = s;
+    float cx = w / 2.0f;
+    L.rows = kind == 0 ? SETTINGS_ROWS : GRAPHICS_ROWS;
+    L.titleBase = h - 168 * s; // the old stroke titles sat at winH x 0.76
+    L.hitX0 = cx - 310 * s; L.hitX1 = cx + 310 * s;
+    L.labelX = cx - 296 * s;
+    L.arrowL = cx - 40 * s; L.arrowR = cx + 276 * s; // fixed by the layout - never measured from a value
+    L.valueCx = (L.arrowL + L.arrowR) / 2;
+    L.descBase = 104 * s; L.descLineH = 17 * s;
+    L.meterLabelBase = 62 * s; L.meterBlockY = 40 * s;
+    L.meterBlockW = 16 * s; L.meterBlockH = 9 * s; L.meterBlockPitch = 21 * s;
+    L.meterNoteBase = 41 * s; L.meterOff = 118 * s;
+    L.foot1Base = 24 * s; L.foot2Base = 9 * s;
+    float firstRow, regionBottom, maxPitch;
+    if (kind == 0) { firstRow = h - 266 * s; regionBottom = 44 * s; maxPitch = 34 * s; }  // the old Settings top (winH x 0.62) and pitch cap
+    else { firstRow = h - 210 * s; regionBottom = 117 * s; maxPitch = 30 * s; }           // the old Graphics top (winH x 0.70); the bottom reserves the two-line detail area
+    float p = (firstRow - regionBottom) / (L.rows - 0.5f); // the last row's band must clear the reserved region below
+    float minPitch = 20 * s;
+    L.pitch = p < minPitch ? minPitch : p > maxPitch ? maxPitch : p;
+    for (int i = 0; i < L.rows; i++) L.rowBase[i] = firstRow - i * L.pitch;
+    return L;
+}
+
+// The composed "Label: value" strings stay the single source
+// (SettingsRowLabel / GraphicsRowLabel); the split happens here.
+static void SplitRowLabel(const string& full, string& label, string& value) {
+    size_t p = full.find(": ");
+    if (p == string::npos) { label = full; value = ""; }
+    else { label = full.substr(0, p); value = full.substr(p + 2); }
+}
+
+// Greedy word wrap for the detail-area description: at most two
+// lines inside the window's margins, measured through the same
+// explicit-height helper the layout uses. Returns the true line
+// count (the validator asserts it never exceeds two for any
+// description the game can produce); drawing uses the first two.
+static int WrapDescLines(const string& text, int w, int h, string out[2]) {
+    float maxW = w - 64.0f * (h / 700.0f);
+    int lines = 0;
+    string cur;
+    size_t i = 0;
+    while (i <= text.size()) {
+        size_t j = text.find(' ', i);
+        string word = text.substr(i, j == string::npos ? string::npos : j - i);
+        if (!cur.empty() && UITextWidthAtHeight((cur + " " + word).c_str(), 14, 0, h) > maxW) {
+            if (lines < 2) out[lines] = cur;
+            lines++; cur = word;
+        } else {
+            cur = cur.empty() ? word : cur + " " + word;
+        }
+        if (j == string::npos) break;
+        i = j + 1;
+    }
+    if (!cur.empty()) { if (lines < 2) out[lines] = cur; lines++; }
+    return lines;
+}
+
+static int PageRowAt(const SettingsLayout& L, float mx, float gy) {
+    if (mx < L.hitX0 || mx > L.hitX1) return -1;
+    for (int i = 0; i < L.rows; i++) {
+        float b = L.rowBase[i];
+        if (gy >= b - L.pitch / 2 && gy < b + L.pitch / 2) return i;
+    }
+    return -1;
+}
+
+// One settings/graphics row on the new backend: the label at the
+// layout's left anchor, the value centred between the layout's
+// fixed arrow centres, the arrows at those centres with the
+// existing nudge/pop (Phase 4 owns any motion change). Back is
+// a non-adjustable centred item.
+static void DrawPageRow(const SettingsLayout& L, const string& label, const string& value, bool adjustable, bool selected, int rowIdx) {
+    float y = L.rowBase[rowIdx];
+    float cx = (L.hitX0 + L.hitX1) / 2;
+    int now = glutGet(GLUT_ELAPSED_TIME);
+    float nudge = 0, popL = 0, popR = 0;
+    if (selected) {
+        nudge = sinf(now * 0.006f) * 1.6f;
+        if (rowIdx == arrowPopRow && now - arrowPopStartMs < 220) {
+            float k = 1.0f - (now - arrowPopStartMs) / 220.0f;
+            if (arrowPopDir < 0) popL = -5.0f * k;
+            else if (arrowPopDir > 0) popR = 5.0f * k;
+        }
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.72f, 0.55f, 0.25f, 0.38f);
+        glBegin(GL_QUADS);
+            glVertex2f(L.hitX0, y - 8 * L.s); glVertex2f(L.hitX1, y - 8 * L.s);
+            glVertex2f(L.hitX1, y + 23 * L.s); glVertex2f(L.hitX0, y + 23 * L.s);
+        glEnd();
+        glDisable(GL_BLEND);
+    }
+    float tr = selected ? 1.0f : 0.80f, tg = selected ? 0.98f : 0.80f, tb = selected ? 0.92f : 0.74f;
+    if (!adjustable) {
+        UITextDrawCentered(cx, y, 19, 0, tr, tg, tb, 1.0f, label.c_str());
+        return;
+    }
+    float ar = selected ? 0.92f : 0.72f, ag = selected ? 0.74f : 0.74f, ab = selected ? 0.42f : 0.70f;
+    float wArrow = UITextWidth("<", 19, 0);
+    UITextDraw(L.labelX, y, 19, 0, tr, tg, tb, 1.0f, label.c_str());
+    UITextDraw(L.arrowL - wArrow / 2 - nudge + popL, y, 19, 0, ar, ag, ab, 1.0f, "<");
+    UITextDrawCentered(L.valueCx, y, 19, 0, tr, tg, tb, 1.0f, value.c_str());
+    UITextDraw(L.arrowR - wArrow / 2 + nudge + popR, y, 19, 0, ar, ag, ab, 1.0f, ">");
+}
+
+// Print-only, in the Phase 1/2 style: exercises the REAL layout
+// functions and the REAL GraphicsRowDesc under controlled
+// settings fixtures - every conditional branch of the ruled
+// descriptions (not just the startup state), the longest labels
+// and values against the fixed columns, non-overlapping hit
+// bands, and every description wrapped into the detail area.
+// Never fatal; the fixtures restore the player's settings.
+static void ValidateSettingsLayout() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    Settings savedSettings = settings;
+    int savedTheme = themeIndex;
+    char why[260] = "";
+    auto expectDesc = [&](int row, const char* wantText, int wantVis, int wantCost, const char* wantNote) {
+        if (why[0]) return;
+        const char *t, *n; int v, c;
+        GraphicsRowDesc(row, t, v, c, n);
+        if (strcmp(t, wantText) != 0 || v != wantVis || c != wantCost || strcmp(n, wantNote) != 0)
+            snprintf(why, sizeof(why), "row %d branch: got '%s' %d/%d '%s', want '%s' %d/%d '%s'", row, t, v, c, n, wantText, wantVis, wantCost, wantNote);
+    };
+    // --- the ruled conditional branches (brief 3.5) ---
+    settings.sceneshadow = 0;
+    settings.shadows = 0; expectDesc(2, "Nothing casts shadows - neither the room nor the pieces.", 0, 0, "None");
+    settings.shadows = 1; expectDesc(2, "Only the pieces cast shadows - the room stays unshadowed.", 0, 0, "None");
+    settings.shadows = 2; expectDesc(2, "Only the pieces cast shadows - the room stays unshadowed.", 0, 0, "Piece map remains");
+    settings.rich = 0; expectDesc(10, "The original flat look - simple shading, no soft shadows.", 5, 1, "");
+    settings.rich = 1;
+    if (RichActive()) expectDesc(10, "Per-pixel lighting and the Rich material-rendering path.", 5, 4, "");
+    else expectDesc(10, "Rich could not start on this machine, so the game is using Classic.", 5, 1, "");
+    settings.post = 0;
+    if (RichActive()) expectDesc(13, "Rich draws directly to the screen without the finishing pass.", 0, 0, "");
+    settings.rich = 0; expectDesc(13, "Post processing is a Rich-only path - inactive with Classic.", 0, 0, "");
+    settings.hdrmsaa = 0; settings.post = 1; settings.rich = 1;
+    if (RichActive()) {
+        settings.fxaa = 1; expectDesc(14, "Single-sample HDR rendering - FXAA provides the finishing edge smoothing.", 0, 0, "");
+        settings.fxaa = 0; expectDesc(14, "Single-sample HDR rendering, with no FXAA finishing pass.", 0, 0, "");
+        settings.fxaa = 0; expectDesc(15, "The finished picture is shown exactly as the tone map leaves it - no softening pass.", 0, 0, "");
+    }
+    settings.post = 0; settings.fxaa = 1; expectDesc(14, "HDR MSAA is used only with Rich + Post processing - inactive under the current settings.", 0, 0, "");
+    settings.fxaa = 0; expectDesc(15, "FXAA applies only to Rich + Post processing - inactive under the current settings.", 0, 0, "");
+    settings.rich = 0; settings.post = 1; settings.hdrmsaa = 0;
+    expectDesc(14, "HDR MSAA is used only with Rich + Post processing - inactive under the current settings.", 0, 0, "");
+    settings.rich = 1;
+    if (RichActive()) {
+        settings.boarddetail = 1; expectDesc(17, "A faint wood relief on the board, made from the game's own grain - it catches the light as the camera moves.", 1, 1, "Board only");
+        settings.boarddetail = 0; expectDesc(17, "The board shades from flat normals - no relief.", 0, 0, "Rich only");
+    }
+    settings.rich = 0; settings.boarddetail = 1;
+    expectDesc(17, "A faint wood relief on the board, made from the game's own grain. Rich renderer only.", 0, 0, "Rich only");
+    if (why[0]) printf("[settings-layout] branches FAIL: %s\n", why);
+
+    // --- worst-case content under fixtures ---
+    vector<pair<string, string>> parts;
+    vector<string> descs;
+    vector<string> notes;
+    auto addParts = [&](const string& full) { string a, b; SplitRowLabel(full, a, b); parts.push_back({a, b}); };
+    auto addDesc = [&](int row) { const char *t, *n; int v, c; GraphicsRowDesc(row, t, v, c, n); if (t[0]) descs.push_back(t); if (n[0]) notes.push_back(n); };
+    settings = savedSettings;
+    settings.musicVol = 100; settings.sfxVol = 100;
+    for (int sc = 0; sc < SCENE_COUNT; sc++) { settings.scene = sc;
+        for (int th = 0; th < 4; th++) { themeIndex = th;
+            for (int cs = 0; cs < 3; cs++) { settings.camSpeed = cs;
+                for (int i = 0; i < SETTINGS_ROWS; i++) addParts(SettingsRowLabel(i)); } } }
+    for (int p = 0; p < 4; p++) { // the preset row's five states
+        settings.shadows = PRESET_VALS[p][0]; settings.sceneshadow = PRESET_VALS[p][1]; settings.quality = PRESET_VALS[p][2];
+        settings.mapsize = PRESET_MAPSIZE[PRESET_VALS[p][3]]; settings.hdrmsaa = PRESET_VALS[p][4]; settings.post = PRESET_VALS[p][5];
+        settings.fxaa = PRESET_VALS[p][6]; settings.aniso = PRESET_VALS[p][7]; settings.boarddetail = PRESET_VALS[p][8];
+        settings.autopreset = 1; settings.rectier = p; addParts(GraphicsRowLabel(0));
+        settings.autopreset = 0; addParts(GraphicsRowLabel(0));
+    }
+    settings.autopreset = 0; settings.quality = (settings.quality + 1) % 3; addParts(GraphicsRowLabel(0)); // Custom
+    int iter = 0;
+    for (int rich = 0; rich < 2; rich++) for (int post = 0; post < 2; post++) for (int fx = 0; fx < 2; fx++)
+    for (int ms = 0; ms < 3; ms++) for (int sh = 0; sh < 3; sh++) for (int ss = 0; ss < 2; ss++)
+    for (int bd = 0; bd < 2; bd++) for (int an = 0; an < 4; an++, iter++) {
+        static const int msv[3] = {0, 2, 4}, anv[4] = {1, 2, 4, 8}, qv[3] = {0, 1, 2}, szv[4] = {512, 1024, 2048, 4096};
+        settings.rich = rich; settings.post = post; settings.fxaa = fx; settings.hdrmsaa = msv[ms];
+        settings.shadows = sh; settings.sceneshadow = ss; settings.boarddetail = bd; settings.aniso = anv[an];
+        settings.quality = qv[iter % 3]; settings.mapsize = szv[iter % 4]; settings.fpscap = iter % 3;
+        settings.anim = iter % 2; settings.perf = (iter / 2) % 2; settings.cine = (iter / 4) % 2;
+        settings.resw = iter % 3 == 0 ? 0 : iter % 3 == 1 ? 1280 : 1536; settings.resh = iter % 3 == 0 ? 0 : iter % 3 == 1 ? 720 : 864;
+        for (int i = 0; i < GRAPHICS_ROWS; i++) { addParts(GraphicsRowLabel(i)); addDesc(i); }
+    }
+    // the resolution transaction's descriptions cannot be fixtured
+    // (they need a live mode switch) - their texts are measured as
+    // literals, in the sizes the ladder can produce
+    descs.push_back("The new mode is on screen. Enter keeps it; Esc or the countdown running out reverts it.");
+    descs.push_back("Switching the display - the new mode is being checked before you are asked.");
+    descs.push_back("Larger than your display's 1536x864 - windowed use only; fullscreen will refuse it by name.");
+    descs.push_back("Windowed mode uses 1536x864; fullscreen switches the display to it directly - already confirmed on this monitor.");
+    sort(descs.begin(), descs.end());
+    descs.erase(unique(descs.begin(), descs.end()), descs.end());
+    const char* noteLiterals[12] = {"No measured GPU gain", "Follows your screen size", "Piece map remains", "Rich + Post only", "Classic + Rich", "Board only", "Least GPU work", "Most GPU work", "Rich only", "Negligible", "Display", "None"};
+    for (int i = 0; i < 12; i++) notes.push_back(noteLiterals[i]);
+    sort(notes.begin(), notes.end());
+    notes.erase(unique(notes.begin(), notes.end()), notes.end());
+
+    const int sizes[3][2] = {{700, 700}, {1280, 720}, {1536, 864}};
+    for (int si = 0; si < 3; si++) {
+        int w = sizes[si][0], h = sizes[si][1];
+        float s = h / 700.0f;
+        char fail[260] = "";
+        if (why[0]) snprintf(fail, sizeof(fail), "%s", why);
+        for (int kind = 0; kind < 2 && !fail[0]; kind++) {
+            SettingsLayout L = ComputeSettingsLayout(w, h, kind);
+            float maxPitch = (kind == 0 ? 34.0f : 30.0f) * s;
+            if (L.pitch < 20 * s - 0.01f || L.pitch > maxPitch + 0.01f)
+                snprintf(fail, sizeof(fail), "kind %d pitch %.1f outside [%.0f, %.0f]", kind, L.pitch, 20 * s, maxPitch);
+            if (!fail[0] && (L.hitX0 < 0 || L.hitX1 > w || L.titleBase > h || L.foot2Base < 0))
+                snprintf(fail, sizeof(fail), "kind %d geometry escapes the window", kind);
+            for (int i = 1; i < L.rows && !fail[0]; i++) {
+                float prevBot = L.rowBase[i - 1] - L.pitch / 2, thisTop = L.rowBase[i] + L.pitch / 2;
+                if (fabsf(prevBot - thisTop) > 0.6f) snprintf(fail, sizeof(fail), "kind %d hit bands do not tile exactly at row %d", kind, i);
+            }
+            float tol = 26 * s;
+            if (!fail[0] && (L.arrowL - tol < L.hitX0 || L.arrowR + tol > L.hitX1 || L.arrowL + tol >= L.arrowR - tol))
+                snprintf(fail, sizeof(fail), "kind %d arrow zones escape the hit rect or overlap", kind);
+            if (!fail[0] && kind == 1) {
+                float bandBot = L.rowBase[L.rows - 1] - L.pitch / 2;
+                if (bandBot < 117 * s - 0.6f) snprintf(fail, sizeof(fail), "last row band bottom %.0f above the detail reserve %.0f", bandBot, 117 * s);
+                else if (L.rowBase[L.rows - 1] - 8 * s < L.descBase + 12 * s - 0.6f)
+                    snprintf(fail, sizeof(fail), "last row wash crowds the description");
+            }
+        }
+        SettingsLayout L = ComputeSettingsLayout(w, h, 1);
+        float glyphW = UITextWidthAtHeight("<", 19, 0, h);
+        float labelColW = (L.arrowL - 26 * s) - L.labelX - 6 * s;
+        float valueColW = (L.arrowR - L.arrowL) - glyphW - 16 * s;
+        for (size_t i = 0; i < parts.size() && !fail[0]; i++) {
+            if (!parts[i].first.empty() && UITextWidthAtHeight(parts[i].first.c_str(), 19, 0, h) > labelColW)
+                snprintf(fail, sizeof(fail), "label '%s' wider than its column", parts[i].first.c_str());
+            else if (!parts[i].second.empty() && UITextWidthAtHeight(parts[i].second.c_str(), 19, 0, h) > valueColW)
+                snprintf(fail, sizeof(fail), "value '%s' wider than its column", parts[i].second.c_str());
+        }
+        const char* worstValues[6] = {"Recommended (Very High)", "Rich (unavailable - Classic)", "1536x864 (confirming...)", "Native (confirming...)", "8x (unavailable)", "4x (2x active)"};
+        for (int i = 0; i < 6 && !fail[0]; i++)
+            if (UITextWidthAtHeight(worstValues[i], 19, 0, h) > valueColW)
+                snprintf(fail, sizeof(fail), "worst-case value '%s' wider than its column", worstValues[i]);
+        const char* worstLabels[5] = {"Performance overlay", "Cinematic camera", "Aniso filtering", "Post processing", "Effects volume"};
+        for (int i = 0; i < 5 && !fail[0]; i++)
+            if (UITextWidthAtHeight(worstLabels[i], 19, 0, h) > labelColW)
+                snprintf(fail, sizeof(fail), "worst-case label '%s' wider than its column", worstLabels[i]);
+        for (size_t i = 0; i < descs.size() && !fail[0]; i++) {
+            string lines[2];
+            int n = WrapDescLines(descs[i], w, h, lines);
+            if (n > 2) snprintf(fail, sizeof(fail), "description wraps to %d lines: '%s'", n, descs[i].c_str());
+            // review correction: prove the wrapped lines themselves
+            // fit - a single word wider than the line bypasses the
+            // wrap condition when the current line is empty
+            float maxW = w - 64.0f * s;
+            for (int li = 0; li < n && li < 2 && !fail[0]; li++)
+                if (UITextWidthAtHeight(lines[li].c_str(), 14, 0, h) > maxW + 0.6f)
+                    snprintf(fail, sizeof(fail), "description line wider than the detail area: '%s'", lines[li].c_str());
+        }
+        if (!fail[0]) {
+            // review correction: BOTH meter labels, and every
+            // distinct note the fixtures actually produced - each
+            // note must start after the cost meter's final block
+            // and end inside the window
+            if (UITextWidthAtHeight("VISUAL IMPACT", 11, 0, h) > 170 * s ||
+                UITextWidthAtHeight("PERFORMANCE COST", 11, 0, h) > 170 * s)
+                snprintf(fail, sizeof(fail), "a meter label is wider than its span");
+            float meterCx = w / 2.0f + L.meterOff;
+            float blocksEnd = meterCx - 50 * s + 4 * L.meterBlockPitch + L.meterBlockW;
+            float noteStart = meterCx + 60 * s;
+            if (!fail[0] && noteStart < blocksEnd)
+                snprintf(fail, sizeof(fail), "meter note starts before the final block ends");
+            for (size_t i = 0; i < notes.size() && !fail[0]; i++) {
+                float end = noteStart + UITextWidthAtHeight(notes[i].c_str(), 12, 0, h);
+                if (end > w - 8 * s) snprintf(fail, sizeof(fail), "meter note '%s' runs off the window", notes[i].c_str());
+            }
+        }
+        printf("[settings-layout] %dx%d %s%s\n", w, h, fail[0] ? "FAIL: " : "OK", fail);
+        fflush(stdout);
+    }
+    settings = savedSettings;
+    themeIndex = savedTheme;
+}
+
 // v1.56: one impact meter - a label over five blocks, filled per level,
 // in the menu's gold. note (when given) sits beside the blocks.
-static void DrawMeter(float cx, float y, const char* label, int level, const char* note, void* font) {
-    TextCentered(cx, y + 17, label, font, 0.55f, 0.57f, 0.53f);
-    float x0 = cx - 50;
+// v1.88: the text is UIText and all geometry comes from the layout.
+static void DrawMeter(const SettingsLayout& L, float cx, const char* label, int level, const char* note) {
+    UITextDrawCentered(cx, L.meterLabelBase, 11, 0, 0.55f, 0.57f, 0.53f, 1.0f, label);
+    float x0 = cx - 50 * L.s;
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glBegin(GL_QUADS);
     for (int b = 0; b < 5; b++) {
-        float bx = x0 + b * 21;
+        float bx = x0 + b * L.meterBlockPitch;
         if (b < level) glColor4f(0.85f, 0.66f, 0.30f, 0.95f);
         else glColor4f(0.42f, 0.44f, 0.40f, 0.35f);
-        glVertex2f(bx, y); glVertex2f(bx + 16, y); glVertex2f(bx + 16, y + 9); glVertex2f(bx, y + 9);
+        glVertex2f(bx, L.meterBlockY); glVertex2f(bx + L.meterBlockW, L.meterBlockY);
+        glVertex2f(bx + L.meterBlockW, L.meterBlockY + L.meterBlockH); glVertex2f(bx, L.meterBlockY + L.meterBlockH);
     }
     glEnd();
     glDisable(GL_BLEND);
-    if (note && note[0]) Text(cx + 60, y + 1, note, font, 0.60f, 0.63f, 0.57f);
+    if (note && note[0]) UITextDraw(cx + 60 * L.s, L.meterNoteBase, 12, 0, 0.60f, 0.63f, 0.57f, 1.0f, note);
 }
 
 void GraphicsBack() {
@@ -971,20 +1296,11 @@ void SettingsActivate() {
     else SettingsAdjust(1);
 }
 
-float SettingsTopY() { return winH * 0.62f; }
-float GraphicsTopY() { return winH * 0.70f; }
-int GraphicsPitch() { // v1.71.1 (owner's ask): the rows breathe with the window - the pitch grows from the 22 px floor (the 700 px window, where Back just clears the explanation text) up to 30 px as the window gets taller, instead of staying cramped in a big window
-    int p = (int)((GraphicsTopY() - 116.0f) / (GRAPHICS_ROWS - 1));
-    return p < 20 ? 20 : p > 30 ? 30 : p; // v1.82: the floor was 22 - with 19 rows the formula gives ~20.7 at the default height, and a 22 floor would push Back onto the explanation text
-} // v1.50.1: with 14 rows the graphics list no longer fits under the shared settings top in a small window, so it starts higher; the settings list keeps its own top
-bool RowAt(int mx, int my, float topY, int rows, int& row, int spacing) {
-    int hy = winH - my;
-    for (int i = 0; i < rows; i++) {
-        float y = topY - i * spacing;
-        if (hy >= y - 9 && hy <= y + 24 && mx >= winW / 2 - 190 && mx <= winW / 2 + 190) { row = i; return true; }
-    }
-    return false;
-}
+// v1.88: SettingsTopY / GraphicsTopY / GraphicsPitch / RowAt are
+// retired - ComputeSettingsLayout (Phase 3 block above) owns the
+// two pages' geometry now, including the pitch (bounded 20-30
+// reference px for Graphics, capped 34 for Settings) and the
+// non-overlapping hit bands PageRowAt tests.
 
 void BeginOverlay() {
     glMatrixMode(GL_PROJECTION);
@@ -1042,47 +1358,16 @@ void StrokeTextCentered(float cx, float y, const char* s, float scale, float r, 
     glLineWidth(1);
 }
 
-void SettingArrowCentres(float cx, const string& label, void* font, float& leftCx, float& rightCx) {
-    float wLabel = (float)TextWidth(label, font);
-    float wL = (float)TextWidth("<", font), wR = (float)TextWidth(">", font);
-    float gap = (float)TextWidth("  ", font);
-    float x0 = cx - (wL + gap + wLabel + gap + wR) / 2;
-    leftCx = x0 + wL / 2;
-    rightCx = x0 + wL + gap + wLabel + gap + wR / 2;
-}
-
-// A setting row: the label centred, the < > arrows drawn separately
-// so they can move - on the selected row they breathe gently, and
-// the pressed arrow pops in its direction (v1.7.2).
-void DrawSettingRow(float cx, float y, const string& label, bool selected, int rowIdx, void* font) {
-    float leftCx, rightCx;
-    SettingArrowCentres(cx, label, font, leftCx, rightCx);
-    float wL = (float)TextWidth("<", font);
-    int now = glutGet(GLUT_ELAPSED_TIME);
-    float nudge = 0, popL = 0, popR = 0;
-    if (selected) {
-        nudge = sinf(now * 0.006f) * 1.6f;
-        if (rowIdx == arrowPopRow && now - arrowPopStartMs < 220) {
-            float k = 1.0f - (now - arrowPopStartMs) / 220.0f;
-            if (arrowPopDir < 0) popL = -5.0f * k;
-            else if (arrowPopDir > 0) popR = 5.0f * k;
-        }
-        RowBar(cx, y);
-    }
-    float tr = selected ? 1.0f : 0.72f, tg = selected ? 0.98f : 0.74f, tb = selected ? 0.92f : 0.70f;
-    float ar = selected ? 0.92f : 0.72f, ag = selected ? 0.74f : 0.74f, ab = selected ? 0.42f : 0.70f;
-    Text(leftCx - wL / 2 - nudge + popL, y, "<", font, ar, ag, ab);
-    TextCentered(cx, y, label, font, tr, tg, tb);
-    Text(rightCx - wL / 2 + nudge + popR, y, ">", font, ar, ag, ab);
-}
+// v1.88: SettingArrowCentres / DrawSettingRow are retired - the
+// Phase 3 block's DrawPageRow draws the split label/value rows
+// with the layout's fixed arrow centres.
 
 // ---------------- v1.85 (UI remake Phase 0): the menu on the new text backend ----------------
 // The menu converts alone in Phase 0: it gets its OWN row renderer
-// and arrow metrics on the UIText API, while the shared
-// DrawSettingRow / SettingArrowCentres above stay untouched for
-// Settings and Graphics until their phases. Draw and hit-testing
-// must agree, so the mouse handler's menu branch uses
-// MenuArrowCentres too.
+// and arrow metrics on the UIText API (Settings and Graphics kept
+// the shared GLUT row helpers until Phase 3 converted them too).
+// Draw and hit-testing must agree, so the mouse handler's menu
+// branch uses MenuArrowCentres too.
 // v1.86 (Phase 1): the size rises to 19 (brief 9.4) - this one
 // constant feeds the draw path AND the hit-test metrics.
 static const float MENU_TEXT_SIZE = 19.0f;
@@ -1249,7 +1534,7 @@ static void ShellWash(const ShellLayout& L, float baseline) {
     glDisable(GL_BLEND);
 }
 
-// DrawSettingRow's twin for the menu: same colours, same arrow
+// The old DrawSettingRow's twin for the menu: same colours, same arrow
 // breathing/pop - only the text calls and the wash differ.
 static void DrawMenuSettingRow(const ShellLayout& L, float y, const string& label, bool selected, int rowIdx) {
     float cx = winW / 2.0f;
@@ -1372,7 +1657,7 @@ void DrawMenu() {
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
-    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.87");
+    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.88");
     EndOverlay();
 }
 
@@ -1412,26 +1697,18 @@ void DrawControls() {
 }
 
 void DrawSettings() {
-    void* big = GLUT_BITMAP_HELVETICA_18;
-    void* small = GLUT_BITMAP_HELVETICA_12;
     BeginOverlay();
     Veil(0.62f);
-    StrokeTextCentered(winW / 2.0f, winH * 0.76f, "SETTINGS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
-    float topY = SettingsTopY();
+    SettingsLayout L = ComputeSettingsLayout(winW, winH, 0);
+    ValidateSettingsLayout();
+    UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "SETTINGS");
     for (int i = 0; i < SETTINGS_ROWS; i++) {
-        float y = topY - i * 34;
-        string label = SettingsRowLabel(i);
-        if (i < SETTINGS_ROWS - 1) {
-            DrawSettingRow(winW / 2.0f, y, label, i == settingsSel, i, big);
-        } else if (i == settingsSel) {
-            RowBar(winW / 2.0f, y);
-            TextCentered(winW / 2.0f, y, label, big, 1.0f, 0.98f, 0.92f);
-        } else {
-            TextCentered(winW / 2.0f, y, label, big, 0.72f, 0.74f, 0.70f);
-        }
+        string label, value;
+        SplitRowLabel(SettingsRowLabel(i), label, value);
+        DrawPageRow(L, label, value, i < SETTINGS_ROWS - 1, i == settingsSel, i);
     }
-    TextCentered(winW / 2.0f, 28, "Left / Right to change a setting - saved automatically", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Esc to go back", small, 0.40f, 0.42f, 0.38f);
+    UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Left / Right to change a setting - saved automatically");
+    UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Esc to go back");
     EndOverlay();
 }
 
@@ -1458,36 +1735,33 @@ void DrawResConfirmOverlay() {
 }
 
 void DrawGraphics() {
-    void* big = GLUT_BITMAP_HELVETICA_18;
-    void* small = GLUT_BITMAP_HELVETICA_12;
     BeginOverlay();
     Veil(0.62f);
-    StrokeTextCentered(winW / 2.0f, winH * 0.76f, "GRAPHICS", 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
-    float topY = GraphicsTopY(); // v1.50.1
+    SettingsLayout L = ComputeSettingsLayout(winW, winH, 1);
+    ValidateSettingsLayout();
+    UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "GRAPHICS");
     for (int i = 0; i < GRAPHICS_ROWS; i++) {
-        float y = topY - i * GraphicsPitch(); // v1.71.1: responsive pitch (22-30 by window height); RowAt is passed the same value
-        string label = GraphicsRowLabel(i);
-        if (i < GRAPHICS_ROWS - 1) {
-            DrawSettingRow(winW / 2.0f, y, label, i == graphicsSel, i, big);
-        } else if (i == graphicsSel) {
-            RowBar(winW / 2.0f, y);
-            TextCentered(winW / 2.0f, y, label, big, 1.0f, 0.98f, 0.92f);
-        } else {
-            TextCentered(winW / 2.0f, y, label, big, 0.72f, 0.74f, 0.70f);
-        }
+        string label, value;
+        SplitRowLabel(GraphicsRowLabel(i), label, value);
+        DrawPageRow(L, label, value, i < GRAPHICS_ROWS - 1, i == graphicsSel, i);
     }
-    { // v1.56: the selected option explains itself under the list - one plain sentence, then the two impact meters
+    { // v1.56: the selected option explains itself under the list - one plain sentence (wrapped to two lines by the layout when it needs them, v1.88), then the two impact meters
         const char *dt, *dnote;
         int dvis, dcost;
         GraphicsRowDesc(graphicsSel, dt, dvis, dcost, dnote);
-        if (dt[0]) TextCentered(winW / 2.0f, 88, dt, small, 0.78f, 0.80f, 0.74f);
+        if (dt[0]) {
+            string lines[2];
+            int n = WrapDescLines(dt, winW, winH, lines);
+            for (int i = 0; i < n && i < 2; i++)
+                UITextDrawCentered(winW / 2.0f, L.descBase - i * L.descLineH, 14, 0, 0.78f, 0.80f, 0.74f, 1.0f, lines[i].c_str());
+        }
         if (dvis >= 0) {
-            DrawMeter(winW / 2.0f - 118, 50, "VISUAL IMPACT", dvis, "", small);
-            DrawMeter(winW / 2.0f + 118, 50, "PERFORMANCE COST", dcost, dnote, small);
+            DrawMeter(L, winW / 2.0f - L.meterOff, "VISUAL IMPACT", dvis, "");
+            DrawMeter(L, winW / 2.0f + L.meterOff, "PERFORMANCE COST", dcost, dnote);
         }
     }
-    TextCentered(winW / 2.0f, 28, "Left / Right to change a setting - saved automatically", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Esc to go back", small, 0.40f, 0.42f, 0.38f);
+    UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Left / Right to change a setting - saved automatically");
+    UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Esc to go back");
     EndOverlay();
 }
 
@@ -1978,7 +2252,7 @@ void OnMouse(int button, int state_, int x, int y) {
                     MenuSelRef() = stop;
                     if (MenuRowIsSetting(stop)) {
                         float lc, rc;
-                        MenuArrowCentres(winW / 2.0f, MenuRowLabel(stop), lc, rc); // the menu's arrows are hit-tested on the menu text metrics, matching DrawMenuSettingRow - the shared SettingArrowCentres still serves Settings/Graphics
+                        MenuArrowCentres(winW / 2.0f, MenuRowLabel(stop), lc, rc); // the menu's arrows are hit-tested on the menu text metrics, matching DrawMenuSettingRow
                         float tol = 26.0f * (winH / 700.0f); // v1.86 review fix: the historical 52-ref-px-wide target, scaled with the layout
                         if (fabsf((float)x - lc) <= tol) MenuAdjust(-1);
                         else if (fabsf((float)x - rc) <= tol) MenuAdjust(1);
@@ -1994,30 +2268,30 @@ void OnMouse(int button, int state_, int x, int y) {
                 return;
             }
             if (ui == UI_SETTINGS) {
-                int r;
-                if (RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
+                SettingsLayout L = ComputeSettingsLayout(winW, winH, 0);
+                int r = PageRowAt(L, (float)x, (float)(winH - y));
+                if (r >= 0) {
                     settingsSel = r;
                     if (r == SETTINGS_ROWS - 1) SettingsBack();
                     else {
-                        float lc, rc;
-                        SettingArrowCentres(winW / 2.0f, SettingsRowLabel(r), GLUT_BITMAP_HELVETICA_18, lc, rc);
-                        if (fabsf((float)x - lc) <= 26) SettingsAdjust(-1);
-                        else if (fabsf((float)x - rc) <= 26) SettingsAdjust(1);
+                        float tol = 26.0f * L.s; // the historical arrow target, scaled with the layout (Phase 1's approach)
+                        if (fabsf((float)x - L.arrowL) <= tol) SettingsAdjust(-1);
+                        else if (fabsf((float)x - L.arrowR) <= tol) SettingsAdjust(1);
                     }
                 }
                 leftDown = false; dragging = false;
                 return;
             }
             if (ui == UI_GRAPHICS) {
-                int r;
-                if (RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, GraphicsPitch())) {
+                SettingsLayout L = ComputeSettingsLayout(winW, winH, 1);
+                int r = PageRowAt(L, (float)x, (float)(winH - y));
+                if (r >= 0) {
                     graphicsSel = r;
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
                     else {
-                        float lc, rc;
-                        SettingArrowCentres(winW / 2.0f, GraphicsRowLabel(r), GLUT_BITMAP_HELVETICA_18, lc, rc);
-                        if (fabsf((float)x - lc) <= 26) GraphicsAdjust(-1);
-                        else if (fabsf((float)x - rc) <= 26) GraphicsAdjust(1);
+                        float tol = 26.0f * L.s;
+                        if (fabsf((float)x - L.arrowL) <= tol) GraphicsAdjust(-1);
+                        else if (fabsf((float)x - L.arrowR) <= tol) GraphicsAdjust(1);
                     }
                 }
                 leftDown = false; dragging = false;
@@ -2073,10 +2347,14 @@ void OnPassiveMotion(int x, int y) {
         ShellLayout L = ComputeShellLayout(winW, winH, 2);
         int st = ShellStopAt(L, (float)x, (float)(winH - y));
         if (st >= 0 && st != pauseSel) { pauseSel = st; glutPostRedisplay(); }
-    } else if (ui == UI_SETTINGS && RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
-        if (r != settingsSel) { settingsSel = r; glutPostRedisplay(); }
-    } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, GraphicsPitch())) {
-        if (r != graphicsSel) { graphicsSel = r; glutPostRedisplay(); }
+    } else if (ui == UI_SETTINGS) {
+        SettingsLayout L = ComputeSettingsLayout(winW, winH, 0);
+        int r = PageRowAt(L, (float)x, (float)(winH - y));
+        if (r >= 0 && r != settingsSel) { settingsSel = r; glutPostRedisplay(); }
+    } else if (ui == UI_GRAPHICS) {
+        SettingsLayout L = ComputeSettingsLayout(winW, winH, 1);
+        int r = PageRowAt(L, (float)x, (float)(winH - y));
+        if (r >= 0 && r != graphicsSel) { graphicsSel = r; glutPostRedisplay(); }
     } else if (ui == UI_TESTS) { // v1.51
         int r = TestsRowAt(x, y);
         if (r >= 0 && r != testsSel) { testsSel = r; glutPostRedisplay(); }
