@@ -549,7 +549,7 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
     text = ""; note = ""; vis = -1; cost = 0;
     switch (i) {
         case 0: { // v1.81: the preset owns all nine graphics options; Recommended is described as what it is, with the RESOLVED tier's meters - it must not fall through to the tier's own text just because the values match it
-            if (IsRecommended()) { int p = settings.rectier; text = "Chosen for your graphics hardware, from the renderer it reports. Change any option below and the choice becomes yours."; if (p == 3) { vis = 5; cost = 5; } else if (p == 2) { vis = 4; cost = RichActive() ? 5 : 3; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; } break; }
+            if (IsRecommended()) { int p = settings.rectier; text = "Recommended for your hardware and display size. Change any of the nine quality options and it is yours."; if (p == 3) { vis = 5; cost = 5; } else if (p == 2) { vis = 4; cost = RichActive() ? 5 : 3; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; } break; } // v1.82.1: the wording now matches the behaviour (post-push review) - the guess uses the display size as well as the renderer, and only the nine bundled options hand control back; kept shorter than the line it replaces so it fits the description row
             int p = CurrentPreset();
             if (p < 0) { text = "Your own mix of the nine options below."; break; }
             text = "Sets all nine graphics options below in one go.";
@@ -878,7 +878,7 @@ void DrawMenu() {
         TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
     else
         TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.82", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
+    TextCentered(winW / 2.0f, 10, "Staunton v1.82.1", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
     EndOverlay();
 }
 

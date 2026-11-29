@@ -2287,3 +2287,17 @@ writes the v1.81 Low bundle + autopreset exactly as before; a Garden
 capture renders clean. Everything display-mode is Windows-only by
 construction - the owner's Windows acceptance list in the plan is
 the proof for that half, as the plan states.
+
+## v1.82.1 — 2026-11-29 — Recommended description wording (post-push v1.81 implementation review)
+
+One sentence: the Recommended preset description claimed the guess
+came "from the renderer it reports" and that changing "any option"
+hands control back. Both were wrong - the guess also uses the
+display size, and only the nine bundled options clear Recommended.
+Now: "Recommended for your hardware and display size. Change any of
+the nine quality options and it is yours." (Shorter than the line it
+replaces, so it fits the description row.) The same review's other
+findings needed no code: preset detection stays exact-match by the
+owner's decision, and silent save failures in ordinary settings
+changes are a broader settings-system item, parked for the UI
+remake era.
