@@ -572,10 +572,7 @@ void UITextShutdown() {
 
 UITextBackend UITextActiveBackend() { return g_backend; }
 
-float UITextWidth(const char* text, float sizePx, int weight) {
-    if (!text) return 0.0f;
-    if (weight < 0 || weight >= kWeights) weight = 0;
-    float eff = EffectiveSize(sizePx);
+static float WidthAtEff(const char* text, int weight, float eff) {
     if (g_backend == UI_TEXT_GLUT) {
         // measured through the SAME decoded sequence the draw loop
         // emits (v1.85.1: glutBitmapLength on the raw string priced
@@ -589,6 +586,24 @@ float UITextWidth(const char* text, float sizePx, int weight) {
     }
     bool useBitmap = g_backend == UI_TEXT_BITMAP || SmallTextBitmap(eff);
     return StringAdvance(g_faces[weight], weight, text, eff, useBitmap);
+}
+
+float UITextWidth(const char* text, float sizePx, int weight) {
+    if (!text) return 0.0f;
+    if (weight < 0 || weight >= kWeights) weight = 0;
+    return WidthAtEff(text, weight, EffectiveSize(sizePx));
+}
+
+// v1.87 (Phase 2): the same measurement with the effective size
+// computed from an explicit window height instead of the live
+// winH - for layout code that must measure for a size other
+// than the running window (the HUD layout validator). Same
+// advance path, same SmallTextBitmap predicate; only the
+// height behind the effective size differs.
+float UITextWidthAtHeight(const char* text, float sizePx, int weight, int h) {
+    if (!text) return 0.0f;
+    if (weight < 0 || weight >= kWeights) weight = 0;
+    return WidthAtEff(text, weight, sizePx * (h / 700.0f));
 }
 
 void UITextDraw(float x, float baselineY, float sizePx, int weight,

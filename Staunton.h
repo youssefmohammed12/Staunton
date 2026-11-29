@@ -604,6 +604,7 @@ UITextBackend UITextActiveBackend();
 void UITextDraw(float x, float baselineY, float sizePx, int weight, float r, float g, float b, float a, const char* text);
 void UITextDrawCentered(float cx, float baselineY, float sizePx, int weight, float r, float g, float b, float a, const char* text);
 float UITextWidth(const char* text, float sizePx, int weight);
+float UITextWidthAtHeight(const char* text, float sizePx, int weight, int h); // v1.87: measure as if the window were h px tall
 void DrawMenu();
 void DrawControls();
 void DrawSettings();

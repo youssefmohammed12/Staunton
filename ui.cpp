@@ -30,6 +30,155 @@ string ClockText(float seconds) {
 
 int PromoX0() { return (winW - (4 * 64 + 3 * 8)) / 2; }
 
+
+// ---------------- v1.87 (UI remake Phase 2): the HUD ----------------
+// Content is gathered by DrawHUD first; ComputeHUDLayout only
+// measures (through UITextWidthAtHeight, at the layout's own
+// height) and computes geometry - no GL, no glutGet, no state.
+// Text sizes are NOMINAL reference sizes; the text module
+// scales them by window height itself. Geometry scales by
+// s = h/700, unclamped, as the Phase 1 shell does.
+const float kSidePlateRefW = 236.0f; // reference width; the validator below proves the widest content fits it
+
+struct HUDContent {
+    string nameW, nameB, clockW, clockB;
+    string status;             // empty = no status plate
+    string evalLine, matLine, clockThemeLine;
+    vector<string> moveRows;   // oldest first; the last is the newest displayed row
+    bool expanded = false;
+};
+
+struct HUDLayout {
+    float s = 1;
+    float plateH = 0, marginX = 0, topMargin = 0;
+    float wX0 = 0, wW = 0, bX0 = 0, bW = 0, plateTop = 0, nameBase = 0, clockBase = 0;
+    float statusW = 0, statusBot = 0, statusBase = 0;
+    float sideX0 = 0, sideX1 = 0, sideTop = 0, sideBot = 0, sideInnerW = 0;
+    float firstRowBase = 0, rowPitch = 0;
+    float collapsedH = 0;
+};
+
+static float HUDClockPlateW(const string& name, const string& clk, int h, float s) {
+    float need = UITextWidthAtHeight(name.c_str(), 13, 0, h) + 18 * s
+               + UITextWidthAtHeight(clk.c_str(), 21, 1, h) + 28 * s;
+    float minW = 176 * s;
+    return need > minW ? need : minW;
+}
+
+static HUDLayout ComputeHUDLayout(int w, int h, const HUDContent& c) {
+    HUDLayout L;
+    float s = h / 700.0f;
+    L.s = s;
+    L.plateH = 38 * s; L.marginX = 10 * s; L.topMargin = 12 * s;
+    L.plateTop = h - L.topMargin;
+    L.nameBase = L.plateTop - L.plateH + 15 * s;
+    L.clockBase = L.nameBase;
+    L.wW = HUDClockPlateW(c.nameW, c.clockW, h, s);
+    L.bW = HUDClockPlateW(c.nameB, c.clockB, h, s);
+    L.wX0 = L.marginX;
+    L.bX0 = w - L.marginX - L.bW;
+    // status plate: bottom edge 26 ref, height 32 ref, baseline +11
+    L.statusBot = 26 * s;
+    L.statusBase = L.statusBot + 11 * s;
+    L.statusW = c.status.empty() ? 0 : UITextWidthAtHeight(c.status.c_str(), 16, 0, h) + 32 * s;
+    // side plate
+    L.sideTop = h - 62 * s;
+    L.sideX1 = w - 10 * s;
+    L.sideX0 = L.sideX1 - kSidePlateRefW * s;
+    L.sideInnerW = kSidePlateRefW * s - 28 * s;
+    L.rowPitch = 18 * s;
+    L.firstRowBase = L.sideTop - 24 * s;
+    L.collapsedH = (c.matLine.empty() ? 34 : 52) * s;
+    float height;
+    if (!c.expanded) height = L.collapsedH;
+    else {
+        int rows = 1 + (c.matLine.empty() ? 0 : 1) + 1 + (int)c.moveRows.size();
+        height = (16 + 20) * s + rows * L.rowPitch + (c.moveRows.empty() ? 0 : 8 * s);
+    }
+    L.sideBot = L.sideTop - height;
+    if (L.sideBot < 8 * s) L.sideBot = 8 * s;
+    return L;
+}
+
+// Print-only, like the shell validator. It builds worst-case
+// HUDContent and calls the REAL ComputeHUDLayout, then asserts
+// against the returned geometry - so the test proves the
+// layout function itself, not a re-derivation of its formulas.
+// Content widths are measured through UITextWidthAtHeight and
+// compared with the layout's own inner width. Never fatal.
+static void ValidateHUDLayout() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    const int sizes[3][2] = {{700, 700}, {1280, 720}, {1536, 864}};
+    for (int i = 0; i < 3; i++) {
+        int w = sizes[i][0], h = sizes[i][1];
+        float s = h / 700.0f;
+        char why[220] = "";
+        // worst-case content: longest names, the longest clocks
+        // the 15+10 control can show (15:00 at start, 15:10
+        // after an increment), the widest material line, the
+        // promotion status, and a full panel of long SAN rows
+        HUDContent c;
+        c.nameW = "COMPUTER - Medium"; c.nameB = "COMPUTER - Medium";
+        c.clockW = "15:10"; c.clockB = "15:00";
+        c.status = "Choose your promotion piece";
+        c.evalLine = "Eval  +12.3";
+        c.matLine = "Material  White +40.0";
+        c.clockThemeLine = "Clock  No clock    Theme  Tournament";
+        const char* stress[2] = {"128. exd8=Q#    Qhxd5+", "88. Nbxd5+    exd8=Q#"};
+        for (int r = 0; r < 8; r++) c.moveRows.push_back(stress[r % 2]);
+        c.expanded = true;
+        HUDLayout L = ComputeHUDLayout(w, h, c);
+        // clock plates: on-screen and not colliding
+        if (!why[0] && (L.wX0 < 0 || L.bX0 + L.bW > w || L.wX0 + L.wW > L.bX0))
+            snprintf(why, sizeof(why), "clock plates collide or off-screen (W %.0f..%.0f, B %.0f..%.0f)", L.wX0, L.wX0 + L.wW, L.bX0, L.bX0 + L.bW);
+        // the --:-- clock (no-clock games) fits the same plates
+        if (!why[0]) {
+            HUDContent c2 = c; c2.clockW = "--:--"; c2.clockB = "--:--";
+            HUDLayout L2 = ComputeHUDLayout(w, h, c2);
+            if (L2.wX0 + L2.wW > L2.bX0) snprintf(why, sizeof(why), "clock plates collide on --:--");
+        }
+        // status plate fits the window
+        if (!why[0] && L.statusW > w)
+            snprintf(why, sizeof(why), "status plate %.0f wider than the window", L.statusW);
+        // the full panel's natural bottom clears the clamp floor
+        if (!why[0] && L.sideBot <= 8 * s + 1)
+            snprintf(why, sizeof(why), "expanded panel hits the bottom clamp");
+        // side rows fit the layout's inner width
+        float inner = L.sideInnerW;
+        for (int tc = 0; tc < 6 && !why[0]; tc++)
+            for (int th = 0; th < 4 && !why[0]; th++) {
+                string row = string("Clock  ") + TC_LIST[tc].name + "    Theme  " + THEMES[th].name;
+                float rw = UITextWidthAtHeight(row.c_str(), 14, 0, h);
+                if (rw > inner) snprintf(why, sizeof(why), "Clock/Theme row '%s' %.0f > inner %.0f", row.c_str(), rw, inner);
+            }
+        const char* rows[3] = {"128. exd8=Q#    Qhxd5+", "88. Nbxd5+    exd8=Q#", "Material  White +40.0"};
+        for (int r = 0; r < 3 && !why[0]; r++) {
+            float rw = UITextWidthAtHeight(rows[r], 14, 0, h);
+            if (rw > inner) snprintf(why, sizeof(why), "side row '%s' %.0f > inner %.0f", rows[r], rw, inner);
+        }
+        if (!why[0]) {
+            float ew = UITextWidthAtHeight("Eval  +12.3", 14, 1, h);
+            if (ew > inner) snprintf(why, sizeof(why), "Eval row %.0f > inner %.0f", ew, inner);
+        }
+        // collapsed: Eval and Tab share one line - combined width
+        if (!why[0]) {
+            HUDContent cc = c; cc.expanded = false;
+            HUDLayout LC = ComputeHUDLayout(w, h, cc);
+            float ew = UITextWidthAtHeight(cc.evalLine.c_str(), 14, 1, h);
+            float tw = UITextWidthAtHeight("Tab", 12, 0, h);
+            if (ew + 8 * s + tw > LC.sideInnerW)
+                snprintf(why, sizeof(why), "collapsed Eval+Tab %.0f + %.0f > inner %.0f", ew, tw, LC.sideInnerW);
+            float mw = UITextWidthAtHeight(cc.matLine.c_str(), 14, 0, h);
+            if (mw > LC.sideInnerW)
+                snprintf(why, sizeof(why), "collapsed Material row %.0f > inner %.0f", mw, LC.sideInnerW);
+        }
+        printf("[hud-layout] %dx%d %s%s\n", w, h, why[0] ? "FAIL: " : "OK", why);
+        fflush(stdout);
+    }
+}
+
 void DrawHUD() {
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
@@ -44,86 +193,33 @@ void DrawHUD() {
     void* big = GLUT_BITMAP_HELVETICA_18;
     void* small = GLUT_BITMAP_HELVETICA_12;
 
-    // v1.17 HUD (Chess Ultra arrangement): two slim plates in the top
-    // corners carry name + clock; the game record lives in one side
-    // plate; a single status line speaks only when there is news.
-    // The board is the interface.
+    // v1.17 HUD arrangement (Chess Ultra): two slim plates in the
+    // top corners carry name + clock; the game record lives in one
+    // side plate; a single status line speaks only when there is
+    // news. The board is the interface. v1.87 (Phase 2): Manrope
+    // text, the shell's plate language, the reference scale, and
+    // content gathered before layout.
+    ValidateHUDLayout();
+    HUDContent hc;
     int eval = EvalBoard(state);
-
-    auto plateRect = [&](float x0, float y0, float x1, float y1, bool active) {
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.05f, 0.06f, 0.05f, 0.72f);
-        glBegin(GL_QUADS);
-            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
-        glEnd();
-        glDisable(GL_BLEND);
-        if (active) glColor3f(1.0f, 0.78f, 0.30f); else glColor3f(0.45f, 0.45f, 0.45f);
-        glBegin(GL_LINE_LOOP);
-            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
-        glEnd();
-    };
-    auto sideName = [&](bool whiteSide) -> string {
-        if (aiEnabled) {
-            if (whiteSide == aiPlaysWhite) {
-                const char* l = (aiLevel == 0) ? "Easy" : (aiLevel == 1) ? "Medium" : "Hard";
-                return string("COMPUTER - ") + l;
+    {
+        auto sideName = [&](bool whiteSide) -> string {
+            if (aiEnabled) {
+                if (whiteSide == aiPlaysWhite) {
+                    const char* l = (aiLevel == 0) ? "Easy" : (aiLevel == 1) ? "Medium" : "Hard";
+                    return string("COMPUTER - ") + l;
+                }
+                return "YOU";
             }
-            return "YOU";
-        }
-        return whiteSide ? "WHITE" : "BLACK";
-    };
-    auto clockPlate = [&](bool leftSide, bool whiteSide) {
-        string name = sideName(whiteSide);
-        string clk = clocksOn ? ClockText(whiteSide ? state.wc : state.bc) : string("--:--");
-        float nw = (float)TextWidth(name, small), cw2 = (float)TextWidth(clk, big);
-        float pw = nw + cw2 + 46; if (pw < 176) pw = 176;
-        float x0 = leftSide ? 10 : winW - 10 - pw;
-        float y1 = winH - 12, y0 = y1 - 38;
-        bool active = (state.wt == whiteSide) && !gameOver;
-        plateRect(x0, y0, x0 + pw, y1, active);
-        double secs = whiteSide ? state.wc : state.bc;
-        bool low = clocksOn && secs < 30.0 && !gameOver;
-        float r = low ? 1.0f : (active ? 0.98f : 0.72f);
-        float g = low ? 0.35f : (active ? 0.95f : 0.72f);
-        float b = low ? 0.30f : (active ? 0.88f : 0.72f);
-        Text(x0 + 14, y0 + 15, name, small, 0.82f, 0.82f, 0.78f);
-        Text(x0 + pw - 14 - cw2, y0 + 11, clk, big, r, g, b);
-    };
-    clockPlate(true, true);
-    clockPlate(false, false);
-
-    if (promoPending) { // dark backdrop behind the promotion picker pieces
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.10f, 0.12f, 0.10f, 0.88f);
-        float x0 = PromoX0() - 12, x1 = PromoX0() + 292;
-        float y0 = winH - 124, y1 = winH - 36;
-        glBegin(GL_QUADS);
-            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
-        glEnd();
-        glDisable(GL_BLEND);
-    }
-    // one status line, bottom centre, only when there is something to
-    // say — a bare "White to move" stays silent (v1.17)
-    {
-        string line;
-        if (promoPending) line = "Choose your promotion piece";
-        else if (!hintText.empty() && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs) line = hintText;
-        else if (!gameOver && statusText != "White to move" && statusText != "Black to move") line = statusText;
-        if (!line.empty()) {
-            float tw = (float)TextWidth(line, big);
-            plateRect(winW / 2.0f - tw / 2 - 16, 26, winW / 2.0f + tw / 2 + 16, 58, false);
-            TextCentered(winW / 2.0f, 37, line, big, 0.95f, 0.93f, 0.88f);
-        }
-    }
-
-    // one side plate on the right edge carries the record of the game —
-    // eval, material, clock/theme, and the last moves — as a single
-    // designed object instead of loose chips in the corners (v1.17).
-    // Tab collapses it to the minimal lines (eval + material) and back;
-    // expanded, the plate is only as tall as its rows (v1.17.1)
-    {
+            return whiteSide ? "WHITE" : "BLACK";
+        };
+        hc.nameW = sideName(true);
+        hc.nameB = sideName(false);
+        hc.clockW = clocksOn ? ClockText(state.wc) : string("--:--");
+        hc.clockB = clocksOn ? ClockText(state.bc) : string("--:--");
+        if (promoPending) hc.status = "Choose your promotion piece";
+        else if (!hintText.empty() && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs) hc.status = hintText;
+        else if (!gameOver && statusText != "White to move" && statusText != "Black to move") hc.status = statusText;
         const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
         const int val[7] = {0, 100, 320, 330, 500, 900, 0};
         int curW[7] = {0}, curB[7] = {0};
@@ -136,48 +232,122 @@ void DrawHUD() {
             matDiff += ((initCount[t] - curB[t]) - (initCount[t] - curW[t])) * val[t];
         char eb[40];
         snprintf(eb, sizeof(eb), "Eval  %+.1f", eval / 100.0);
-        string matLine;
+        hc.evalLine = eb;
         if (matDiff != 0) {
             char mb[48];
             snprintf(mb, sizeof(mb), "Material  %s %+.1f", matDiff > 0 ? "White" : "Black", matDiff / 100.0);
-            matLine = mb;
+            hc.matLine = mb;
         }
-        float px1 = winW - 10, px0 = px1 - 236;
-        float py1 = winH - 62;
-        float tx = px0 + 14;
-        if (!settings.panel) { // collapsed: the minimal lines only
-            float ph = matLine.empty() ? 34 : 52;
-            plateRect(px0, py1 - ph, px1, py1, false);
-            Text(tx, py1 - 22, eb, small, 0.88f, 0.88f, 0.84f);
-            Text(px1 - 14 - TextWidth("Tab", small), py1 - 22, "Tab", small, 0.55f, 0.57f, 0.52f);
-            if (!matLine.empty()) Text(tx, py1 - 40, matLine, small, 0.78f, 0.78f, 0.74f);
-        } else { // expanded: full record, height fitted to the rows
-            vector<string> rows;
-            rows.push_back(eb);
-            if (!matLine.empty()) rows.push_back(matLine);
-            rows.push_back(string("Clock  ") + TC_LIST[activeTc].name + "    Theme  " + THEMES[themeIndex].name);
-            size_t total = moveLog.size();
-            size_t full = (total + 1) / 2;
-            size_t firstFull = full > 8 ? full - 8 : 0; // the last 8 full moves
-            int moveRows = 0;
-            for (size_t f = firstFull; f * 2 < total; f++) {
-                string row = to_string(f + 1) + ".  " + moveLog[f * 2];
-                if (f * 2 + 1 < total) row += "    " + moveLog[f * 2 + 1];
-                rows.push_back(row);
-                moveRows++;
-            }
-            float ph = 16 + (float)rows.size() * 18 + (moveRows > 0 ? 8 : 0) + 20;
-            float py0 = py1 - ph; if (py0 < 8) py0 = 8;
-            plateRect(px0, py0, px1, py1, false);
-            float ty = py1 - 24;
+        hc.clockThemeLine = string("Clock  ") + TC_LIST[activeTc].name + "    Theme  " + THEMES[themeIndex].name;
+        size_t total = moveLog.size();
+        size_t full = (total + 1) / 2;
+        size_t firstFull = full > 8 ? full - 8 : 0; // the last 8 full moves
+        for (size_t f = firstFull; f * 2 < total; f++) {
+            string row = to_string(f + 1) + ".  " + moveLog[f * 2];
+            if (f * 2 + 1 < total) row += "    " + moveLog[f * 2 + 1];
+            hc.moveRows.push_back(row);
+        }
+        hc.expanded = settings.panel;
+    }
+    HUDLayout HL = ComputeHUDLayout(winW, winH, hc);
+    float s = HL.s;
+    auto hudPlate = [&](float x0, float y0, float x1, float y1) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.039f, 0.043f, 0.039f, 0.72f);
+        glBegin(GL_QUADS);
+            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
+        glEnd();
+        glColor4f(0.90f, 0.86f, 0.75f, 0.14f);
+        glBegin(GL_LINE_LOOP);
+            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
+        glEnd();
+        glDisable(GL_BLEND);
+    };
+    auto clockPlate = [&](float x0, float pw, const string& name, const string& clk, bool whiteSide) {
+        float y1 = HL.plateTop, y0 = y1 - HL.plateH;
+        hudPlate(x0, y0, x0 + pw, y1);
+        bool active = (state.wt == whiteSide) && !gameOver;
+        if (active) { // the gold bar, 3 ref px on the inner board-facing edge (Phase 2 ruling 5.3)
+            float bx0 = whiteSide ? x0 + pw - 3 * s : x0;
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glColor4f(1.0f, 0.78f, 0.30f, 0.95f);
+            glBegin(GL_QUADS);
+                glVertex2f(bx0, y0); glVertex2f(bx0 + 3 * s, y0); glVertex2f(bx0 + 3 * s, y1); glVertex2f(bx0, y1);
+            glEnd();
+            glDisable(GL_BLEND);
+        }
+        double secs = whiteSide ? state.wc : state.bc;
+        bool low = clocksOn && secs < 30.0 && !gameOver;
+        float r = low ? 0.88f : (active ? 0.98f : 0.72f);
+        float g = low ? 0.30f : (active ? 0.95f : 0.72f);
+        float b = low ? 0.24f : (active ? 0.88f : 0.72f);
+        UITextDraw(x0 + 14 * s, HL.nameBase, 13, 0, 0.82f, 0.82f, 0.78f, 1.0f, name.c_str());
+        float cw = UITextWidth(clk.c_str(), 21, 1);
+        UITextDraw(x0 + pw - 14 * s - cw, HL.clockBase, 21, 1, r, g, b, 1.0f, clk.c_str());
+    };
+    clockPlate(HL.wX0, HL.wW, hc.nameW, hc.clockW, true);
+    clockPlate(HL.bX0, HL.bW, hc.nameB, hc.clockB, false);
+
+
+    if (promoPending) { // dark backdrop behind the promotion picker pieces
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.10f, 0.12f, 0.10f, 0.88f);
+        float x0 = PromoX0() - 12, x1 = PromoX0() + 292;
+        float y0 = winH - 124, y1 = winH - 36;
+        glBegin(GL_QUADS);
+            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
+        glEnd();
+        glDisable(GL_BLEND);
+    }
+    // one status line, bottom centre, only when there is something
+    // to say - a bare "White to move" stays silent (v1.17). The
+    // text was chosen during content gathering above; hint text
+    // stays ivory like every other status message (Phase 2
+    // ruling: the cool hint colour belongs to the in-scene
+    // markers only).
+    if (!hc.status.empty()) {
+        float cx = winW / 2.0f;
+        hudPlate(cx - HL.statusW / 2, HL.statusBot, cx + HL.statusW / 2, HL.statusBot + 32 * s);
+        UITextDrawCentered(cx, HL.statusBase, 16, 0, 0.95f, 0.93f, 0.88f, 1.0f, hc.status.c_str());
+    }
+
+    // one side plate on the right edge carries the record of the
+    // game - eval, material, clock/theme, and the last moves - as
+    // a single designed object (v1.17), restyled in Phase 2. Tab
+    // collapses it to the minimal lines (eval + material) and back.
+    {
+        float tx = HL.sideX0 + 14 * s;
+        hudPlate(HL.sideX0, HL.sideBot, HL.sideX1, HL.sideTop);
+        if (!hc.expanded) {
+            UITextDraw(tx, HL.sideTop - 22 * s, 14, 1, 0.92f, 0.92f, 0.88f, 1.0f, hc.evalLine.c_str());
+            float tw = UITextWidth("Tab", 12, 0);
+            UITextDraw(HL.sideX1 - 14 * s - tw, HL.sideTop - 22 * s, 12, 0, 0.55f, 0.57f, 0.52f, 1.0f, "Tab");
+            if (!hc.matLine.empty()) UITextDraw(tx, HL.sideTop - 40 * s, 14, 0, 0.78f, 0.78f, 0.74f, 1.0f, hc.matLine.c_str());
+        } else {
+            // rows in order: Eval (semibold ivory), Material and
+            // Clock/Theme (muted), then the moves - the newest
+            // displayed row in full ivory, older rows muted
+            struct Row { string text; int kind; }; // 0 eval, 1 muted, 2 older move, 3 newest move
+            vector<Row> rows;
+            rows.push_back({hc.evalLine, 0});
+            if (!hc.matLine.empty()) rows.push_back({hc.matLine, 1});
+            rows.push_back({hc.clockThemeLine, 1});
+            for (size_t i = 0; i < hc.moveRows.size(); i++)
+                rows.push_back({hc.moveRows[i], i + 1 == hc.moveRows.size() ? 3 : 2});
+            float ty = HL.firstRowBase;
             for (size_t i = 0; i < rows.size(); i++) {
-                bool dim = rows[i].rfind("Clock", 0) == 0 || rows[i].rfind("Material", 0) == 0;
-                if (dim) Text(tx, ty, rows[i], small, 0.78f, 0.78f, 0.74f);
-                else Text(tx, ty, rows[i], small, 0.88f, 0.88f, 0.84f);
-                ty -= 18;
-                if (rows[i].rfind("Clock", 0) == 0) ty -= 8; // gap before the moves
+                const Row& row = rows[i];
+                if (row.kind == 0) UITextDraw(tx, ty, 14, 1, 0.92f, 0.92f, 0.88f, 1.0f, row.text.c_str());
+                else if (row.kind == 1) UITextDraw(tx, ty, 14, 0, 0.78f, 0.78f, 0.74f, 1.0f, row.text.c_str());
+                else if (row.kind == 3) UITextDraw(tx, ty, 14, 0, 0.95f, 0.93f, 0.88f, 1.0f, row.text.c_str());
+                else UITextDraw(tx, ty, 14, 0, 0.66f, 0.65f, 0.60f, 1.0f, row.text.c_str());
+                ty -= HL.rowPitch;
+                if (row.text.rfind("Clock", 0) == 0) ty -= 8 * s; // gap before the moves
             }
-            Text(tx, py0 + 8, "Tab - collapse", small, 0.55f, 0.57f, 0.52f);
+            UITextDraw(tx, HL.sideBot + 8 * s, 12, 0, 0.55f, 0.57f, 0.52f, 1.0f, "Tab - collapse");
         }
     }
 
@@ -1202,7 +1372,7 @@ void DrawMenu() {
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
-    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.86");
+    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.87");
     EndOverlay();
 }
 

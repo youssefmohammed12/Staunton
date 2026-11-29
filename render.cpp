@@ -1120,10 +1120,10 @@ void DrawBoard() {
         float hx = hoverSq % 8 - 4 + 0.5f, hz = hoverSq / 8 - 4 + 0.5f;
         if (selectedFrom >= 0) {
             for (size_t i = 0; i < currentLegal.size(); i++)
-                if (currentLegal[i].from == selectedFrom && currentLegal[i].to == hoverSq) { MarkerQuad(hx, hz, 0.5f, my + 0.001f, 1.0f, 0.95f, 0.85f, 0.10f); break; }
+                if (currentLegal[i].from == selectedFrom && currentLegal[i].to == hoverSq) { GlowDisc(hx, hz, 0.46f, my + 0.001f, 1.0f, 0.95f, 0.85f, 0.18f); break; } // v1.87: the hover joins the glow language (was a flat MarkerQuad)
         } else if (state.b[hoverSq] != 0 && (state.b[hoverSq] > 0) == state.wt) {
             for (size_t i = 0; i < currentLegal.size(); i++)
-                if (currentLegal[i].from == hoverSq) { MarkerQuad(hx, hz, 0.5f, my + 0.001f, 1.0f, 0.95f, 0.85f, 0.07f); break; }
+                if (currentLegal[i].from == hoverSq) { GlowDisc(hx, hz, 0.46f, my + 0.001f, 1.0f, 0.95f, 0.85f, 0.12f); break; } // v1.87: glow, as above
         }
     }
     if (selectedFrom >= 0 && !gameOver && !anim.active) {
@@ -1132,7 +1132,7 @@ void DrawBoard() {
             if (m.from != selectedFrom) continue;
             float cx = m.to % 8 - 4 + 0.5f, cz = m.to / 8 - 4 + 0.5f;
             bool capture = state.b[m.to] != 0 || m.isEP;
-            if (capture) GlowRing(cx, cz, my, 1.0f, 0.72f, 0.32f, 0.85f);
+            if (capture) GlowRing(cx, cz, my, 0.92f, 0.10f, 0.05f, 0.85f); // v1.87 (Phase 2 ruling): captures take the colour law's deep red; the ring geometry keeps them distinct from the check disc
             else GlowDisc(cx, cz, 0.30f, my, 1.0f, 0.82f, 0.45f, 0.60f);
         }
     }

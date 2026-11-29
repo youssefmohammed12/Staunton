@@ -2677,3 +2677,34 @@ Brief: UI_Phase1_Shell_Menu_Brief.md incl. section 9 + 9.6.
   existing RichReady() (same richOK value), and
   ComputeShellLayout now takes (width, height, kind)
   explicitly instead of reading the window globals.
+
+## v1.87 - UI remake Phase 2: HUD + markers
+- DrawHUD migrated from GLUT bitmaps to the Manrope module:
+  content gathered first, then a pure ComputeHUDLayout(w, h,
+  content) measures (via the new UITextWidthAtHeight) and
+  places. Nominal sizes only - the module scales text itself;
+  geometry scales by winH/700, unclamped, as the shell does.
+- ui_text.cpp gains UITextWidthAtHeight: the same WidthAtEff
+  advance path and SmallTextBitmap predicate, with the
+  effective size computed from an explicit height. It exists
+  because UITextWidth reads the live winH - a layout validator
+  testing other resolutions would otherwise measure fiction.
+- Plates take the shell's fill family; the 1 px gold/grey
+  outline is replaced by a 3 ref px gold bar on the active
+  plate's inner edge. Low-clock digits use a restrained deep
+  red. Side plate: the newest displayed move row (including
+  an incomplete final pair) is full ivory, older rows muted.
+- A print-only [hud-layout] validator proves at 700x700,
+  1280x720 and 1536x864 that the clock plates cannot collide
+  and the 236 ref px side plate fits its widest content
+  (every time-control x theme row, long-SAN stress rows).
+- Markers: the hover is a soft ivory GlowDisc now (it was the
+  last flat MarkerQuad in the glow system); capture rings
+  take the colour law's deep red (0.92, 0.10, 0.05), ring
+  geometry unchanged. The hint keeps its cool tint - the one
+  deliberate cool-colour exception, ruled in the Phase 2
+  brief; hint STATUS TEXT stays ivory like other messages.
+- Behaviour frozen: clocks, Tab, status visibility, hint
+  timing/service, marker conditions. Game-over panel,
+  promotion picker, perf readout and the Phase 3 pages are
+  untouched.
