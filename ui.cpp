@@ -907,11 +907,21 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
 // nominal sizes; geometry scales by s = h/700, unclamped.
 struct SettingsLayout {
     int kind = 0;
+    int mode = 0; // v1.88.2: Graphics only - 0 = single column, 1 = two columns (w >= 840*s)
     float s = 1;
     int rows = 0;
     float titleBase = 0, pitch = 0;
-    float hitX0 = 0, hitX1 = 0, labelX = 0, arrowL = 0, arrowR = 0, valueCx = 0;
+    float textSize = 19; // v1.88.2: 17 in two-column Graphics, 19 elsewhere
     float rowBase[19] = { 0 };
+    // v1.88.2: the complete per-row record - baseline, hit band,
+    // hit x-range, label/arrow/value anchors and the explicit
+    // arrow action rects. Draw and hit-testing consume the
+    // record only; neither reconstructs column placement from
+    // the row index.
+    float rowHitX0[19] = { 0 }, rowHitX1[19] = { 0 };
+    float rowBandBot[19] = { 0 }, rowBandTop[19] = { 0 };
+    float rowLabelX[19] = { 0 }, rowArrowL[19] = { 0 }, rowArrowR[19] = { 0 }, rowValueCx[19] = { 0 };
+    float rowActL0[19] = { 0 }, rowActL1[19] = { 0 }, rowActR0[19] = { 0 }, rowActR1[19] = { 0 };
     float descBase = 0, descLineH = 0;
     float regionBottom = 0, bandOff = 0, washH = 0; // v1.88.1: hit bands centre on bandOff (the wash centre), washes clamp to the pitch
     float meterLabelBase = 0, meterBlockY = 0, meterBlockW = 0, meterBlockH = 0, meterBlockPitch = 0, meterNoteBase = 0, meterOff = 0;
@@ -926,25 +936,73 @@ static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
     float cx = w / 2.0f;
     L.rows = kind == 0 ? SETTINGS_ROWS : GRAPHICS_ROWS;
     L.titleBase = h - 168 * s; // the old stroke titles sat at winH x 0.76
-    L.hitX0 = cx - 310 * s; L.hitX1 = cx + 310 * s;
-    L.labelX = cx - 296 * s;
-    L.arrowL = cx - 40 * s; L.arrowR = cx + 276 * s; // fixed by the layout - never measured from a value
-    L.valueCx = (L.arrowL + L.arrowR) / 2;
     L.descBase = 84 * s; L.descLineH = 16 * s; // v1.88.1: the detail block sits lower, returning height to the Graphics rows
     L.meterLabelBase = 44 * s; L.meterBlockY = 22 * s;
     L.meterBlockW = 16 * s; L.meterBlockH = 9 * s; L.meterBlockPitch = 21 * s;
     L.meterNoteBase = 23 * s; L.meterOff = 118 * s;
     L.foot1Base = 24 * s; L.foot2Base = 9 * s;
-    float firstRow, regionBottom, maxPitch;
-    if (kind == 0) { firstRow = h - 266 * s; regionBottom = 44 * s; maxPitch = 34 * s; }  // the old Settings top (winH x 0.62) and pitch cap
-    else { firstRow = h - 196 * s; regionBottom = 96 * s; maxPitch = 30 * s; }            // v1.88.1: rows start higher and the detail reserve shrank (desc top ~94) - pitch 20.16 -> 22.05
+    L.bandOff = 7.5f * s; // the historical wash centre above the baseline - bands and washes both centre here (v1.88.1)
+    float firstRow, regionBottom;
+    if (kind == 0) { firstRow = h - 266 * s; regionBottom = 44 * s; }
+    else { firstRow = h - 196 * s; regionBottom = 96 * s; } // v1.88.1: rows start higher, detail reserve 96 (desc top ~94)
     L.regionBottom = regionBottom;
+    L.mode = (kind == 1 && w >= 840 * s) ? 1 : 0;
+    if (L.mode == 1) {
+        // v1.88.2 two-column Graphics (owner-directed): rows
+        // 0-8 left, 9-17 right, Back centred below both.
+        // Pitch 36 (the shell rhythm), row text 17, columns
+        // 384 wide with a 28 gap - span 796, centred.
+        L.textSize = 17;
+        L.pitch = 36 * s;
+        L.washH = 31 * s; // min(31, pitch - 4) at pitch 36
+        float colW = 384 * s;
+        float colX0[2] = { cx - 14 * s - colW, cx + 14 * s };
+        for (int i = 0; i < L.rows; i++) {
+            if (i == L.rows - 1) { // Back: full-span centred target below the columns
+                L.rowBase[i] = firstRow - 9 * L.pitch - 12 * s;
+                L.rowHitX0[i] = colX0[0]; L.rowHitX1[i] = colX0[1] + colW;
+                L.rowLabelX[i] = cx; L.rowArrowL[i] = cx; L.rowArrowR[i] = cx; L.rowValueCx[i] = cx;
+                L.rowActL0[i] = L.rowActL1[i] = L.rowActR0[i] = L.rowActR1[i] = cx; // inert - Back is not adjustable
+            } else {
+                int col = i < 9 ? 0 : 1, r = i < 9 ? i : i - 9;
+                float x0 = colX0[col];
+                L.rowBase[i] = firstRow - r * L.pitch;
+                L.rowHitX0[i] = x0; L.rowHitX1[i] = x0 + colW;
+                L.rowLabelX[i] = x0 + 14 * s;
+                L.rowArrowL[i] = x0 + 172 * s; L.rowArrowR[i] = x0 + 356 * s; // fixed by the layout - never measured from a value
+                L.rowValueCx[i] = x0 + 264 * s;
+                // explicit action rects: they contain the arrow
+                // centres and keep 6 ref px clear of the worst
+                // value bounds (a centre +/- 26 zone would
+                // overlap the longest value by 11)
+                L.rowActL0[i] = x0 + 146 * s; L.rowActL1[i] = x0 + 181 * s;
+                L.rowActR0[i] = x0 + 347 * s; L.rowActR1[i] = x0 + 382 * s;
+            }
+            float c = L.rowBase[i] + L.bandOff;
+            L.rowBandBot[i] = c - L.pitch / 2; L.rowBandTop[i] = c + L.pitch / 2;
+        }
+        return L;
+    }
+    // single column: Settings always; Graphics below the
+    // breakpoint - the v1.88.1 geometry, filled per row
+    L.textSize = 19;
+    float maxPitch = kind == 0 ? 34 * s : 30 * s;
     float p = (firstRow - regionBottom) / (L.rows - 0.5f); // the last row's band must clear the reserved region below
     float minPitch = 20 * s;
     L.pitch = p < minPitch ? minPitch : p > maxPitch ? maxPitch : p;
-    L.bandOff = 7.5f * s; // the historical wash centre above the baseline - bands and washes both centre here (v1.88.1)
     L.washH = 31 * s < L.pitch - 4 * s ? 31 * s : L.pitch - 4 * s; // a wash never reaches the neighbouring rows'' tiles
-    for (int i = 0; i < L.rows; i++) L.rowBase[i] = firstRow - i * L.pitch;
+    float hx0 = cx - 310 * s, hx1 = cx + 310 * s;
+    float lx = cx - 296 * s, al = cx - 40 * s, ar = cx + 276 * s, vcx = (al + ar) / 2;
+    float tol = 26 * s; // the historical arrow target, as explicit rects
+    for (int i = 0; i < L.rows; i++) {
+        L.rowBase[i] = firstRow - i * L.pitch;
+        L.rowHitX0[i] = hx0; L.rowHitX1[i] = hx1;
+        L.rowLabelX[i] = lx; L.rowArrowL[i] = al; L.rowArrowR[i] = ar; L.rowValueCx[i] = vcx;
+        L.rowActL0[i] = al - tol; L.rowActL1[i] = al + tol;
+        L.rowActR0[i] = ar - tol; L.rowActR1[i] = ar + tol;
+        float c = L.rowBase[i] + L.bandOff;
+        L.rowBandBot[i] = c - L.pitch / 2; L.rowBandTop[i] = c + L.pitch / 2;
+    }
     return L;
 }
 
@@ -983,11 +1041,10 @@ static int WrapDescLines(const string& text, int w, int h, string out[2]) {
 }
 
 static int PageRowAt(const SettingsLayout& L, float mx, float gy) {
-    if (mx < L.hitX0 || mx > L.hitX1) return -1;
-    for (int i = 0; i < L.rows; i++) {
-        float c = L.rowBase[i] + L.bandOff; // v1.88.1: the band centres on the row's visual centre, not its baseline
-        if (gy >= c - L.pitch / 2 && gy < c + L.pitch / 2) return i;
-    }
+    // v1.88.2: consumes the per-row record - hit x-range and
+    // band bounds (v1.88.1: bands centre on the visual centre)
+    for (int i = 0; i < L.rows; i++)
+        if (mx >= L.rowHitX0[i] && mx <= L.rowHitX1[i] && gy >= L.rowBandBot[i] && gy < L.rowBandTop[i]) return i;
     return -1;
 }
 
@@ -998,7 +1055,9 @@ static int PageRowAt(const SettingsLayout& L, float mx, float gy) {
 // a non-adjustable centred item.
 static void DrawPageRow(const SettingsLayout& L, const string& label, const string& value, bool adjustable, bool selected, int rowIdx) {
     float y = L.rowBase[rowIdx];
-    float cx = (L.hitX0 + L.hitX1) / 2;
+    float hx0 = L.rowHitX0[rowIdx], hx1 = L.rowHitX1[rowIdx];
+    float cx = (hx0 + hx1) / 2;
+    float ts = L.textSize;
     int now = glutGet(GLUT_ELAPSED_TIME);
     float nudge = 0, popL = 0, popR = 0;
     if (selected) {
@@ -1013,22 +1072,22 @@ static void DrawPageRow(const SettingsLayout& L, const string& label, const stri
         glColor4f(0.72f, 0.55f, 0.25f, 0.38f);
         float wc = y + L.bandOff, wh = L.washH / 2; // v1.88.1: centred on the band centre, height clamped to the pitch
         glBegin(GL_QUADS);
-            glVertex2f(L.hitX0, wc - wh); glVertex2f(L.hitX1, wc - wh);
-            glVertex2f(L.hitX1, wc + wh); glVertex2f(L.hitX0, wc + wh);
+            glVertex2f(hx0, wc - wh); glVertex2f(hx1, wc - wh);
+            glVertex2f(hx1, wc + wh); glVertex2f(hx0, wc + wh);
         glEnd();
         glDisable(GL_BLEND);
     }
     float tr = selected ? 1.0f : 0.80f, tg = selected ? 0.98f : 0.80f, tb = selected ? 0.92f : 0.74f;
     if (!adjustable) {
-        UITextDrawCentered(cx, y, 19, 0, tr, tg, tb, 1.0f, label.c_str());
+        UITextDrawCentered(cx, y, ts, 0, tr, tg, tb, 1.0f, label.c_str());
         return;
     }
     float ar = selected ? 0.92f : 0.72f, ag = selected ? 0.74f : 0.74f, ab = selected ? 0.42f : 0.70f;
-    float wArrow = UITextWidth("<", 19, 0);
-    UITextDraw(L.labelX, y, 19, 0, tr, tg, tb, 1.0f, label.c_str());
-    UITextDraw(L.arrowL - wArrow / 2 - nudge + popL, y, 19, 0, ar, ag, ab, 1.0f, "<");
-    UITextDrawCentered(L.valueCx, y, 19, 0, tr, tg, tb, 1.0f, value.c_str());
-    UITextDraw(L.arrowR - wArrow / 2 + nudge + popR, y, 19, 0, ar, ag, ab, 1.0f, ">");
+    float wArrow = UITextWidth("<", ts, 0);
+    UITextDraw(L.rowLabelX[rowIdx], y, ts, 0, tr, tg, tb, 1.0f, label.c_str());
+    UITextDraw(L.rowArrowL[rowIdx] - wArrow / 2 - nudge + popL, y, ts, 0, ar, ag, ab, 1.0f, "<");
+    UITextDrawCentered(L.rowValueCx[rowIdx], y, ts, 0, tr, tg, tb, 1.0f, value.c_str());
+    UITextDraw(L.rowArrowR[rowIdx] - wArrow / 2 + nudge + popR, y, ts, 0, ar, ag, ab, 1.0f, ">");
 }
 
 // Print-only, in the Phase 1/2 style: exercises the REAL layout
@@ -1129,6 +1188,17 @@ static void ValidateSettingsLayout() {
     sort(notes.begin(), notes.end());
     notes.erase(unique(notes.begin(), notes.end()), notes.end());
 
+    // v1.88.2: the exact responsive breakpoint (review
+    // amendment) - 839 single, 840 two-column, 841 two-column
+    if (!why[0]) {
+        const int probes[5] = {830, 839, 840, 841, 850};
+        const int wantMode[5] = {0, 0, 1, 1, 1};
+        for (int i = 0; i < 5; i++) {
+            SettingsLayout P = ComputeSettingsLayout(probes[i], 700, 1);
+            if (P.mode != wantMode[i]) { snprintf(why, sizeof(why), "breakpoint probe %dx700 gave mode %d, expected %d", probes[i], P.mode, wantMode[i]); break; }
+        }
+    }
+
     const int sizes[3][2] = {{700, 700}, {1280, 720}, {1536, 864}};
     for (int si = 0; si < 3; si++) {
         int w = sizes[si][0], h = sizes[si][1];
@@ -1137,43 +1207,117 @@ static void ValidateSettingsLayout() {
         if (why[0]) snprintf(fail, sizeof(fail), "%s", why);
         for (int kind = 0; kind < 2 && !fail[0]; kind++) {
             SettingsLayout L = ComputeSettingsLayout(w, h, kind);
-            float maxPitch = (kind == 0 ? 34.0f : 30.0f) * s;
-            if (L.pitch < 20 * s - 0.01f || L.pitch > maxPitch + 0.01f)
-                snprintf(fail, sizeof(fail), "kind %d pitch %.1f outside [%.0f, %.0f]", kind, L.pitch, 20 * s, maxPitch);
-            if (!fail[0] && (L.hitX0 < 0 || L.hitX1 > w || L.titleBase > h || L.foot2Base < 0))
-                snprintf(fail, sizeof(fail), "kind %d geometry escapes the window", kind);
-            for (int i = 1; i < L.rows && !fail[0]; i++) {
-                float prevBot = L.rowBase[i - 1] + L.bandOff - L.pitch / 2, thisTop = L.rowBase[i] + L.bandOff + L.pitch / 2;
-                if (fabsf(prevBot - thisTop) > 0.6f) snprintf(fail, sizeof(fail), "kind %d hit bands do not tile exactly at row %d", kind, i);
+            // v1.88.2: mode expectations - Settings is never
+            // two-column; Graphics is at the owner's sizes
+            int wantMode = (kind == 1 && w >= 840 * s) ? 1 : 0;
+            if (L.mode != wantMode) snprintf(fail, sizeof(fail), "kind %d mode %d, expected %d at %dx%d", kind, L.mode, wantMode, w, h);
+            if (!fail[0]) {
+                if (L.mode == 1) { if (fabsf(L.pitch - 36 * s) > 0.01f || L.textSize != 17) snprintf(fail, sizeof(fail), "two-column pitch/text %.1f/%.0f, expected 36/17", L.pitch, L.textSize); }
+                else if (L.pitch < 20 * s - 0.01f || L.pitch > (kind == 0 ? 34.0f : 30.0f) * s + 0.01f || L.textSize != 19)
+                    snprintf(fail, sizeof(fail), "kind %d pitch %.1f or text %.0f outside its single-column bounds", kind, L.pitch, L.textSize);
             }
-            float tol = 26 * s;
-            if (!fail[0] && (L.arrowL - tol < L.hitX0 || L.arrowR + tol > L.hitX1 || L.arrowL + tol >= L.arrowR - tol))
-                snprintf(fail, sizeof(fail), "kind %d arrow zones escape the hit rect or overlap", kind);
+            if (!fail[0] && (L.titleBase > h || L.foot2Base < 0))
+                snprintf(fail, sizeof(fail), "kind %d fixed lines escape the window", kind);
+            for (int i = 0; i < L.rows && !fail[0]; i++)
+                if (L.rowHitX0[i] < 0 || L.rowHitX1[i] > w) snprintf(fail, sizeof(fail), "kind %d row %d hit range escapes the window", kind, i);
+            // band tiling from the stored per-row bounds:
+            // consecutive rows within one stack share an edge
+            if (!fail[0]) {
+                if (L.mode == 1) {
+                    for (int i = 1; i < L.rows - 1 && !fail[0]; i++) {
+                        if (i == 9) continue; // the right column restarts at the top
+                        if (fabsf(L.rowBandBot[i - 1] - L.rowBandTop[i]) > 0.6f) snprintf(fail, sizeof(fail), "kind %d bands do not tile at row %d", kind, i);
+                    }
+                    if (!fail[0]) { // Back's band clears both columns' last bands by the 12 ref px gap
+                        float gapL = L.rowBandBot[8] - L.rowBandTop[L.rows - 1], gapR = L.rowBandBot[17] - L.rowBandTop[L.rows - 1];
+                        if (gapL < 12 * s - 0.6f || gapR < 12 * s - 0.6f) snprintf(fail, sizeof(fail), "Back band crowds a column (gaps %.1f/%.1f)", gapL, gapR);
+                    }
+                } else {
+                    for (int i = 1; i < L.rows && !fail[0]; i++)
+                        if (fabsf(L.rowBandBot[i - 1] - L.rowBandTop[i]) > 0.6f) snprintf(fail, sizeof(fail), "kind %d hit bands do not tile exactly at row %d", kind, i);
+                }
+            }
+            // v1.88.2 exact two-column geometry (review addition):
+            // the stored records must BE the ruled layout, not
+            // merely fit inside the window
+            if (!fail[0] && kind == 1 && L.mode == 1) {
+                float cx = w / 2.0f;
+                for (int i = 0; i < L.rows - 1 && !fail[0]; i++) {
+                    float wantX0 = i < 9 ? cx - 398 * s : cx + 14 * s;
+                    if (fabsf(L.rowHitX0[i] - wantX0) > 0.6f || fabsf(L.rowHitX1[i] - (wantX0 + 384 * s)) > 0.6f)
+                        snprintf(fail, sizeof(fail), "row %d column [%.1f, %.1f], expected [%.1f, %.1f]", i, L.rowHitX0[i], L.rowHitX1[i], wantX0, wantX0 + 384 * s);
+                    else if (fabsf(L.rowBase[i] - (h - 196 * s - (i < 9 ? i : i - 9) * L.pitch)) > 0.6f)
+                        snprintf(fail, sizeof(fail), "row %d baseline %.1f off the column stack", i, L.rowBase[i]);
+                }
+                if (!fail[0] && (fabsf(L.rowHitX0[L.rows - 1] - (cx - 398 * s)) > 0.6f || fabsf(L.rowHitX1[L.rows - 1] - (cx + 398 * s)) > 0.6f))
+                    snprintf(fail, sizeof(fail), "Back hit range is not the full two-column span");
+                else if (!fail[0] && fabsf(L.rowBase[L.rows - 1] - (h - 532 * s)) > 0.6f)
+                    snprintf(fail, sizeof(fail), "Back baseline %.1f, expected %.1f", L.rowBase[L.rows - 1], h - 532 * s);
+            }
+            // the explicit action rects: inside the hit range,
+            // arrow centres inside them, mutually disjoint
+            for (int i = 0; i < L.rows - 1 && !fail[0]; i++) {
+                if (L.rowActL0[i] < L.rowHitX0[i] || L.rowActR1[i] > L.rowHitX1[i] || L.rowActL1[i] >= L.rowActR0[i])
+                    snprintf(fail, sizeof(fail), "kind %d row %d action rects escape or overlap", kind, i);
+                else if (L.rowArrowL[i] < L.rowActL0[i] || L.rowArrowL[i] > L.rowActL1[i] || L.rowArrowR[i] < L.rowActR0[i] || L.rowArrowR[i] > L.rowActR1[i])
+                    snprintf(fail, sizeof(fail), "kind %d row %d arrow centre outside its action rect", kind, i);
+            }
             if (!fail[0] && kind == 1) {
-                float bandBot = L.rowBase[L.rows - 1] + L.bandOff - L.pitch / 2;
-                if (bandBot < L.regionBottom - 0.6f) snprintf(fail, sizeof(fail), "last row band bottom %.0f above the detail reserve %.0f", bandBot, L.regionBottom);
-                else if (L.rowBase[L.rows - 1] + L.bandOff - L.washH / 2 < L.descBase + 12 * s - 0.6f)
-                    snprintf(fail, sizeof(fail), "last row wash crowds the description");
+                float minBand = 1e9f, minWash = 1e9f;
+                for (int i = 0; i < L.rows; i++) {
+                    if (L.rowBandBot[i] < minBand) minBand = L.rowBandBot[i];
+                    float wb = L.rowBase[i] + L.bandOff - L.washH / 2;
+                    if (wb < minWash) minWash = wb;
+                }
+                if (minBand < L.regionBottom - 0.6f) snprintf(fail, sizeof(fail), "lowest band bottom %.0f above the detail reserve %.0f", minBand, L.regionBottom);
+                else if (minWash < L.descBase + 12 * s - 0.6f) snprintf(fail, sizeof(fail), "lowest wash crowds the description");
             }
         }
         SettingsLayout L = ComputeSettingsLayout(w, h, 1);
-        float glyphW = UITextWidthAtHeight("<", 19, 0, h);
-        float labelColW = (L.arrowL - 26 * s) - L.labelX - 6 * s;
-        float valueColW = (L.arrowR - L.arrowL) - glyphW - 16 * s;
-        for (size_t i = 0; i < parts.size() && !fail[0]; i++) {
-            if (!parts[i].first.empty() && UITextWidthAtHeight(parts[i].first.c_str(), 19, 0, h) > labelColW)
-                snprintf(fail, sizeof(fail), "label '%s' wider than its column", parts[i].first.c_str());
-            else if (!parts[i].second.empty() && UITextWidthAtHeight(parts[i].second.c_str(), 19, 0, h) > valueColW)
-                snprintf(fail, sizeof(fail), "value '%s' wider than its column", parts[i].second.c_str());
-        }
+        float ts = L.textSize;
+        float glyphW = UITextWidthAtHeight("<", ts, 0, h);
         const char* worstValues[6] = {"Recommended (Very High)", "Rich (unavailable - Classic)", "1536x864 (confirming...)", "Native (confirming...)", "8x (unavailable)", "4x (2x active)"};
-        for (int i = 0; i < 6 && !fail[0]; i++)
-            if (UITextWidthAtHeight(worstValues[i], 19, 0, h) > valueColW)
-                snprintf(fail, sizeof(fail), "worst-case value '%s' wider than its column", worstValues[i]);
         const char* worstLabels[5] = {"Performance overlay", "Cinematic camera", "Aniso filtering", "Post processing", "Effects volume"};
-        for (int i = 0; i < 5 && !fail[0]; i++)
-            if (UITextWidthAtHeight(worstLabels[i], 19, 0, h) > labelColW)
-                snprintf(fail, sizeof(fail), "worst-case label '%s' wider than its column", worstLabels[i]);
+        float worstValW = 0;
+        for (size_t i = 0; i < parts.size(); i++) { float vw = UITextWidthAtHeight(parts[i].second.c_str(), ts, 0, h); if (vw > worstValW) worstValW = vw; }
+        for (int i = 0; i < 6; i++) { float vw = UITextWidthAtHeight(worstValues[i], ts, 0, h); if (vw > worstValW) worstValW = vw; }
+        // representative rows: row 0 single-column; rows 0 and 9
+        // two-column. EVERY label/value fixture (the full parts
+        // sweep plus the worst-case literals) is measured against
+        // each representative row's geometry - the horizontal
+        // geometry is shared within a column, so one row per
+        // column carries the whole fixture set; testing only the
+        // text that belongs to rows 0/9 would miss the worst
+        // cases (e.g. "Performance overlay" lives on row 6)
+        int repRows[2] = {0, L.mode == 1 ? 9 : 0};
+        int repCount = L.mode == 1 ? 2 : 1;
+        for (int ri = 0; ri < repCount && !fail[0]; ri++) {
+            int r = repRows[ri];
+            float labelColW = L.rowActL0[r] - L.rowLabelX[r] - 6 * s;
+            float valueColW = (L.rowArrowR[r] - L.rowArrowL[r]) - glyphW - 16 * s;
+            for (size_t i = 0; i < parts.size() && !fail[0]; i++) {
+                if (!parts[i].first.empty() && UITextWidthAtHeight(parts[i].first.c_str(), ts, 0, h) > labelColW)
+                    snprintf(fail, sizeof(fail), "label '%s' wider than its column", parts[i].first.c_str());
+                else if (!parts[i].second.empty() && UITextWidthAtHeight(parts[i].second.c_str(), ts, 0, h) > valueColW)
+                    snprintf(fail, sizeof(fail), "value '%s' wider than its column", parts[i].second.c_str());
+            }
+            for (int i = 0; i < 6 && !fail[0]; i++)
+                if (UITextWidthAtHeight(worstValues[i], ts, 0, h) > valueColW)
+                    snprintf(fail, sizeof(fail), "worst-case value '%s' wider than its column", worstValues[i]);
+            for (int i = 0; i < 5 && !fail[0]; i++)
+                if (UITextWidthAtHeight(worstLabels[i], ts, 0, h) > labelColW)
+                    snprintf(fail, sizeof(fail), "worst-case label '%s' wider than its column", worstLabels[i]);
+        }
+        // the action-rect property (review amendment): no action
+        // rect overlaps the worst-case value bounds, in either mode
+        if (!fail[0]) {
+            float hw = worstValW / 2;
+            for (int i = 0; i < L.rows - 1 && !fail[0]; i++) {
+                float v0 = L.rowValueCx[i] - hw, v1 = L.rowValueCx[i] + hw;
+                if (L.rowActL1[i] > v0 + 0.6f || L.rowActR0[i] < v1 - 0.6f)
+                    snprintf(fail, sizeof(fail), "row %d action rect overlaps the worst-case value bounds", i);
+            }
+        }
         for (size_t i = 0; i < descs.size() && !fail[0]; i++) {
             string lines[2];
             int n = WrapDescLines(descs[i], w, h, lines);
@@ -1662,7 +1806,7 @@ void DrawMenu() {
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
-    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.88.1");
+    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.88.2");
     EndOverlay();
 }
 
@@ -2279,9 +2423,9 @@ void OnMouse(int button, int state_, int x, int y) {
                     settingsSel = r;
                     if (r == SETTINGS_ROWS - 1) SettingsBack();
                     else {
-                        float tol = 26.0f * L.s; // the historical arrow target, scaled with the layout (Phase 1's approach)
-                        if (fabsf((float)x - L.arrowL) <= tol) SettingsAdjust(-1);
-                        else if (fabsf((float)x - L.arrowR) <= tol) SettingsAdjust(1);
+                        // v1.88.2: the layout's explicit arrow action rects
+                        if ((float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
+                        else if ((float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) SettingsAdjust(1);
                     }
                 }
                 leftDown = false; dragging = false;
@@ -2294,9 +2438,9 @@ void OnMouse(int button, int state_, int x, int y) {
                     graphicsSel = r;
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
                     else {
-                        float tol = 26.0f * L.s;
-                        if (fabsf((float)x - L.arrowL) <= tol) GraphicsAdjust(-1);
-                        else if (fabsf((float)x - L.arrowR) <= tol) GraphicsAdjust(1);
+                        // v1.88.2: the layout's explicit arrow action rects
+                        if ((float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) GraphicsAdjust(-1);
+                        else if ((float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) GraphicsAdjust(1);
                     }
                 }
                 leftDown = false; dragging = false;
