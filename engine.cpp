@@ -94,7 +94,9 @@ int lastDrawDeclinePly = -1;
 // v1.6: UI states, menu, music
 UiState ui = UI_MENU;
 bool paused = false;
-int menuSel = 0;
+MenuPage menuPage = MenuPage::Main;
+int mainMenuSel = 1; // v1.86: initial focus is the New Game row (brief 9.6)
+int newGameSel = 0;
 int pauseSel = 0;
 int controlsReturn = 0; // 0 = main menu, 1 = pause
 int settingsSel = 0;

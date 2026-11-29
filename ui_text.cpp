@@ -164,6 +164,7 @@ struct FontFace {
 FontFace g_faces[kWeights];
 
 UITextBackend g_backend = UI_TEXT_GLUT;
+bool g_bitmapReady = false; // v1.86 review fix: in SDF mode the bitmap atlases may ALSO be built, as the small-text fallback (see UITextInit)
 bool g_initDone = false;
 bool g_shutdownDone = false;
 GLuint g_sdfTex = 0;
@@ -244,7 +245,7 @@ int BuildKern(const stbtt_fontinfo& info, FontFace& face) {
     return count;
 }
 
-GLuint UploadAtlas(const unsigned char* pixels, int size) {
+GLuint UploadAtlas(const unsigned char* pixels, int size, bool mipmaps) {
     GLint prevAlign = 4;
     glGetIntegerv(GL_UNPACK_ALIGNMENT, &prevAlign);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -252,7 +253,37 @@ GLuint UploadAtlas(const unsigned char* pixels, int size) {
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, size, size, 0, GL_ALPHA, GL_UNSIGNED_BYTE, pixels);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    if (mipmaps) {
+        // v1.86: the SDF atlas gets a CPU box-filtered mip chain
+        // (pure GL 1.1 calls - no glGenerateMipmap anywhere).
+        // It improves minified SDF at display sizes. It does
+        // NOT cure the small-size breakup (12-19 px thin strokes
+        // under some renderers) - that is what the hybrid bitmap
+        // path in UITextDraw/UITextWidth is for; the two fixes
+        // are separate, and this one alone was tried first and
+        // measured insufficient. Averaging a distance field is
+        // approximate but sound at these scales, and the 6 px
+        // glyph padding keeps neighbours out of each other
+        // until the deep levels.
+        std::vector<unsigned char> cur(pixels, pixels + (size_t)size * size), nxt;
+        int level = 1, w = size;
+        while (w > 1) {
+            int nw = w / 2;
+            nxt.assign((size_t)nw * nw, 0);
+            for (int y = 0; y < nw; y++)
+                for (int x = 0; x < nw; x++) {
+                    int sum = cur[(2 * y) * w + 2 * x] + cur[(2 * y) * w + 2 * x + 1]
+                            + cur[(2 * y + 1) * w + 2 * x] + cur[(2 * y + 1) * w + 2 * x + 1];
+                    nxt[y * nw + x] = (unsigned char)((sum + 2) / 4);
+                }
+            glTexImage2D(GL_TEXTURE_2D, level, GL_ALPHA, nw, nw, 0, GL_ALPHA, GL_UNSIGNED_BYTE, nxt.data());
+            cur.swap(nxt);
+            w = nw; level++;
+        }
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    } else {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
@@ -320,7 +351,7 @@ bool BakeSDF(const stbtt_fontinfo infos[kWeights], int& glyphCount, int& usedPct
     GLint maxTex = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
     if (maxTex < kAtlasSize) { free(atlas); return false; }
-    g_sdfTex = UploadAtlas(atlas, kAtlasSize);
+    g_sdfTex = UploadAtlas(atlas, kAtlasSize, true);
     free(atlas);
     usedPct = (int)(100 * used / ((long)kAtlasSize * kAtlasSize));
     return g_sdfTex != 0;
@@ -404,7 +435,7 @@ bool TryInitBitmap(const unsigned char* ttfData[kWeights]) {
                                            kAtlasSize, kAtlasSize, kFirstChar, kNumChars,
                                            g_faces[f].baked[s]);
             if (ret <= 0) { ok = false; break; } // did not fit: the backend fails whole
-            g_bmpTex[f][s] = UploadAtlas(pixels, kAtlasSize);
+            g_bmpTex[f][s] = UploadAtlas(pixels, kAtlasSize, false);
             if (!g_bmpTex[f][s]) ok = false;
         }
     }
@@ -418,13 +449,27 @@ bool TryInitBitmap(const unsigned char* ttfData[kWeights]) {
 }
 
 // ---------------- shared layout -----------------------------------
+// v1.86 review fix: SDF text at small effective sizes breaks up
+// on thin strokes on some renderers (reproduced under Mesa).
+// The boundary probe set the limit empirically: at 18 px and
+// below the bitmap path is clean, and SDF torture strings are
+// still broken at 19 px, while SDF headings at 28 px and up
+// are clean - so text at or below 24 px effective (the largest
+// near-native bitmap bake) goes through the bitmap path, and
+// SDF serves display sizes. Measure and draw both consult
+// this one predicate, so they cannot disagree.
+const float kSmallTextBitmapMaxEff = 24.0f;
+bool SmallTextBitmap(float effSize) {
+    return g_backend == UI_TEXT_SDF && g_bitmapReady && effSize <= kSmallTextBitmapMaxEff;
+}
+
 // Advances in DRAW pixels for one string under one backend. The kern
 // contribution is always expressed at the 48 px reference and scaled
 // by the effective size, so every backend tells the same width story
 // for the same string.
-float StringAdvance(const FontFace& face, int weight, const char* text, float effSize) {
+float StringAdvance(const FontFace& face, int weight, const char* text, float effSize, bool useBitmap) {
     float total = 0.0f;
-    if (g_backend == UI_TEXT_SDF) {
+    if (!useBitmap) {
         float us = effSize / kSdfHeight;
         const char* p = text; int prevCp = 0;
         while (*p) {
@@ -487,6 +532,15 @@ UITextBackend UITextInit() {
         g_backend = UI_TEXT_SDF;
         printf("[ui-text] SDF backend: %d glyphs packed, atlas %d%% used (Manrope Regular + SemiBold)\n",
                glyphCount, usedPct);
+        // v1.86 review fix: build the bitmap atlases too, as the
+        // small-text fallback (SmallTextBitmap). Best-effort: if
+        // they fail, small text simply stays on SDF as before.
+        const unsigned char* raw[kWeights] = { data[0], data[1] };
+        if (TryInitBitmap(raw)) {
+            g_bitmapReady = true;
+            printf("[ui-text] + bitmap fallback for text <= %.0f px effective (small SDF text breaks up on some renderers)\n",
+                   kSmallTextBitmapMaxEff);
+        }
     } else {
         const unsigned char* raw[kWeights] = { data[0], data[1] };
         if (TryInitBitmap(raw)) {
@@ -533,7 +587,8 @@ float UITextWidth(const char* text, float sizePx, int weight) {
         while (*p) total += (float)glutBitmapWidth(font, MapChar(NextChar(p)));
         return total;
     }
-    return StringAdvance(g_faces[weight], weight, text, eff);
+    bool useBitmap = g_backend == UI_TEXT_BITMAP || SmallTextBitmap(eff);
+    return StringAdvance(g_faces[weight], weight, text, eff, useBitmap);
 }
 
 void UITextDraw(float x, float baselineY, float sizePx, int weight,
@@ -562,7 +617,7 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
         return;
     }
 
-    if (g_backend == UI_TEXT_SDF) {
+    if (g_backend == UI_TEXT_SDF && !SmallTextBitmap(eff)) {
         // explicit state save/restore (the review's condition: a
         // bound program is not covered by glPopAttrib). The unit-0
         // binding is saved AFTER switching to unit 0 - saving it

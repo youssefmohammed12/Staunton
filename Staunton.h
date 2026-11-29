@@ -248,7 +248,13 @@ extern bool drawOfferByWhite;
 extern int lastDrawDeclinePly;
 extern UiState ui;
 extern bool paused;
-extern int menuSel;
+// v1.86 (UI remake Phase 1): the main menu is two pages inside
+// UI_MENU, each with its own remembered selection. mainMenuSel
+// starts on New Game (brief 9.6).
+enum class MenuPage { Main, NewGame };
+extern MenuPage menuPage;
+extern int mainMenuSel;
+extern int newGameSel;
 extern int pauseSel;
 extern int controlsReturn;
 extern int settingsSel;
@@ -329,7 +335,6 @@ extern const SceneDef SCENES[4];
 extern const int SCENE_COUNT;
 extern float liveLightPos[3];
 extern int soloIdx;
-extern const int MENU_ROWS;
 extern const int PAUSE_ROWS;
 extern const int SETTINGS_ROWS;
 extern const int GRAPHICS_ROWS;
@@ -580,8 +585,6 @@ void GraphicsAdjust(int dir);
 void GraphicsActivate();
 void SettingsActivate();
 float SettingsTopY();
-float MenuTopY();
-float PauseTopY();
 bool RowAt(int mx, int my, float topY, int rows, int& row, int spacing = 34); // v1.52: the main menu passes a tighter spacing - 13 rows no longer fit at 34
 void BeginOverlay();
 void EndOverlay();

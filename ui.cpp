@@ -255,37 +255,73 @@ void DrawPromoPicker() {
 }
 
 // ----------------------------- v1.6: menu, controls, pause -----------------------------
-const int MENU_ROWS = 12; // v1.51: + Tests; v1.55: the Tests entry is hidden again - the suites stay in the code, dormant, until a future feature needs them
 const int PAUSE_ROWS = 7; // v1.51: + Tests; v1.55: hidden with the main menu's entry
 
-bool MenuRowIsSetting(int i) { return i >= 3 && i <= 7; }
+// v1.86 (UI remake Phase 1): the flat 12-row menu is now two
+// pages inside UI_MENU (brief 9.1). Main page stops: 0 = the
+// Look group (the Classic/Rich cards), 1 = New Game, 2 = Load
+// PGN, 3 = Settings, 4 = Graphics, 5 = Controls, 6 = Quit.
+// New Game page stops: 0 = Play vs AI, 1 = Two Players,
+// 2..6 = the five setting rows, 7 = Back. Every function that
+// used to switch on the flat row now dispatches on (page, stop)
+// through these helpers; the actions themselves are unchanged.
+const int MAIN_STOPS = 7;
+const int NEWGAME_STOPS = 8;
+
+int MenuStopCount() { return menuPage == MenuPage::Main ? MAIN_STOPS : NEWGAME_STOPS; }
+int& MenuSelRef() { return menuPage == MenuPage::Main ? mainMenuSel : newGameSel; }
+
+bool MenuRowIsSetting(int i) { return menuPage == MenuPage::NewGame && i >= 2 && i <= 6; }
 
 string MenuRowLabel(int i) {
+    if (menuPage == MenuPage::Main) {
+        switch (i) {
+            case 1: return "New Game";
+            case 2: return "Load PGN";
+            case 3: return "Settings";
+            case 4: return "Graphics";
+            case 5: return "Controls";
+            case 6: return "Quit";
+        }
+        return ""; // stop 0 is the Look group - drawn as cards, not a text row
+    }
     switch (i) {
         case 0: return "Play vs AI";
         case 1: return "Two Players";
-        case 2: return "Load PGN";
-        case 3: return string("Difficulty: ") + (aiLevel == 0 ? "Easy" : aiLevel == 1 ? "Medium" : "Hard");
-        case 4: return string("Play as: ") + (playAsBlack ? "Black" : "White");
-        case 5: return string("Time control: ") + TC_LIST[tcIndex].name;
-        case 6: return string("Theme: ") + THEMES[themeIndex].name;
-        case 7: return string("Scene: ") + SCENES[settings.scene].name;
-        case 8: return "Settings";
-        case 9: return "Graphics";
-        case 10: return "Controls";
-        case 11: return "Quit";
+        case 2: return string("Difficulty: ") + (aiLevel == 0 ? "Easy" : aiLevel == 1 ? "Medium" : "Hard");
+        case 3: return string("Play as: ") + (playAsBlack ? "Black" : "White");
+        case 4: return string("Time control: ") + TC_LIST[tcIndex].name;
+        case 5: return string("Theme: ") + THEMES[themeIndex].name;
+        case 6: return string("Scene: ") + SCENES[settings.scene].name;
+        case 7: return "Back";
     }
     return "";
 }
 
+// The Look cards' one action. Inert toward Rich when Rich
+// failed to initialise (brief 9.6: keyboard and mouse obey the
+// same rule); RichActive() follows settings.rich on the next
+// frame, so the scene behind the menu changes look at once.
+void MenuSetLook(bool wantRich) {
+    if (wantRich && !RichReady()) return;
+    if (settings.rich == wantRich) return;
+    settings.rich = wantRich;
+    SaveSettings();
+    glutPostRedisplay();
+}
+
 void MenuAdjust(int dir) {
-    arrowPopRow = menuSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
-    switch (menuSel) {
-        case 3: aiLevel = (aiLevel + dir + 3) % 3; break;
-        case 4: playAsBlack = !playAsBlack; break;
-        case 5: tcIndex = (tcIndex + dir + 6) % 6; break;
-        case 6: themeIndex = (themeIndex + dir + 4) % 4; break;
-        case 7: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; SaveSettings(); break;
+    if (menuPage == MenuPage::Main) {
+        if (mainMenuSel == 0) MenuSetLook(dir > 0); // the Look group: Left = Classic, Right = Rich
+        return;
+    }
+    arrowPopRow = newGameSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
+    switch (newGameSel) {
+        case 2: aiLevel = (aiLevel + dir + 3) % 3; break;
+        case 3: playAsBlack = !playAsBlack; break;
+        case 4: tcIndex = (tcIndex + dir + 6) % 6; break;
+        case 5: themeIndex = (themeIndex + dir + 4) % 4; break;
+        case 6: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; SaveSettings(); break;
     }
     glutPostRedisplay();
 }
@@ -301,19 +337,27 @@ void StartGame(bool vsAI) {
 }
 
 void MenuActivate() {
-    switch (menuSel) {
-        case 0: StartGame(true); break;
-        case 1: StartGame(false); break;
-        case 2:
-            aiEnabled = false;
-            if (LoadPGN()) { paused = false; menuStatus.clear(); ui = UI_GAME; }
-            else menuStatus = "game.pgn not found next to the game";
-            break;
-        case 3: case 4: case 5: case 6: case 7: MenuAdjust(1); break;
-        case 8: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; break;
-        case 9: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; break;
-        case 10: controlsReturn = 0; ui = UI_CONTROLS; break;
-        case 11: ShutdownGame(); exit(0); break; // v1.82: the central shutdown (display restoration + AI) replaces the direct call on every quit path
+    if (menuPage == MenuPage::Main) {
+        switch (mainMenuSel) {
+            case 0: MenuSetLook(!RichActive()); break; // Enter on the Look group toggles it (the setting rows' Enter = adjust precedent, brief 9.6)
+            case 1: menuPage = MenuPage::NewGame; break;
+            case 2:
+                aiEnabled = false;
+                if (LoadPGN()) { paused = false; menuStatus.clear(); ui = UI_GAME; }
+                else menuStatus = "game.pgn not found next to the game";
+                break;
+            case 3: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; break;
+            case 4: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; break;
+            case 5: controlsReturn = 0; ui = UI_CONTROLS; break;
+            case 6: ShutdownGame(); exit(0); break; // v1.82: the central shutdown (display restoration + AI) replaces the direct call on every quit path
+        }
+    } else {
+        switch (newGameSel) {
+            case 0: StartGame(true); break;
+            case 1: StartGame(false); break;
+            case 2: case 3: case 4: case 5: case 6: MenuAdjust(1); break;
+            case 7: menuPage = MenuPage::Main; break;
+        }
     }
     glutPostRedisplay();
 }
@@ -330,7 +374,7 @@ void PauseActivate() {
         case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; break;
         case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
         case 4: Restart(); paused = false; break;
-        case 5: paused = false; ui = UI_MENU; break;
+        case 5: paused = false; menuPage = MenuPage::Main; ui = UI_MENU; break; // v1.86: the main menu always reopens on its Main page
         case 6: ShutdownGame(); exit(0); break; // v1.82: the central shutdown (display restoration + AI) replaces the direct call on every quit path
     }
     glutPostRedisplay();
@@ -763,9 +807,6 @@ int GraphicsPitch() { // v1.71.1 (owner's ask): the rows breathe with the window
     int p = (int)((GraphicsTopY() - 116.0f) / (GRAPHICS_ROWS - 1));
     return p < 20 ? 20 : p > 30 ? 30 : p; // v1.82: the floor was 22 - with 19 rows the formula gives ~20.7 at the default height, and a 22 floor would push Back onto the explanation text
 } // v1.50.1: with 14 rows the graphics list no longer fits under the shared settings top in a small window, so it starts higher; the settings list keeps its own top
-float MenuTopY() { return winH * 0.615f; } // v1.52: raised with the tighter 31 px menu spacing (see DrawMenu) so all 13 rows fit above the footer at the default window height
-float PauseTopY() { return winH / 2.0f + 55; }
-
 bool RowAt(int mx, int my, float topY, int rows, int& row, int spacing) {
     int hy = winH - my;
     for (int i = 0; i < rows; i++) {
@@ -872,7 +913,9 @@ void DrawSettingRow(float cx, float y, const string& label, bool selected, int r
 // Settings and Graphics until their phases. Draw and hit-testing
 // must agree, so the mouse handler's menu branch uses
 // MenuArrowCentres too.
-static const float MENU_TEXT_SIZE = 18.0f;
+// v1.86 (Phase 1): the size rises to 19 (brief 9.4) - this one
+// constant feeds the draw path AND the hit-test metrics.
+static const float MENU_TEXT_SIZE = 19.0f;
 
 static void MenuArrowCentres(float cx, const string& label, float& leftCx, float& rightCx) {
     float wLabel = UITextWidth(label.c_str(), MENU_TEXT_SIZE, 0);
@@ -883,9 +926,163 @@ static void MenuArrowCentres(float cx, const string& label, float& leftCx, float
     rightCx = x0 + wL + gap + wLabel + gap + wR / 2;
 }
 
-// DrawSettingRow's twin for the menu: same geometry, same colours,
-// same arrow breathing/pop - only the text calls differ.
-static void DrawMenuSettingRow(float cx, float y, const string& label, bool selected, int rowIdx) {
+// ---------------- v1.86 (UI remake Phase 1): the menu shell ----------------
+// One panel, one layout. ComputeShellLayout is a pure function
+// of (winW, winH, kind); the draw code and every hit-test
+// consume only its rects, so the two cannot drift (the Phase 0
+// rule, generalised - brief 9.2/9.5). All geometry is specified
+// at the 700 px reference height and scaled by s = winH/700,
+// exactly like the text module. Kinds: 0 = menu Main page,
+// 1 = menu New Game page, 2 = pause.
+struct ShellLayout {
+    int kind = 0;
+    float s = 1;
+    float px0 = 0, py0 = 0, px1 = 0, py1 = 0, top = 0;
+    float titleBase = 0, subBase = 0;
+    float cardX[2] = { 0, 0 }, cardTop = 0, cardBot = 0;
+    float rowBase[8] = { 0 };
+    int stops = 0;
+    float hintBase = 0, verBase = 0;
+};
+
+static ShellLayout ComputeShellLayout(int w, int h, int kind) {
+    ShellLayout L;
+    L.kind = kind;
+    L.s = h / 700.0f;
+    float cx = w / 2.0f, cy = h / 2.0f, s = L.s;
+    L.px0 = cx - 230 * s; L.px1 = cx + 230 * s;
+    L.py0 = cy - 250 * s; L.py1 = cy + 250 * s;
+    L.top = L.py1;
+    L.titleBase = L.top - 62 * s;
+    L.subBase = L.top - 88 * s;
+    L.cardX[0] = L.px0 + 28 * s;
+    L.cardX[1] = L.cardX[0] + (196 + 12) * s;
+    L.cardTop = L.top - 112 * s;
+    L.cardBot = L.cardTop - 76 * s;
+    L.hintBase = L.py0 + 44 * s;
+    L.verBase = L.py0 + 24 * s;
+    if (kind == 0) {
+        L.stops = MAIN_STOPS;
+        for (int stop = 1; stop < MAIN_STOPS; stop++) L.rowBase[stop] = L.top - (240 + (stop - 1) * 36) * s;
+    } else if (kind == 1) {
+        L.stops = NEWGAME_STOPS;
+        for (int stop = 0; stop < NEWGAME_STOPS; stop++) L.rowBase[stop] = L.top - (168 + stop * 36) * s;
+    } else {
+        L.stops = PAUSE_ROWS;
+        for (int i = 0; i < PAUSE_ROWS; i++) L.rowBase[i] = L.top - (168 + i * 36) * s;
+    }
+    return L;
+}
+
+// A stop's hit region: the full pitch tile around its baseline
+// ([base-13s, base+23s) - adjacent tiles touch but never
+// overlap), the panel's inner width across. The Main page's
+// stop 0 is the Look group, tested through the cards instead.
+static int ShellStopAt(const ShellLayout& L, float mx, float gy) {
+    if (mx < L.px0 + 28 * L.s || mx > L.px1 - 28 * L.s) return -1;
+    for (int stop = 0; stop < L.stops; stop++) {
+        if (L.kind == 0 && stop == 0) continue;
+        float b = L.rowBase[stop];
+        if (gy >= b - 13 * L.s && gy < b + 23 * L.s) return stop;
+    }
+    return -1;
+}
+
+// Main page only: 0/1 = a card, -2 = the gap between them
+// (focus-only), -1 = outside the card group.
+static int ShellCardAt(const ShellLayout& L, float mx, float gy) {
+    if (gy < L.cardBot || gy > L.cardTop) return -1;
+    if (mx >= L.cardX[0] && mx < L.cardX[0] + 196 * L.s) return 0;
+    if (mx >= L.cardX[1] && mx < L.cardX[1] + 196 * L.s) return 1;
+    if (mx > L.cardX[0] && mx < L.cardX[1] + 196 * L.s) return -2;
+    return -1;
+}
+
+// The layout probe, in shipped form (brief 9.5): runs once per
+// (kind, window size) from the draw path and reports on stdout
+// like the [ui-text] boot lines. Asserts the brief's geometry
+// contract - everything on-panel, row tiles non-overlapping,
+// arrow click zones inside their row and mutually exclusive,
+// and every card string within the cards' 172 px usable width,
+// measured with the live text backend.
+static void ValidateShellLayout(int kind, const ShellLayout& L) {
+    static int seenKind[3] = { 0, 0, 0 }, seenW[3] = { 0, 0, 0 }, seenH[3] = { 0, 0, 0 };
+    if (seenKind[kind] && seenW[kind] == winW && seenH[kind] == winH) return;
+    seenKind[kind] = 1; seenW[kind] = winW; seenH[kind] = winH;
+    const char* fail = nullptr;
+    float s = L.s;
+    if (L.px0 < 0 || L.px1 > winW || L.py0 < 0 || L.py1 > winH) fail = "panel outside window";
+    if (!fail && (L.titleBase <= L.py0 || L.titleBase >= L.py1 || L.subBase <= L.py0 || L.hintBase <= L.py0 || L.verBase <= L.py0)) fail = "a fixed line sits outside the panel";
+    for (int stop = 0; stop < L.stops && !fail; stop++) {
+        if (L.kind == 0 && stop == 0) continue;
+        float b = L.rowBase[stop];
+        if (b - 13 * s < L.py0 || b + 23 * s > L.py1) fail = "a row tile escapes the panel";
+    }
+    for (int stop = 1; stop < L.stops && !fail; stop++) {
+        if (L.kind == 0 && stop == 1) continue; // Main's stop 1 tile starts below the cards, not below stop 0
+        float prevBottom = L.rowBase[stop - 1] - 13 * s, thisTop = L.rowBase[stop] + 23 * s;
+        if (fabsf(prevBottom - thisTop) > 0.6f) fail = "row tiles do not tile exactly (overlap or gap)";
+    }
+    if (!fail && kind == 0) {
+        if (L.cardBot < L.py0 || L.cardTop > L.py1) fail = "cards escape the panel";
+        else if (L.cardBot <= L.rowBase[1] + 23 * s) fail = "cards overlap the first row tile";
+        else {
+            const char* lines[6] = { "Deep colours, stencil shadows,", "the original look",
+                                     "Rendered light, soft shadows,", "the full room",
+                                     "Not available on this PC", "Classic is running" };
+            for (int i = 0; i < 6 && !fail; i++)
+                if (UITextWidth(lines[i], 12, 0) > 172 * s + 0.5f) fail = "a card line exceeds the usable card width";
+            if (!fail && UITextWidth("CLASSIC", 20, 1) + UITextWidth("Active", 12, 0) + 8 * s > 172 * s + 0.5f)
+                fail = "card title + Active marker exceed the usable width";
+        }
+    }
+    if (!fail && kind == 1) {
+        float tol = 26 * s; // v1.86 review fix: the historical 52-ref-px-wide arrow target, scaled with the layout (was a fixed 26 screen px)
+        for (int stop = 2; stop <= 6 && !fail; stop++) {
+            float lc, rc;
+            MenuArrowCentres(winW / 2.0f, MenuRowLabel(stop), lc, rc);
+            if (lc - tol < L.px0 + 28 * s || rc + tol > L.px1 - 28 * s) fail = "an arrow click zone escapes the row region";
+            else if (lc + tol >= rc - tol) fail = "arrow click zones overlap";
+            else if (lc + tol >= winW / 2.0f || rc - tol <= winW / 2.0f) fail = "an arrow click zone reaches the label centre";
+        }
+    }
+    printf("[menu-layout] %s %dx%d %s%s\n", kind == 0 ? "Main" : kind == 1 ? "NewGame" : "Pause",
+           winW, winH, fail ? "FAIL: " : "OK", fail ? fail : "");
+    fflush(stdout);
+}
+
+static void ShellPanel(const ShellLayout& L) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(0.039f, 0.043f, 0.039f, 0.78f);
+    glBegin(GL_QUADS);
+        glVertex2f(L.px0, L.py0); glVertex2f(L.px1, L.py0); glVertex2f(L.px1, L.py1); glVertex2f(L.px0, L.py1);
+    glEnd();
+    glColor4f(0.90f, 0.86f, 0.75f, 0.14f);
+    glBegin(GL_LINE_LOOP);
+        glVertex2f(L.px0, L.py0); glVertex2f(L.px1, L.py0); glVertex2f(L.px1, L.py1); glVertex2f(L.px0, L.py1);
+    glEnd();
+    glDisable(GL_BLEND);
+}
+
+// RowBar's colours and vertical shape at the panel's inner
+// width (brief 9.4: the shared RowBar stays untouched for
+// Settings and Graphics; the shell has its own wash).
+static void ShellWash(const ShellLayout& L, float baseline) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(0.72f, 0.55f, 0.25f, 0.38f);
+    glBegin(GL_QUADS);
+        glVertex2f(L.px0 + 28 * L.s, baseline - 8 * L.s); glVertex2f(L.px1 - 28 * L.s, baseline - 8 * L.s);
+        glVertex2f(L.px1 - 28 * L.s, baseline + 23 * L.s); glVertex2f(L.px0 + 28 * L.s, baseline + 23 * L.s);
+    glEnd();
+    glDisable(GL_BLEND);
+}
+
+// DrawSettingRow's twin for the menu: same colours, same arrow
+// breathing/pop - only the text calls and the wash differ.
+static void DrawMenuSettingRow(const ShellLayout& L, float y, const string& label, bool selected, int rowIdx) {
+    float cx = winW / 2.0f;
     float leftCx, rightCx;
     MenuArrowCentres(cx, label, leftCx, rightCx);
     float wL = UITextWidth("<", MENU_TEXT_SIZE, 0);
@@ -898,42 +1095,114 @@ static void DrawMenuSettingRow(float cx, float y, const string& label, bool sele
             if (arrowPopDir < 0) popL = -5.0f * k;
             else if (arrowPopDir > 0) popR = 5.0f * k;
         }
-        RowBar(cx, y);
+        ShellWash(L, y);
     }
-    float tr = selected ? 1.0f : 0.72f, tg = selected ? 0.98f : 0.74f, tb = selected ? 0.92f : 0.70f;
+    float tr = selected ? 1.0f : 0.80f, tg = selected ? 0.98f : 0.80f, tb = selected ? 0.92f : 0.74f;
     float ar = selected ? 0.92f : 0.72f, ag = selected ? 0.74f : 0.74f, ab = selected ? 0.42f : 0.70f;
     UITextDraw(leftCx - wL / 2 - nudge + popL, y, MENU_TEXT_SIZE, 0, ar, ag, ab, 1.0f, "<");
     UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, tr, tg, tb, 1.0f, label.c_str());
     UITextDraw(rightCx - wL / 2 + nudge + popR, y, MENU_TEXT_SIZE, 0, ar, ag, ab, 1.0f, ">");
 }
 
+// The Look cards (brief 5 + 9.3/9.6): two radio cards. The gold
+// border and the Active marker follow RichActive() - the
+// renderer actually running; the group wash follows keyboard /
+// mouse focus. They are related, not the same thing.
+static void DrawLookCards(const ShellLayout& L, bool focused) {
+    float s = L.s;
+    bool avail = RichReady(), richOn = RichActive();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (focused) {
+        glColor4f(0.72f, 0.55f, 0.25f, 0.16f);
+        glBegin(GL_QUADS);
+            glVertex2f(L.cardX[0] - 6 * s, L.cardBot - 6 * s); glVertex2f(L.cardX[1] + 196 * s + 6 * s, L.cardBot - 6 * s);
+            glVertex2f(L.cardX[1] + 196 * s + 6 * s, L.cardTop + 6 * s); glVertex2f(L.cardX[0] - 6 * s, L.cardTop + 6 * s);
+        glEnd();
+    }
+    for (int i = 0; i < 2; i++) {
+        float x0 = L.cardX[i], x1 = x0 + 196 * s;
+        bool isRich = i == 1;
+        bool active = isRich ? richOn : !richOn;
+        glColor4f(0.07f, 0.075f, 0.07f, 0.92f);
+        glBegin(GL_QUADS);
+            glVertex2f(x0, L.cardBot); glVertex2f(x1, L.cardBot); glVertex2f(x1, L.cardTop); glVertex2f(x0, L.cardTop);
+        glEnd();
+        if (active) glColor4f(0.85f, 0.68f, 0.35f, 0.95f);
+        else glColor4f(0.90f, 0.86f, 0.75f, 0.14f);
+        glBegin(GL_LINE_LOOP);
+            glVertex2f(x0, L.cardBot); glVertex2f(x1, L.cardBot); glVertex2f(x1, L.cardTop); glVertex2f(x0, L.cardTop);
+        glEnd();
+    }
+    glDisable(GL_BLEND);
+    for (int i = 0; i < 2; i++) {
+        float x0 = L.cardX[i], x1 = x0 + 196 * s;
+        bool isRich = i == 1;
+        bool active = isRich ? richOn : !richOn;
+        bool unavail = isRich && !avail;
+        UITextDraw(x0 + 12 * s, L.cardTop - 26 * s, 20, 1, 0.96f, 0.94f, 0.88f, 1.0f, isRich ? "RICH" : "CLASSIC");
+        if (active) {
+            float aw = UITextWidth("Active", 12, 0);
+            UITextDraw(x1 - 12 * s - aw, L.cardTop - 26 * s, 12, 0, 0.85f, 0.68f, 0.35f, 1.0f, "Active");
+        }
+        if (unavail) {
+            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.62f, 0.60f, 0.55f, 1.0f, "Not available on this PC");
+            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, 12, 0, 0.62f, 0.60f, 0.55f, 1.0f, "Classic is running");
+        } else if (isRich) {
+            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, "Rendered light, soft shadows,");
+            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, "the full room");
+        } else {
+            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, "Deep colours, stencil shadows,");
+            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, "the original look");
+        }
+    }
+}
+
 void DrawMenu() {
     BeginOverlay();
     Veil(0.55f);
-    // v1.85: the whole menu draws through the text backend - the
-    // title at display size in Semibold, rows at body size, the
-    // small lines at 12. Positions and colours are v1.84.3's; only
-    // the letterforms changed (that isolation is the Phase 0 proof).
-    UITextDrawCentered(winW / 2.0f, winH * 0.70f, 46, 1, 0.98f, 0.95f, 0.85f, 1.0f, "STAUNTON");
-    UITextDrawCentered(winW / 2.0f, winH * 0.70f - 30, 12, 0, 0.78f, 0.80f, 0.74f, 1.0f, "a game of chess");
-    float topY = MenuTopY();
-    for (int i = 0; i < MENU_ROWS; i++) {
-        float y = topY - i * 31; // v1.52: menu-only spacing (RowAt takes the same 31) - at 34 the 13th row fell below the window
-        string label = MenuRowLabel(i);
-        if (MenuRowIsSetting(i)) {
-            DrawMenuSettingRow(winW / 2.0f, y, label, i == menuSel, i);
-        } else if (i == menuSel) {
-            RowBar(winW / 2.0f, y);
-            UITextDrawCentered(winW / 2.0f, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, label.c_str());
-        } else {
-            UITextDrawCentered(winW / 2.0f, y, MENU_TEXT_SIZE, 0, 0.72f, 0.74f, 0.70f, 1.0f, label.c_str());
+    int kind = menuPage == MenuPage::Main ? 0 : 1;
+    ShellLayout L = ComputeShellLayout(winW, winH, kind);
+    ValidateShellLayout(kind, L);
+    ShellPanel(L);
+    float cx = winW / 2.0f;
+    if (menuPage == MenuPage::Main) {
+        UITextDrawCentered(cx, L.titleBase, 46, 1, 0.98f, 0.95f, 0.85f, 1.0f, "STAUNTON");
+        UITextDrawCentered(cx, L.subBase, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, "a game of chess");
+        DrawLookCards(L, mainMenuSel == 0);
+        for (int stop = 1; stop < MAIN_STOPS; stop++) {
+            float y = L.rowBase[stop];
+            string label = MenuRowLabel(stop);
+            if (stop == mainMenuSel) {
+                ShellWash(L, y);
+                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, label.c_str());
+            } else {
+                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.80f, 0.80f, 0.74f, 1.0f, label.c_str());
+            }
+        }
+    } else {
+        UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "NEW GAME");
+        UITextDrawCentered(cx, L.subBase, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, "Set up your game");
+        for (int stop = 0; stop < NEWGAME_STOPS; stop++) {
+            float y = L.rowBase[stop];
+            string label = MenuRowLabel(stop);
+            if (MenuRowIsSetting(stop)) {
+                DrawMenuSettingRow(L, y, label, stop == newGameSel, stop);
+            } else if (stop == newGameSel) {
+                ShellWash(L, y);
+                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, label.c_str());
+            } else {
+                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.80f, 0.80f, 0.74f, 1.0f, label.c_str());
+            }
         }
     }
-    if (!menuStatus.empty()) // v1.52: the status takes the hint line's slot - below the rows it collided with the version line once the rows moved up
-        UITextDrawCentered(winW / 2.0f, 28, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
+    // the fixed footer slot (brief 9.2): the status line replaces
+    // the hint in the same slot; the panel never resizes
+    if (!menuStatus.empty())
+        UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     else
-        UITextDrawCentered(winW / 2.0f, 28, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
-    UITextDrawCentered(winW / 2.0f, 10, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.85.3");
+        UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
+    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.86");
     EndOverlay();
 }
 
@@ -1426,27 +1695,24 @@ void DrawTests() {
 }
 
 void DrawPause() {
-    void* big = GLUT_BITMAP_HELVETICA_18;
+    // v1.86: pause joins the shell - same panel, same layout
+    // discipline; the veil keeps its own 0.45 and the private
+    // panel quad is retired. Heading and rows move from stroke /
+    // GLUT text to the text backend.
     BeginOverlay();
     Veil(0.45f);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glColor4f(0.08f, 0.10f, 0.08f, 0.88f);
-    float x0 = winW / 2.0f - 210, x1 = winW / 2.0f + 210;
-    float y0 = winH / 2.0f - 172, y1 = winH / 2.0f + 138;
-    glBegin(GL_QUADS);
-        glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
-    glEnd();
-    glDisable(GL_BLEND);
-    StrokeTextCentered(winW / 2.0f, winH / 2.0f + 92, "PAUSED", 0.30f, 0.98f, 0.95f, 0.85f, 2.0f);
-    float topY = PauseTopY();
+    ShellLayout L = ComputeShellLayout(winW, winH, 2);
+    ValidateShellLayout(2, L);
+    ShellPanel(L);
+    float cx = winW / 2.0f;
+    UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "PAUSED");
     for (int i = 0; i < PAUSE_ROWS; i++) {
-        float y = topY - i * 34;
+        float y = L.rowBase[i];
         if (i == pauseSel) {
-            RowBar(winW / 2.0f, y);
-            TextCentered(winW / 2.0f, y, PauseRowLabel(i), big, 1.0f, 0.98f, 0.92f);
+            ShellWash(L, y);
+            UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, PauseRowLabel(i).c_str());
         } else {
-            TextCentered(winW / 2.0f, y, PauseRowLabel(i), big, 0.72f, 0.74f, 0.70f);
+            UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.80f, 0.80f, 0.74f, 1.0f, PauseRowLabel(i).c_str());
         }
     }
     EndOverlay();
@@ -1528,14 +1794,24 @@ void OnMouse(int button, int state_, int x, int y) {
     } else if (state_ == GLUT_UP) {
         if (leftDown && !dragging) {
             if (ui == UI_MENU) {
-                int r;
-                if (RowAt(x, y, MenuTopY(), MENU_ROWS, r, 31)) {
-                    menuSel = r;
-                    if (MenuRowIsSetting(r)) {
+                // v1.86: hit-testing consumes the shell layout -
+                // the same rects DrawMenu draws from
+                float gy = (float)(winH - y);
+                ShellLayout L = ComputeShellLayout(winW, winH, menuPage == MenuPage::Main ? 0 : 1);
+                if (menuPage == MenuPage::Main) {
+                    int card = ShellCardAt(L, (float)x, gy);
+                    if (card >= 0) { mainMenuSel = 0; MenuSetLook(card == 1); leftDown = false; dragging = false; return; }
+                    if (card == -2) { mainMenuSel = 0; leftDown = false; dragging = false; return; } // the gap: focus only
+                }
+                int stop = ShellStopAt(L, (float)x, gy);
+                if (stop >= 0) {
+                    MenuSelRef() = stop;
+                    if (MenuRowIsSetting(stop)) {
                         float lc, rc;
-                        MenuArrowCentres(winW / 2.0f, MenuRowLabel(r), lc, rc); // v1.85: the menu's arrows are hit-tested on the NEW text metrics, matching DrawMenuSettingRow - the shared SettingArrowCentres still serves Settings/Graphics
-                        if (fabsf((float)x - lc) <= 26) MenuAdjust(-1);
-                        else if (fabsf((float)x - rc) <= 26) MenuAdjust(1);
+                        MenuArrowCentres(winW / 2.0f, MenuRowLabel(stop), lc, rc); // the menu's arrows are hit-tested on the menu text metrics, matching DrawMenuSettingRow - the shared SettingArrowCentres still serves Settings/Graphics
+                        float tol = 26.0f * (winH / 700.0f); // v1.86 review fix: the historical 52-ref-px-wide target, scaled with the layout
+                        if (fabsf((float)x - lc) <= tol) MenuAdjust(-1);
+                        else if (fabsf((float)x - rc) <= tol) MenuAdjust(1);
                     } else MenuActivate();
                 }
                 leftDown = false; dragging = false;
@@ -1584,8 +1860,9 @@ void OnMouse(int button, int state_, int x, int y) {
                 return;
             }
             if (paused) {
-                int r;
-                if (RowAt(x, y, PauseTopY(), PAUSE_ROWS, r)) { pauseSel = r; PauseActivate(); }
+                ShellLayout L = ComputeShellLayout(winW, winH, 2);
+                int stop = ShellStopAt(L, (float)x, (float)(winH - y));
+                if (stop >= 0) { pauseSel = stop; PauseActivate(); }
                 leftDown = false; dragging = false;
                 return;
             }
@@ -1615,10 +1892,17 @@ void OnMouse(int button, int state_, int x, int y) {
 void OnPassiveMotion(int x, int y) {
     KickTimer();
     int r;
-    if (ui == UI_MENU && RowAt(x, y, MenuTopY(), MENU_ROWS, r, 31)) {
-        if (r != menuSel) { menuSel = r; glutPostRedisplay(); }
-    } else if (ui == UI_GAME && paused && RowAt(x, y, PauseTopY(), PAUSE_ROWS, r)) {
-        if (r != pauseSel) { pauseSel = r; glutPostRedisplay(); }
+    if (ui == UI_MENU) {
+        float gy = (float)(winH - y);
+        ShellLayout L = ComputeShellLayout(winW, winH, menuPage == MenuPage::Main ? 0 : 1);
+        int target = -1;
+        if (menuPage == MenuPage::Main && ShellCardAt(L, (float)x, gy) != -1) target = 0;
+        else { int st = ShellStopAt(L, (float)x, gy); if (st >= 0) target = st; }
+        if (target >= 0 && target != MenuSelRef()) { MenuSelRef() = target; glutPostRedisplay(); }
+    } else if (ui == UI_GAME && paused) {
+        ShellLayout L = ComputeShellLayout(winW, winH, 2);
+        int st = ShellStopAt(L, (float)x, (float)(winH - y));
+        if (st >= 0 && st != pauseSel) { pauseSel = st; glutPostRedisplay(); }
     } else if (ui == UI_SETTINGS && RowAt(x, y, SettingsTopY(), SETTINGS_ROWS, r)) {
         if (r != settingsSel) { settingsSel = r; glutPostRedisplay(); }
     } else if (ui == UI_GRAPHICS && RowAt(x, y, GraphicsTopY(), GRAPHICS_ROWS, r, GraphicsPitch())) {
@@ -1661,7 +1945,8 @@ void OnKeyboard(unsigned char key, int, int) {
         return;
     }
     if (ui == UI_MENU) {
-        if (key == 13 || key == ' ') MenuActivate();
+        if (key == 27 && menuPage == MenuPage::NewGame) { menuPage = MenuPage::Main; glutPostRedisplay(); } // v1.86: this handler returns before the generic Escape handling, so the New Game page's Esc-to-main lives here explicitly (brief 9.1)
+        else if (key == 13 || key == ' ') MenuActivate();
         else if (tolower(key) == 'm') MusicToggle();
         return;
     }
@@ -1760,10 +2045,12 @@ void OnSpecial(int key, int, int) {
     KickTimer();
     if (key == GLUT_KEY_F11) { ToggleFullscreen(); return; }
     if (ui == UI_MENU) {
-        if (key == GLUT_KEY_UP) menuSel = (menuSel + MENU_ROWS - 1) % MENU_ROWS;
-        else if (key == GLUT_KEY_DOWN) menuSel = (menuSel + 1) % MENU_ROWS;
-        else if (key == GLUT_KEY_LEFT) { if (MenuRowIsSetting(menuSel)) MenuAdjust(-1); }
-        else if (key == GLUT_KEY_RIGHT) { if (MenuRowIsSetting(menuSel)) MenuAdjust(1); }
+        int stops = MenuStopCount();
+        int& sel = MenuSelRef();
+        if (key == GLUT_KEY_UP) sel = (sel + stops - 1) % stops;
+        else if (key == GLUT_KEY_DOWN) sel = (sel + 1) % stops;
+        else if (key == GLUT_KEY_LEFT) { if (menuPage == MenuPage::Main ? sel == 0 : MenuRowIsSetting(sel)) MenuAdjust(-1); }
+        else if (key == GLUT_KEY_RIGHT) { if (menuPage == MenuPage::Main ? sel == 0 : MenuRowIsSetting(sel)) MenuAdjust(1); }
         glutPostRedisplay();
         return;
     }

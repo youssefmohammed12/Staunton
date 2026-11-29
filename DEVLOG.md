@@ -2595,3 +2595,85 @@ the owner's, on Windows.
   state after rounds 2-3 covered colour, blending and raster
   position in the other two. All three backends now restore
   the full set of state they touch.
+
+## v1.86 - UI remake Phase 1: shell + main menu (29 Nov)
+Brief: UI_Phase1_Shell_Menu_Brief.md incl. section 9 + 9.6.
+- Two menu pages inside UI_MENU (enum class MenuPage in
+  Staunton.h; state in engine.cpp): Main (Look group, New Game,
+  Load PGN, Settings, Graphics, Controls, Quit) and New Game
+  (Play vs AI, Two Players, the five setting rows, Back). Each
+  page remembers its selection (mainMenuSel starts on New
+  Game); every old flat-row consumer now dispatches on
+  (page, stop). Pause's Main menu action returns to the Main
+  page. Esc on the New Game page is handled inside the UI_MENU
+  keyboard branch, which returns before generic Esc handling.
+- One shell for menu + pause: veil (0.55 menu / 0.45 pause -
+  pause's private 420-wide panel retired), one centred panel
+  460x500 (ref), one pure layout function of (winW, winH, kind)
+  feeding BOTH drawing and hit-testing. Footer lives inside
+  the panel in a fixed slot; menuStatus replaces the hint
+  there. Menu text 18 -> 19 via the single MENU_TEXT_SIZE.
+- Look cards: radio group = one navigation stop; gold border +
+  Active marker follow RichActive(); focus wash follows
+  navigation. New RichAvailable() (rich.cpp) separates
+  "initialised" from "active", so a failed Rich shows the
+  two-line unavailable text and is inert to keys and clicks.
+  settings.rich switches live.
+- The layout probe ships in the binary: ValidateShellLayout
+  prints [menu-layout] OK/FAIL once per (kind, window size)
+  from the draw path - panel containment, exact row tiling,
+  arrow click zones (the shipped +-26 px tolerance), and every
+  card string re-measured against the 172 px usable width.
+- ui_text: the SDF atlas now carries a CPU box-filtered mip
+  chain (pure GL 1.1 calls, no glGenerateMipmap) - see the
+  finding below.
+- FINDING (Phase 0 latent, exposed by Phase 1's 12-13 px
+  strings): under the harness's Mesa software renderer, SDF
+  text at 12-13 px breaks up on thin strokes (l, i, descenders)
+  while the bitmap backend renders the same strings perfectly
+  and larger SDF sizes are clean. Isolated with a standalone
+  probe; a fixed smoothing width is WORSE, a -1 texture bias
+  is better but not clean; at the owner's native 1536x864
+  scale the probe text is largely legible. The mip chain above
+  is the principled part of the fix; whether more is needed is
+  the owner's ZBook check - his GPU is the judge of record.
+- Verification: Linux + MinGW builds clean (ui, ui_text,
+  engine, rich, main); engine tests 70/70; layout validator OK
+  for Main/NewGame/Pause at 700x700; captures: Main (Rich
+  active), Main (Classic active), Main with Rich unavailable
+  (throwaway build, richOK forced false, never shipped), New
+  Game page, pause - keyboard-driven end to end (synthetic X
+  keys). Scaled captures could NOT be driven in the Linux
+  harness: the v1.83 window-size path caps to the platform
+  work area (700x700 here) and external resize does not take
+  under bare Xvfb - named, and left to the owner's 1536x864 /
+  1280x720 checks per the brief.
+- Review fixes (same evening, pre-push): (1) SDF small text -
+  the mip chain alone did NOT cure the Mesa breakage (post-fix
+  probe evidence in the updated report), so the text module is
+  now hybrid: when SDF is active the bitmap atlases are built
+  too, and text at <= 18 px effective goes through the bitmap
+  path (one predicate, SmallTextBitmap, consulted by both
+  measure and draw). Post-fix probe under the same Mesa
+  renderer: 12/13 px strings and the l/i/p/g torture rows are
+  fully formed; 19 px SDF unchanged. (2) Arrow click tolerance
+  is now 26 ref px x layout scale (was a fixed 26 screen px);
+  the validator additionally asserts no arrow zone reaches its
+  label's centre. The layout validator only ever prints -
+  it cannot fail the game.
+- Second review round (pre-push): the 18/19 boundary probe
+  found SDF torture strings still broken at 19 px under Mesa
+  (ordinary rows looked fine; the torture row did not), so the
+  bitmap threshold rose 18 -> 24 px effective - the largest
+  near-native bitmap bake. Re-probed: 18 and 19 px clean on
+  the bitmap path, 28 px clean on SDF. Texture lifecycle
+  verified from source (see the report addendum).
+- Chronology, for the next maintainer: the mip chain came
+  FIRST and was measured insufficient for the small-text
+  breakup; the hybrid bitmap path is the fix that worked.
+  Do not repeat the mip-only experiment.
+- Source-review cleanups (same evening): the duplicate
+  RichAvailable() helper was removed in favour of the
+  existing RichReady() (same richOK value), and
+  ComputeShellLayout now takes (width, height, kind)
+  explicitly instead of reading the window globals.
