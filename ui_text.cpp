@@ -572,7 +572,7 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
         GLint prevProgram = 0, prevActive = GL_TEXTURE0, prevBinding0 = 0;
         glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
-        glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT);
+        glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT); // CURRENT added v1.85.3: the glyph loop writes glTexCoord2f, which lives in CURRENT state - the last branch still leaking draw state
         if (prevActive != GL_TEXTURE0) uiTextActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevBinding0);
         pUseProgram(g_program);

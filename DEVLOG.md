@@ -2586,3 +2586,12 @@ the owner's, on Windows.
 - Owner typography verdict recorded the same evening: the font
   is accepted. Phase 0 closes; Phase 1 (shell + main menu) is
   next, on a reviewed brief.
+
+## v1.85.3 - Phase 0 review round 4 (29 Nov)
+
+- The SDF draw's attrib mask gains GL_CURRENT_BIT: its glyph
+  loop writes glTexCoord2f, and current texture coordinates
+  live in CURRENT state - the one branch still leaking draw
+  state after rounds 2-3 covered colour, blending and raster
+  position in the other two. All three backends now restore
+  the full set of state they touch.
