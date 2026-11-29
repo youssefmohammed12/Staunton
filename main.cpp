@@ -372,7 +372,7 @@ float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 
 bool fullscreenOn = false;
 int savedWinX = 80, savedWinY = 80, savedWinW = 700, savedWinH = 700;
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.83"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.84"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
 
 // ============================ v1.83: resolution ============================
 // The rework (plan: Resolution_Rework_Plan_v1.83.md, Rev 3 + Rev 4
@@ -1697,7 +1697,7 @@ static void BenchAppendRow(string& out, const BenchSceneResult& r, int s, const 
                            int shadows, int sceneshadow, int post, int mapsize, int studymap, int culltight, int fxaaReq, int boarddetail) {
     char buf[1024];
     const char* rendererName = RichActive() ? "Rich" : "Classic";
-    snprintf(buf, sizeof(buf), "%s,%s,4,v1.83,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+    snprintf(buf, sizeof(buf), "%s,%s,4,v1.84,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
     out += buf;
     out += BenchCsvQ(label) + ",";
     out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
@@ -1777,7 +1777,7 @@ static void BenchFinishRun() {
             }
     } else {
         for (int s = 0; s < 4; s++)
-            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.83",
+            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.84",
                            settings.shadows, settings.sceneshadow, settings.post, settings.mapsize, settings.studymap, settings.culltight, settings.fxaa, settings.boarddetail);
     }
     FILE* f = benchPath ? fopen(benchPath, "a") : NULL;

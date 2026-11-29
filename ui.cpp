@@ -889,7 +889,7 @@ void DrawMenu() {
         TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
     else
         TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.83", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
+    TextCentered(winW / 2.0f, 10, "Staunton v1.84", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
     EndOverlay();
 }
 
@@ -1846,6 +1846,7 @@ void OnTimer(int) {
     // applied here, on the main thread, once both are done. The frame
     // loop never blocks on the search.
     AIThinkService();
+    HintService(); // v1.84 (E3): a finished hint lands here, on the main thread, beside the AI's service
     // v1.42.1: the think starts when the turn is OWED (aiAfterAnim counts),
     // so the search genuinely overlaps the opponent's move animation; only
     // the APPLICATION of the move waits for the animation and the pause

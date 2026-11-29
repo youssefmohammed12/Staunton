@@ -21,6 +21,8 @@
 #include "Staunton.h"
 #include <cstdio>
 #include <cstring>
+#include <thread>
+#include <chrono>
 
 // ---- test doubles for the engine dependencies that live elsewhere
 // in the game build (main.cpp / audio.cpp), plus the two GLUT entry
@@ -330,14 +332,165 @@ int main(int, char**) {
             "........", "........", "........", "........"
         };
         GameState mt = Pos(mate, false, 0, -1);
-        Check(Quiescence(mt, -200000, 200000, 1000) == -100000,
-              "checkmate still scores as mate beyond the ply cap (v1.61.1)");
+        Check(Quiescence(mt, -200000, 200000, 49) == -100000 + 49,
+              "checkmate still scores as mate beyond the ply cap (v1.61.1; v1.84: realistic ply 49 - QSEARCH_MAX_PLY is 48 - under the unified -MATE_SCORE + ply convention)");
         // mate delivered on the 100th half-move is a win, not a
         // fifty-move draw - terminal detection precedes the clock check
         GameState mt100 = Pos(mate, false, 0, -1);
         mt100.half = 100;
         Check(Quiescence(mt100, -200000, 200000, 0) == -100000,
               "checkmate at half=100 scores as mate, not a fifty-move draw (v1.61.2)");
+    }
+    // ---------- quiescence v1.84: tactical-only search + unified mate score ----------
+    {
+        // (final approval 1a) stalemate with the static eval ABOVE beta:
+        // terminal detection precedes the stand-pat cutoff, so the
+        // result is the draw, never beta. The stalemate position from
+        // the v1.61.1 block: black to move is a queen down (eval about
+        // -900 for the side to move), so beta = -2000 sits below it.
+        const char* stale[8] = {
+            "k.......", "........", ".QK.....", "........",
+            "........", "........", "........", "........"
+        };
+        GameState sm = Pos(stale, false, 0, -1);
+        Check(Quiescence(sm, -200000, -2000, 0) == 0,
+              "v1.84: stalemate with stand-pat above beta still scores 0, not beta");
+        // (final approval 1b) the complement: no legal tactical move
+        // but a legal quiet move exists, stand-pat above beta - the
+        // normal stand-pat cutoff must come back, not a false stalemate
+        const char* quiet[8] = {
+            "....k...", "........", "........", "........",
+            "........", "........", "........", "R...K..."
+        };
+        GameState qp = Pos(quiet, true, 0, -1);
+        Check(Quiescence(qp, -200000, 100, 0) == 100,
+              "v1.84: quiet legal moves with stand-pat above beta return the stand-pat cutoff, not a false stalemate");
+        // mate in one, delivered by a capture, found through quiescence:
+        // Qxb7 is mate (protected by Kc6) - exactly MATE_SCORE - 1
+        const char* mate1[8] = {
+            "k.......", ".p......", ".QK.....", "........",
+            "........", "........", "........", "........"
+        };
+        GameState m1 = Pos(mate1, true, 0, -1);
+        Check(Quiescence(m1, -200000, 200000, 0) == 100000 - 1,
+              "v1.84: mate in one through quiescence scores MATE_SCORE - 1");
+        // mate in three plies: 1.Qa6+ Kb8 2.Qxb7#. The b7 pawn is
+        // pinned against its king by Be4 (a8-b7-c6-d5-e4), so bxa6 is
+        // illegal; Kb5 and Rh6 both cover a6; Kb8 is the only flight
+        // (a7 is covered by the queen's file). No mate in one exists:
+        // Qxb7 is not a queen move from d6, Bxb7+ is refuted by Kxb7
+        // (nothing protects b7 until the queen lands there, when Be4
+        // does), and every other root check lets the king out via b8.
+        const char* mate3[8] = {
+            "k.......", ".p......", "...Q...R", ".K......",
+            "....B...", "........", "........", "........"
+        };
+        GameState m3 = Pos(mate3, true, 0, -1);
+        Check(Search(m3, 2, -200000, 200000, 0) == 100000 - 3,
+              "v1.84: mate in three scores MATE_SCORE - 3, below mate in one");
+        // the same terminal position scores identically through either
+        // search at the same root distance, and later is better for
+        // the mated side (delaying a forced mate is preferred)
+        const char* mate[8] = {
+            "k.......", ".Q......", "..K.....", "........",
+            "........", "........", "........", "........"
+        };
+        GameState mt = Pos(mate, false, 0, -1);
+        Check(Quiescence(mt, -200000, 200000, 5) == -100000 + 5 &&
+              Search(mt, 2, -200000, 200000, 5) == -100000 + 5,
+              "v1.84: the same mate scores the same through Search and Quiescence at the same ply");
+        Check(Quiescence(mt, -200000, 200000, 3) < Quiescence(mt, -200000, 200000, 5),
+              "v1.84: being mated sooner scores worse than being mated later");
+        // quiet promotion is tactical and must be searched: a7-a8=Q
+        // wins a queen over the stand-pat pawn
+        const char* promo[8] = {
+            ".......k", "P.......", "..K.....", "........",
+            "........", "........", "........", "........"
+        };
+        GameState pr = Pos(promo, true, 0, -1);
+        Check(Quiescence(pr, -200000, 200000, 0) > 400,
+              "v1.84: quiescence searches the quiet promotion");
+        // en passant is tactical and must be searched: exd6 e.p. wins
+        // the pawn outright (the black king is too far to recapture)
+        const char* epp[8] = {
+            "....k...", "........", "........", "...pP...",
+            "........", "........", "........", "....K..."
+        };
+        GameState ep = Pos(epp, true, 0, SQ(3, 6));
+        Check(Quiescence(ep, -200000, 200000, 0) > 50,
+              "v1.84: quiescence searches the en passant capture");
+        // a pinned capture is illegal and must be rejected: Re2 is
+        // pinned by Re8 against Ke1, so Rxa2 (winning the queen) is
+        // not available; remove the pinning rook and the same capture
+        // becomes the best move - the scores must differ clearly
+        const char* pin[8] = {
+            "....r..k", ".....b..", "........", "........",
+            "........", "........", "q...R...", "....K..."
+        };
+        const char* nopin[8] = {
+            ".......k", ".....b..", "........", "........",
+            "........", "........", "q...R...", "....K..."
+        };
+        GameState pn = Pos(pin, true, 0, -1), np = Pos(nopin, true, 0, -1);
+        Check(Quiescence(np, -200000, 200000, 0) > Quiescence(pn, -200000, 200000, 0) + 300,
+              "v1.84: quiescence rejects the pinned rook's illegal queen capture");
+        // in check, EVERY legal evasion is searched, quiet ones
+        // included: Ke1 is in check from Re8 and survives only through
+        // quiet king moves or the Bf1-e2 block - a tactical-only
+        // in-check search would call this mate
+        const char* inchk[8] = {
+            "....r..k", "........", "........", "........",
+            "........", "........", "........", "....KB.."
+        };
+        GameState ic = Pos(inchk, true, 0, -1);
+        Check(Quiescence(ic, -200000, 200000, 0) > -90000,
+              "v1.84: quiescence searches quiet evasions when in check");
+    }
+    // ---------- hint worker contention (v1.84, E3) ----------
+    {
+        // (a) the AI owns searchMutex -> a hint queues behind it ->
+        // the position is invalidated -> the AI completes -> the
+        // queued hint takes the mutex and exits WITHOUT searching, so
+        // no hint is ever displayed for the old position.
+        const char* kiwipete[8] = {
+            "r...k..r", "p.ppqpb.", "bn..pnp.", "...PN...",
+            ".p..P...", "..N..Q.p", "PPPBBPPP", "R...K..R"
+        };
+        state = Pos(kiwipete, true, 15, -1);
+        gameOver = false; promoPending = false; anim.active = false; reviewing = false; // earlier blocks may have ended a game - ShowHint's guards must pass for the test to mean anything
+        aiEnabled = false; // hints are allowed; AIThinkStart is driven directly below
+        aiLevel = 2;       // Hard: the 1500 ms budget holds the mutex while the hint queues
+        AIThinkStart();
+        ShowHint();        // the worker spawns and blocks on searchMutex
+        vector<Move> mv = LegalMoves(state, state.wt);
+        if (!mv.empty()) DoMove(mv[0], true); // invalidates BOTH epochs mid-flight
+        for (int i = 0; i < 200 && AIThinkBusy(); i++) { // up to ~4 s for the AI to finish
+            AIThinkService();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        for (int i = 0; i < 25; i++) { // the AI thread has ended, so the mutex is free: the queued hint takes it, sees the stale epoch and exits - give it a settle window, servicing throughout
+            HintService();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        Check(hintText.empty() && hintFrom == -1,
+              "v1.84: a hint queued behind the AI and invalidated never displays");
+        // (b) an active hint is invalidated mid-search: it must abort
+        // and its result must never land. (The no-delay property for
+        // the next AI search is structural - the tick checks the
+        // thread-local epoch every 1024 nodes - and is covered by the
+        // in-game protocol; here the correctness core is asserted.)
+        state = Pos(kiwipete, true, 15, -1);
+        ShowHint();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100)); // let the search get going
+        vector<Move> mv2 = LegalMoves(state, state.wt);
+        if (!mv2.empty()) DoMove(mv2[0], true); // the epoch bump aborts the hint's search
+        for (int i = 0; i < 100; i++) {
+            HintService();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        Check(hintText.empty() && hintFrom == -1,
+              "v1.84: a hint invalidated mid-search never displays");
+        AIThinkShutdown(); // joins both workers - nothing outlives the process
     }
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures;

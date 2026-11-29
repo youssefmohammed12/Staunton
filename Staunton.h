@@ -425,6 +425,7 @@ void AIPendingConsume();
 void AIInvalidate();
 void AIThinkShutdown();
 void ShowHint();
+void HintService(); // v1.84 (E3): applies a finished hint worker's result on the main thread - called from the frame tick beside AIThinkService
 void ApplyCinematic();
 void SetTransformations();
 void Lathe(float pts[][2], int n);

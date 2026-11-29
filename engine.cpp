@@ -80,6 +80,7 @@ bool reviewing = false;
 int reviewPly = -1;
 GameState liveBackup;
 void ExitReview();
+void HintInvalidate(); // v1.84 (E3): defined with the hint worker below - declared here for the position-changing paths above it
 int EvalBoard(const GameState& s);
 
 // v1.5: resign + draw-offer state
@@ -815,6 +816,7 @@ bool GameSnapshotRestore() {
     anim = g_gameSnap.anim; capFlight = g_gameSnap.capFlight;
     liveBackup = g_gameSnap.liveBackup;
     hintFrom = g_gameSnap.hintFrom; hintTo = g_gameSnap.hintTo; hintText = g_gameSnap.hintText;
+    HintInvalidate(); // v1.84 (E3): AFTER the snapshot's hint fields are restored - the restored overlay belongs to the snapshot's moment and must not reappear, and no worker result may land on the restored position
     glutPostRedisplay();
     return true;
 }
@@ -839,6 +841,7 @@ void ShowPly(int ply) {
     snprintf(buf, sizeof(buf), "Reviewing move %d of %d - U for live",
              ply, (int)moveLog.size());
     statusText = buf;
+    HintInvalidate(); // v1.84 (E3): the board now shows a historical position - a hint for the live one must neither land nor linger
 }
 
 void EnterReview() {
@@ -863,6 +866,7 @@ void ExitReview() {
         lastMoveFrom = SquareFromName(co, 0);
         lastMoveTo = SquareFromName(co, 2);
     } else lastMoveFrom = lastMoveTo = -1;
+    HintInvalidate(); // v1.84 (E3): the live position is restored - hints computed against a reviewed position are stale
     EvaluateEnd();
 }
 
@@ -1077,9 +1081,20 @@ long long searchDeadlineMs = 4000000000000LL;
 std::atomic<bool> searchAborted{false};
 std::atomic<bool> searchCancel{false}; // v1.42.1: set only by shutdown, never reset by a search
 long searchNodes = 0;
+// v1.84 (E3): hint cancellation context. hintEpoch is bumped by
+// HintInvalidate() on the main thread whenever the position changes;
+// tlHintEpoch is THREAD-LOCAL - the hint worker sets it to its
+// expected epoch only while it searches, so SearchTick's staleness
+// check can only ever fire inside a hint search. An AI search (whose
+// thread never sets it) cannot observe hint cancellation, and
+// HintInvalidate never touches the shared searchAborted flag.
+static std::atomic<int> hintEpoch{0};
+static thread_local int tlHintEpoch = -1;
 inline void SearchTick() {
-    if ((++searchNodes & 1023) == 0 && (searchCancel || NowMs() > searchDeadlineMs))
-        searchAborted = true;
+    if ((++searchNodes & 1023) == 0) {
+        if (searchCancel || NowMs() > searchDeadlineMs) searchAborted = true;
+        if (tlHintEpoch >= 0 && tlHintEpoch != hintEpoch.load()) searchAborted = true; // the active hint search is stale - abandon it
+    }
 }
 
 // v1.61 (audit): search termination and draw recognition. The search
@@ -1111,6 +1126,12 @@ static bool SearchPathHas(unsigned long long key) {
     return false;
 }
 static const int QSEARCH_MAX_PLY = 48;
+// v1.84 (E1 + Decision 2): one mate convention for both searches -
+// -MATE_SCORE + ply, ply always the distance from the root. A mate
+// found sooner scores worse for the mated side; delaying a forced
+// mate scores better; the same mate found through either search at
+// the same root distance scores identically.
+static const int MATE_SCORE = 100000;
 
 int Quiescence(GameState& s, int alpha, int beta, int ply) {
     if (searchAborted) return 0;
@@ -1119,10 +1140,46 @@ int Quiescence(GameState& s, int alpha, int beta, int ply) {
     if (SearchPathHas(key)) return 0;          // repetition on the path: draw
     if (InsufficientMaterial(s)) return 0;     // dead material: draw
     bool inChk = InCheck(s, s.wt);
-    vector<Move> mv = LegalMoves(s, s.wt);
-    if (mv.empty()) {
-        if (inChk) return -100000;            // checkmate
-        return 0;                              // v1.61.1: stalemate is a draw - v1.61 returned the static eval
+    // v1.84 (E1): the terminal block. In check the full legal list is
+    // needed anyway (every evasion is searched below), so it comes
+    // from LegalMoves exactly as before. Outside check, pseudo-moves
+    // are generated ONCE: tactical candidates (captures, en passant,
+    // every promotion - quiet promotions included) are legality-tested
+    // individually with the same copy + Apply + InCheck test
+    // LegalMoves uses, and only when NO legal tactical move exists
+    // does a quiet existence pass run, stopping at the first legal
+    // quiet move; if none exists the position is stalemate. The whole
+    // block still precedes the fifty-move rule, the ply cap AND the
+    // stand-pat cutoff (v1.61.1 / v1.61.2 ordering, completed by the
+    // v1.84 Rev 3 addendum: a stalemate whose static eval beats beta
+    // still scores 0). v1.83 and earlier ran the full LegalMoves here
+    // and discarded the quiet moves unsearched - the legality filter
+    // was ~87% of this function's cost.
+    vector<Move> mv;
+    if (inChk) {
+        mv = LegalMoves(s, s.wt);
+        if (mv.empty()) return -MATE_SCORE + ply; // checkmate
+    } else {
+        vector<Move> pseudo;
+        GenPseudo(s, s.wt, pseudo);
+        for (size_t i = 0; i < pseudo.size(); i++) {
+            const Move& m = pseudo[i];
+            if (s.b[m.to] == 0 && !m.isEP && m.promo == 0) continue; // quiet - not searched here
+            GameState copy = s;
+            Apply(copy, m);
+            if (!InCheck(copy, s.wt)) mv.push_back(m);
+        }
+        if (mv.empty()) {
+            bool anyLegal = false;
+            for (size_t i = 0; i < pseudo.size(); i++) {
+                const Move& m = pseudo[i];
+                if (s.b[m.to] != 0 || m.isEP || m.promo != 0) continue; // tactical - already tested above
+                GameState copy = s;
+                Apply(copy, m);
+                if (!InCheck(copy, s.wt)) { anyLegal = true; break; }
+            }
+            if (!anyLegal) return 0;              // stalemate is a draw - v1.61.1: the static eval is NOT returned here
+        }
     }
     // v1.61.2: the fifty-move draw is tested only after terminal
     // positions - a mating move that lands on the 100th half-move wins
@@ -1144,8 +1201,7 @@ int Quiescence(GameState& s, int alpha, int beta, int ply) {
     OrderMoves(s, mv);
     int best = alpha;
     for (size_t i = 0; i < mv.size(); i++) {
-        const Move& m = mv[i];
-        if (!inChk && s.b[m.to] == 0 && !m.isEP && m.promo == 0) continue;
+        const Move& m = mv[i]; // outside check, mv holds ONLY the legal tactical moves (filtered above); in check it holds every legal evasion
         GameState child = s;
         Apply(child, m);
         int sc = -Quiescence(child, -beta, -best, ply + 1);
@@ -1162,7 +1218,7 @@ int Search(GameState& s, int depth, int alpha, int beta, int ply) {
     if (depth == 0) return Quiescence(s, alpha, beta, ply);
     vector<Move> mv = LegalMoves(s, s.wt);
     if (mv.empty()) {
-        if (InCheck(s, s.wt)) return -100000 - depth;
+        if (InCheck(s, s.wt)) return -MATE_SCORE + ply; // v1.84: the shared distance-from-root mate score (was -100000 - depth, which disagreed with Quiescence's flat -100000)
         return 0;
     }
     if (s.half >= 100) return 0;
@@ -1256,8 +1312,8 @@ bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, i
 // The search control block is shared with ShowHint, so it runs under
 // searchMutex; only one search exists at any moment.
 static bool ComputeAIMove(const GameState& pos, const string& hist, int level, Move& out, int& msOut) {
-    long long t0 = NowMs();
     std::lock_guard<std::mutex> searchLock(searchMutex);
+    long long t0 = NowMs(); // v1.84 (E3): the budget clock starts AFTER the mutex is held - time spent queued behind a hint search is not thinking time (previously t0 preceded the lock and a wait silently ate the budget)
     searchAborted = false; // v1.42.1: reset once, here - a shutdown arriving mid-search is never undone by an iteration
     Move bookMove;
     if (TryBookMove(pos, hist, bookMove)) { out = bookMove; msOut = (int)(NowMs() - t0); return true; }
@@ -1280,7 +1336,7 @@ static bool ComputeAIMove(const GameState& pos, const string& hist, int level, M
         if (RootIteration(pos, d, tolerance, cand, candScore)) {
             chosen = cand;
             have = true;
-            if (candScore > 90000) break; // forced mate - stop thinking
+            if (candScore > MATE_SCORE - 10000) break; // forced mate - stop thinking (v1.84: the threshold named against MATE_SCORE; the value is unchanged)
         }
         if (searchAborted) break;
     }
@@ -1306,7 +1362,7 @@ static bool aiHeld = false;
 static Move aiHeldMove;
 static int aiHeldMs = 0;
 
-void AIInvalidate() { aiEpoch++; aiHeld = false; }
+void AIInvalidate() { aiEpoch++; aiHeld = false; HintInvalidate(); } // v1.84 (E3): every AI-invalidating change also invalidates hints - the one central mechanism, plus the direct calls on the paths AIInvalidate does not cover
 
 static string CoordHistoryText() {
     string hist;
@@ -1360,42 +1416,110 @@ bool AIPendingMove(Move& out, int& msOut) {
 
 void AIPendingConsume() { aiHeld = false; }
 
+// -------------------- hint worker (v1.84, E3) --------------------
+// The hint search runs on its own worker thread, mirroring the v1.42
+// AI pattern: ShowHint() snapshots the position on the main thread,
+// the worker searches under searchMutex, and HintService() - called
+// from the frame tick beside AIThinkService - applies the result on
+// the main thread. All hint display state is written only there; the
+// worker calls no GLUT functions. Staleness is the dedicated atomic
+// hintEpoch (above): any position change bumps it via
+// HintInvalidate(), an active hint search notices through its
+// thread-local tick context and abandons, a queued one re-checks
+// after acquiring the mutex and exits without searching, and the
+// service drops a result whose epoch no longer matches.
+static std::thread hintThread;
+static std::atomic<bool> hintBusy{false}, hintDone{false};
+static int hintWorkerEpoch = -1;
+static int hintFoundFrom = -1, hintFoundTo = -1;
+static string hintFoundText;
+
+void HintInvalidate() {
+    hintEpoch++; // atomic - the main thread increments while the worker reads
+    hintFrom = hintTo = -1; // a hint already on screen belongs to the old position too
+    hintText.clear();
+    hintUntilMs = 0;
+}
+
+static void HintSearchRun(const GameState& pos, int epoch) {
+    // searchMutex is HELD by the caller for the whole search. The
+    // 600 ms budget starts here - after the mutex (E3 rule).
+    tlHintEpoch = epoch;
+    searchAborted = false;
+    searchNodes = 0;
+    searchDeadlineMs = NowMs() + 600;
+    g_searchPath.clear(); // v1.61: seed the search path with the root position
+    g_searchPath.push_back(SearchKey(pos));
+    vector<Move> mv = LegalMoves(pos, pos.wt);
+    if (!mv.empty()) {
+        OrderMoves(pos, mv);
+        int bestScore = -2000000;
+        Move best = mv[0];
+        for (size_t i = 0; i < mv.size(); i++) {
+            GameState child = pos;
+            Apply(child, mv[i]);
+            int sc = -Search(child, 2, -2000000, 2000000, 1);
+            if (searchAborted) break; // deadline (the normal completion), staleness, or shutdown - the service arbitrates which results may land
+            if (sc > bestScore) { bestScore = sc; best = mv[i]; }
+        }
+        hintFoundFrom = best.from;
+        hintFoundTo = best.to;
+        hintFoundText = "Hint: " + Notation(pos, best, mv);
+    }
+    searchDeadlineMs = 4000000000000LL;
+    tlHintEpoch = -1;
+}
+
+static void HintThreadMain(GameState pos, int epoch) {
+    {
+        std::lock_guard<std::mutex> searchLock(searchMutex); // blocks HERE, on the worker - never on the GLUT thread
+        // Re-check shutdown and staleness AFTER acquiring the mutex,
+        // BEFORE touching any shared search state: a stale queued
+        // request simply exits.
+        if (!searchCancel && epoch == hintEpoch.load()) HintSearchRun(pos, epoch);
+    }
+    hintDone = true;
+}
+
+void ShowHint() {
+    if (gameOver || anim.active || promoPending) return;
+    if (aiEnabled && state.wt == aiPlaysWhite) return;
+    if (hintBusy) return; // at most one hint worker - a press while one computes is ignored
+    vector<Move> mv = LegalMoves(state, state.wt);
+    if (mv.empty()) return;
+    if (hintThread.joinable()) hintThread.join(); // reap a finished worker the service has not collected yet - it is done, so this does not block
+    GameState pos = state;
+    int epoch = hintEpoch.load();
+    hintWorkerEpoch = epoch;
+    hintFoundFrom = -1; hintFoundTo = -1; hintFoundText.clear();
+    hintDone = false;
+    hintBusy = true;
+    try {
+        hintThread = std::thread(HintThreadMain, pos, epoch);
+    } catch (...) {
+        hintBusy = false; // v1.84 (E3): NO synchronous fallback - the hint is simply unavailable; the freeze never returns to the GLUT thread
+    }
+}
+
+void HintService() {
+    if (!hintBusy || !hintDone) return; // consumes only completed results - never joins an unfinished worker
+    hintThread.join();
+    hintBusy = false;
+    if (hintWorkerEpoch != hintEpoch.load()) return; // the position changed while it thought - the result is stale
+    if (hintFoundFrom < 0) return;
+    hintFrom = hintFoundFrom;
+    hintTo = hintFoundTo;
+    hintText = hintFoundText;
+    hintUntilMs = glutGet(GLUT_ELAPSED_TIME) + 4000;
+    glutPostRedisplay();
+}
+
 void AIThinkShutdown() {
     searchCancel = true; // dedicated flag: nothing in the search ever clears it
     searchAborted = true;
     if (aiThread.joinable()) aiThread.join();
     aiBusy = false;
-}
-
-void ShowHint() {
-    if (gameOver || anim.active || promoPending) return;
-    // v1.42: the hint search shares its control block with the AI worker;
-    // if a search is already running, skip rather than corrupt it
-    std::unique_lock<std::mutex> hintLock(searchMutex, std::try_to_lock);
-    if (!hintLock.owns_lock()) return;
-    if (aiEnabled && state.wt == aiPlaysWhite) return;
-    vector<Move> mv = LegalMoves(state, state.wt);
-    if (mv.empty()) return;
-    OrderMoves(state, mv);
-    int bestScore = -2000000;
-    Move best = mv[0];
-    searchAborted = false;
-    searchNodes = 0;
-    searchDeadlineMs = NowMs() + 600;
-    g_searchPath.clear(); // v1.61: seed the search path with the root position
-    g_searchPath.push_back(SearchKey(state));
-    for (size_t i = 0; i < mv.size(); i++) {
-        GameState child = state;
-        Apply(child, mv[i]);
-        int sc = -Search(child, 2, -2000000, 2000000, 1);
-        if (searchAborted) break;
-        if (sc > bestScore) { bestScore = sc; best = mv[i]; }
-    }
-    searchDeadlineMs = 4000000000000LL;
-    hintFrom = best.from;
-    hintTo = best.to;
-    hintText = "Hint: " + Notation(state, best, mv);
-    hintUntilMs = glutGet(GLUT_ELAPSED_TIME) + 4000;
-    glutPostRedisplay();
+    if (hintThread.joinable()) hintThread.join(); // v1.84 (E3): shutdown cancels BOTH workers before joining them - the hint's tick sees searchCancel and unwinds, and a queued hint skips its search entirely
+    hintBusy = false;
 }
 

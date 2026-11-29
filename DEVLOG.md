@@ -2328,3 +2328,34 @@ The windowed path is untouched. Windows-only machinery: the
 builder's Linux checks cover the builds and the windowed
 regression; the mode-switching half is proven only by the owner's
 Windows acceptance (plan section 4).
+
+## v1.84 — 2026-11-29 — Engine performance: quiescence, mate scores, hint threading
+
+Implements Engine_Performance_Plan_v1.84.md (external review ->
+plan -> three ChatGPT review rounds -> final approval additions).
+E1: Quiescence outside check now generates pseudo-moves once and
+legality-tests only the tactical candidates (captures, en passant,
+all promotions); the full LegalMoves runs only in check. The
+v1.61.1/v1.61.2 terminal ordering is preserved and completed -
+mate/stalemate detection (with the quiet existence pass for
+stalemate) precedes the fifty-move rule, the ply cap AND the
+stand-pat cutoff. Decision 2: one mate convention everywhere,
+-MATE_SCORE + ply (distance from root) in Search and Quiescence.
+E3: ShowHint runs on a dedicated worker thread (the v1.42 pattern):
+atomic hint epoch with HintInvalidate() coverage extended to
+ShowPly/ExitReview/GameSnapshotRestore, a thread-local tick
+context so hint cancellation can never abort an AI search, both
+budgets starting after searchMutex (ComputeAIMove's t0 moved),
+no synchronous fallback. Measured on the builder's VM (ratios, not
+absolutes): fixed-depth searches run 2.4-3.2x faster at node counts
+within +/-3.5% and identical scores - the external reviewer's ~5x
+did not transfer unchanged and is not claimed. Experiment B (1.5 s
+Hard budget, 5 reps x 4 positions): depth 5 completed only on the
+quiet positions, not on Kiwipete or the Italian set, so per the
+pre-agreed gate Hard STAYS at depth 4; E1's gain lands as depth 4
+completing reliably inside the budget. Tests: 59 checks pass (47
+pre-existing incl. the updated beyond-cap mate test, 12 new:
+stalemate-above-beta pair, mate distance x3, quiet promotion, en
+passant, pinned capture, in-check evasions, two hint-contention
+tests). In-game acceptance (hint responsiveness, the E3 table) is
+the owner's, on Windows.
