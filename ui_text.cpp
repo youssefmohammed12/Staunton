@@ -194,6 +194,13 @@ int NextChar(const char*& p) {
         cp = (cp << 6) | (cc & 0x3F);
     }
     p += extra + 1;
+    // Reject the well-formed but invalid decodings (v1.85.2):
+    // overlong forms (a value encoded in more bytes than it
+    // needs - C1 A1 would otherwise decode to a real 'a' and
+    // PRINT as one), UTF-16 surrogates, and values past the
+    // Unicode range. All become the single replacement '?'.
+    int minCp = extra == 1 ? 0x80 : extra == 2 ? 0x800 : 0x10000;
+    if (cp < minCp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return 0x110000;
     return cp;
 }
 
@@ -538,11 +545,20 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
 
     if (g_backend == UI_TEXT_GLUT) {
         void* font = GlutFontFor(eff);
-        glColor4f(r, g, b, a); // v1.85.1: was glColor3f - the GLUT backend silently dropped the caller's alpha
+        // v1.85.2: blend like the other backends, and restore the
+        // state afterwards. The menu's Veil() leaves GL_BLEND
+        // disabled, so without this the caller's alpha was dead
+        // even after the glColor4f fix. GL_CURRENT_BIT covers the
+        // colour AND the raster position the bitmap calls advance.
+        glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(r, g, b, a);
         glRasterPos2f(x, baselineY);
         const char* p = text;
         while (*p)
             glutBitmapCharacter(font, MapChar(NextChar(p)));
+        glPopAttrib();
         return;
     }
 
@@ -602,7 +618,7 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
         float bs = eff / (float)kBitmapSizes[s];
         GLint prevBinding = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevBinding);
-        glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT);
+        glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT); // CURRENT added v1.85.2: this branch's glColor4f was likewise unrestored
         glEnable(GL_TEXTURE_2D);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

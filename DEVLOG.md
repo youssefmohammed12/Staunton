@@ -2568,3 +2568,21 @@ the owner's, on Windows.
 - README: the manual build list names ui_text.cpp (and notes
   the vendored stb_truetype.h), and the asset-folder list names
   fonts/ with its fallback behaviour.
+
+## v1.85.2 - Phase 0 review round 3 (29 Nov)
+
+- GLUT text now blends: the draw enables GL_BLEND around the
+  bitmap calls inside a push/pop that also covers the current
+  colour and raster position (GL_CURRENT_BIT). The menu's Veil
+  leaves blending disabled, so caller alpha was still dead in
+  this backend after v1.85.1's glColor4f. The bitmap branch's
+  attrib mask gained GL_CURRENT_BIT for the same reason (its
+  glColor4f was likewise unrestored) - a same-defect consistency
+  fix, declared here rather than hidden.
+- The UTF-8 decoder rejects overlong encodings, UTF-16
+  surrogates and values past U+10FFFF; C1 A1 previously decoded
+  to a printable 'a'. Probe extended with the four invalid
+  forms: 10/10.
+- Owner typography verdict recorded the same evening: the font
+  is accepted. Phase 0 closes; Phase 1 (shell + main menu) is
+  next, on a reviewed brief.

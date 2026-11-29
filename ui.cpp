@@ -933,7 +933,7 @@ void DrawMenu() {
         UITextDrawCentered(winW / 2.0f, 28, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     else
         UITextDrawCentered(winW / 2.0f, 28, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
-    UITextDrawCentered(winW / 2.0f, 10, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.85.1");
+    UITextDrawCentered(winW / 2.0f, 10, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.85.2");
     EndOverlay();
 }
 
