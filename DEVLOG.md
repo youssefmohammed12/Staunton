@@ -2172,3 +2172,53 @@ and the measured Low-sheen diagnosis.
    at fpscap 2. The harness renders at ~30 FPS under llvmpipe
    and cannot rate-test above that; the owner's in-game check
    is the rate proof). No GL usage; Linux + MinGW builds clean.
+
+## v1.81 — 2026-11-29 — the preset system end-state: nine-option bundles, Very High, Recommended
+
+Owner direction (modern games' model, researched with him) + his
+Recommended addition; plan at Preset_System_Plan_v1.81.md, Rev 3 -
+design approved by the external review with its corrections folded
+in (aniso capability removed from the guess, ENOENT-only first run,
+checked save, IsRecommended helper, ordered GPU matching).
+
+1. PRESETS OWN ALL NINE GRAPHICS OPTIONS (shadows, scene shadows,
+   detail, map size, HDR MSAA, post, fxaa, aniso, board detail) -
+   PRESET_VALS is [4][9] with one shared field order for apply and
+   detect (PresetFields). Detection compares REQUESTED values only.
+   The two shadow switches, post and fxaa are ON in every bundle:
+   twice measured (v1.74, v1.80), removing them changes the scene's
+   grade rather than its quality. The ladder differentiates on
+   detail / map size / MSAA / aniso / board detail.
+2. VERY HIGH: the fourth tier - High with the 4096 shadow map the
+   code had reserved for it since v1.73.
+3. RECOMMENDED (the owner's design, his persistence rules): the
+   Preset row cycles five states, Recommended last; its label reads
+   "Recommended (High)" - the resolved tier in parentheses.
+   RecommendTier() guesses from the GL renderer string (ordered,
+   specific-first matching; software renderers and basic integrated
+   -> Low; high-end discrete -> Very High; the owner's T1000 class
+   -> High; unknown -> Medium) plus the GLUT-reported display size
+   (>= 8,294,400 px drops one tier; unavailable dimensions skip the
+   adjustment). AnisoEffective() is deliberately NOT an input - it
+   is derived from the requested setting and cannot describe the
+   hardware. FIRST RUN: LoadSettings treats ENOENT (only) as a
+   first launch, applies Recommended before LoadModels, and
+   persists it through the now-bool SaveSettings (Staunton.h
+   declaration updated too; <cerrno> included explicitly). If the
+   save fails, nothing is committed and the next launch retries.
+   After that one application the game NEVER re-guesses: changing
+   any bundled option's value clears autopreset (a no-op row
+   interaction does not - GraphicsAdjust compares the bundle
+   signature before/after), and the label falls to the tier or
+   Custom. Non-bundled rows never clear it.
+4. VERSION PASS completed in all three places it lives: the bench
+   stamps, the window title (was still v1.70.1) and the menu
+   footer (was still v1.60).
+
+Verified: Linux + MinGW builds clean; no new GL beyond glGetString
+(GL 1.0). Harness: a no-settings boot writes the full Low bundle +
+autopreset=1 + rectier=0 (llvmpipe); a second boot leaves the file
+untouched even with a hand-changed value; a v1.80 settings file
+boots unchanged; a diagnostic build shows RecommendTier identical
+with aniso forced 1 vs 8; a Garden capture renders clean. The menu
+cycling itself is the owner's in-game acceptance.

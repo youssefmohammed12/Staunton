@@ -1,5 +1,6 @@
 // Staunton - ui.cpp (split from the single-file build in v1.23)
 #include "Staunton.h"
+#include <cctype> // v1.81: tolower for RecommendTier's renderer-string matching
 
 // ----------------------------- HUD -----------------------------
 void Text(float x, float y, const string& s, void* font, float r, float g, float b) {
@@ -371,36 +372,115 @@ void SettingsBack() {
 // ----------------------------- graphics tab (v1.11) -----------------------------
 const int GRAPHICS_ROWS = 18; // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. v1.63: + the frame-rate cap row - 13 rows no longer fit at 34 px above the explanation text, so the page returns to the 31 px pitch (draw and RowAt agree). v1.64: + the post-processing row - 14 rows at 31 px would put Back on top of the explanation text at the default window height, so the pitch tightens to 29 px (draw and RowAt agree). v1.69: + the HDR MSAA row - 15 rows at 29 px would put Back at the explanation line, so the pitch tightens to 27 px, which lands Back within a pixel of where 14 rows at 29 px put it (draw and RowAt agree). v1.69.1: + the FXAA row (the owner's ask - comparing MSAA with and without FXAA must not need an environment variable) - 16 rows at 27 px would crowd the explanation line, so the pitch tightens to 25 px and Back lands at the same height as before (draw and RowAt agree). v1.70: + the aniso filtering row - 17 rows at 25 px would crowd the explanation line, so the pitch tightens to 24 px (Back lands at the same height again; draw and RowAt agree). v1.71: + the board detail row - 18 rows at 24 px would crowd the explanation line, so the pitch tightens to 22 px (draw and RowAt agree)
 
-// The preset architecture (v1.33): a preset is just a named bundle of
-// the four tier options under it. The label is computed live - the
-// moment any option diverges from every bundle, the preset reads
-// Custom. {shadows, sceneshadow, detail, mapsize index}
-static const int PRESET_VALS[3][5] = { {2, 1, 0, 0, 0}, {2, 1, 1, 1, 2}, {2, 1, 2, 2, 4} }; // v1.69: the fifth component is HDR MSAA (Low Off, Medium 2x, High 4x). v1.74/v1.74.1: Low keeps BOTH shadow switches on (Map piece shadows, scene shadows on) - the old bundle (Blob + scene shadows off) removed the shadow map's spatial attenuation of the primary direct light, so Rich read bright and shining at Low (the owner's report, 28 Nov; corrected wording per the Stage 5 review: the env reflection and diffuse IBL are shadow-map-independent at every tier and were never the issue). Low's economies are now the detail tier, the 512 map and no MSAA; Blob stays available as a manual Shadows-row choice
-static const int PRESET_MAPSIZE[4] = {512, 1024, 2048, 4096}; // v1.73: the row cycles all four; presets still use indices 0-2 only (4096 waits for the Very High tier, per the end-state menu direction)
+// The preset architecture (v1.33; v1.81 the end-state): a preset is a named
+// bundle of the NINE graphics options under it - every quality option the
+// page has, the way modern games define a preset. The label is computed
+// live from the REQUESTED values (never hardware-effective ones, so a
+// driver cap cannot make a valid preset read Custom): the moment any
+// bundled option diverges from every bundle, the preset reads Custom.
+// Field order, shared by apply and detect so they cannot drift apart:
+// {shadows, sceneshadow, detail, mapsize index, HDR MSAA, post, fxaa,
+// aniso, board detail}.
+// v1.81 design notes (the settings audit + two measured incidents): the
+// two shadow switches, post and fxaa are ON in every bundle - removing
+// them never read as "lower quality", it changed the scene's grade
+// (v1.74: Blob + scene-shadows-off at Low removed the shadow map's
+// attenuation of the direct light and Rich read bright and shining;
+// v1.80: the board grain gated off below Medium left tiles at white
+// albedo, +43% luminance). Their measured costs are small (post ~4.5%,
+// fxaa ~2.5%, scene shadows ~1-7%). The ladder differentiates on the
+// five real levers in visual-impact order: detail, map size, MSAA,
+// aniso, board detail. Very High is the 4096 map step (the audit's
+// steepest single step, +85/+54/+32% of frame over 2048) on top of
+// High. Blob stays available as a manual Shadows-row choice.
+static const int PRESET_VALS[4][9] = {
+    {2, 1, 0, 0, 0, 1, 1, 1, 0}, // Low
+    {2, 1, 1, 1, 2, 1, 1, 4, 1}, // Medium
+    {2, 1, 2, 2, 4, 1, 1, 8, 1}, // High
+    {2, 1, 2, 3, 4, 1, 1, 8, 1}  // Very High: High with the 4096 map
+};
+static const int PRESET_MAPSIZE[4] = {512, 1024, 2048, 4096}; // v1.73: the row cycles all four; v1.81: Very High finally claims index 3
 
-static int MapSizeIdx() { return settings.mapsize <= 512 ? 0 : settings.mapsize <= 1024 ? 1 : settings.mapsize <= 2048 ? 2 : 3; } // 4096 is index 3, matching no preset (presets cap at 2048) - DetectPreset honestly reads Custom at 4096
+static int MapSizeIdx() { return settings.mapsize <= 512 ? 0 : settings.mapsize <= 1024 ? 1 : settings.mapsize <= 2048 ? 2 : 3; }
 
-static int CurrentPreset() { // 0 Low, 1 Medium, 2 High, -1 Custom
-    int cur[5] = {settings.shadows, settings.sceneshadow, settings.quality, MapSizeIdx(), settings.hdrmsaa};
-    for (int p = 0; p < 3; p++) {
+static void PresetFields(int out[9]) { // the current settings in bundle order
+    out[0] = settings.shadows; out[1] = settings.sceneshadow; out[2] = settings.quality;
+    out[3] = MapSizeIdx(); out[4] = settings.hdrmsaa; out[5] = settings.post;
+    out[6] = settings.fxaa; out[7] = settings.aniso; out[8] = settings.boarddetail;
+}
+
+static int CurrentPreset() { // 0 Low, 1 Medium, 2 High, 3 Very High, -1 Custom
+    int cur[9]; PresetFields(cur);
+    for (int p = 0; p < 4; p++) {
         bool match = true;
-        for (int k = 0; k < 5; k++) if (cur[k] != PRESET_VALS[p][k]) match = false;
+        for (int k = 0; k < 9; k++) if (cur[k] != PRESET_VALS[p][k]) match = false;
         if (match) return p;
     }
     return -1;
 }
 
-static void ApplyPreset(int p) {
+// v1.81: the Recommended state is its own concept, separate from the
+// bundle match - autopreset says the user (or the first run) deferred to
+// the hardware guess, rectier remembers what it resolved to, and the
+// state holds only while the live values still match that bundle.
+static bool IsRecommended() {
+    return settings.autopreset && settings.rectier >= 0 && settings.rectier <= 3 && CurrentPreset() == settings.rectier;
+}
+
+static const char* PresetTierName(int p) { return p == 0 ? "Low" : p == 1 ? "Medium" : p == 2 ? "High" : "Very High"; }
+
+void ApplyPreset(int p) { // non-static since v1.81: the first run applies Recommended from LoadSettings
+    int oldAniso = settings.aniso;
     settings.shadows = PRESET_VALS[p][0];
     settings.sceneshadow = PRESET_VALS[p][1];
     settings.quality = PRESET_VALS[p][2];
     settings.mapsize = PRESET_MAPSIZE[PRESET_VALS[p][3]]; MapSizeOverrideClear(); // v1.72: an explicit preset choice ends any session override
-    settings.hdrmsaa = PRESET_VALS[p][4]; // v1.69
+    settings.hdrmsaa = PRESET_VALS[p][4];
+    settings.post = PRESET_VALS[p][5];
+    settings.fxaa = PRESET_VALS[p][6];
+    settings.aniso = PRESET_VALS[p][7];
+    settings.boarddetail = PRESET_VALS[p][8];
+    if (settings.aniso != oldAniso) AnisoApplyAll(); // the aniso row's live re-apply, owed by any path that changes the value
+}
+
+// v1.81: the Recommended guess - deliberately simple, deliberately
+// conservative ("rather too low than too high"). Inputs: the renderer
+// string the driver reports, and the display size GLUT reports. NOT the
+// aniso machinery: AnisoEffective() is derived from the requested
+// setting, so it cannot describe the hardware (with aniso Off it
+// reports 1 on a 16x card - the Rev 1 plan's trap, caught in review).
+// Matching is ordered: software renderers first (a software string must
+// win over any family name), then tiers from the top down, and inside
+// the table longer, more specific identifiers before broader ones - an
+// "RX 560" test would also match an RX 5600, and a generic Intel
+// fallback would swallow an Arc, so the fallback is the last test of
+// all. Unknown hardware lands on Medium, the safe middle.
+int RecommendTier() {
+    const char* rs = (const char*)glGetString(GL_RENDERER);
+    const char* vs = (const char*)glGetString(GL_VENDOR);
+    string r = rs ? rs : "", v = vs ? vs : "";
+    for (size_t i = 0; i < r.size(); i++) r[i] = (char)tolower((unsigned char)r[i]);
+    for (size_t i = 0; i < v.size(); i++) v[i] = (char)tolower((unsigned char)v[i]);
+    string s = r + " | " + v;
+    auto has = [&](const char* t) { return s.find(t) != string::npos; };
+    int tier;
+    if (has("llvmpipe") || has("softpipe") || has("swiftshader") || has("software") || has("microsoft basic render") || has("gdi generic")) tier = 0;
+    else if (has("rtx 3070") || has("rtx 3080") || has("rtx 3090") || has("rtx 4070") || has("rtx 4080") || has("rtx 4090") || has("rtx 5070") || has("rtx 5080") || has("rtx 5090") || has("rx 6800") || has("rx 6900") || has("rx 6950") || has("rx 7700") || has("rx 7800") || has("rx 7900") || has("rtx a4000") || has("rtx a5000") || has("arc a7")) tier = 3;
+    else if (has("rtx 2060") || has("rtx 2070") || has("rtx 2080") || has("rtx 3050") || has("rtx 3060") || has("rtx 4060") || has("gtx 1660") || has("gtx 1070") || has("gtx 1080") || has("rx 5600") || has("rx 5700") || has("rx 6600") || has("quadro rtx") || has("p2200") || has("t1000") || has("t2000") || has("arc a5")) tier = 2;
+    else if (has("gtx 1050") || has("gtx 1060") || has("gtx 1650") || has("mx450") || has("mx550") || has("rx 5500") || has("rx 560") || has("rx 550") || has("iris xe") || has("iris plus") || has("vega 8") || has("vega 11") || has("680m") || has("780m")) tier = 1;
+    else if (has("uhd graphics") || has("hd graphics") || has("vega 3") || has("vega 6") || has("intel")) tier = 0;
+    else tier = 1; // unknown: Medium
+    // A very large display drops the guess one tier: MSAA and post costs
+    // scale with pixels. GLUT reports 0 for a dimension it cannot give -
+    // then the adjustment is skipped entirely (never the window size).
+    int sw = glutGet(GLUT_SCREEN_WIDTH), sh = glutGet(GLUT_SCREEN_HEIGHT);
+    if (sw > 0 && sh > 0 && (long long)sw * (long long)sh >= 8294400LL && tier > 0) tier--;
+    return tier;
 }
 
 string GraphicsRowLabel(int i) {
     switch (i) {
-        case 0: { int p = CurrentPreset(); return string("Preset: ") + (p == 0 ? "Low" : p == 1 ? "Medium" : p == 2 ? "High" : "Custom"); }
+        case 0: { if (IsRecommended()) return string("Preset: Recommended (") + PresetTierName(settings.rectier) + ")"; int p = CurrentPreset(); return string("Preset: ") + (p >= 0 ? PresetTierName(p) : "Custom"); }
         case 1: return string("Piece shadows: ") + (settings.shadows == 0 ? "Off" : settings.shadows == 1 ? "Blob" : "Projected");
         case 2: return string("Scene shadows: ") + (settings.sceneshadow ? "On" : "Off");
         case 3: return string("Scene detail: ") + (settings.quality == 0 ? "Low" : settings.quality == 1 ? "Medium" : "High");
@@ -464,10 +544,12 @@ string GraphicsRowLabel(int i) {
 static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const char*& note) {
     text = ""; note = ""; vis = -1; cost = 0;
     switch (i) {
-        case 0: { int p = CurrentPreset();
-            if (p < 0) { text = "Your own mix of the five options below."; break; }
-            text = "Sets Piece shadows, Scene shadows, Scene detail, Shadow map and HDR MSAA in one go.";
-            if (p == 2) { vis = 4; cost = RichActive() ? 5 : 3; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; }
+        case 0: { // v1.81: the preset owns all nine graphics options; Recommended is described as what it is, with the RESOLVED tier's meters - it must not fall through to the tier's own text just because the values match it
+            if (IsRecommended()) { int p = settings.rectier; text = "Chosen for your graphics hardware, from the renderer it reports. Change any option below and the choice becomes yours."; if (p == 3) { vis = 5; cost = 5; } else if (p == 2) { vis = 4; cost = RichActive() ? 5 : 3; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; } break; }
+            int p = CurrentPreset();
+            if (p < 0) { text = "Your own mix of the nine options below."; break; }
+            text = "Sets all nine graphics options below in one go.";
+            if (p == 3) { vis = 5; cost = 5; } else if (p == 2) { vis = 4; cost = RichActive() ? 5 : 3; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; }
             break; }
         case 1:
             if (settings.shadows == 2) { text = RichActive() ? "Pieces cast real shadows from the light, soft at the edges." : "Pieces cast real shadows from the light, with sharp edges."; vis = 2; cost = 2; }
@@ -590,8 +672,14 @@ void GraphicsBack() {
 
 void GraphicsAdjust(int dir) {
     arrowPopRow = graphicsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
+    int presetBefore[9]; PresetFields(presetBefore); // v1.81: for the Recommended clear below - compared after the switch
     switch (graphicsSel) {
-        case 0: { int p = CurrentPreset(); int np = (p < 0) ? (dir > 0 ? 0 : 2) : (p + dir + 3) % 3; ApplyPreset(np); break; }
+        case 0: { // v1.81: five states - the four tiers plus Recommended (state 4); from Custom, Right enters at Low and Left at Recommended
+            int s = IsRecommended() ? 4 : CurrentPreset();
+            int ns = (s < 0) ? (dir > 0 ? 0 : 4) : (s + dir + 5) % 5;
+            if (ns == 4) { settings.autopreset = 1; settings.rectier = RecommendTier(); ApplyPreset(settings.rectier); }
+            else { settings.autopreset = 0; ApplyPreset(ns); }
+            break; }
         case 1: settings.shadows = (settings.shadows + dir + 3) % 3; break;
         case 2: if (dir != 0) settings.sceneshadow = settings.sceneshadow ? 0 : 1; break;
         case 3: settings.quality = (settings.quality + dir + 3) % 3; break;
@@ -608,6 +696,17 @@ void GraphicsAdjust(int dir) {
         case 14: if (dir != 0) settings.fxaa = settings.fxaa ? 0 : 1; break; // v1.69.1
         case 15: { static const int av[4] = {1, 2, 4, 8}; int ai = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : settings.aniso >= 2 ? 1 : 0; if (dir != 0) { settings.aniso = av[(ai + dir + 4) % 4]; AnisoApplyAll(); } break; } // v1.70: re-applies live through the texture registry
         case 16: if (dir != 0) settings.boarddetail = settings.boarddetail ? 0 : 1; break; // v1.71: read live by the board block every frame - no apply step needed
+    }
+    // v1.81: leaving Recommended is a consequence of CHANGING a bundled
+    // value, not of touching its row - a no-op adjust (a toggle pressed
+    // with dir 0, a cycle that lands where it started) leaves the state
+    // alone. The preset row manages autopreset itself and is excluded;
+    // non-bundled rows (renderer, culltight, frame cap, the display and
+    // gameplay rows) never reach this check because their fields are not
+    // in the bundle signature.
+    if (graphicsSel != 0 && settings.autopreset) {
+        int presetAfter[9]; PresetFields(presetAfter);
+        for (int k = 0; k < 9; k++) if (presetAfter[k] != presetBefore[k]) { settings.autopreset = 0; break; }
     }
     SaveSettings();
     EnsureTiersForSettings();
@@ -756,7 +855,7 @@ void DrawMenu() {
         TextCentered(winW / 2.0f, 28, menuStatus, small, 0.95f, 0.55f, 0.45f);
     else
         TextCentered(winW / 2.0f, 28, "Arrows + Enter, or the mouse  -  M: music on/off", small, 0.55f, 0.57f, 0.53f);
-    TextCentered(winW / 2.0f, 10, "Staunton v1.60", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
+    TextCentered(winW / 2.0f, 10, "Staunton v1.81", small, 0.40f, 0.42f, 0.38f); // v1.52: this label had lagged two versions behind the window title
     EndOverlay();
 }
 

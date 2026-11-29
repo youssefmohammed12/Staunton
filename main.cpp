@@ -1,5 +1,6 @@
 #include "Staunton.h"
 #include <GL/freeglut_ext.h> // glutCloseFunc (v1.42.1)
+#include <cerrno> // v1.81: errno/ENOENT for the first-run test in LoadSettings - included explicitly, not relied on indirectly
 
 // v1.42.2: on hybrid-GPU laptops (integrated + discrete graphics), ask
 // the driver for the discrete card. These two exported symbols are the
@@ -243,19 +244,21 @@ static int  g_fileMapsize = -1;     // v1.72: the mapsize that belongs in settin
 static bool g_mapsizeOverride = false; // v1.72 EXP: the session override is active - SaveSettings serializes g_fileMapsize, not the live value
 void MapSizeOverrideClear() { if (g_mapsizeOverride) { g_mapsizeOverride = false; g_fileMapsize = settings.mapsize; } } // an explicit choice (row/preset, ui.cpp) becomes the file value
 
-void SaveSettings() {
+static bool gFirstRunApplied = false; // v1.81: LoadSettings applied the Recommended preset on a genuine first run - InitGraphics re-applies aniso once the texture registry exists
+
+bool SaveSettings() {
     // v1.61 (audit): write to a temporary file and rename over the real
     // one, checking the write and close results - the old code wrote
     // straight to settings.txt, so a crash or power loss mid-write left
     // a torn file behind for the next start to half-read
     FILE* f = fopen("settings.txt.tmp", "w");
-    if (!f) return;
-    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
+    if (!f) return false;
+    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nautopreset=%d\nrectier=%d\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, (g_mapsizeOverride && g_fileMapsize > 0) ? g_fileMapsize : settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.boarddetail, settings.bench, settings.benchlabel, settings.benchmatrix);
+            settings.sceneshadow ? 1 : 0, (g_mapsizeOverride && g_fileMapsize > 0) ? g_fileMapsize : settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.boarddetail, settings.autopreset, settings.rectier, settings.bench, settings.benchlabel, settings.benchmatrix);
     // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
     // a failed fprintf meant fclose never ran and the handle leaked. The
     // file is closed unconditionally, and the publish is a checked
@@ -263,8 +266,9 @@ void SaveSettings() {
     // (v1.61's remove-then-rename left a window with no settings at all).
     bool wok = (rc >= 0);
     bool cok = (fclose(f) == 0);
-    if (!wok || !cok) { remove("settings.txt.tmp"); return; }
-    if (!FileReplace("settings.txt.tmp", "settings.txt")) remove("settings.txt.tmp");
+    if (!wok || !cok) { remove("settings.txt.tmp"); return false; }
+    if (!FileReplace("settings.txt.tmp", "settings.txt")) { remove("settings.txt.tmp"); return false; }
+    return true; // v1.81: the checked save reports its end-to-end result (the returns above were bare before)
 }
 
 bool FileReplace(const char* tmpPath, const char* finalPath) {
@@ -277,7 +281,24 @@ bool FileReplace(const char* tmpPath, const char* finalPath) {
 
 void LoadSettings() {
     FILE* f = fopen("settings.txt", "r");
-    if (!f) return;
+    if (!f) {
+        // v1.81: a genuinely absent settings file (ENOENT - any other failure is a
+        // permissions/IO problem, NOT a first run) means this is the first launch:
+        // guess the hardware tier and apply the Recommended preset once, here -
+        // the GL context is current (the window was created above) and LoadModels
+        // has not run yet, so it loads the recommended detail tier from the start.
+        // The setup counts as committed only if the checked save lands; if it
+        // fails, the next launch is still a first run and tries again. After this
+        // one application the game never re-guesses: the user's own choices,
+        // whatever they become, persist exactly as left.
+        if (errno == ENOENT) {
+            settings.autopreset = 1;
+            settings.rectier = RecommendTier();
+            ApplyPreset(settings.rectier);
+            if (SaveSettings()) gFirstRunApplied = true;
+        }
+        return;
+    }
     char line[64];
     while (fgets(line, sizeof(line), f)) {
         int v;
@@ -305,6 +326,8 @@ void LoadSettings() {
         else if (sscanf(line, "fxaa=%d", &v) == 1) settings.fxaa = v ? 1 : 0; // v1.69.1
         else if (sscanf(line, "aniso=%d", &v) == 1) settings.aniso = v >= 8 ? 8 : v >= 4 ? 4 : v >= 2 ? 2 : 1; // v1.70: the REQUESTED value, snapped to a valid level; hardware limits never write back over it
         else if (sscanf(line, "boarddetail=%d", &v) == 1) settings.boarddetail = v ? 1 : 0; // v1.71
+        else if (sscanf(line, "autopreset=%d", &v) == 1) settings.autopreset = v ? 1 : 0; // v1.81
+        else if (sscanf(line, "rectier=%d", &v) == 1) settings.rectier = v < 0 ? 0 : v > 3 ? 3 : v; // v1.81
         else if (sscanf(line, "bench=%d", &v) == 1) settings.bench = (v != 0) ? 1 : 0; // v1.66: one-shot benchmark request (consumed at startup)
         else if (sscanf(line, "benchmatrix=%d", &v) == 1) settings.benchmatrix = (v != 0) ? 1 : 0; // v1.77: one-shot audit-matrix request (consumed with bench)
         else if (strncmp(line, "benchlabel=", 11) == 0) { strncpy(settings.benchlabel, line + 11, 63); settings.benchlabel[63] = 0; size_t bl = strlen(settings.benchlabel); while (bl && (settings.benchlabel[bl - 1] == '\n' || settings.benchlabel[bl - 1] == '\r')) settings.benchlabel[--bl] = 0; } // v1.66.1: the benchmark's build label
@@ -534,7 +557,7 @@ void PerfFrameTick() {
 #define GL_SAMPLES 0x80A9
 #endif
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.70.1"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.81"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
 static const double BENCH_WARMUP_S = 5.0;
 static const double BENCH_MEASURE_S = 30.0;
 static double benchWarmupS = BENCH_WARMUP_S, benchMeasureS = BENCH_MEASURE_S; // v1.77: variables, so matrix mode (and the STAUNTON_BENCH_FAST diagnostic) can shorten segments; the CSV prints these values, so a shortened run stays self-describing
@@ -816,7 +839,7 @@ static void BenchAppendRow(string& out, const BenchSceneResult& r, int s, const 
                            int shadows, int sceneshadow, int post, int mapsize, int studymap, int culltight, int fxaaReq, int boarddetail) {
     char buf[1024];
     const char* rendererName = RichActive() ? "Rich" : "Classic";
-    snprintf(buf, sizeof(buf), "%s,%s,4,v1.80,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+    snprintf(buf, sizeof(buf), "%s,%s,4,v1.81,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
     out += buf;
     out += BenchCsvQ(label) + ",";
     out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
@@ -896,7 +919,7 @@ static void BenchFinishRun() {
             }
     } else {
         for (int s = 0; s < 4; s++)
-            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.80",
+            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.81",
                            settings.shadows, settings.sceneshadow, settings.post, settings.mapsize, settings.studymap, settings.culltight, settings.fxaa, settings.boarddetail);
     }
     FILE* f = benchPath ? fopen(benchPath, "a") : NULL;
@@ -1298,6 +1321,7 @@ void InitGraphics(int argc, char** argv) {
     glMaterialfv(GL_FRONT, GL_SPECULAR, specular);
     glMaterialf(GL_FRONT, GL_SHININESS, 25.0f);
 
+    if (gFirstRunApplied) AnisoApplyAll(); // v1.81: the first run's Recommended application ran before any texture existed - re-apply its aniso level to the completed registry
     if (settings.fullscreen) { fullscreenOn = true; glutFullScreen(); }
     Restart();
     MusicStart();

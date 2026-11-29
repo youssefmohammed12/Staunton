@@ -94,6 +94,8 @@ struct Settings {
     int fxaa = 1;        // v1.69.1: the FXAA pass switch (Graphics row) - the owner's ask: comparing MSAA with and without FXAA must not need an environment variable. The STAUNTON_FXAA=0 diagnostic kill still overrides it. Rich + Post only; persisted
     int aniso = 8;       // v1.70: anisotropic filtering REQUESTED value (1 = off, 2/4/8) - the hardware may honour less; the effective value is computed from capability and never written back over the request. Both renderers (shared texture loaders); persisted
     int boarddetail = 1; // v1.71 (Stage 3): the generated wood detail normal on the board (Rich only; v1.71.1: board only - on the frame it moired; the ARM grain roughness covers both and is NOT toggled by this); persisted
+    int autopreset = 0;  // v1.81: 1 = the active preset state is Recommended (picked on the Preset row, or applied by the first run); cleared the moment a bundled option's value actually changes by hand - never by the game itself after that first application
+    int rectier = 0;     // v1.81: the tier RecommendTier() last resolved to (0 Low .. 3 Very High) - meaningful only while autopreset is 1; persisted so the Recommended label survives restarts without re-guessing the hardware
     int culltight = 0;   // v1.49: tight-cascade caster culling (a Graphics option since v1.50.1, unlabelled in v1.55): 0 = off (the default) - the tight map receives every caster, exactly as before; 1 = casters certainly outside the tight frustum are skipped in the tight passes only. Pixel-identical either way; it only avoids drawing what the tight map cannot see
     // v1.55: the scene-0 shadow-map cache (v1.50) is no longer a setting - it is simply how scene 0 renders, so its field is gone; the v1.54 quantised shadow camera was rejected at its motion gate and is removed entirely
 };
@@ -326,7 +328,9 @@ extern const int SETTINGS_ROWS;
 extern const int GRAPHICS_ROWS;
 
 // ------------------------------ functions ------------------------------
-void SaveSettings();
+bool SaveSettings(); // v1.81: reports the checked save's end-to-end success (temp write + close + replace) - most callers ignore it; the first-run path checks it
+void ApplyPreset(int p); // v1.81: the nine-option preset bundles (ui.cpp) - non-static so the first run in LoadSettings can apply Recommended before LoadModels
+int RecommendTier(); // v1.81: the hardware guess for the Recommended preset (ui.cpp): renderer string + GLUT-reported display size
 void MapSizeOverrideClear(); // v1.72: an explicit mapsize change (Graphics row / preset) ends the STAUNTON_MAPSIZE session override
 bool FileReplace(const char* tmpPath, const char* finalPath); // v1.61.1: checked atomic replace (MoveFileEx on Windows, rename on POSIX); the old file survives a failed replace
 void LoadSettings();
