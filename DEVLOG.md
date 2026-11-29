@@ -1954,3 +1954,65 @@ to the v1.71.1 references (Classic never reads the env chain). The
 staging asset's checksum was stable across every verification boot.
 Acceptance is the owner's visual check after he pulls; if his eye
 says no, the revert is the v1.74.1 asset + the version constant.
+
+## v1.76 - Stage 5 L2 cutover: environment source at 2048x1024 + fallback LOD uniform (29 Nov 2026)
+
+The L2 checkpoint closed with a lean-promote verdict from the review
+and the owner's visual acceptance (Board/Garden capture pairs: no
+difference seen - as with Stage 2, the change is taken for source
+fidelity, fallback correctness and ceiling headroom, not for a
+visible jump at current roughnesses). L1b had already closed as a
+measured non-promotion (irradiance stays 128x64), so this build
+completes Stage 5. The cutover:
+
+- textures/env_map.bmp: the environment source is now the 2048x1024
+  twin - Poly Haven cayley_interior's native 2k master (CC0;
+  publisher-md5-verified download), encoded through the empirically
+  recovered transfer of the original 25 Nov conversion (the recovered
+  curve reproduces the shipped 1024 file at 96.6% of texels within
+  1 LSB; no pure scale+gamma form does - best pure fit leaves a
+  1.4 LSB S-curve residual). Provenance correction, recorded
+  plainly: the source is a photographic panorama used as
+  reflection/irradiance data only; the Stage 5 brief's "stylised"
+  description was wrong. Twin gates (brief, frozen): weighted linear
+  MAE 0.00211 (limit 0.01), p95 0.00411 (0.03), p99 0.05312 (0.06 -
+  the limiting gate), regional max 0.00661 (0.02), wrap seam no worse
+  than the original's, key-light direction within 0.33 deg on the
+  authoritative solid-angle-weighted mean statistic.
+- rich.cpp: the fallback LOD branch's hardcoded vec2(1024.0, 512.0)
+  becomes a uEnvSize uniform carrying the loaded source dims
+  (location, statics and upload beside uEnvMaxLod; pUniform2f was
+  already in the loaded-pointer table). No new GL tokens. At 1024
+  the change is byte-identical on both shader paths (ARB-path
+  control captures identical to production in all four scenes;
+  forced-fallback uniform build identical to forced-fallback
+  pristine code). Controlled isolation at 2048 - same build, only
+  the uploaded scale varied: the correct scale lands the fallback
+  ~3.6x closer to the LOD path than the old hardcoded value.
+- The GGX chain grows to 9 levels through the loader's existing
+  generic level computation; uEnvMaxLod follows the loaded count.
+  The matching asset was regenerated via STAUNTON_GGXGEN with this
+  build (one-time generation 266 s on the build VM) and ships as
+  textures/env_prefiltered.bmp: 2048x2109 canvas, 12,957,750 bytes,
+  md5 5d1f772abbd6c4631741f1161bcd7a37; the game validates it
+  (container/GGX/irr metadata + source fingerprint) on every boot.
+  Its irradiance strip differs from v1.75's by at most 1 LSB per
+  value (the irradiance builder's source-footprint effect, measured
+  in the investigation; L1b's closure stands - the strip stays
+  128x64). Source and asset are ONE release unit: a mismatched pair
+  is rejected and costs the full convolution per boot until paired.
+- Costs: env chain GPU ~2 -> ~8 MiB; startup asset load ~5 -> ~78 ms
+  (build VM); per-frame work unchanged (no extra fetches or
+  instructions; sampled LODs shift by the chain's extra level).
+
+Verification: compiles clean - Linux full build and MinGW (posix),
+all translation units. Captures from this final staging tree: Rich
+scenes 0 and 2 byte-identical to the L2 investigation's twin-arm
+captures (the checkpoint's measured evidence); all verification
+boots cache-hit the shipped asset (24-26 ms, 9 levels) and the
+asset's checksum was stable across them. The two binary textures
+travel out-of-band to the owner (the push tool carries text only),
+mirroring v1.75: he places both into D:\Staunton\textures and
+commits them from GitHub Desktop. Revert: restore the v1.75
+env_map/env_prefiltered pair (the uniform hunks alone are
+behaviour-neutral at 1024).

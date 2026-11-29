@@ -57,7 +57,7 @@ static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocEnvMap = -1, uLocEnvIrr = -1, uLocEnvOK = -1, uLocLampW = -1,
              uLocMatte = -1, uLocHasNor = -1, uLocExpo = -1, uLocPost = -1,
              uLocAmb = -1, uLocRough = -1, uLocEnvAmt = -1, uLocIblAmt = -1, uLocIblOK = -1,
-             uLocAtten = -1, uLocEnvScale = -1, uLocEnvMaxLod = -1,
+             uLocAtten = -1, uLocEnvScale = -1, uLocEnvMaxLod = -1, uLocEnvSize = -1,
              uLocViewRot = -1, uLocViewT = -1,
              uLocShadowMap = -1, uLocShadow = -1, uLocShTexel = -1, uLocShadowMat = -1,
              uLocShBiasW = -1, uLocShPen = -1, uLocShBlend = -1, uLocShGate = -1,
@@ -67,6 +67,7 @@ GLuint richWhiteTex = 0, richFlatNorTex = 0, richDefArmTex = 0;
 static GLuint richEnvTex = 0, richEnvIrrTex = 0;
 static bool g_postBound = false; // v1.64: the HDR post target is bound for this frame's world render (set by PostBeginWorld, read by RichBegin for the shader's output mode, cleared by PostComposite) - declared here, the pipeline itself lives below
 static int richEnvLevels = 0;      // v1.60: mip levels in the prefiltered env chain
+static int richEnvW = 1024, richEnvH = 512; // L2 (Stage 5 investigation): the loaded env source dims, carried to the shader fallback as uEnvSize - defaults are the historical source size
 static long richPrefilterMs = -1;  // v1.60: loader convolution time, reported in the stage evidence
 static bool richLodARB = false;    // v1.60: GL_ARB_shader_texture_lod present -> absolute texture2DLod in the shader
 
@@ -107,6 +108,7 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "uniform float uAtten; uniform float uEnvScale;\n"
     "uniform float uEnvOK;\n"
     "uniform float uEnvMaxLod;\n" // v1.60: the prefiltered env chain's LOD range (levels - 1)
+    "uniform vec2 uEnvSize;\n" // L2 (Stage 5 investigation): the env source size in texels - the fallback LOD branch must not hardcode it
     "uniform vec3 uUpEye; uniform vec3 uLampDirEye; uniform vec3 uLampDirW;\n"
     "varying vec3 vN; varying vec3 vEyePos; varying vec2 vUv;\n"
     "varying vec4 vColor; varying float vFogDepth;\n"
@@ -144,8 +146,8 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "#if STAUNTON_LOD_OK\n"
     "    vec3 c = texture2DLod(uEnvMap, uv, lod).rgb;\n" // absolute LOD via GL_ARB_shader_texture_lod (desktop extension; the GLES GL_EXT variant is absent on these renderers - verified on the builder)
     "#else\n"
-    "    vec2 sx = dFdx(uv) * vec2(1024.0, 512.0);\n" // fallback: texture2D bias ADDS to the implicit LOD in GLSL 1.20, so subtract the footprint estimate (the shipped env asset is 1024x512)
-    "    vec2 sy = dFdy(uv) * vec2(1024.0, 512.0);\n"
+    "    vec2 sx = dFdx(uv) * uEnvSize;\n" // fallback: texture2D bias ADDS to the implicit LOD in GLSL 1.20, so subtract the footprint estimate (uEnvSize carries the loaded source size)
+    "    vec2 sy = dFdy(uv) * uEnvSize;\n"
     "    float rho = max(dot(sx, sx), dot(sy, sy));\n"
     "    float implicit = 0.5 * log2(max(rho, 1.0));\n"
     "    vec3 c = texture2D(uEnvMap, uv, lod - implicit).rgb;\n"
@@ -655,6 +657,7 @@ static GLuint RichLoadEnvPrefiltered(const char* path, int& levelsOut, GLuint& i
     int w, h;
     vector<unsigned char> rgb;
     if (!RichDecodeBMP(path, w, h, rgb)) return 0;
+    richEnvW = w; richEnvH = h; // L2: publish the loaded source dims for uEnvSize
     unsigned long long srcHash = RichEnvSourceHash(rgb); // v1.61: the asset must have been generated from THIS source image
     clock_t t0 = clock();
     int levelsPre = 0;
@@ -873,6 +876,7 @@ void InitRichRenderer() {
     uLocAtten = pGetUniformLocation(richProg, "uAtten");
     uLocEnvScale = pGetUniformLocation(richProg, "uEnvScale");
     uLocEnvMaxLod = pGetUniformLocation(richProg, "uEnvMaxLod");
+    uLocEnvSize = pGetUniformLocation(richProg, "uEnvSize");
     uLocShadowMap = pGetUniformLocation(richProg, "uShadowMap");
     uLocShadow = pGetUniformLocation(richProg, "uShadow");
     uLocShTexel = pGetUniformLocation(richProg, "uShTexel");
@@ -919,6 +923,7 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     pUniform1f(uLocEnvOK, richEnvTex ? 1.0f : 0.0f); // v1.60: availability follows the reflection texture; the specular term needs nothing else
     pUniform1f(uLocIblOK, richEnvIrrTex ? 1.0f : 0.0f); // v1.62.1: the diffuse term is gated on the irradiance texture itself - one asset and one loader call, but two independent GPU uploads, and a failed second upload must not leave the shader sampling texture 0 (review follow-up)
     pUniform1f(uLocEnvMaxLod, richEnvLevels > 0 ? (float)(richEnvLevels - 1) : 0.0f);
+    pUniform2f(uLocEnvSize, (float)richEnvW, (float)richEnvH); // L2: the fallback branch scales derivatives by the real source size
     {
         float ll = sqrtf(lampX * lampX + lampY * lampY + lampZ * lampZ);
         if (ll > 0.001f) pUniform3f(uLocLampW, lampX / ll, lampY / ll, lampZ / ll);
