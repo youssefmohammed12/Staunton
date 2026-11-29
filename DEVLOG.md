@@ -2359,3 +2359,42 @@ stalemate-above-beta pair, mate distance x3, quiet promotion, en
 passant, pinned capture, in-check evasions, two hint-contention
 tests). In-game acceptance (hint responsiveness, the E3 table) is
 the owner's, on Windows.
+
+## v1.84.1 — Resolution hardening · 29 Nov 2026
+
+- Four findings from ChatGPT's source review of the pushed v1.83,
+  fixed directly at the owner's instruction. (The review's header
+  also reported v1.84 missing from the repository; it had in fact
+  been pushed minutes earlier - commit 941f4717, remote SHAs
+  verified equal to the local files - and the review's own text
+  confirms it inspected v1.83.)
+- Refresh rate joins the mode comparisons: ResReadbackMatches now
+  requires an explicitly recorded rate to be confirmed by the
+  read-back (a DEFAULT rate still accepts any reported rate - the
+  same policy verification applies to a fresh candidate), and
+  ResSameMode treats two records as different modes when both carry
+  concrete but different rates. A restore landing the right size at
+  the wrong refresh can no longer read as "the original is back".
+- Recovery finishes the refit: when the recovery tick's checked
+  restore lands and the window is fullscreen on that device with no
+  transaction open, it arms a refit-only FINISH pass at the restored
+  size (new ResArmFinish, shared by the rollback, the Native-failure
+  and the recovery paths) instead of assuming FreeGLUT followed the
+  display mode.
+- The atexit safeguard arms earlier: ResRegisterAtexit now runs as
+  soon as the session-original capture exists - before CDS_TEST and
+  the apply in ResOpenModeTx, and before the restore attempt in
+  ResBeginNativeTx - so an uncertain failed apply carries the same
+  ultimate restoration protection as a successful one.
+- Rollback completion is verified: TK_FINISH no longer completes on
+  GLUT_FULL_SCREEN alone. FINISH passes carry the target's bpp,
+  refresh policy and monitor identity through the refit into the
+  same ResVerifyNow proof as any other transaction (mode read-back,
+  client size, screen-space coverage); success settles through
+  ResFinishComplete, a failed proof or deadline through
+  ResFinishFail with the established FINISH wording.
+- All four fixes live in the Windows display paths; the Linux and
+  MinGW builds are clean, the harness boot smoke passes, and the
+  Garden capture is byte-identical in size to v1.84's - rendering
+  untouched. The Windows acceptance (now covering the v1.83 section
+  4 list plus a rollback's verified finish) remains the owner's.
