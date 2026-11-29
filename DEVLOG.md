@@ -2016,3 +2016,42 @@ mirroring v1.75: he places both into D:\Staunton\textures and
 commits them from GitHub Desktop. Revert: restore the v1.75
 env_map/env_prefiltered pair (the uniform hunks alone are
 behaviour-neutral at 1024).
+
+## v1.77 — Benchmark audit matrix · 29 Nov 2026
+
+- Bench tooling only; no gameplay or rendering change. A new
+  one-shot settings key, `benchmatrix=1` alongside `bench=1`
+  (consumed and verified cleared with the bench flag, same
+  mechanism), turns the benchmark into the settings audit's
+  measurement run: instead of measuring only the launched
+  configuration, the run cycles 11 configurations itself — base,
+  noscene, nopieces, stencil, map512, map4096, nodetail, nopost,
+  nofxaa, msaa4, culltight — applying each live at a segment
+  boundary (every audited field is per-frame-read or rebuilds on
+  change, per the audit's part 1 trace), measuring the dressed
+  scenes 1-3 under each (5 s warmup + 20 s measurement), then
+  running the whole table a second time in reverse order so
+  thermal drift lands on both sides of every comparison. One
+  launch, ~28 minutes, no settings edits between configurations.
+- Rows are stamped from a per-configuration snapshot taken when
+  the configuration was applied, under the label
+  `auditmx/<name> p<pass>`; the row builder is shared with the
+  classic bench, whose output is otherwise unchanged. The
+  player's settings are the base every entry starts from; only
+  runtime copies change, nothing is saved back.
+- Segment durations became variables (the CSV prints them, so a
+  shortened run is self-describing); the STAUNTON_BENCH_FAST
+  environment diagnostic shortens them for builder verification.
+- The CSV version stamp and fallback label, stale at v1.70.1 /
+  v1.76, now read v1.77.
+- Verification: compiles clean — Linux full build and MinGW
+  (posix), main.cpp + Staunton.h the only files touched, no new
+  GL calls. A FAST matrix run in the harness completed the full
+  cycle and exited on its own: 66 rows under one run id, pass 1
+  in table order and pass 2 exactly reversed, every
+  configuration's stamped columns matching its definition
+  (including effective-state columns: fxaa_active 0 on the nofxaa
+  rows), all rows valid, and settings.txt left with bench=0 and
+  benchmatrix=0. A classic bench=1 run still writes its four
+  scene rows unchanged. Frame counts in the harness are nominal
+  (software GL); the measurement itself is the owner's run.

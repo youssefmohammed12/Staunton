@@ -250,12 +250,12 @@ void SaveSettings() {
     // a torn file behind for the next start to half-read
     FILE* f = fopen("settings.txt.tmp", "w");
     if (!f) return;
-    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nbench=%d\nbenchlabel=%s\n",
+    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, (g_mapsizeOverride && g_fileMapsize > 0) ? g_fileMapsize : settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.boarddetail, settings.bench, settings.benchlabel);
+            settings.sceneshadow ? 1 : 0, (g_mapsizeOverride && g_fileMapsize > 0) ? g_fileMapsize : settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.boarddetail, settings.bench, settings.benchlabel, settings.benchmatrix);
     // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
     // a failed fprintf meant fclose never ran and the handle leaked. The
     // file is closed unconditionally, and the publish is a checked
@@ -306,6 +306,7 @@ void LoadSettings() {
         else if (sscanf(line, "aniso=%d", &v) == 1) settings.aniso = v >= 8 ? 8 : v >= 4 ? 4 : v >= 2 ? 2 : 1; // v1.70: the REQUESTED value, snapped to a valid level; hardware limits never write back over it
         else if (sscanf(line, "boarddetail=%d", &v) == 1) settings.boarddetail = v ? 1 : 0; // v1.71
         else if (sscanf(line, "bench=%d", &v) == 1) settings.bench = (v != 0) ? 1 : 0; // v1.66: one-shot benchmark request (consumed at startup)
+        else if (sscanf(line, "benchmatrix=%d", &v) == 1) settings.benchmatrix = (v != 0) ? 1 : 0; // v1.77: one-shot audit-matrix request (consumed with bench)
         else if (strncmp(line, "benchlabel=", 11) == 0) { strncpy(settings.benchlabel, line + 11, 63); settings.benchlabel[63] = 0; size_t bl = strlen(settings.benchlabel); while (bl && (settings.benchlabel[bl - 1] == '\n' || settings.benchlabel[bl - 1] == '\r')) settings.benchlabel[--bl] = 0; } // v1.66.1: the benchmark's build label
     }
     fclose(f);
@@ -536,6 +537,7 @@ void PerfFrameTick() {
 static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.70.1"; // the window title, shared by glutCreateWindow and the focus guard's window lookup
 static const double BENCH_WARMUP_S = 5.0;
 static const double BENCH_MEASURE_S = 30.0;
+static double benchWarmupS = BENCH_WARMUP_S, benchMeasureS = BENCH_MEASURE_S; // v1.77: variables, so matrix mode (and the STAUNTON_BENCH_FAST diagnostic) can shorten segments; the CSV prints these values, so a shortened run stays self-describing
 static const int BENCH_MAX_SAMPLES = 65536; // >2000 fps sustained for 30 s: unreachable headroom - hitting it invalidates the run rather than truncating silently
 
 static bool benchInvalid = false;
@@ -578,6 +580,97 @@ struct BenchSceneResult {
 };
 static int benchMsaaSnapEff = 0; // v1.69: the effective count the live measurement must keep matching
 static BenchSceneResult benchResults[4];
+
+// -------------------- audit matrix mode (v1.77) --------------------
+// Requested by benchmatrix=1 alongside bench=1 (one-shot, consumed
+// with it in BenchConsume). Instead of measuring only the launched
+// configuration, the run cycles the settings audit's configurations
+// itself: each entry below is applied live at a segment boundary
+// (every audited field is read per frame or rebuilds on change, per
+// the audit's part 1 trace), the dressed scenes 1-3 are measured
+// under it (5 s warmup + 20 s measurement), and the whole table runs
+// twice - the second pass in reverse order, so thermal drift over
+// the ~28-minute run lands on both sides of every comparison. The
+// Board (scene 0) is not swept: none of the audited configurations
+// is a Board question, and its cache is priced separately. Rows are
+// stamped from a per-configuration snapshot taken when the
+// configuration was applied, under the label auditmx/<name> p<pass>.
+// One launch, no settings edits between configurations; the
+// player's own settings are the base every entry starts from, and
+// only the run's runtime copies change - nothing is saved back.
+struct BenchMatrixCfg { const char* name; int shadows, sceneshadow, studymap, mapsize, post, fxaa, hdrmsaa, boarddetail, culltight; }; // -1 = keep the launched (base) value
+static const BenchMatrixCfg BENCH_MATRIX[] = {
+    { "base",      -1, -1, -1,   -1, -1, -1, -1, -1, -1 },
+    { "noscene",   -1,  0, -1,   -1, -1, -1, -1, -1, -1 },
+    { "nopieces",   0, -1, -1,   -1, -1, -1, -1, -1, -1 },
+    { "stencil",   -1, -1,  0,   -1, -1, -1, -1, -1, -1 },
+    { "map512",    -1, -1, -1,  512, -1, -1, -1, -1, -1 },
+    { "map4096",   -1, -1, -1, 4096, -1, -1, -1, -1, -1 },
+    { "nodetail",  -1, -1, -1,   -1, -1, -1, -1,  0, -1 },
+    { "nopost",    -1, -1, -1,   -1,  0, -1, -1, -1, -1 },
+    { "nofxaa",    -1, -1, -1,   -1, -1,  0, -1, -1, -1 },
+    { "msaa4",     -1, -1, -1,   -1, -1, -1,  4, -1, -1 },
+    { "culltight", -1, -1, -1,   -1, -1, -1, -1, -1,  1 },
+};
+static const int BENCH_MATRIX_COUNT = 11;
+struct BenchCfgFields { int shadows, sceneshadow, studymap, mapsize, post, fxaa, hdrmsaa, boarddetail, culltight; };
+static BenchCfgFields benchMxBase; // the launched values, captured in BenchConsume before any entry applies
+static bool benchMatrix = false;
+static int benchMxPass = 0, benchMxPos = 0; // pass 0/1; position within the pass (pass 1 walks the table in reverse)
+static BenchSceneResult benchMxResults[2][11][3]; // [pass][config][scene - 1]
+struct BenchMxSnap { BenchCfgFields f; char label[64]; };
+static BenchMxSnap benchMxSnap[2][11]; // [pass][config], recorded when the configuration was applied
+static int BenchMatrixCfgAt(int pass, int pos) { return pass == 0 ? pos : (BENCH_MATRIX_COUNT - 1 - pos); }
+static void BenchMatrixApply(int pass, int cfg) {
+    const BenchMatrixCfg& c = BENCH_MATRIX[cfg];
+    settings.shadows = benchMxBase.shadows; settings.sceneshadow = benchMxBase.sceneshadow;
+    settings.studymap = benchMxBase.studymap; settings.mapsize = benchMxBase.mapsize;
+    settings.post = benchMxBase.post; settings.fxaa = benchMxBase.fxaa;
+    settings.hdrmsaa = benchMxBase.hdrmsaa; settings.boarddetail = benchMxBase.boarddetail;
+    settings.culltight = benchMxBase.culltight;
+    if (c.shadows >= 0) settings.shadows = c.shadows;
+    if (c.sceneshadow >= 0) settings.sceneshadow = c.sceneshadow;
+    if (c.studymap >= 0) settings.studymap = c.studymap;
+    if (c.mapsize >= 0) settings.mapsize = c.mapsize;
+    if (c.post >= 0) settings.post = c.post;
+    if (c.fxaa >= 0) settings.fxaa = c.fxaa;
+    if (c.hdrmsaa >= 0) settings.hdrmsaa = c.hdrmsaa;
+    if (c.boarddetail >= 0) settings.boarddetail = c.boarddetail;
+    if (c.culltight >= 0) settings.culltight = c.culltight;
+    snprintf(settings.benchlabel, sizeof(settings.benchlabel), "auditmx/%s p%d", c.name, pass + 1);
+    BenchMxSnap& s = benchMxSnap[pass][cfg];
+    s.f.shadows = settings.shadows; s.f.sceneshadow = settings.sceneshadow; s.f.studymap = settings.studymap;
+    s.f.mapsize = settings.mapsize; s.f.post = settings.post; s.f.fxaa = settings.fxaa;
+    s.f.hdrmsaa = settings.hdrmsaa; s.f.boarddetail = settings.boarddetail; s.f.culltight = settings.culltight;
+    snprintf(s.label, sizeof(s.label), "%s", settings.benchlabel);
+    printf("[bench] matrix pass %d: configuration %s (shadows %d, sceneshadow %d, studymap %d, mapsize %d, post %d, fxaa %d, hdrmsaa %d, boarddetail %d, culltight %d)\n",
+           pass + 1, c.name, settings.shadows, settings.sceneshadow, settings.studymap, settings.mapsize,
+           settings.post, settings.fxaa, settings.hdrmsaa, settings.boarddetail, settings.culltight);
+    fflush(stdout);
+}
+static BenchSceneResult& BenchResultSlot() { // the result record the current segment writes into
+    if (benchMatrix) return benchMxResults[benchMxPass][BenchMatrixCfgAt(benchMxPass, benchMxPos)][benchSceneIdx - 1];
+    return benchResults[benchSceneIdx];
+}
+static bool BenchAdvance() { // advance to the next segment; true = the run is complete
+    if (!benchMatrix) {
+        if (benchSceneIdx >= 3) return true;
+        benchSceneIdx++;
+        settings.scene = benchSceneIdx;
+        return false;
+    }
+    if (benchSceneIdx < 3) { benchSceneIdx++; settings.scene = benchSceneIdx; return false; }
+    benchMxPos++;
+    if (benchMxPos >= BENCH_MATRIX_COUNT) {
+        benchMxPass++;
+        if (benchMxPass >= 2) return true;
+        benchMxPos = 0;
+    }
+    BenchMatrixApply(benchMxPass, BenchMatrixCfgAt(benchMxPass, benchMxPos));
+    benchSceneIdx = 1;
+    settings.scene = 1;
+    return false;
+}
 
 // v1.66.2 (review): the schema header lives in one constant so the
 // write path and the migration check in BenchFinishRun can never
@@ -649,7 +742,7 @@ static string BenchCsvQ(const string& s) {
 }
 
 static void BenchFinalizeScene() {
-    BenchSceneResult& r = benchResults[benchSceneIdx];
+    BenchSceneResult& r = BenchResultSlot();
     r.frames = benchSampleCount;
     r.over33 = benchOver33;
     r.over50 = benchOver50;
@@ -704,6 +797,34 @@ static int BenchCsvState(const char* path) {
     return strcmp(firstLine, want) == 0 ? 0 : 2;
 }
 
+// v1.77: one row builder for both modes - the audited fields and the
+// label arrive as arguments (live settings for a classic run, the
+// per-configuration snapshot for a matrix run); everything else on
+// the row is run-wide state that neither mode changes mid-run.
+static void BenchAppendRow(string& out, const BenchSceneResult& r, int s, const char* label,
+                           int shadows, int sceneshadow, int post, int mapsize, int studymap, int culltight) {
+    char buf[1024];
+    const char* rendererName = RichActive() ? "Rich" : "Classic";
+    snprintf(buf, sizeof(buf), "%s,%s,3,v1.77,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
+    out += buf;
+    out += BenchCsvQ(label) + ",";
+    out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
+    snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, r.msaaReq, r.msaaEff, r.msaaActive, r.msaaFallback, r.fxaaActive, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
+    out += buf;
+    out += BenchCsvQ(benchVsyncStatus) + ",";
+    snprintf(buf, sizeof(buf), "%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,0,%d,%d,%d,%d,%d,off (bench),%d,0,%.1f,%.1f,%.1f,%d,",
+             rendererName, settings.quality, shadows, sceneshadow, post, mapsize,
+             studymap, settings.snapmode, culltight, settings.anim ? 1 : 0, benchCfgPerf,
+             settings.panel ? 1 : 0, themeIndex, settings.fullscreen ? 1 : 0, benchCfgCine ? 1 : 0,
+             benchCfgFpscap, benchCfgPerftiming, (double)camTheta, (double)camPhi, (double)camDist, s);
+    out += buf;
+    out += BenchCsvQ(SCENES[s].name) + ",";
+    snprintf(buf, sizeof(buf), "%.0f,%.0f,%d,%.4f,%.3f,%.4f,%.4f,%d,%d,%d,",
+             benchWarmupS, benchMeasureS, r.frames, r.avgMs, r.avgFps, r.p95Ms, r.p99Ms, r.over33, r.over50, benchInvalid ? 0 : 1);
+    out += buf;
+    out += BenchCsvQ(benchInvalidReason) + "\n";
+}
+
 static void BenchFinishRun() {
     // the whole block is built in memory, then appended in one write.
     // v1.66.2 (review): schema migration safeguard - rows are only
@@ -752,37 +873,40 @@ static void BenchFinishRun() {
     }
     // csvState == 1: absent or empty - needHeader stays true
     string out;
-    char buf[1024];
     if (needHeader) out += BENCH_CSV_HEADER;
-    const char* rendererName = RichActive() ? "Rich" : "Classic";
-    for (int s = 0; s < 4; s++) {
-        const BenchSceneResult& r = benchResults[s];
-        snprintf(buf, sizeof(buf), "%s,%s,3,v1.70.1,not-stamped,", benchRunId.c_str(), benchTimestamp.c_str());
-        out += buf;
-        out += BenchCsvQ(settings.benchlabel[0] ? settings.benchlabel : "v1.76") + ",";
-        out += BenchCsvQ(benchGlVendor) + "," + BenchCsvQ(benchGlRenderer) + "," + BenchCsvQ(benchGlVersion) + ",";
-        snprintf(buf, sizeof(buf), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", benchFbW, benchFbH, benchRefreshHz, benchMsaaSamples, r.msaaReq, r.msaaEff, r.msaaActive, r.msaaFallback, r.fxaaActive, benchVsyncExtPresent, benchVsyncSetSuccess, benchVsyncRequested, benchVsyncReported);
-        out += buf;
-        out += BenchCsvQ(benchVsyncStatus) + ",";
-        snprintf(buf, sizeof(buf), "%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,0,%d,%d,%d,%d,%d,off (bench),%d,0,%.1f,%.1f,%.1f,%d,",
-                 rendererName, settings.quality, settings.shadows, settings.sceneshadow, settings.post, settings.mapsize,
-                 settings.studymap, settings.snapmode, settings.culltight, settings.anim ? 1 : 0, benchCfgPerf,
-                 settings.panel ? 1 : 0, themeIndex, settings.fullscreen ? 1 : 0, benchCfgCine ? 1 : 0,
-                 benchCfgFpscap, benchCfgPerftiming, (double)camTheta, (double)camPhi, (double)camDist, s);
-        out += buf;
-        out += BenchCsvQ(SCENES[s].name) + ",";
-        snprintf(buf, sizeof(buf), "%.0f,%.0f,%d,%.4f,%.3f,%.4f,%.4f,%d,%d,%d,",
-                 BENCH_WARMUP_S, BENCH_MEASURE_S, r.frames, r.avgMs, r.avgFps, r.p95Ms, r.p99Ms, r.over33, r.over50, benchInvalid ? 0 : 1);
-        out += buf;
-        out += BenchCsvQ(benchInvalidReason) + "\n";
+    if (benchMatrix) {
+        for (int p = 0; p < 2; p++)
+            for (int pos = 0; pos < BENCH_MATRIX_COUNT; pos++) {
+                int cfg = BenchMatrixCfgAt(p, pos);
+                const BenchMxSnap& sn = benchMxSnap[p][cfg];
+                for (int s = 1; s <= 3; s++)
+                    BenchAppendRow(out, benchMxResults[p][cfg][s - 1], s, sn.label,
+                                   sn.f.shadows, sn.f.sceneshadow, sn.f.post, sn.f.mapsize, sn.f.studymap, sn.f.culltight);
+            }
+    } else {
+        for (int s = 0; s < 4; s++)
+            BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : "v1.77",
+                           settings.shadows, settings.sceneshadow, settings.post, settings.mapsize, settings.studymap, settings.culltight);
     }
     FILE* f = benchPath ? fopen(benchPath, "a") : NULL;
     if (f) { fputs(out.c_str(), f); fclose(f); printf("[bench] results appended to %s (run %s)\n", benchPath, benchRunId.c_str()); }
     else if (benchPath) printf("[bench] ERROR: could not open %s for append\n", benchPath);
-    for (int s = 0; s < 4; s++) {
-        const BenchSceneResult& r = benchResults[s];
-        printf("[bench] scene %d (%s): %d frames, avg %.3f ms (%.1f fps), p95 %.3f ms, p99 %.3f ms\n",
-               s, SCENES[s].name, r.frames, r.avgMs, r.avgFps, r.p95Ms, r.p99Ms);
+    if (benchMatrix) {
+        for (int p = 0; p < 2; p++)
+            for (int pos = 0; pos < BENCH_MATRIX_COUNT; pos++) {
+                int cfg = BenchMatrixCfgAt(p, pos);
+                for (int s = 1; s <= 3; s++) {
+                    const BenchSceneResult& r = benchMxResults[p][cfg][s - 1];
+                    printf("[bench] %s scene %d (%s): %d frames, avg %.3f ms (%.1f fps), p95 %.3f ms, p99 %.3f ms\n",
+                           benchMxSnap[p][cfg].label, s, SCENES[s].name, r.frames, r.avgMs, r.avgFps, r.p95Ms, r.p99Ms);
+                }
+            }
+    } else {
+        for (int s = 0; s < 4; s++) {
+            const BenchSceneResult& r = benchResults[s];
+            printf("[bench] scene %d (%s): %d frames, avg %.3f ms (%.1f fps), p95 %.3f ms, p99 %.3f ms\n",
+                   s, SCENES[s].name, r.frames, r.avgMs, r.avgFps, r.p95Ms, r.p99Ms);
+        }
     }
     if (benchInvalid) printf("[bench] run marked INVALID: %s\n", benchInvalidReason.c_str());
     fflush(stdout);
@@ -794,7 +918,7 @@ static void BenchOnFrame() {
     double now = BenchNowSec();
     if (!benchStarted) {
         benchStarted = true;
-        benchSceneIdx = 0;
+        benchSceneIdx = benchMatrix ? 1 : 0; // v1.77: the matrix sweeps the dressed scenes 1-3
         benchPhase = 0;
         benchSegStart = now;
         benchLastStamp = 0.0;
@@ -808,7 +932,7 @@ static void BenchOnFrame() {
     }
 #endif
     if (benchPhase == 0) { // warmup: frames render but are not sampled
-        if (now - benchSegStart >= BENCH_WARMUP_S) {
+        if (now - benchSegStart >= benchWarmupS) {
 #ifdef _WIN32
             if (!benchFocusSeen) BenchInvalidate("game window never held foreground focus"); // v1.66.2 (review): fail closed - measurement may not begin on a window that was never foregrounded
 #endif
@@ -819,7 +943,7 @@ static void BenchOnFrame() {
             }
             glFinish(); // drain the warmup's work once, then measure clean - never per frame
             { // v1.69: the measurement interval opens - snapshot the HDR MSAA / FXAA state this scene's row will report (start-of-interval configuration by definition)
-                BenchSceneResult& sr = benchResults[benchSceneIdx];
+                BenchSceneResult& sr = BenchResultSlot();
                 sr.msaaReq = settings.hdrmsaa;
                 sr.msaaEff = PostHdrMsaaEffective();
                 sr.msaaActive = PostHdrMsaaActive() ? 1 : 0;
@@ -867,11 +991,9 @@ static void BenchOnFrame() {
     } else {
         BenchInvalidate("sample buffer overflow");
     }
-    if (now - benchSegStart >= BENCH_MEASURE_S) {
+    if (now - benchSegStart >= benchMeasureS) {
         BenchFinalizeScene();
-        if (benchSceneIdx >= 3) BenchFinishRun(); // never returns
-        benchSceneIdx++;
-        settings.scene = benchSceneIdx; // the menu's own switch: the scene is read from settings every frame
+        if (BenchAdvance()) BenchFinishRun(); // never returns
         benchPhase = 0;
         benchSegStart = now;
         benchLastStamp = 0.0;
@@ -891,7 +1013,14 @@ static bool BenchConsume() {
     benchCfgPerftiming = settings.perftiming;
     benchCfgPerf = settings.perf ? 1 : 0;
     benchCfgCine = settings.cine;
+    bool wantMatrix = settings.benchmatrix == 1; // v1.77: latched with the bench request, cleared with it below
+    benchMxBase.shadows = settings.shadows; benchMxBase.sceneshadow = settings.sceneshadow;
+    benchMxBase.studymap = settings.studymap; benchMxBase.mapsize = settings.mapsize;
+    benchMxBase.post = settings.post; benchMxBase.fxaa = settings.fxaa;
+    benchMxBase.hdrmsaa = settings.hdrmsaa; benchMxBase.boarddetail = settings.boarddetail;
+    benchMxBase.culltight = settings.culltight;
     settings.bench = 0;
+    settings.benchmatrix = 0;
     SaveSettings();
     bool cleared = false;
     FILE* f = fopen("settings.txt", "r");
@@ -901,6 +1030,7 @@ static bool BenchConsume() {
         while (fgets(line, sizeof(line), f)) {
             int v;
             if (sscanf(line, "bench=%d", &v) == 1 && v != 0) cleared = false;
+            if (sscanf(line, "benchmatrix=%d", &v) == 1 && v != 0) cleared = false; // v1.77: the matrix flag is verified cleared on the same pass
         }
         fclose(f);
     }
@@ -910,6 +1040,9 @@ static bool BenchConsume() {
         return false;
     }
     benchActive = true;
+    benchMatrix = wantMatrix; // v1.77
+    if (benchMatrix) benchMeasureS = 20.0; // the matrix trades segment length for configuration count (see the matrix block)
+    if (getenv("STAUNTON_BENCH_FAST")) { benchWarmupS = 0.5; benchMeasureS = 1.0; } // diagnostic only: a shortened run records its real durations in the CSV, so it can never pass for a full one
     settings.perftiming = 0; // runtime only, never saved (the save above already preserved the player's value): the profiler's glFinish brackets would poison the frame times
     settings.perf = false; // runtime only, same treatment (v1.66.1): the run does not measure its own performance overlay
     time_t t0 = time(0);
@@ -925,7 +1058,9 @@ static bool BenchConsume() {
     benchRunId = idb;
     benchTimestamp = tsb;
     printf("[bench] benchmark run %s: scenes 0-3 in order, %.0f s warmup + %.0f s measurement each, uncapped\n",
-           benchRunId.c_str(), BENCH_WARMUP_S, BENCH_MEASURE_S);
+           benchRunId.c_str(), benchWarmupS, benchMeasureS);
+    if (benchMatrix) printf("[bench] audit matrix: %d configurations x scenes 1-3 x 2 passes (second pass reversed), %.0f s warmup + %.0f s measurement per segment\n",
+                            BENCH_MATRIX_COUNT, benchWarmupS, benchMeasureS);
     fflush(stdout);
     return true;
 }
@@ -939,8 +1074,16 @@ static void BenchSetup() {
     if (!benchHwnd) BenchInvalidate("focus guard unavailable (game window not found)"); // v1.66.2 (review): fail closed - a valid run must mean the focus check was available and passed
 #endif
     ui = UI_GAME;
-    settings.scene = 0; // runtime only - the saved scene is untouched
-    benchSceneIdx = 0;
+    if (benchMatrix) { // v1.77: the matrix starts on the first dressed scene under the first configuration
+        benchMxPass = 0;
+        benchMxPos = 0;
+        BenchMatrixApply(0, BenchMatrixCfgAt(0, 0));
+        settings.scene = 1; // runtime only - the saved scene is untouched
+        benchSceneIdx = 1;
+    } else {
+        settings.scene = 0; // runtime only - the saved scene is untouched
+        benchSceneIdx = 0;
+    }
     Restart(); // the standard initial position: no move played, no animation in flight
     aiEnabled = false; // runtime only: no AI think can start during the run
     camTheta = camThetaT = 0.0f; // the standard camera, current and target locked together
