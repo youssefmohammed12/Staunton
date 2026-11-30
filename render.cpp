@@ -872,17 +872,20 @@ GLuint LoadBmpTexture(const char* path, TexSemantic sem) {
     if (!f) return 0;
     unsigned char hdr[54];
     if (fread(hdr, 1, 54, f) != 54) { fclose(f); return 0; }
-    int dataOff = *(int*)(hdr + 10);
-    int w = *(int*)(hdr + 18);
-    int h = *(int*)(hdr + 22);
-    short bpp = *(short*)(hdr + 28);
-    if (bpp != 24 || w <= 0 || h == 0) { fclose(f); return 0; }
-    bool flip = h > 0;
-    if (h < 0) h = -h;
+    int dataOff = 0, w = 0, hRaw = 0;
+    short bpp = 0;
+    memcpy(&dataOff, hdr + 10, 4);
+    memcpy(&w, hdr + 18, 4);
+    memcpy(&hRaw, hdr + 22, 4);
+    memcpy(&bpp, hdr + 28, 2);
+    if (bpp != 24 || w <= 0 || hRaw == 0 || dataOff < 54) { fclose(f); return 0; }
+    bool flip = hRaw > 0;
+    long long hLL = hRaw < 0 ? -(long long)hRaw : (long long)hRaw;
+    if (hLL > 16384 || w > 16384) { fclose(f); return 0; }
+    int h = (int)hLL;
     int rowSize = ((w * 3 + 3) / 4) * 4;
     vector<unsigned char> data((size_t)rowSize * h);
-    fseek(f, dataOff, SEEK_SET);
-    if (fread(data.data(), 1, data.size(), f) != data.size()) { fclose(f); return 0; }
+    if (fseek(f, dataOff, SEEK_SET) != 0 || fread(data.data(), 1, data.size(), f) != data.size()) { fclose(f); return 0; }
     fclose(f);
     vector<unsigned char> rgb((size_t)w * h * 3);
     for (int y = 0; y < h; y++) {
@@ -917,6 +920,7 @@ bool ParseObjFast(const char* path, vector<ObjCorner>& out) {
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
+    if (sz < 0) { fclose(f); return false; }
     vector<char> buf((size_t)sz + 1);
     if (sz > 0 && fread(buf.data(), 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return false; }
     fclose(f);

@@ -10,7 +10,12 @@
 // v1.42: the search measures time on the monotonic clock, not GLUT's -
 // GLUT entry points belong to the main thread, and the AI search now runs
 // on a worker thread
+static std::atomic<bool> g_testClockArmed{false};
+static std::atomic<long long> g_testClockMs{0};
+void TestClockSet(long long ms) { g_testClockMs.store(ms); g_testClockArmed.store(true); }
+void TestClockClear() { g_testClockArmed.store(false); }
 static long long NowMs() {
+    if (g_testClockArmed.load()) return g_testClockMs.load();
     using namespace std::chrono;
     return (long long)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
@@ -530,13 +535,19 @@ void Undo() {
     }
     selectedFrom = -1;
     promoPending = false;
+    resignArmed = false;
+    drawOfferPending = false;
     aiPending = false;
     aiAfterAnim = false;
     anim.active = false;
     capFlight.active = false;
     hintFrom = hintTo = -1;
     hintText.clear();
-    lastMoveFrom = lastMoveTo = -1;
+    if (!coordHistory.empty()) {
+        const string& co = coordHistory.back();
+        lastMoveFrom = SquareFromName(co, 0);
+        lastMoveTo = SquareFromName(co, 2);
+    } else lastMoveFrom = lastMoveTo = -1;
     EvaluateEnd();
     glutPostRedisplay();
 }
@@ -580,10 +591,10 @@ string GameResult() {
 }
 
 string BuildPGN() {
-    char dateBuf[16];
+    char dateBuf[16] = "????.??.??";
     time_t nowT = time(0);
     tm* lt = localtime(&nowT);
-    strftime(dateBuf, sizeof(dateBuf), "%Y.%m.%d", lt);
+    if (lt) strftime(dateBuf, sizeof(dateBuf), "%Y.%m.%d", lt);
     string whiteName = (aiEnabled && aiPlaysWhite) ? "Staunton AI" : "Player";
     string blackName = (aiEnabled && !aiPlaysWhite) ? "Staunton AI" : "Player";
     string out;
@@ -603,11 +614,26 @@ string BuildPGN() {
     return out;
 }
 
+bool FileReplace(const char* tmpPath, const char* finalPath) {
+#ifdef _WIN32
+    return MoveFileExA(tmpPath, finalPath, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return rename(tmpPath, finalPath) == 0; // POSIX rename replaces atomically
+#endif
+}
+
 void SavePGN() {
-    ofstream out("game.pgn");
-    if (!out) { statusText = "Could not write game.pgn"; return; }
-    out << BuildPGN();
-    out.close();
+    string pgn = BuildPGN();
+    FILE* f = fopen("game.pgn.tmp", "wb");
+    if (!f) { statusText = "Could not write game.pgn"; glutPostRedisplay(); return; }
+    bool wok = fwrite(pgn.data(), 1, pgn.size(), f) == pgn.size();
+    bool cok = (fclose(f) == 0);
+    if (!wok || !cok || !FileReplace("game.pgn.tmp", "game.pgn")) {
+        remove("game.pgn.tmp");
+        statusText = "Could not write game.pgn";
+        glutPostRedisplay();
+        return;
+    }
     statusText = "Saved to game.pgn";
     glutPostRedisplay();
 }
@@ -898,6 +924,7 @@ void Resign() {
     gameOver = true;
     aiPending = false;
     aiAfterAnim = false;
+    HintInvalidate();
     statusText = state.wt ? "White resigned - Black wins!" : "Black resigned - White wins!";
     Snd(2);
     glutPostRedisplay();
@@ -916,6 +943,7 @@ void OfferDraw() {
         int aiEval = aiPlaysWhite ? eval : -eval;
         if (aiEval <= 50) {
             gameOver = true;
+            HintInvalidate();
             statusText = "Draw - agreed with the AI";
             Snd(2);
         } else {
@@ -929,6 +957,7 @@ void OfferDraw() {
     if (drawOfferPending && drawOfferByWhite != state.wt) {
         drawOfferPending = false;
         gameOver = true;
+        HintInvalidate();
         statusText = "Draw - agreed";
         Snd(2);
     } else if (drawOfferPending) {
@@ -1072,9 +1101,15 @@ int MoveScore(const GameState& s, const Move& m) {
 }
 
 void OrderMoves(const GameState& s, vector<Move>& mv) {
-    sort(mv.begin(), mv.end(), [&](const Move& a, const Move& b) {
-        return MoveScore(s, a) > MoveScore(s, b);
+    size_t n = mv.size();
+    if (n <= 1) return;
+    vector<pair<int, Move>> scored;
+    scored.reserve(n);
+    for (size_t i = 0; i < n; i++) scored.push_back(make_pair(MoveScore(s, mv[i]), mv[i]));
+    sort(scored.begin(), scored.end(), [](const pair<int, Move>& a, const pair<int, Move>& b) {
+        return a.first > b.first;
     });
+    for (size_t i = 0; i < n; i++) mv[i] = scored[i].second;
 }
 
 // think-time budget (v1.12.2): iterative deepening under a hard
@@ -1552,7 +1587,7 @@ static void HintThreadMain(GameState pos, int epoch) {
 }
 
 void ShowHint() {
-    if (gameOver || anim.active || promoPending) return;
+    if (gameOver || reviewing || anim.active || promoPending) return;
     if (aiEnabled && state.wt == aiPlaysWhite) return;
     if (hintBusy) return; // at most one hint worker - a press while one computes is ignored
     vector<Move> mv = LegalMoves(state, state.wt);

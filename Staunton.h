@@ -63,6 +63,7 @@
 #include <sys/stat.h>
 using namespace std;
 
+#define STAUNTON_VERSION "v1.90.4"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -382,6 +383,7 @@ void ToggleFullscreen();
 void MusicStart();
 void MusicToggle();
 void MusicApplyVolume();
+void AudioShutdown();
 void Snd(int kind);
 Move Mk(int from, int to, int promo = 0, bool ep = false, bool ck = false, bool cq = false);
 string SquareName(int sq);
@@ -435,6 +437,7 @@ bool HintSearching(); // v1.84.2: true while the hint worker holds searchMutex i
 void TestHookArmAIHold(); void TestHookArmHintHold();
 bool TestHookAIHeld(); bool TestHookHintHeld(); bool TestHookHintWaiting();
 void TestHookReleaseAI(); void TestHookReleaseHint(); void TestHookReleaseAll();
+void TestClockSet(long long ms); void TestClockClear();
 void AIThinkService();
 bool AIPendingMove(Move& out, int& msOut);
 void AIPendingConsume();

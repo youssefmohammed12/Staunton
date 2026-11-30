@@ -348,17 +348,20 @@ static bool RichDecodeBMP(const char* path, int& w, int& h, vector<unsigned char
     if (!f) return false;
     unsigned char hdr[54];
     if (fread(hdr, 1, 54, f) != 54) { fclose(f); return false; }
-    int dataOff = *(int*)(hdr + 10);
-    w = *(int*)(hdr + 18);
-    h = *(int*)(hdr + 22);
-    short bpp = *(short*)(hdr + 28);
-    if (bpp != 24 || w <= 0 || h == 0) { fclose(f); return false; }
-    bool flip = h > 0;
-    if (h < 0) h = -h;
+    int dataOff = 0, hRaw = 0;
+    short bpp = 0;
+    memcpy(&dataOff, hdr + 10, 4);
+    memcpy(&w, hdr + 18, 4);
+    memcpy(&hRaw, hdr + 22, 4);
+    memcpy(&bpp, hdr + 28, 2);
+    if (bpp != 24 || w <= 0 || hRaw == 0 || dataOff < 54) { fclose(f); return false; }
+    bool flip = hRaw > 0;
+    long long hLL = hRaw < 0 ? -(long long)hRaw : (long long)hRaw;
+    if (hLL > 16384 || w > 16384) { fclose(f); return false; }
+    h = (int)hLL;
     int rowSize = ((w * 3 + 3) / 4) * 4;
     vector<unsigned char> data((size_t)rowSize * h);
-    fseek(f, dataOff, SEEK_SET);
-    if (fread(data.data(), 1, data.size(), f) != data.size()) { fclose(f); return false; }
+    if (fseek(f, dataOff, SEEK_SET) != 0 || fread(data.data(), 1, data.size(), f) != data.size()) { fclose(f); return false; }
     fclose(f);
     rgb.assign((size_t)w * h * 3, 0);
     for (int y = 0; y < h; y++) {
@@ -784,7 +787,9 @@ static GLuint RichCompile(GLenum type, const char* src) {
 
 static void* RichGetProc(const char* name) {
 #ifdef _WIN32
-    return (void*)wglGetProcAddress(name);
+    void* p = (void*)wglGetProcAddress(name);
+    if (p == (void*)1 || p == (void*)2 || p == (void*)3 || p == (void*)-1) return nullptr;
+    return p;
 #else
     return (void*)glXGetProcAddress((const GLubyte*)name);
 #endif
@@ -1567,17 +1572,31 @@ static bool PostInitResources(int w, int h) {
     }
     if (!postBrightProg) {
         postBrightProg = PostBuildProg(POST_BRIGHT_FS);
-        postBlurProg = PostBuildProg(POST_BLUR_FS);
-        postCompProg = PostBuildProg(POST_COMP_FS);
-        postFxaaProg = PostBuildProg(POST_FXAA_FS); // FXAA alone may fail: the composite then writes the screen directly
         if (postBrightProg) { pbrLocTex = pGetUniformLocation(postBrightProg, "uTex"); pbrLocKnee = pGetUniformLocation(postBrightProg, "uKnee"); }
+    }
+    if (!postBlurProg) {
+        postBlurProg = PostBuildProg(POST_BLUR_FS);
         if (postBlurProg) { pbLocTex = pGetUniformLocation(postBlurProg, "uTex"); pbLocDir = pGetUniformLocation(postBlurProg, "uDir"); }
+    }
+    if (!postCompProg) {
+        postCompProg = PostBuildProg(POST_COMP_FS);
         if (postCompProg) { pcLocHdr = pGetUniformLocation(postCompProg, "uHdr"); pcLocBloom = pGetUniformLocation(postCompProg, "uBloom"); pcLocExpo = pGetUniformLocation(postCompProg, "uExpo"); pcLocBloomAmt = pGetUniformLocation(postCompProg, "uBloomAmt"); pcLocVig = pGetUniformLocation(postCompProg, "uVig"); }
+    }
+    if (!postFxaaProg) {
+        postFxaaProg = PostBuildProg(POST_FXAA_FS); // FXAA alone may fail: the composite then writes the screen directly
         if (postFxaaProg) { pfLocTex = pGetUniformLocation(postFxaaProg, "uTex"); pfLocTexel = pGetUniformLocation(postFxaaProg, "uTexel"); }
+    }
+    {
         const char* be = getenv("STAUNTON_BLOOM");
         if (be) postBloomAmt = (float)atof(be);
     }
-    if (!postBrightProg || !postBlurProg || !postCompProg) return false;
+    if (!postBrightProg || !postBlurProg || !postCompProg) {
+        if (postBrightProg && pDeleteProgram) { pDeleteProgram(postBrightProg); postBrightProg = 0; }
+        if (postBlurProg && pDeleteProgram) { pDeleteProgram(postBlurProg); postBlurProg = 0; }
+        if (postCompProg && pDeleteProgram) { pDeleteProgram(postCompProg); postCompProg = 0; }
+        if (postFxaaProg && pDeleteProgram) { pDeleteProgram(postFxaaProg); postFxaaProg = 0; }
+        return false;
+    }
     // the HDR world target: float colour + depth/stencil
     postTex = PostMakeTex(w, h, GL_RGBA16F);
     pPostGenFbo(1, &postFbo);

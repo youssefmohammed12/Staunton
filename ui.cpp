@@ -2322,7 +2322,7 @@ void DrawMenu() {
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
-    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.89.3");
+    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton " STAUNTON_VERSION);
     EndOverlay();
 }
 
@@ -2370,11 +2370,13 @@ void DrawResConfirmOverlay() {
     // countdown starts only once a frame carrying this has been swapped).
     int phase = ResConfirmPhase();
     if (!phase) return;
+    BeginOverlay();
     void* big = GLUT_BITMAP_HELVETICA_18;
     void* small = GLUT_BITMAP_HELVETICA_12;
     Veil(0.72f);
     if (phase == 1) {
         TextCentered(winW / 2.0f, winH * 0.52f, "Applying display mode...", big, 1.0f, 0.98f, 0.92f);
+        EndOverlay();
         return;
     }
     int w, h; ResConfirmPendingSize(w, h);
@@ -2384,6 +2386,7 @@ void DrawResConfirmOverlay() {
     TextCentered(winW / 2.0f, winH * 0.52f, "Enter - keep this resolution      Esc - revert", big, 1.0f, 0.98f, 0.92f);
     snprintf(buf, sizeof(buf), "Reverting in %d s", ResConfirmSecondsLeft());
     TextCentered(winW / 2.0f, winH * 0.45f, buf, small, 0.85f, 0.86f, 0.80f);
+    EndOverlay();
 }
 
 void DrawGraphics() {
@@ -3209,16 +3212,17 @@ void OnEntry(int state_) {
 // mouse moving over the window, a key, regaining focus - restarts
 // it. A healthy chain ticks every 16 ms, so this only fires when
 // the chain is truly dead.
+static int g_timerGen = 0;
+
 void KickTimer() {
     int now = glutGet(GLUT_ELAPSED_TIME);
-    if (lastTickMs != 0 && now - lastTickMs > 150) OnTimer(0);
+    if (lastTickMs != 0 && now - lastTickMs > 150) OnTimer(g_timerGen);
 }
 
 void OnIdle() {
     // Watchdog: if the timer chain ever stalls (the Alt-Tab freeze),
     // restart it. A healthy chain ticks every ~16 ms and never trips this.
-    int now = glutGet(GLUT_ELAPSED_TIME);
-    if (lastTickMs != 0 && now - lastTickMs > 150) OnTimer(0);
+    KickTimer();
     // v1.80: above the 60 cap, the 16 ms timer chain cannot post
     // draws fast enough for DisplayAll's frame gate to admit them -
     // the gate can only skip draws, never create them, so 120 and
@@ -3232,7 +3236,9 @@ void OnIdle() {
     if (settings.fpscap != 0 && soloIdx < 0) glutPostRedisplay();
 }
 
-void OnTimer(int) {
+void OnTimer(int gen) {
+    if (gen != g_timerGen) return; // stale callback from before a KickTimer restart
+    ++g_timerGen;
     int now = glutGet(GLUT_ELAPSED_TIME);
     float realDt = (lastTickMs == 0) ? 0.016f : (now - lastTickMs) / 1000.0f;
     float dt = realDt;
@@ -3309,7 +3315,7 @@ void OnTimer(int) {
         }
     }
     glutPostRedisplay();
-    glutTimerFunc(16, OnTimer, 0);
+    glutTimerFunc(16, OnTimer, g_timerGen);
 }
 
 void OnReshape(int w, int h) {
@@ -3318,6 +3324,6 @@ void OnReshape(int w, int h) {
     // division (SetTransformations also guards, defence in depth)
     winW = w < 1 ? 1 : w;
     winH = h < 1 ? 1 : h;
-    glViewport(0, 0, w, h);
+    glViewport(0, 0, winW, winH);
 }
 

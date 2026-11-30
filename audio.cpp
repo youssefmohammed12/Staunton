@@ -174,7 +174,7 @@ static bool MusicLoadWin32() {
 struct WavClip { MusWfx fmt; char* data = nullptr; unsigned long len = 0; bool ok = false; };
 static WavClip g_Clips[4];
 static bool g_ClipsTried = false;
-struct SfxVoice { void* handle = nullptr; MusHdr hdr; char* buf = nullptr; bool started = false; bool prepared = false; }; // v1.61.1: prepared is tracked separately - a written voice is both, a prepare-then-failed-write voice is prepared only
+struct SfxVoice { void* handle = nullptr; MusWfx fmt = {}; MusHdr hdr; char* buf = nullptr; bool started = false; bool prepared = false; }; // v1.61.1: prepared is tracked separately - a written voice is both, a prepare-then-failed-write voice is prepared only
 static SfxVoice g_Voices[6];
 static int g_VoiceNext = 0;
 
@@ -186,8 +186,13 @@ static void SfxLoadClips() {
         // v1.61 (audit): the voice path scales samples as 16-bit PCM -
         // verify the format tag as well as the depth, so a non-PCM file
         // is rejected here instead of being reinterpreted as samples
-        g_Clips[i].ok = ParseWavFile(files[i], g_Clips[i].fmt, g_Clips[i].data, g_Clips[i].len)
-                        && g_Clips[i].fmt.wFormatTag == 1 && g_Clips[i].fmt.wBitsPerSample == 16;
+        bool parsed = ParseWavFile(files[i], g_Clips[i].fmt, g_Clips[i].data, g_Clips[i].len);
+        g_Clips[i].ok = parsed && g_Clips[i].fmt.wFormatTag == 1 && g_Clips[i].fmt.wBitsPerSample == 16;
+        if (parsed && !g_Clips[i].ok) {
+            delete[] g_Clips[i].data;
+            g_Clips[i].data = nullptr;
+            g_Clips[i].len = 0;
+        }
     }
 }
 
@@ -199,9 +204,7 @@ static bool PlaySfxWaveOut(int kind) {
     if (!c.ok) return false;
     SfxVoice& v = g_Voices[g_VoiceNext];
     g_VoiceNext = (g_VoiceNext + 1) % 6;
-    if (!v.handle) {
-        if (g_WoOpen(&v.handle, 0xFFFFFFFFu, &c.fmt, nullptr, nullptr, 0) != 0 || !v.handle) return false;
-    } else {
+    if (v.handle) {
         if (v.started) { if (g_WoReset) g_WoReset(v.handle); v.started = false; }
         // v1.61 (audit): the buffer is freed and replaced below, so the
         // device must confirm it has released the header first. The old
@@ -217,6 +220,14 @@ static bool PlaySfxWaveOut(int kind) {
             if (!g_WoUnprepare || g_WoUnprepare(v.handle, &v.hdr, sizeof(v.hdr)) != 0) return false;
             v.prepared = false;
         }
+        if (memcmp(&v.fmt, &c.fmt, sizeof(MusWfx)) != 0) {
+            if (g_WoClose) g_WoClose(v.handle);
+            v.handle = nullptr;
+        }
+    }
+    if (!v.handle) {
+        if (g_WoOpen(&v.handle, 0xFFFFFFFFu, &c.fmt, nullptr, nullptr, 0) != 0 || !v.handle) return false;
+        v.fmt = c.fmt;
     }
     delete[] v.buf;
     v.buf = new char[c.len];
@@ -260,7 +271,44 @@ void MusicApplyVolume() {
     if (g_MusReady && g_WoSetVol) g_WoSetVol(g_WoHandle, MusicVolPacked());
 #endif
 }
+void AudioShutdown() {
+#ifdef _WIN32
+    if (g_WoHandle) {
+        if (g_WoReset) g_WoReset(g_WoHandle);
+        bool released = !g_MusReady || (g_WoUnprepare && g_WoUnprepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) == 0);
+        if (released) {
+            if (g_WoClose) g_WoClose(g_WoHandle);
+            delete[] g_MusData;
+            g_MusData = nullptr;
+        }
+        g_WoHandle = nullptr;
+        g_MusReady = false;
+    }
+    for (int i = 0; i < 6; i++) {
+        SfxVoice& v = g_Voices[i];
+        if (v.handle) {
+            if (g_WoReset) g_WoReset(v.handle);
+            bool released = !v.prepared || (g_WoUnprepare && g_WoUnprepare(v.handle, &v.hdr, sizeof(v.hdr)) == 0);
+            if (released) {
+                if (g_WoClose) g_WoClose(v.handle);
+                delete[] v.buf;
+                v.buf = nullptr;
+            }
+            v.handle = nullptr;
+            v.started = false;
+            v.prepared = false;
+        }
+    }
+    for (int i = 0; i < 4; i++) {
+        delete[] g_Clips[i].data;
+        g_Clips[i].data = nullptr;
+        g_Clips[i].ok = false;
+    }
+#endif
+}
+
 void Snd(int kind) {
+    if (settings.sfxVol <= 0) return;
 #ifdef _WIN32
     if (PlaySfxWaveOut(kind)) return;
     const char* files[4] = {"sounds/move.wav", "sounds/capture.wav", "sounds/end.wav", "sounds/check.wav"};

@@ -32,7 +32,7 @@
 Settings settings;
 void Snd(int) {}
 void glutPostRedisplay() {}
-static int g_testElapsedMs = 0; // v1.84.3: the tests' controllable clock - engine.cpp's NowMs reads GLUT_ELAPSED_TIME through this double. Frozen at 0 for every test except the deadline regression (v1.84.3 test d), which advances it deliberately and puts it back.
+static int g_testElapsedMs = 0; // GLUT_ELAPSED_TIME double for hintUntilMs/resignArmUntilMs; NowMs() uses TestClockSet/TestClockClear.
 int glutGet(int) { return g_testElapsedMs; }
 
 static int g_checks = 0, g_failures = 0;
@@ -573,19 +573,22 @@ int main(int, char**) {
         // unevaluated first ordered move must NOT be published.
         state = Pos(kiwipete, true, 15, -1);
         hintText.clear(); hintFrom = -1; hintTo = -1;
+        TestClockSet(0); // deadline will be 600 ms on the test clock
         TestHookArmHintHold();
         ShowHint();
         bool heldD = false;
         for (int i = 0; i < 500 && !heldD; i++) { if (TestHookHintHeld()) heldD = true; else std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
         Check(heldD, "v1.84.3: the hint worker is latched after its deadline is set (deadline regression)");
-        g_testElapsedMs = 1000000; // far past the 600 ms hint budget - every search tick now sees the deadline expired
+        TestClockSet(1000000); // far past the 600 ms hint budget - every search tick now sees the deadline expired
         TestHookReleaseHint();
-        for (int i = 0; i < 50; i++) { // full service, well past the worker's completion
+        bool settledD = false;
+        for (int i = 0; i < 200; i++) {
             HintService();
+            if (!HintSearching() && i >= 10) { settledD = true; break; }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        g_testElapsedMs = 0;
-        Check(hintText.empty() && hintFrom == -1,
+        TestClockClear();
+        Check(settledD && hintText.empty() && hintFrom == -1,
               "v1.84.3: a hint whose first root search dies on the deadline publishes nothing");
         // (e) the game-over delivery guard (v1.84 review finding 3):
         // the hint worker completes a REAL result for an unchanged

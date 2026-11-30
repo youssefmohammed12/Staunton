@@ -11,6 +11,7 @@ static bool ParseMtl(const string& path, map<string, RoomGroup>& mats) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    if (sz < 0) { fclose(f); return false; }
     vector<char> buf((size_t)sz + 1);
     if (sz > 0 && fread(buf.data(), 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return false; }
     fclose(f); buf[(size_t)sz] = '\0';
@@ -56,6 +57,7 @@ static bool LoadRoomModel(const char* objPath, RoomModel& out) {
     FILE* f = fopen(objPath, "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    if (sz < 0) { fclose(f); return false; }
     vector<char> buf((size_t)sz + 1);
     if (sz > 0 && fread(buf.data(), 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return false; }
     fclose(f); buf[(size_t)sz] = '\0';
@@ -587,7 +589,7 @@ void PlaceRoomModel(const RoomModel& m, float x, float y, float z, float yawDeg,
         glRotatef(yawDeg, 0, 1, 0);
         glScalef(sx, sy, sz);
         glTranslatef(-m.cx, 0, -m.cz);
-        if (!CullSkipLocal(m.bc, m.br)) { if (gFurnArm && !g_roomShadowPass) { { static int fdN = 0; const char* fe = getenv("STAUNTON_FURN_DEBUG"); if (fe && fe[0] == '1' && fdN < 60) { fdN++; printf("[furnrec] %s at (%.2f, %.2f, %.2f) scale (%.2f, %.2f, %.2f)\n", FurnModelName(m), (double)x, (double)y, (double)z, (double)sx, (double)sy, (double)sz); fflush(stdout); } } MarkersRecordFurniture(m); } DrawRoomModel(m); } // v1.49: the full placement transform is on the stack, so the model's own bounding sphere is tested exactly where it would be drawn (a no-op unless the tight cull box is armed); v1.90.3: record the placement for the marker pass - visible pass only, never a shadow caster (g_roomShadowPass), and only when the model is actually drawn (not culled)
+        if (!CullSkipLocal(m.bc, m.br)) { if (gFurnArm && !g_roomShadowPass) { static int fdOn = -1; if (fdOn < 0) { const char* fe = getenv("STAUNTON_FURN_DEBUG"); fdOn = (fe && fe[0] == '1') ? 1 : 0; } if (fdOn) { static int fdN = 0; if (fdN < 60) { fdN++; printf("[furnrec] %s at (%.2f, %.2f, %.2f) scale (%.2f, %.2f, %.2f)\n", FurnModelName(m), (double)x, (double)y, (double)z, (double)sx, (double)sy, (double)sz); fflush(stdout); } } MarkersRecordFurniture(m); } DrawRoomModel(m); } // v1.49: the full placement transform is on the stack, so the model's own bounding sphere is tested exactly where it would be drawn (a no-op unless the tight cull box is armed); v1.90.3: record the placement for the marker pass - visible pass only, never a shadow caster (g_roomShadowPass), and only when the model is actually drawn (not culled)
     glPopMatrix();
 }
 
@@ -1089,7 +1091,9 @@ static PFNCHECKFBO pCheckFramebufferStatus = 0;
 static PFNBLITFBO pBlitFramebuffer = 0; // v1.67: optional - null (or a failed first blit) keeps the twin re-render below
 static void* SMGetProc(const char* name) {
 #ifdef _WIN32
-    return (void*)wglGetProcAddress(name);
+    void* p = (void*)wglGetProcAddress(name);
+    if (p == (void*)1 || p == (void*)2 || p == (void*)3 || p == (void*)-1) return nullptr;
+    return p;
 #else
     return (void*)glXGetProcAddress((const GLubyte*)name);
 #endif
