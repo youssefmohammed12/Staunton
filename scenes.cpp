@@ -273,7 +273,7 @@ void LoadTierBase() {
                             "models/rook.obj", "models/queen.obj", "models/king.obj"};
     for (int t = 1; t <= 6; t++) {
         GLuint list = glGenLists(1);
-        if (LoadObjAsList(paths[t], list)) pieceLists[t] = list;
+        if (LoadObjAsList(paths[t], list)) { pieceLists[t] = list; LoadObjHull(paths[t], gHullModel[GEO_BASE][t], &gHullFull[GEO_BASE][t]); } // v1.90: the tier's hull point set, built from the same vertices
     }
     baseLoaded = true;
 }
@@ -283,7 +283,7 @@ void LoadTierHi() {
                               "models-hi/rook.obj", "models-hi/queen.obj", "models-hi/king.obj"};
     for (int t = 1; t <= 6; t++) {
         GLuint list = glGenLists(1);
-        if (LoadObjAsList(pathsHi[t], list)) pieceListsHi[t] = list;
+        if (LoadObjAsList(pathsHi[t], list)) { pieceListsHi[t] = list; LoadObjHull(pathsHi[t], gHullModel[GEO_HI][t], &gHullFull[GEO_HI][t]); } // v1.90
     }
     hiLoaded = true;
 }
@@ -293,7 +293,7 @@ void LoadTierLo() {
                               "models-lo/rook.obj", "models-lo/queen.obj", "models-lo/king.obj"};
     for (int t = 1; t <= 6; t++) {
         GLuint list = glGenLists(1);
-        if (LoadObjAsList(pathsLo[t], list)) pieceListsLo[t] = list;
+        if (LoadObjAsList(pathsLo[t], list)) { pieceListsLo[t] = list; LoadObjHull(pathsLo[t], gHullModel[GEO_LO][t], &gHullFull[GEO_LO][t]); } // v1.90
     }
     loLoaded = true;
 }
@@ -312,6 +312,9 @@ void LoadModels() {
 }
 
 GLuint ActivePieceList(int t) {
+    static int forceFB = -1; // v1.90 diagnostic (brief v4 section 6.1): STAUNTON_FORCE_FALLBACK=1 makes every piece take the procedural path, so the fallback hull point sets are what the A/B gate exercises
+    if (forceFB < 0) { const char* e = getenv("STAUNTON_FORCE_FALLBACK"); forceFB = (e && e[0] == '1') ? 1 : 0; }
+    if (forceFB) return 0;
     if (settings.quality == 2 && pieceListsHi[t] != 0) return pieceListsHi[t];
     if (settings.quality == 1 && pieceListsLo[t] != 0) return pieceListsLo[t];
     return pieceLists[t];
@@ -341,9 +344,11 @@ void DrawShapeOnly(int code) {
     if (lst != 0) {
         // models are baked facing +Z (Black's direction); White turns around
         glRotatef(MODEL_ROT[t] + (code > 0 ? 180.0f : 0.0f), 0, 1, 0);
+        if (gMarkersArm) MarkersRecordInstance(code, lst == pieceListsHi[t] ? GEO_HI : lst == pieceListsLo[t] ? GEO_LO : GEO_BASE); // v1.90: recorded AFTER the facing rotation, at the emission point (brief v4 section 3.2)
         glCallList(lst);
         return;
     }
+    if (gMarkersArm) MarkersRecordInstance(code, GEO_FALLBACK); // v1.90: the fallback shapes emit in exactly this local space
     switch (t) {
         case PAWN:   PawnShape();           break;
         case ROOK:   RookShape();           break;
@@ -2276,75 +2281,4 @@ void DrawFrame() {
     if (tex) glDisable(GL_TEXTURE_2D);
 }
 
-// flat board overlays (v1.14): translucent markers lying on the
-// tiles themselves, the way modern chess UIs draw them
-void MarkerQuad(float cx, float cz, float half, float y, float r, float g, float b, float a) {
-    glColor4f(r, g, b, a);
-    glBegin(GL_QUADS);
-        glVertex3f(cx - half, y, cz - half);
-        glVertex3f(cx + half, y, cz - half);
-        glVertex3f(cx + half, y, cz + half);
-        glVertex3f(cx - half, y, cz + half);
-    glEnd();
-}
-
-void MarkerDisc(float cx, float cz, float rad, float y, float r, float g, float b, float a) {
-    glColor4f(r, g, b, a);
-    glBegin(GL_TRIANGLE_FAN);
-        glVertex3f(cx, y, cz);
-        for (int i = 0; i <= 20; i++) {
-            float t = i * 0.3141593f;
-            glVertex3f(cx + rad * cosf(t), y, cz + rad * sinf(t));
-        }
-    glEnd();
-}
-
-void MarkerRing(float cx, float cz, float rIn, float rOut, float y, float r, float g, float b, float a) {
-    glColor4f(r, g, b, a);
-    glBegin(GL_TRIANGLE_STRIP);
-        for (int i = 0; i <= 28; i++) {
-            float t = i * 0.2243995f;
-            float c = cosf(t), s = sinf(t);
-            glVertex3f(cx + rIn * c, y, cz + rIn * s);
-            glVertex3f(cx + rOut * c, y, cz + rOut * s);
-        }
-    glEnd();
-}
-
-// soft radial glow (v1.17, Chess Ultra language): concentric discs,
-// faint at the rim and hot in the centre, so a marker reads as light
-// pooled on the board instead of a shape pasted onto it
-void GlowDisc(float cx, float cz, float rad, float y, float r, float g, float b, float a) {
-    static const float LAYERS[5][2] = {
-        {1.00f, 0.16f}, {0.80f, 0.30f}, {0.60f, 0.48f}, {0.42f, 0.70f}, {0.26f, 0.95f}
-    };
-    for (int i = 0; i < 5; i++)
-        MarkerDisc(cx, cz, rad * LAYERS[i][0], y, r, g, b, a * LAYERS[i][1]);
-}
-
-// a ring of light with feathered edges (capture targets)
-void GlowRing(float cx, float cz, float y, float r, float g, float b, float a) {
-    MarkerRing(cx, cz, 0.34f, 0.54f, y, r, g, b, a * 0.30f);
-    MarkerRing(cx, cz, 0.38f, 0.50f, y, r, g, b, a * 0.55f);
-    MarkerRing(cx, cz, 0.41f, 0.47f, y, r, g, b, a * 0.80f);
-}
-
-// a square wash with feathered edges (last move): nested quads whose
-// alphas stack toward the middle
-void GlowSquare(float cx, float cz, float y, float r, float g, float b, float a) {
-    MarkerQuad(cx, cz, 0.50f, y, r, g, b, a * 0.38f);
-    MarkerQuad(cx, cz, 0.42f, y, r, g, b, a * 0.34f);
-    MarkerQuad(cx, cz, 0.34f, y, r, g, b, a * 0.30f);
-}
-
-void MarkerBorder(float cx, float cz, float y, float r, float g, float b, float a) {
-    glColor4f(r, g, b, a);
-    float o = 0.462f, w = 0.05f;
-    glBegin(GL_QUADS);
-        glVertex3f(cx - o, y, cz - o); glVertex3f(cx + o, y, cz - o); glVertex3f(cx + o, y, cz - o + w); glVertex3f(cx - o, y, cz - o + w);
-        glVertex3f(cx - o, y, cz + o - w); glVertex3f(cx + o, y, cz + o - w); glVertex3f(cx + o, y, cz + o); glVertex3f(cx - o, y, cz + o);
-        glVertex3f(cx - o, y, cz - o + w); glVertex3f(cx - o + w, y, cz - o + w); glVertex3f(cx - o + w, y, cz + o - w); glVertex3f(cx - o, y, cz + o - w);
-        glVertex3f(cx + o - w, y, cz - o + w); glVertex3f(cx + o, y, cz - o + w); glVertex3f(cx + o, y, cz + o - w); glVertex3f(cx + o - w, y, cz + o - w);
-    glEnd();
-}
 

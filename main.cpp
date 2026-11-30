@@ -231,6 +231,8 @@ Settings settings;
 // while it is set, the scene-animation clock is frozen and
 // InitGraphics selects the benchmark callbacks instead of the game's.
 bool benchActive = false;
+bool gAnimFreeze = false; // v1.90: STAUNTON_AB_DUMP freezes the scene-animation clock for the A/B pair (see SceneAnimSeconds)
+float gAnimFreezeT = 0.0f;
 
 // (SceneAnimSeconds, the scene-visual animation clock, is defined
 // inline in Staunton.h since v1.66.1 so the normal path carries no
@@ -373,7 +375,7 @@ float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 
 bool fullscreenOn = false;
 int savedWinX = 80, savedWinY = 80, savedWinW = 700, savedWinH = 700;
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.89.3"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.90.2"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
 
 // ============================ v1.83: resolution ============================
 // The rework (plan: Resolution_Rework_Plan_v1.83.md, Rev 3 + Rev 4
@@ -1345,6 +1347,7 @@ void OnDisplay() {
     else glClearColor(LS.bg[0], LS.bg[1], LS.bg[2], 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     SetTransformations();
+    MarkersCaptureWorld(); // v1.90: this frame's base modelview/projection/viewport, for the marker pass
 
     float lightPos[4] = {LS.lightPos[0], LS.lightPos[1], LS.lightPos[2], 1.0f};
     glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
@@ -1422,13 +1425,16 @@ void OnDisplay() {
     if (settings.shadows == 2 && !PiecesCastIntoMap()) DrawProjectedShadows(); // v1.45 (S3): in Rich the pieces cast into the shadow map instead - never both, or every piece shadow doubles
 
     RichSetMaterial(0.38f, 0.5f); // the pieces keep the full lacquer
+    gMarkersArm = true; // v1.90: record piece instances for the marker pass - ONLY around this visible draw; the shadow casters call the same function and must not record (brief v4 section 3.2)
     DrawVisiblePieceSet(); // v1.45.1: the piece placement lives in ONE shared function (render.cpp) - the visible draw and the shadow-map casters both call it, so a shadow can never drift from its piece
+    gMarkersArm = false;
     PerfTimerEnd(PT_POST); // v1.48.1
     RichEnd();
     glDisable(GL_TEXTURE_2D);
     DrawCoordinates(); // v1.64: still fixed-function and still here - but with the HDR target bound it lands inside the world image and is finished with it (its colours convert at the source, in DrawCoordinates itself)
     if (msWorld) { if (settings.quality >= 1) glEnable(GL_MULTISAMPLE); else glDisable(GL_MULTISAMPLE); } // v1.69: restore the quality-based state for everything after the world pass (the coordinates above drew into the MS target too, so the restore belongs here, not at the resolve)
     if (postBound) { PerfTimerBegin(PT_COMP); PostComposite(); PerfTimerEnd(PT_COMP); } // v1.64: bloom, the one tone map, gamma and vignette into the LDR intermediate, then FXAA to the screen. The HUD and menus draw after this in DisplayAll, untouched. v1.68: PT_COMP brackets the composite (Stage 0) - a no-op unless perftiming=1
+    DrawMarkersPass(); // v1.90 (Phase 5): the display-space marker pass - after the world and the composite, before the HUD in DisplayAll
     PerfTimerFrameEnd(); // v1.48.1
 }
 
@@ -2156,7 +2162,56 @@ static void BenchWindowStatus(int s) {
     if (s == GLUT_HIDDEN) BenchInvalidate("window hidden or minimised during the run");
 }
 
+// -------------------- v1.90 capture diagnostics (Phase 5 gates) --------------------
+// STAUNTON_DUMP=<file.ppm>: after 3 s, write the back buffer (world +
+// marker pass, no HUD) to a PPM and exit. STAUNTON_AB_DUMP=<dir>: the
+// brief v4 section 6.1 frozen pair - freeze the scene-animation clock,
+// render with markers and write with.ppm + hulls.txt, then render the
+// identical frame with the marker pass suppressed and write
+// without.ppm. Both renders pass through the same state; the only
+// difference is the marker pass itself.
+static void WritePPM(const char* path) {
+    vector<unsigned char> px((size_t)winW * winH * 3);
+    glReadPixels(0, 0, winW, winH, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", winW, winH);
+    for (int y = winH - 1; y >= 0; y--) fwrite(&px[(size_t)y * winW * 3], 1, (size_t)winW * 3, f);
+    fclose(f);
+}
+long gDispFrames = 0; int gDispT0 = 0; // v1.90.1: end-to-end frame-cost window (STAUNTON_FPS_WINDOW), counted in DisplayAll
+static void DumpHook() {
+    static const char* dumpPath = getenv("STAUNTON_DUMP");
+    static const char* abDir = getenv("STAUNTON_AB_DUMP");
+    { static int fpsWin = -1; if (fpsWin < 0) { const char* e = getenv("STAUNTON_FPS_WINDOW"); fpsWin = e ? atoi(e) : 0; }
+      if (fpsWin > 0 && gDispT0 > 0 && glutGet(GLUT_ELAPSED_TIME) - gDispT0 >= fpsWin) {
+          int el = glutGet(GLUT_ELAPSED_TIME) - gDispT0;
+          printf("[fpswin] frames=%ld elapsed=%d ms -> avg frame %.2f ms (%.1f fps)\n", gDispFrames, el, (double)el / (double)gDispFrames, (double)gDispFrames * 1000.0 / (double)el);
+          fflush(stdout); exit(0); } }
+    if (!dumpPath && !abDir) return;
+    if (glutGet(GLUT_ELAPSED_TIME) < 3000) return;
+    if (abDir) {
+        gAnimFreezeT = SceneAnimSeconds();
+        gAnimFreeze = true; // both renders below now share one frozen scene pose
+        char p[512];
+        OnDisplay(); // with markers, frozen
+        snprintf(p, sizeof p, "%s/with.ppm", abDir); WritePPM(p);
+        snprintf(p, sizeof p, "%s/hulls.txt", abDir); MarkersDumpHulls(p);
+        gMarkersSuppress = true;
+        OnDisplay(); // without markers, same frozen state
+        snprintf(p, sizeof p, "%s/without.ppm", abDir); WritePPM(p);
+        printf("[ab-dump] frozen pair written to %s (marker pass avg %.0f us; perf %.1f fps)\n", abDir, MarkersPassAvgUs(), (double)perfFps); // v1.90.1: perf fps for the end-to-end pass-cost comparison
+        exit(0);
+    }
+    WritePPM(dumpPath);
+    { char p[512]; snprintf(p, sizeof p, "%s.plan.txt", dumpPath); MarkersDumpPlan(p); }
+    { double h, e, pt, pe; MarkersPhaseAvgs(h, e, pt, pe);
+      printf("[dump] %s (marker pass avg %.0f us: hull %.0f + gen/SAT %.0f + draw %.0f; prims %.0f tested, %.0f emitted per frame; perf %.1f fps)\n", dumpPath, MarkersPassAvgUs(), h, MarkersPassAvgUs() - h - e, e, pt, pe, (double)perfFps); } // v1.90.1: perf fps for the end-to-end pass-cost comparison (markers on vs STAUNTON_NO_MARKERS)
+    exit(0);
+}
+
 void DisplayAll() {
+    if (gDispT0 == 0) gDispT0 = glutGet(GLUT_ELAPSED_TIME); else gDispFrames++; // v1.90.1 fps-window counting (diagnostic)
     // v1.63: the frame-rate cap (Graphics: 60 / 120 / Unlimited). The
     // 16 ms logic timer is not the only source of redisplays - mouse
     // motion during a camera drag posts its own, one per event - so
@@ -2199,6 +2254,7 @@ void DisplayAll() {
         if (benchActive) BenchInvalidate("HDR MSAA resolve failed during the run");
         return;
     }
+    DumpHook(); // v1.90 diagnostics: STAUNTON_DUMP / STAUNTON_AB_DUMP frame captures (no-op unless armed)
     if (ui == UI_MENU) DrawMenu();
     else if (ui == UI_CONTROLS) DrawControls();
     else if (ui == UI_SETTINGS) DrawSettings();
@@ -2370,7 +2426,132 @@ void InitGraphics(int argc, char** argv) {
         }
         selectedFrom = 51; // the d2 pawn, held selected: glow + move discs
         currentLegal = LegalMoves(state, state.wt);
-        camPhi = 52.0f; camDist = 11.5f;
+        camPhi = camPhiT = 52.0f; camDist = camDistT = 11.5f;
+        const char* pe = getenv("STAUNTON_PHI"); // v1.90: the A/B gate also runs this fixture at the 10-degree camera floor
+        if (pe) camPhi = camPhiT = (float)atof(pe);
+        const char* te = getenv("STAUNTON_THETA"); // v1.90.1: hull validation covers azimuth as well as elevation
+        if (te) camTheta = camThetaT = (float)atof(te);
+    }
+#endif
+#ifdef TESTV120
+    settings.scene = TESTV120;
+    ui = UI_GAME;
+    {
+        // v1.90 (brief v4 section 6.1): check + selection + capture in one
+        // frame. Qxf7+ with the f7 pawn UNDEFENDED (no Bc4 in this line),
+        // so the black king stands in check AND can capture the queen.
+        const char* mv[5] = {"e2e4","e7e5","d1h5","b8c6","h5f7"};
+        for (int i = 0; i < 5; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        selectedFrom = 4; // the black king on e8: check and selection share the square, Kxf7 is the capture
+        currentLegal = LegalMoves(state, state.wt);
+        camPhi = camPhiT = 52.0f; camDist = camDistT = 11.5f;
+    }
+#endif
+#ifdef TESTV121
+    settings.scene = TESTV121;
+    ui = UI_GAME;
+    {
+        // v1.90: check isolated - the scholar's-mate line WITH Bc4, so
+        // Qxf7+ is defended and the king simply stands in check; nothing selected.
+        const char* mv[7] = {"e2e4","e7e5","f1c4","b8c6","d1h5","g8f6","h5f7"};
+        for (int i = 0; i < 7; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        camPhi = camPhiT = 52.0f; camDist = camDistT = 11.5f;
+    }
+#endif
+#ifdef TESTV122
+    settings.scene = TESTV122;
+    ui = UI_GAME;
+    {
+        // v1.90: capture isolated - the TESTV117 line with the b5 bishop
+        // selected; Bxc6 is the capture, the rest are quiet discs.
+        const char* mv[6] = {"e2e4","e7e5","g1f3","b8c6","f1b5","a7a6"};
+        for (int i = 0; i < 6; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        selectedFrom = 25; // the bishop on b5
+        currentLegal = LegalMoves(state, state.wt);
+        camPhi = camPhiT = 52.0f; camDist = camDistT = 11.5f;
+    }
+#endif
+#ifdef TESTV123
+    settings.scene = TESTV123;
+    ui = UI_GAME;
+    {
+        // v1.90: own-piece hover, no selection - the TESTV117 line with
+        // the f3 knight hovered.
+        const char* mv[6] = {"e2e4","e7e5","g1f3","b8c6","f1b5","a7a6"};
+        for (int i = 0; i < 6; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        aiEnabled = false;
+        hoverSq = 45; // the knight on f3
+        camPhi = camPhiT = 52.0f; camDist = camDistT = 11.5f;
+    }
+#endif
+#ifdef TESTV123B
+    settings.scene = TESTV123B;
+    ui = UI_GAME;
+    {
+        // v1.90: the section 4 composition - the d2 pawn selected (as
+        // TESTV117) with its d4 target hovered: gold disc at full
+        // strength over the restrained ivory glow.
+        const char* mv[6] = {"e2e4","e7e5","g1f3","b8c6","f1b5","a7a6"};
+        for (int i = 0; i < 6; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        aiEnabled = false;
+        selectedFrom = 51; // the d2 pawn
+        hoverSq = 35;      // its d4 target
+        currentLegal = LegalMoves(state, state.wt);
+        camPhi = camPhiT = 52.0f; camDist = camDistT = 11.5f;
+    }
+#endif
+#ifdef TESTV124
+    settings.scene = TESTV124;
+    ui = UI_GAME;
+    {
+        // v1.90: the hint pair - the TESTV117 position with an f3-to-d4
+        // hint held on screen.
+        const char* mv[6] = {"e2e4","e7e5","g1f3","b8c6","f1b5","a7a6"};
+        for (int i = 0; i < 6; i++) {
+            string c = mv[i];
+            int from = (7 - (c[1] - '1')) * 8 + (c[0] - 'a');
+            int to = (7 - (c[3] - '1')) * 8 + (c[2] - 'a');
+            vector<Move> lg = LegalMoves(state, state.wt);
+            for (size_t j = 0; j < lg.size(); j++)
+                if (lg[j].from == from && lg[j].to == to) { DoMove(lg[j], true); break; }
+        }
+        hintFrom = 45; hintTo = 35; hintUntilMs = 2000000000;
+        camPhi = camPhiT = 52.0f; camDist = camDistT = 11.5f;
     }
 #endif
 #ifdef TESTV118

@@ -370,8 +370,11 @@ void MapSizeOverrideClear(); // v1.72: an explicit mapsize change (Graphics row 
 bool FileReplace(const char* tmpPath, const char* finalPath); // v1.61.1: checked atomic replace (MoveFileEx on Windows, rename on POSIX); the old file survives a failed replace
 void LoadSettings();
 extern bool benchActive; // v1.66: defined in main.cpp - latched at startup from the one-shot bench=1 (see BenchConsume there)
+extern bool gAnimFreeze; // v1.90 diagnostic (STAUNTON_AB_DUMP): while set, the scene-animation clock holds at gAnimFreezeT so an A/B capture pair differs only by the marker pass (brief v4 section 6.1, frozen state)
+extern float gAnimFreezeT;
 inline float SceneAnimSeconds() { // v1.66: the scene-visual animation clock (the Study lamp sway, the Midnight moon and braziers, tree sway, motes). Normal play: the live elapsed seconds, exactly what each consumer read before. Benchmark mode: frozen at phase 0 so every run renders the identical pose. Nothing else reads time through this - the game timer, clocks, AI and frame cap keep the raw elapsed clock. v1.66.1: inline in the header (review) so the normal path carries no cross-unit call
     if (benchActive) return 0.0f;
+    if (gAnimFreeze) return gAnimFreezeT;
     return glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
 }
 float CamFactor();
@@ -526,6 +529,30 @@ void EnsureTiersForSettings();
 void LoadModels();
 GLuint ActivePieceList(int t);
 bool UsingNewSet(int t);
+// -------------------- v1.90: Phase 5 selection & highlights (Option A, brief v4) --------------------
+// Display-space marker pass (render.cpp). While the recorder is armed
+// (the visible colour pass only - set around DrawVisiblePieceSet in
+// OnDisplay), every piece instance records its final modelview at the
+// DrawShapeOnly emission point; the pass then draws every marker in
+// screen space and clips whole primitives against the recorded pieces'
+// 3 px-inflated screen hulls, so no marker paint can cross a piece
+// silhouette - board, tray, flight and animation instances alike.
+enum { GEO_BASE = 0, GEO_LO = 1, GEO_HI = 2, GEO_FALLBACK = 3 };
+extern vector<float> gHullModel[3][7];    // compact local hull point sets (xyz triples): model tier [GEO_BASE/LO/HI] x piece type
+extern vector<float> gHullFallback[7][2]; // the same for the procedural shapes: type x colour (knight/bishop are colour-specific)
+extern bool gMarkersArm;                  // recording armed (visible colour pass only)
+extern bool gMarkersSuppress;             // diagnostics: STAUNTON_NO_MARKERS, and the A/B pair's second render
+void MarkersRecordInstance(int code, int geoKind); // reads the CURRENT modelview - call at the emission point only
+void MarkersCaptureWorld();               // capture this frame's base modelview/projection/viewport (called after SetTransformations)
+void DrawMarkersPass();                   // the display-space pass (called at the end of OnDisplay, after PostComposite)
+bool LoadObjHull(const char* path, vector<float>& out, vector<float>* fullOut); // support-point hull set from an OBJ's vertices (render.cpp); fullOut (optional) receives every unique vertex position for the v1.90.1 hull validation
+extern vector<float> gHullFull[3][7];              // [geo][type] complete vertex positions, filled alongside gHullModel (render.cpp)
+void BuildFallbackHulls();                // one-time construction of gHullFallback from the shape profiles (render.cpp)
+double MarkersPassAvgUs();                // measured mean CPU cost of the pass (report/diagnostics)
+void MarkersPhaseAvgs(double& hullUs, double& emitUs, double& primsTested, double& primsEmitted); // cost-diagnosis split: hull build vs emission, prims per frame
+void MarkersDumpHulls(const char* path);  // A/B diagnostic: write the last pass's protected hulls (image coordinates)
+void MarkersDumpPlan(const char* path);   // capture diagnostic: write the last pass's per-square marker plan + projected square centres (image coordinates)
+
 void DrawShapeOnly(int code);
 void DrawPieceWorld(int code, float wx, float wz, float scale, float yOff);
 void DrawPieceAt(int code, int row, int col);
@@ -544,13 +571,6 @@ void DrawSoloStage();
 void DrawScene();
 void ApplyBoardShadowMap();
 void DrawFrame();
-void MarkerQuad(float cx, float cz, float half, float y, float r, float g, float b, float a);
-void MarkerDisc(float cx, float cz, float rad, float y, float r, float g, float b, float a);
-void MarkerRing(float cx, float cz, float rIn, float rOut, float y, float r, float g, float b, float a);
-void GlowDisc(float cx, float cz, float rad, float y, float r, float g, float b, float a);
-void GlowRing(float cx, float cz, float y, float r, float g, float b, float a);
-void GlowSquare(float cx, float cz, float y, float r, float g, float b, float a);
-void MarkerBorder(float cx, float cz, float y, float r, float g, float b, float a);
 void DrawBoard();
 void DrawCapturedTrays();
 void CoordGlyph(char ch, float cx, float cz, bool forBlack, float ox, float oy);

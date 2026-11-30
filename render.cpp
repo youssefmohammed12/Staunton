@@ -38,7 +38,7 @@ void SetTransformations() {
     gluLookAt(ex, ey, ez, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
 }
 
-void Lathe(float pts[][2], int n) {
+void Lathe(const float pts[][2], int n) {
     for (int i = 0; i < n - 1; i++) {
         float r1 = pts[i][0], y1 = pts[i][1];
         float r2 = pts[i + 1][0], y2 = pts[i + 1][1];
@@ -73,13 +73,50 @@ void SetPieceMaterial(int code) {
     }
 }
 
+// v1.90.2: the fallback shapes' lathe profiles live here as shared
+// constants - the shapes below AND the marker pass's hull point sets
+// (BuildFallbackHulls) read the same arrays, so the hull geometry can
+// never drift from the rendered geometry.
+static const float PAWN_PROF[][2] = {
+    {0.315f, 0.00f}, {0.315f, 0.025f}, {0.29f, 0.045f}, {0.25f, 0.07f},
+    {0.205f, 0.11f}, {0.165f, 0.20f}, {0.155f, 0.28f}, {0.175f, 0.315f},
+    {0.20f, 0.34f}, {0.20f, 0.375f}, {0.16f, 0.40f}, {0.125f, 0.42f}
+};
+static const float ROOK_PROF[][2] = {
+    {0.335f, 0.00f}, {0.335f, 0.03f}, {0.305f, 0.055f}, {0.26f, 0.085f},
+    {0.215f, 0.14f}, {0.20f, 0.24f}, {0.205f, 0.36f}, {0.235f, 0.42f},
+    {0.25f, 0.46f}, {0.25f, 0.58f}, {0.235f, 0.60f}, {0.10f, 0.615f}, {0.0f, 0.62f}
+};
+static const float KNIGHT_PROF[][2] = {
+    {0.325f, 0.00f}, {0.325f, 0.03f}, {0.295f, 0.055f}, {0.25f, 0.085f},
+    {0.205f, 0.14f}, {0.21f, 0.24f}, {0.235f, 0.30f}, {0.225f, 0.33f},
+    {0.10f, 0.345f}, {0.0f, 0.35f}
+};
+static const float BISHOP_PROF[][2] = {
+    {0.325f, 0.00f}, {0.325f, 0.03f}, {0.295f, 0.055f}, {0.25f, 0.085f},
+    {0.20f, 0.15f}, {0.175f, 0.24f}, {0.165f, 0.30f}, {0.195f, 0.335f},
+    {0.21f, 0.36f}, {0.205f, 0.385f}, {0.19f, 0.41f}, {0.215f, 0.445f},
+    {0.22f, 0.47f}, {0.15f, 0.52f}
+};
+static const float QUEEN_PROF[][2] = {
+    {0.335f, 0.00f}, {0.335f, 0.03f}, {0.305f, 0.055f}, {0.26f, 0.085f},
+    {0.21f, 0.15f}, {0.175f, 0.28f}, {0.17f, 0.38f}, {0.215f, 0.45f},
+    {0.23f, 0.49f}, {0.225f, 0.53f}, {0.165f, 0.59f}, {0.175f, 0.66f},
+    {0.205f, 0.72f}, {0.215f, 0.78f}, {0.14f, 0.795f}, {0.0f, 0.80f}
+};
+static const float KING_PROF[][2] = {
+    {0.345f, 0.00f}, {0.345f, 0.03f}, {0.315f, 0.055f}, {0.27f, 0.085f},
+    {0.22f, 0.15f}, {0.185f, 0.30f}, {0.18f, 0.42f}, {0.225f, 0.49f},
+    {0.24f, 0.53f}, {0.235f, 0.57f}, {0.175f, 0.63f}, {0.19f, 0.70f},
+    {0.215f, 0.76f}, {0.22f, 0.80f}, {0.12f, 0.815f}, {0.0f, 0.82f}
+};
+static const float KNIGHT_HEAD_PROF[][2] = {   // (z forward, y up)
+    {-0.20f, 0.00f}, {-0.21f, 0.30f}, {-0.14f, 0.47f}, {0.02f, 0.47f},
+    {0.14f, 0.33f}, {0.21f, 0.15f}, {0.18f, 0.05f}, {0.05f, 0.00f}
+};
+
 void PawnShape() {
-    float profile[][2] = {
-        {0.315f, 0.00f}, {0.315f, 0.025f}, {0.29f, 0.045f}, {0.25f, 0.07f},
-        {0.205f, 0.11f}, {0.165f, 0.20f}, {0.155f, 0.28f}, {0.175f, 0.315f},
-        {0.20f, 0.34f}, {0.20f, 0.375f}, {0.16f, 0.40f}, {0.125f, 0.42f}
-    };
-    Lathe(profile, 12);
+    Lathe(PAWN_PROF, 12);
     glPushMatrix();
         glTranslatef(0, 0.505f, 0);
         glutSolidSphere(0.16, 28, 20);
@@ -87,12 +124,7 @@ void PawnShape() {
 }
 
 void RookShape() {
-    float profile[][2] = {
-        {0.335f, 0.00f}, {0.335f, 0.03f}, {0.305f, 0.055f}, {0.26f, 0.085f},
-        {0.215f, 0.14f}, {0.20f, 0.24f}, {0.205f, 0.36f}, {0.235f, 0.42f},
-        {0.25f, 0.46f}, {0.25f, 0.58f}, {0.235f, 0.60f}, {0.10f, 0.615f}, {0.0f, 0.62f}
-    };
-    Lathe(profile, 13);
+    Lathe(ROOK_PROF, 13);
     for (int i = 0; i < 4; i++) {
         float sx = (i % 2 == 0) ? -0.155f : 0.155f;
         float sz = (i < 2) ? -0.155f : 0.155f;
@@ -107,10 +139,7 @@ void RookShape() {
 // The knight's head: a horse-head silhouette in the (forward, up) plane,
 // extruded sideways — the flat carved look of a real wooden knight.
 void KnightHead() {
-    static const float prof[8][2] = {   // (z forward, y up)
-        {-0.20f, 0.00f}, {-0.21f, 0.30f}, {-0.14f, 0.47f}, {0.02f, 0.47f},
-        {0.14f, 0.33f}, {0.21f, 0.15f}, {0.18f, 0.05f}, {0.05f, 0.00f}
-    };
+    static const float (*prof)[2] = KNIGHT_HEAD_PROF; // v1.90.2: shared with the hull sets
     const float hx = 0.105f;
     glNormal3f(1, 0, 0);
     glBegin(GL_POLYGON);
@@ -141,12 +170,7 @@ void KnightHead() {
 }
 
 void KnightShape(bool white) {
-    float profile[][2] = {
-        {0.325f, 0.00f}, {0.325f, 0.03f}, {0.295f, 0.055f}, {0.25f, 0.085f},
-        {0.205f, 0.14f}, {0.21f, 0.24f}, {0.235f, 0.30f}, {0.225f, 0.33f},
-        {0.10f, 0.345f}, {0.0f, 0.35f}
-    };
-    Lathe(profile, 10);
+    Lathe(KNIGHT_PROF, 10);
     glPushMatrix();
         glTranslatef(0, 0.30f, 0);
         if (white) glRotatef(180.0f, 0, 1, 0);   // profile faces +z; white faces -z
@@ -185,13 +209,7 @@ void KnightShape(bool white) {
 
 void BishopShape(bool white) {
     float dir = white ? -1.0f : 1.0f;
-    float profile[][2] = {
-        {0.325f, 0.00f}, {0.325f, 0.03f}, {0.295f, 0.055f}, {0.25f, 0.085f},
-        {0.20f, 0.15f}, {0.175f, 0.24f}, {0.165f, 0.30f}, {0.195f, 0.335f},
-        {0.21f, 0.36f}, {0.205f, 0.385f}, {0.19f, 0.41f}, {0.215f, 0.445f},
-        {0.22f, 0.47f}, {0.15f, 0.52f}
-    };
-    Lathe(profile, 14);
+    Lathe(BISHOP_PROF, 14);
     glPushMatrix();
         glTranslatef(0, 0.585f, 0);
         glScalef(0.88f, 1.32f, 0.88f);
@@ -217,13 +235,7 @@ void BishopShape(bool white) {
 }
 
 void QueenShape() {
-    float profile[][2] = {
-        {0.335f, 0.00f}, {0.335f, 0.03f}, {0.305f, 0.055f}, {0.26f, 0.085f},
-        {0.21f, 0.15f}, {0.175f, 0.28f}, {0.17f, 0.38f}, {0.215f, 0.45f},
-        {0.23f, 0.49f}, {0.225f, 0.53f}, {0.165f, 0.59f}, {0.175f, 0.66f},
-        {0.205f, 0.72f}, {0.215f, 0.78f}, {0.14f, 0.795f}, {0.0f, 0.80f}
-    };
-    Lathe(profile, 16);
+    Lathe(QUEEN_PROF, 16);
     for (int i = 0; i < 8; i++) {
         float a = i * 45.0f * 3.14159f / 180.0f;
         glPushMatrix();
@@ -238,13 +250,7 @@ void QueenShape() {
 }
 
 void KingShape() {
-    float profile[][2] = {
-        {0.345f, 0.00f}, {0.345f, 0.03f}, {0.315f, 0.055f}, {0.27f, 0.085f},
-        {0.22f, 0.15f}, {0.185f, 0.30f}, {0.18f, 0.42f}, {0.225f, 0.49f},
-        {0.24f, 0.53f}, {0.235f, 0.57f}, {0.175f, 0.63f}, {0.19f, 0.70f},
-        {0.215f, 0.76f}, {0.22f, 0.80f}, {0.12f, 0.815f}, {0.0f, 0.82f}
-    };
-    Lathe(profile, 16);
+    Lathe(KING_PROF, 16);
     glPushMatrix();
         glTranslatef(0, 0.925f, 0);
         glScalef(0.075f, 0.25f, 0.075f);
@@ -1053,10 +1059,854 @@ bool LoadObjAsList(const char* path, GLuint list) {
 }
 
 
-void DrawBoard() {
+// -------------------- v1.90: Phase 5 marker pass (Option A, brief v4) --------------------
+// Every marker (last move, check, selection, hover, legal moves, hint)
+// is drawn in DISPLAY space at the end of OnDisplay - after the world
+// render, the coordinates and PostComposite, before the HUD - with
+// plain GL 1.1 fixed function. Marker geometry is generated in world
+// space on the board plane (so radii and lanes are exact), projected
+// through the frame's captured matrices, and every primitive is
+// tested against the screen hull of EVERY piece instance drawn that
+// frame (board, gliding, castling rook, capture flight, tray pieces):
+// a primitive that intersects a 3 px-inflated hull at all is dropped
+// whole, so no marker pixel can land on a piece silhouette.
+#include <chrono>
+#include <algorithm>
+
+vector<float> gHullModel[3][7];
+vector<float> gHullFallback[7][2];
+bool gMarkersArm = false;
+bool gMarkersSuppress = false;
+
+namespace {
+struct PieceRec { int code; int geo; float mv[16]; };
+vector<PieceRec> gRecs;
+GLdouble gCapMV[16], gCapProj[16];
+GLint gCapVP[4] = {0, 0, 0, 0};
+bool gCapValid = false;
+vector<vector<pair<float, float>>> gLastHulls; // protected hulls of the last pass, display pixels (x right, y up)
+int gPlanI[64], gPlanO[64]; // the last pass's composition plan (lane codes as in DrawMarkersPass), for the capture diagnostic
+bool gPlanDisc[64], gPlanGlow[64], gPlanAccent[64];
+float gSqX[64], gSqY[64]; // projected square centres of the last pass, display pixels (y up)
+bool gPlanValid = false;
+double gMarkerUsTotal = 0.0;
+double gHullUsTotal = 0.0, gEmitUsTotal = 0.0, gDrawUsTotal = 0.0; // phase split for the cost diagnosis
+long gMarkerUsFrames = 0;
+long gPrimsTested = 0, gPrimsEmitted = 0; // pass diagnostics (read via MarkersPhaseAvgs)
+
+bool NoMarkersEnv() {
+    static int c = -1;
+    if (c < 0) { const char* e = getenv("STAUNTON_NO_MARKERS"); c = (e && e[0] == '1') ? 1 : 0; }
+    return c == 1;
+}
+
+// ---- hull point sets: EXACT tessellation vertices (v1.90.2) ----
+// The fallback sets contain the actual vertices the GLU/GLUT primitives
+// emit, at the same subdivisions the shape functions use, transformed by
+// the shapes' own matrix stacks (replayed under an identity modelview
+// and read back, so the transform arithmetic is GL's, not a hand copy).
+// The convex hull of a mesh's vertices contains the mesh, so a hull
+// built from these sets contains the rendered fallback piece exactly -
+// no sampling-gap argument is needed. (v1.90/v1.90.1 sampled the ideal
+// surfaces instead; the v1.90.1 review asked for this stronger form.
+// The dense ideal-surface samples remain as the validation regression
+// in BuildFallbackSamples: the ideal surface contains the tessellated
+// mesh, and its measured deviation from these hulls is reported there.)
+void HullXfPush(vector<float>& s, const float m[16], float x, float y, float z) {
+    s.push_back(m[0] * x + m[4] * y + m[8] * z + m[12]);
+    s.push_back(m[1] * x + m[5] * y + m[9] * z + m[13]);
+    s.push_back(m[2] * x + m[6] * y + m[10] * z + m[14]);
+}
+void HullBeginXf() { glPushMatrix(); glLoadIdentity(); }
+void HullEndXf(float m[16]) { glGetFloatv(GL_MODELVIEW_MATRIX, m); glPopMatrix(); }
+void HullMul(const float a[16], const float b[16], float out[16]) {   // out = a * b (b applies to vertices first), column-major
+    for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) { float v = 0; for (int k = 0; k < 4; k++) v += a[k * 4 + r] * b[c * 4 + k]; out[c * 4 + r] = v; }
+}
+void HullAddGlutSphere(vector<float>& s, float r, int slices, int stacks, const float m[16]) {
+    // glutSolidSphere's vertex set is the lat/lon grid at its slices/stacks
+    for (int i = 0; i <= stacks; i++) {
+        float ph = -1.5707963f + (float)i * 3.14159265f / (float)stacks, cp = cosf(ph), sp = sinf(ph);
+        for (int k = 0; k < slices; k++) {
+            float a = (float)k * 6.2831853f / (float)slices;
+            HullXfPush(s, m, r * cp * cosf(a), r * sp, r * cp * sinf(a));
+        }
+    }
+}
+void HullAddGlutCone(vector<float>& s, float baseR, float h, int slices, int stacks, const float m[16]) {
+    // glutSolidCone: rings at each stack level (radius shrinking linearly
+    // to the apex) at its slices angles, plus the base fan centre
+    for (int i = 0; i <= stacks; i++) {
+        float t = (float)i / (float)stacks, rr = baseR * (1.0f - t), yy = h * t;
+        for (int k = 0; k < slices; k++) {
+            float a = (float)k * 6.2831853f / (float)slices;
+            HullXfPush(s, m, rr * cosf(a), yy, rr * sinf(a));
+        }
+    }
+    HullXfPush(s, m, 0, 0, 0);
+}
+void HullAddCubeVerts(vector<float>& s, const float m[16]) {   // glutSolidCube(1.0): the 8 corners
+    for (int i = 0; i < 8; i++) HullXfPush(s, m, (i & 1) ? 0.5f : -0.5f, (i & 2) ? 0.5f : -0.5f, (i & 4) ? 0.5f : -0.5f);
+}
+void HullAddLatheVerts(vector<float>& s, const float prof[][2], int n) {
+    // Lathe() emits gluCylinder(gQuad, r1, r2, h, 36, 1) per segment: the
+    // vertices are the profile rings at exactly 36 angles (identity xf)
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < 36; k++) {
+            float a = (float)k * 6.2831853f / 36.0f;
+            s.push_back(prof[i][0] * cosf(a)); s.push_back(prof[i][1]); s.push_back(prof[i][0] * sinf(a));
+        }
+}
+} // namespace
+
+// Support-point hull set for one OBJ: for each of 160 Fibonacci-sphere
+// directions, the vertex farthest along it (a true hull vertex). The
+// convex hull of the support set inscribes the true hull with a
+// sub-percent radial gap - far inside the 3 px protection margin.
+vector<float> gHullFull[3][7]; // v1.90.1: every unique vertex position of each tier model, kept for the hull-conservatism validation (STAUNTON_HULL_VALIDATE)
+bool LoadObjHull(const char* path, vector<float>& out, vector<float>* fullOut) {
+    out.clear();
+    vector<ObjCorner> corners;
+    if (!LoadObjCache(path, corners)) {
+        if (!ParseObjFast(path, corners)) return false;
+        SaveObjCache(path, corners);
+    }
+    if (corners.empty()) return false;
+    if (fullOut) {  // the complete vertex set (deduplicated), for the validation diagnostic only
+        vector<array<float, 3>> vp;
+        vp.reserve(corners.size());
+        for (size_t j = 0; j < corners.size(); j++) vp.push_back({corners[j].px, corners[j].py, corners[j].pz});
+        sort(vp.begin(), vp.end());
+        vp.erase(unique(vp.begin(), vp.end()), vp.end());
+        fullOut->clear();
+        for (size_t j = 0; j < vp.size(); j++) { fullOut->push_back(vp[j][0]); fullOut->push_back(vp[j][1]); fullOut->push_back(vp[j][2]); }
+    }
+    const int ND = 160;
+    vector<char> used(corners.size(), 0);
+    vector<int> keep;
+    for (int i = 0; i < ND; i++) {
+        float dy = 1.0f - (i / (float)(ND - 1)) * 2.0f;
+        float rad = sqrtf(fmaxf(0.0f, 1.0f - dy * dy));
+        float th = i * 2.399963f;
+        float dx = cosf(th) * rad, dz = sinf(th) * rad;
+        float best = -1e30f; int bi = -1;
+        for (size_t j = 0; j < corners.size(); j++) {
+            float d = corners[j].px * dx + corners[j].py * dy + corners[j].pz * dz;
+            if (d > best) { best = d; bi = (int)j; }
+        }
+        if (bi >= 0 && !used[bi]) { used[bi] = 1; keep.push_back(bi); }
+    }
+    for (size_t i = 0; i < keep.size(); i++) {
+        out.push_back(corners[keep[i]].px); out.push_back(corners[keep[i]].py); out.push_back(corners[keep[i]].pz);
+    }
+    return !out.empty();
+}
+
+// The fallback point sets: the exact tessellation vertices of the
+// shapes above (v1.90.2). The transform stacks below replay the shape
+// functions' own calls; the profiles are the shared *_PROF constants.
+// If a shape function changes, its block here must change with it - the
+// dense-sample validation (BuildFallbackSamples) is the measured guard.
+void BuildFallbackHulls() {
+    float m[16], loc[16], g[16], mm[16];
+    {   // PAWN: lathe + glutSolidSphere(0.16, 28, 20) at (0, 0.505, 0)
+        vector<float>& s = gHullFallback[PAWN][0];
+        HullAddLatheVerts(s, PAWN_PROF, 12);
+        HullBeginXf(); glTranslatef(0, 0.505f, 0); HullEndXf(m);
+        HullAddGlutSphere(s, 0.16f, 28, 20, m);
+        gHullFallback[PAWN][1] = s;
+    }
+    {   // ROOK: lathe + 4x glutSolidCube scaled (0.12, 0.10, 0.12) at (+-0.155, 0.65, +-0.155)
+        vector<float>& s = gHullFallback[ROOK][0];
+        HullAddLatheVerts(s, ROOK_PROF, 13);
+        for (int i = 0; i < 4; i++) {
+            float sx = (i % 2 == 0) ? -0.155f : 0.155f, sz = (i < 2) ? -0.155f : 0.155f;
+            HullBeginXf(); glTranslatef(sx, 0.65f, sz); glScalef(0.12f, 0.10f, 0.12f); HullEndXf(m);
+            HullAddCubeVerts(s, m);
+        }
+        gHullFallback[ROOK][1] = s;
+    }
+    for (int w = 0; w < 2; w++) {   // KNIGHT (colour-specific head group)
+        bool white = (w == 1);
+        vector<float>& s = gHullFallback[KNIGHT][w];
+        HullAddLatheVerts(s, KNIGHT_PROF, 10);
+        HullBeginXf(); glTranslatef(0, 0.30f, 0); if (white) glRotatef(180.0f, 0, 1, 0); glScalef(0.9f, 0.9f, 0.9f); HullEndXf(g);
+        for (int i = 0; i < 8; i++) {   // KnightHead outline, extruded +-0.105 in x
+            HullXfPush(s, g, 0.105f, KNIGHT_HEAD_PROF[i][1], KNIGHT_HEAD_PROF[i][0]);
+            HullXfPush(s, g, -0.105f, KNIGHT_HEAD_PROF[i][1], KNIGHT_HEAD_PROF[i][0]);
+        }
+        HullBeginXf(); glTranslatef(0, 0.10f, 0.16f); glScalef(0.075f, 0.065f, 0.13f); HullEndXf(loc); HullMul(g, loc, mm);
+        HullAddGlutSphere(s, 1.0f, 16, 12, mm);          // muzzle
+        HullBeginXf(); glTranslatef(-0.045f, 0.46f, -0.10f); glRotatef(-15.0f, 1, 0, 0); HullEndXf(loc); HullMul(g, loc, mm);
+        HullAddGlutCone(s, 0.032f, 0.10f, 10, 3, mm);    // ear L
+        HullBeginXf(); glTranslatef(0.045f, 0.46f, -0.10f); glRotatef(-15.0f, 1, 0, 0); HullEndXf(loc); HullMul(g, loc, mm);
+        HullAddGlutCone(s, 0.032f, 0.10f, 10, 3, mm);    // ear R
+        HullBeginXf(); glTranslatef(-0.108f, 0.36f, 0.04f); HullEndXf(loc); HullMul(g, loc, mm);
+        HullAddGlutSphere(s, 0.018f, 10, 8, mm);         // eye L
+        HullBeginXf(); glTranslatef(0.108f, 0.36f, 0.04f); HullEndXf(loc); HullMul(g, loc, mm);
+        HullAddGlutSphere(s, 0.018f, 10, 8, mm);         // eye R
+    }
+    for (int w = 0; w < 2; w++) {   // BISHOP (mitre cube on the colour's side)
+        float dir = (w == 1) ? -1.0f : 1.0f;
+        vector<float>& s = gHullFallback[BISHOP][w];
+        HullAddLatheVerts(s, BISHOP_PROF, 14);
+        HullBeginXf(); glTranslatef(0, 0.585f, 0); glScalef(0.88f, 1.32f, 0.88f); HullEndXf(m);
+        HullAddGlutSphere(s, 0.15f, 28, 20, m);          // bulb
+        HullBeginXf(); glTranslatef(0, 0.585f, dir * 0.082f); glRotatef(-32.0f, 0, 0, 1); glScalef(0.26f, 0.05f, 0.12f); HullEndXf(m);
+        HullAddCubeVerts(s, m);                          // mitre cut, exact rotated cube
+        HullBeginXf(); glTranslatef(0, 0.775f, 0); HullEndXf(m);
+        HullAddGlutCone(s, 0.045f, 0.07f, 14, 3, m);     // tip
+        HullBeginXf(); glTranslatef(0, 0.855f, 0); HullEndXf(m);
+        HullAddGlutSphere(s, 0.038f, 14, 10, m);         // tip ball
+    }
+    {   // QUEEN: lathe + 8x glutSolidSphere(0.035, 10, 8) crown balls + glutSolidSphere(0.058, 14, 10)
+        vector<float>& s = gHullFallback[QUEEN][0];
+        HullAddLatheVerts(s, QUEEN_PROF, 16);
+        for (int i = 0; i < 8; i++) {
+            float a = i * 45.0f * 3.14159f / 180.0f;
+            HullBeginXf(); glTranslatef(0.185f * cosf(a), 0.815f, 0.185f * sinf(a)); HullEndXf(m);
+            HullAddGlutSphere(s, 0.035f, 10, 8, m);
+        }
+        HullBeginXf(); glTranslatef(0, 0.845f, 0); HullEndXf(m);
+        HullAddGlutSphere(s, 0.058f, 14, 10, m);
+        gHullFallback[QUEEN][1] = s;
+    }
+    {   // KING: lathe + cross cubes scaled (0.075, 0.25, 0.075) and (0.20, 0.075, 0.075)
+        vector<float>& s = gHullFallback[KING][0];
+        HullAddLatheVerts(s, KING_PROF, 16);
+        HullBeginXf(); glTranslatef(0, 0.925f, 0); glScalef(0.075f, 0.25f, 0.075f); HullEndXf(m);
+        HullAddCubeVerts(s, m);
+        HullBeginXf(); glTranslatef(0, 0.955f, 0); glScalef(0.20f, 0.075f, 0.075f); HullEndXf(m);
+        HullAddCubeVerts(s, m);
+        gHullFallback[KING][1] = s;
+    }
+}
+
+void MarkersRecordInstance(int code, int geoKind) {
+    PieceRec r;
+    r.code = code; r.geo = geoKind;
+    glGetFloatv(GL_MODELVIEW_MATRIX, r.mv);
+    gRecs.push_back(r);
+}
+
+void MarkersCaptureWorld() {
+    float mv[16], pj[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+    glGetFloatv(GL_PROJECTION_MATRIX, pj);
+    GLint vp[4];
+    glGetIntegerv(GL_VIEWPORT, vp);
+    for (int i = 0; i < 16; i++) { gCapMV[i] = mv[i]; gCapProj[i] = pj[i]; }
+    for (int i = 0; i < 4; i++) gCapVP[i] = vp[i];
+    gCapValid = true;
+    gRecs.clear(); // a record whose pass never ran dies with its frame
+}
+
+double MarkersPassAvgUs() { return gMarkerUsFrames > 0 ? gMarkerUsTotal / (double)gMarkerUsFrames : 0.0; }
+void MarkersPhaseAvgs(double& hullUs, double& emitUs, double& primsTested, double& primsEmitted) {
+    hullUs = gMarkerUsFrames > 0 ? gHullUsTotal / (double)gMarkerUsFrames : 0.0;
+    emitUs = gMarkerUsFrames > 0 ? gDrawUsTotal / (double)gMarkerUsFrames : 0.0; // the draw call itself; generation+SAT = total - hull - draw
+    primsTested = gMarkerUsFrames > 0 ? (double)gPrimsTested / (double)gMarkerUsFrames : 0.0;
+    primsEmitted = gMarkerUsFrames > 0 ? (double)gPrimsEmitted / (double)gMarkerUsFrames : 0.0;
+}
+
+void MarkersDumpPlan(const char* path) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "# per-square marker plan, image coords (x right, y DOWN): sq cx cy laneI laneO disc glow accent\n");
+    for (int sq = 0; sq < 64; sq++)
+        fprintf(f, "%d %.2f %.2f %d %d %d %d %d\n", sq, (double)gSqX[sq], (double)(winH - gSqY[sq]),
+                gPlanI[sq], gPlanO[sq], gPlanDisc[sq] ? 1 : 0, gPlanGlow[sq] ? 1 : 0, gPlanAccent[sq] ? 1 : 0);
+    fclose(f);
+}
+
+void MarkersDumpHulls(const char* path) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "# protected hulls, image coords (x right, y DOWN), one per line: n x1 y1 x2 y2 ...\n");
+    for (size_t i = 0; i < gLastHulls.size(); i++) {
+        fprintf(f, "%d", (int)gLastHulls[i].size());
+        for (size_t j = 0; j < gLastHulls[i].size(); j++)
+            fprintf(f, " %.2f %.2f", (double)gLastHulls[i][j].first, (double)(winH - gLastHulls[i][j].second));
+        fprintf(f, "\n");
+    }
+    fclose(f);
+}
+
+namespace {
+// ---- 2D geometry: hulls, inflation, SAT ----
+float Cross2(const pair<float, float>& o, const pair<float, float>& a, const pair<float, float>& b) {
+    return (a.first - o.first) * (b.second - o.second) - (a.second - o.second) * (b.first - o.first);
+}
+vector<pair<float, float>> ConvexHull2D(vector<pair<float, float>> pts) {
+    sort(pts.begin(), pts.end());
+    pts.erase(unique(pts.begin(), pts.end()), pts.end());
+    if (pts.size() < 3) return pts;
+    vector<pair<float, float>> lo, hi;
+    for (size_t i = 0; i < pts.size(); i++) {
+        while (lo.size() >= 2 && Cross2(lo[lo.size() - 2], lo.back(), pts[i]) <= 0) lo.pop_back();
+        lo.push_back(pts[i]);
+    }
+    for (int i = (int)pts.size() - 1; i >= 0; i--) {
+        while (hi.size() >= 2 && Cross2(hi[hi.size() - 2], hi.back(), pts[i]) <= 0) hi.pop_back();
+        hi.push_back(pts[i]);
+    }
+    lo.pop_back(); hi.pop_back();
+    lo.insert(lo.end(), hi.begin(), hi.end());
+    return lo; // CCW in y-up space
+}
+vector<pair<float, float>> InflateHull(const vector<pair<float, float>>& h, float d) {
+    int n = (int)h.size();
+    if (n < 3) { // degenerate projection: protect a small box around whatever there is
+        float mnx = 1e30f, mny = 1e30f, mxx = -1e30f, mxy = -1e30f;
+        for (int i = 0; i < n; i++) {
+            mnx = fminf(mnx, h[i].first); mxx = fmaxf(mxx, h[i].first);
+            mny = fminf(mny, h[i].second); mxy = fmaxf(mxy, h[i].second);
+        }
+        if (n == 0) { mnx = mny = 0; mxx = mxy = 0; }
+        vector<pair<float, float>> box;
+        box.push_back(make_pair(mnx - d, mny - d)); box.push_back(make_pair(mxx + d, mny - d));
+        box.push_back(make_pair(mxx + d, mxy + d)); box.push_back(make_pair(mnx - d, mxy + d));
+        return box;
+    }
+    vector<pair<float, float>> out;
+    for (int i = 0; i < n; i++) {
+        pair<float, float> p0 = h[(i + n - 1) % n], p1 = h[i], p2 = h[(i + 1) % n];
+        // offset lines of edges (p0->p1) and (p1->p2): outward normal for a CCW polygon is (ey, -ex)
+        float e1x = p1.first - p0.first, e1y = p1.second - p0.second;
+        float e2x = p2.first - p1.first, e2y = p2.second - p1.second;
+        float l1 = sqrtf(e1x * e1x + e1y * e1y), l2 = sqrtf(e2x * e2x + e2y * e2y);
+        if (l1 < 1e-9f || l2 < 1e-9f) { out.push_back(p1); continue; }
+        float n1x = e1y / l1, n1y = -e1x / l1, n2x = e2y / l2, n2y = -e2x / l2;
+        float c1 = n1x * p0.first + n1y * p0.second + d;
+        float c2 = n2x * p1.first + n2y * p1.second + d;
+        float det = n1x * n2y - n1y * n2x;
+        if (fabsf(det) < 1e-9f) { out.push_back(make_pair(p1.first + (n1x + n2x) * 0.5f * d, p1.second + (n1y + n2y) * 0.5f * d)); continue; }
+        out.push_back(make_pair((c1 * n2y - c2 * n1y) / det, (n1x * c2 - n2x * c1) / det));
+    }
+    return out;
+}
+struct Hull2D { vector<pair<float, float>> p; float mnx, mny, mxx, mxy; };
+bool SatIntersect(const float q[][2], int nq, const vector<pair<float, float>>& h) {
+    int nh = (int)h.size();
+    for (int pass = 0; pass < 2; pass++) {
+        int n = (pass == 0) ? nq : nh;
+        for (int i = 0; i < n; i++) {
+            float ax, ay, bx, by;
+            if (pass == 0) { ax = q[i][0]; ay = q[i][1]; bx = q[(i + 1) % nq][0]; by = q[(i + 1) % nq][1]; }
+            else { ax = h[i].first; ay = h[i].second; bx = h[(i + 1) % nh].first; by = h[(i + 1) % nh].second; }
+            float nx = -(by - ay), ny = (bx - ax);
+            if (nx == 0.0f && ny == 0.0f) continue;
+            float qmn = 1e30f, qmx = -1e30f, hmn = 1e30f, hmx = -1e30f;
+            for (int j = 0; j < nq; j++) { float dd = q[j][0] * nx + q[j][1] * ny; if (dd < qmn) qmn = dd; if (dd > qmx) qmx = dd; }
+            for (int j = 0; j < nh; j++) { float dd = h[j].first * nx + h[j].second * ny; if (dd < hmn) hmn = dd; if (dd > hmx) hmx = dd; }
+            if (qmx < hmn || hmx < qmn) return false; // a separating axis exists
+        }
+    }
+    return true; // touching counts as intersecting: the primitive is dropped
+}
+
+// ---- projection: world/object point -> display pixels (brief v4 section 5 mapping) ----
+// The combined matrix (projection x modelview) is built ONCE per frame
+// (and once per recorded instance); projecting is then a single
+// matrix-vector product plus the perspective divide. (gluProject was
+// the first implementation and cost milliseconds per frame - it
+// inverts the combined matrix on every call.)
+void MatMulD(const GLdouble* a, const GLdouble* b, GLdouble* out) { // out = a * b, column-major
+    for (int c = 0; c < 4; c++)
+        for (int r = 0; r < 4; r++) {
+            double s = 0;
+            for (int k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+            out[c * 4 + r] = s;
+        }
+}
+bool ProjectPt(double ox, double oy, double oz, const GLdouble* comb, float& sx, float& sy) {
+    double cx = comb[0] * ox + comb[4] * oy + comb[8] * oz + comb[12];
+    double cy = comb[1] * ox + comb[5] * oy + comb[9] * oz + comb[13];
+    double cw = comb[3] * ox + comb[7] * oy + comb[11] * oz + comb[15];
+    if (cw <= 0.0) return false; // behind the camera
+    double wx = gCapVP[0] + (cx / cw * 0.5 + 0.5) * gCapVP[2];
+    double wy = gCapVP[1] + (cy / cw * 0.5 + 0.5) * gCapVP[3];
+    sx = (float)((wx - gCapVP[0]) / (double)(gCapVP[2] > 0 ? gCapVP[2] : 1) * winW);
+    sy = (float)((wy - gCapVP[1]) / (double)(gCapVP[3] > 0 ? gCapVP[3] : 1) * winH);
+    return true;
+}
+
+// ---- primitive emission with complete-primitive clipping ----
+struct MVert { float x, y, a; };
+// Surviving primitives are BATCHED into one triangle list and drawn
+// with a single glDrawArrays: per-primitive glBegin/glEnd measured
+// ~26 us each under software GL (hundreds of prims = milliseconds per
+// frame), while the SAT work itself is tens of microseconds.
+vector<float> gBatchPos, gBatchCol; // x,y per vertex; r,g,b,a per vertex
+void EmitPrim(const MVert* v, int nv, float r, float g, float b, const vector<Hull2D>& hulls) {
+    gPrimsTested++;
+    float q[4][2];
+    float mnx = 1e30f, mny = 1e30f, mxx = -1e30f, mxy = -1e30f;
+    for (int i = 0; i < nv; i++) {
+        q[i][0] = v[i].x; q[i][1] = v[i].y;
+        mnx = fminf(mnx, v[i].x); mxx = fmaxf(mxx, v[i].x);
+        mny = fminf(mny, v[i].y); mxy = fmaxf(mxy, v[i].y);
+    }
+    for (size_t i = 0; i < hulls.size(); i++) {
+        const Hull2D& h = hulls[i];
+        if (mxx < h.mnx || h.mxx < mnx || mxy < h.mny || h.mxy < mny) continue; // broad phase
+        if (SatIntersect(q, nv, h.p)) return; // intersects a protected hull at all: dropped whole
+    }
+    gPrimsEmitted++;
+    static const int TRI[6] = {0, 1, 2, 0, 2, 3}; // a quad becomes two triangles; a fan triangle uses the first three
+    int n = (nv == 3) ? 3 : 6;
+    for (int i = 0; i < n; i++) {
+        const MVert& mv = v[TRI[i]];
+        gBatchPos.push_back(mv.x); gBatchPos.push_back(mv.y);
+        gBatchCol.push_back(r); gBatchCol.push_back(g); gBatchCol.push_back(b); gBatchCol.push_back(mv.a);
+    }
+}
+void FlushMarkerBatch() {
+    if (gBatchPos.empty()) return;
+    // Client vertex-array state (enables AND pointer definitions) is not
+    // covered by glPushAttrib; GL 1.1's glPushClientAttrib saves and
+    // restores it as a block, so no stale client-array state can escape
+    // into the HUD/UI drawing that follows the pass (v1.90.1, review item).
+    glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(2, GL_FLOAT, 0, gBatchPos.data());
+    glColorPointer(4, GL_FLOAT, 0, gBatchCol.data());
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(gBatchPos.size() / 2));
+    glPopClientAttrib();
+    gBatchPos.clear(); gBatchCol.clear();
+}
+GLdouble gCapComb[16]; // projection x base modelview for this frame, built once by the pass
+bool RingPt(float cx, float cz, float my, float rad, float ang, MVert& out, float alpha) {
+    float sx, sy;
+    if (!ProjectPt(cx + rad * cosf(ang), my, cz + rad * sinf(ang), gCapComb, sx, sy)) return false;
+    out.x = sx; out.y = sy; out.a = alpha;
+    return true;
+}
+void DrawAnnulusM(float cx, float cz, float my, float rIn, float rOut, float r, float g, float b, float alpha, const vector<Hull2D>& hulls) {
+    const int SEG = 128; // brief v4 section 3.4: annuli are 3 bands x 128 segments
+    const float BW[3] = {0.45f, 1.0f, 0.45f}; // band weights; the middle band is the peak (measurement region)
+    for (int band = 0; band < 3; band++) {
+        float ra = rIn + (rOut - rIn) * (band / 3.0f);
+        float rb = rIn + (rOut - rIn) * ((band + 1) / 3.0f);
+        float a = alpha * BW[band];
+        for (int i = 0; i < SEG; i++) {
+            float t0 = (float)i * 6.2831853f / SEG, t1 = (float)(i + 1) * 6.2831853f / SEG;
+            MVert v[4];
+            if (!RingPt(cx, cz, my, ra, t0, v[0], a)) continue;
+            if (!RingPt(cx, cz, my, ra, t1, v[1], a)) continue;
+            if (!RingPt(cx, cz, my, rb, t1, v[2], a)) continue;
+            if (!RingPt(cx, cz, my, rb, t0, v[3], a)) continue;
+            EmitPrim(v, 4, r, g, b, hulls);
+        }
+    }
+}
+void DrawDiscM(float cx, float cz, float my, float rad, float r, float g, float b, float alpha, const float prof[4], const vector<Hull2D>& hulls) {
+    const int SEG = 48;
+    const float F[4] = {0.0f, 0.5f, 0.78f, 1.0f};
+    MVert c;
+    if (!RingPt(cx, cz, my, 0.0f, 0.0f, c, alpha * prof[0])) return;
+    for (int i = 0; i < SEG; i++) {
+        float t0 = (float)i * 6.2831853f / SEG, t1 = (float)(i + 1) * 6.2831853f / SEG;
+        MVert p1, p2;
+        if (!RingPt(cx, cz, my, rad * F[1], t0, p1, alpha * prof[1])) continue;
+        if (!RingPt(cx, cz, my, rad * F[1], t1, p2, alpha * prof[1])) continue;
+        MVert tri[3] = {c, p1, p2};
+        EmitPrim(tri, 3, r, g, b, hulls);
+    }
+    for (int band = 1; band < 3; band++) {
+        for (int i = 0; i < SEG; i++) {
+            float t0 = (float)i * 6.2831853f / SEG, t1 = (float)(i + 1) * 6.2831853f / SEG;
+            MVert v[4];
+            if (!RingPt(cx, cz, my, rad * F[band], t0, v[0], alpha * prof[band])) continue;
+            if (!RingPt(cx, cz, my, rad * F[band], t1, v[1], alpha * prof[band])) continue;
+            if (!RingPt(cx, cz, my, rad * F[band + 1], t1, v[2], alpha * prof[band + 1])) continue;
+            if (!RingPt(cx, cz, my, rad * F[band + 1], t0, v[3], alpha * prof[band + 1])) continue;
+            EmitPrim(v, 4, r, g, b, hulls);
+        }
+    }
+}
+} // namespace
+
+// Thread-CPU clock for the pass cost: on a shared/throttled machine the
+// wall clock bills other tenants' work to this pass (identical solo
+// runs measured 8 ms and 68 ms); the calling thread's own CPU time is
+// the honest figure for the report.
+static double PassNowUs() {
+#ifdef _WIN32
+    return chrono::duration<double, micro>(chrono::steady_clock::now().time_since_epoch()).count();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
+#endif
+}
+
+// ---- v1.90.1 hull-conservatism validation (review item 1) ----
+// The A/B gate proves markers never paint inside the CALCULATED hulls;
+// it cannot prove the calculated hulls contain the whole rendered piece,
+// because the hulls are built from 160 support points (models) or sparse
+// primitive samples (fallback) - both inscribed approximations. This
+// diagnostic projects the COMPLETE geometry - every unique OBJ vertex
+// for models, dense surface samples for the fallback primitives - through
+// each recorded instance's own transform and tests every projected point
+// for containment in the 3 px-inflated hull the pass actually used.
+// Armed by STAUNTON_HULL_VALIDATE=1; runs once, on a settled frame.
+vector<float> gFallbackSamples[7][2];
+bool gFallbackSamplesReady = false;
+// the knight head group transform from KnightShape: translate(0,0.30,0) * rotY(white?180:0) * scale(0.9) - used by the dense sampler below
+void HullKnightXf(vector<float>& s, float x, float y, float z, bool white) {
+    float px = x * 0.9f, pz = z * 0.9f;
+    if (white) { px = -px; pz = -pz; }
+    s.push_back(px); s.push_back(y * 0.9f + 0.30f); s.push_back(pz);
+}
+void HullKnightHeadPart(vector<float>& s, const vector<float>& local, bool white) {
+    for (size_t i = 0; i + 2 < local.size(); i += 3) HullKnightXf(s, local[i], local[i + 1], local[i + 2], white);
+}
+void DenseConeSurf(vector<float>& s, float bx, float by, float bz, float dx, float dy, float dz, float baseR, float h) {
+    // dense samples of a cone's slant surface + base disc (axis d is unit):
+    // rings at 8 heights x 64 angles, built on a basis perpendicular to d
+    float ux = 1, uy = 0, uz = 0;
+    if (fabsf(dx) > 0.9f) { ux = 0; uy = 1; }
+    float vx = dy * uz - dz * uy, vy = dz * ux - dx * uz, vz = dx * uy - dy * ux;
+    float vl = sqrtf(vx * vx + vy * vy + vz * vz); vx /= vl; vy /= vl; vz /= vl;
+    float wx = dy * vz - dz * vy, wy = dz * vx - dx * vz, wz = dx * vy - dy * vx;
+    for (int i = 0; i <= 8; i++) {
+        float t = (float)i / 8.0f, rr = baseR * (1.0f - t);
+        float cx = bx + dx * h * t, cy = by + dy * h * t, cz = bz + dz * h * t;
+        for (int k = 0; k < 64; k++) {
+            float a = (float)k * 6.2831853f / 64.0f, ca = cosf(a), sa = sinf(a);
+            s.push_back(cx + rr * (ca * vx + sa * wx)); s.push_back(cy + rr * (ca * vy + sa * wy)); s.push_back(cz + rr * (ca * vz + sa * wz));
+        }
+    }
+    for (int k = 0; k < 32; k++) {   // base disc interior points
+        float a = (float)k * 6.2831853f / 32.0f;
+        s.push_back(bx + baseR * 0.5f * cosf(a)); s.push_back(by); s.push_back(bz + baseR * 0.5f * sinf(a));
+    }
+    s.push_back(bx); s.push_back(by); s.push_back(bz);
+}
+void DenseLathe(vector<float>& s, const float prof[][2], int n) {
+    for (int i = 0; i < n; i++) {
+        int subs = (i + 1 < n) ? 4 : 1;
+        for (int sub = 0; sub < subs; sub++) {
+            float r = prof[i][0], y = prof[i][1];
+            if (i + 1 < n) { float t = sub / 4.0f; r += (prof[i + 1][0] - prof[i][0]) * t; y += (prof[i + 1][1] - prof[i][1]) * t; }
+            for (int k = 0; k < 128; k++) { float a = (float)k * 6.2831853f / 128.0f; s.push_back(r * cosf(a)); s.push_back(y); s.push_back(r * sinf(a)); }
+        }
+    }
+}
+void DenseEllipsoid(vector<float>& s, float cx, float cy, float cz, float rx, float ry, float rz) {
+    for (int i = 0; i <= 24; i++) {
+        float ph = -1.5707963f + (float)i * 3.14159265f / 24.0f, cp = cosf(ph), sp2 = sinf(ph);
+        for (int k = 0; k < 48; k++) { float a = (float)k * 6.2831853f / 48.0f; s.push_back(cx + rx * cp * cosf(a)); s.push_back(cy + ry * sp2); s.push_back(cz + rz * cp * sinf(a)); }
+    }
+}
+void DenseSphereV(vector<float>& s, float cx, float cy, float cz, float r) { DenseEllipsoid(s, cx, cy, cz, r, r, r); }
+void DenseBox(vector<float>& s, float cx, float cy, float cz, float hx, float hy, float hz, float rotZdeg) {
+    float a = rotZdeg * 3.14159265f / 180.0f, ca = cosf(a), sa = sinf(a);
+    for (int f = 0; f <= 4; f++) for (int g = 0; g <= 4; g++) {   // face grids (the box is convex; grids are belt-and-braces)
+        float u = -1.0f + f * 0.5f, v = -1.0f + g * 0.5f;
+        const float P[6][3] = {{u*hx, v*hy, hz}, {u*hx, v*hy, -hz}, {u*hx, hy, v*hz}, {u*hx, -hy, v*hz}, {hx, u*hy, v*hz}, {-hx, u*hy, v*hz}};
+        for (int q = 0; q < 6; q++) s.push_back(cx + P[q][0] * ca - P[q][1] * sa), s.push_back(cy + P[q][0] * sa + P[q][1] * ca), s.push_back(cz + P[q][2]);
+    }
+}
+void BuildFallbackSamples() {   // the BuildFallbackHulls inventory as continuous ideal surfaces, densely sampled (v1.90.2: ears and bishop tip are true cone surfaces, matching the exact hulls' inventory)
+    {   vector<float>& s = gFallbackSamples[PAWN][0];
+        DenseLathe(s, PAWN_PROF, 12); DenseSphereV(s, 0, 0.505f, 0, 0.16f); gFallbackSamples[PAWN][1] = s; }
+    {   vector<float>& s = gFallbackSamples[ROOK][0];
+        DenseLathe(s, ROOK_PROF, 13);
+        for (int i = 0; i < 4; i++) { float sx = (i % 2 == 0) ? -0.155f : 0.155f, sz = (i < 2) ? -0.155f : 0.155f; DenseBox(s, sx, 0.65f, sz, 0.06f, 0.05f, 0.06f, 0.0f); }
+        gFallbackSamples[ROOK][1] = s; }
+    for (int w = 0; w < 2; w++) {
+        bool white = (w == 1); vector<float>& s = gFallbackSamples[KNIGHT][w];
+        DenseLathe(s, KNIGHT_PROF, 10);
+        for (int e = 0; e < 8; e++) for (int sub = 0; sub <= 8; sub++) {   // head outline edges, densely, at both extrusion faces
+            float t = sub / 8.0f, hz = KNIGHT_HEAD_PROF[e][0] + (KNIGHT_HEAD_PROF[(e + 1) % 8][0] - KNIGHT_HEAD_PROF[e][0]) * t, hy = KNIGHT_HEAD_PROF[e][1] + (KNIGHT_HEAD_PROF[(e + 1) % 8][1] - KNIGHT_HEAD_PROF[e][1]) * t;
+            HullKnightXf(s, 0.105f, hy, hz, white); HullKnightXf(s, -0.105f, hy, hz, white); }
+        vector<float> tmp;
+        DenseEllipsoid(tmp, 0, 0.10f, 0.16f, 0.075f, 0.065f, 0.13f);
+        DenseConeSurf(tmp, -0.045f, 0.46f, -0.10f, 0, 0.96593f, -0.25882f, 0.032f, 0.10f);   // ears: the actual cone surface (v1.90.2 - the old r0.075 bounding spheres overshot the exact cone hulls by up to 0.73 px at phi 10/theta 45, a sampler artifact, not a hull gap)
+        DenseConeSurf(tmp, 0.045f, 0.46f, -0.10f, 0, 0.96593f, -0.25882f, 0.032f, 0.10f);
+        DenseSphereV(tmp, -0.108f, 0.36f, 0.04f, 0.018f); DenseSphereV(tmp, 0.108f, 0.36f, 0.04f, 0.018f);
+        HullKnightHeadPart(s, tmp, white); }
+    for (int w = 0; w < 2; w++) {
+        float dir = (w == 1) ? -1.0f : 1.0f; vector<float>& s = gFallbackSamples[BISHOP][w];
+        const float (*prof)[2] = BISHOP_PROF;
+        DenseLathe(s, prof, 14);
+        DenseEllipsoid(s, 0, 0.585f, 0, 0.132f, 0.198f, 0.132f);
+        DenseBox(s, 0, 0.585f, dir * 0.082f, 0.13f, 0.025f, 0.06f, -32.0f);
+        DenseConeSurf(s, 0, 0.775f, 0, 0, 1, 0, 0.045f, 0.07f); DenseSphereV(s, 0, 0.855f, 0, 0.038f); }
+    {   vector<float>& s = gFallbackSamples[QUEEN][0];
+        const float (*prof)[2] = QUEEN_PROF;
+        DenseLathe(s, prof, 16);
+        for (int i = 0; i < 8; i++) { float a = i * 45.0f * 3.14159f / 180.0f; DenseSphereV(s, 0.185f * cosf(a), 0.815f, 0.185f * sinf(a), 0.035f); }
+        DenseSphereV(s, 0, 0.845f, 0, 0.058f); gFallbackSamples[QUEEN][1] = s; }
+    {   vector<float>& s = gFallbackSamples[KING][0];
+        const float (*prof)[2] = KING_PROF;
+        DenseLathe(s, prof, 16);
+        DenseBox(s, 0, 0.925f, 0, 0.0375f, 0.125f, 0.0375f, 0.0f); DenseBox(s, 0, 0.955f, 0, 0.10f, 0.0375f, 0.0375f, 0.0f);
+        gFallbackSamples[KING][1] = s; }
+    gFallbackSamplesReady = true;
+}
+struct VStat { long instances = 0, points = 0, outside = 0; float maxPoke = 0; };
+VStat gVStats[4]; VStat gVTypeStats[7]; bool gValidateArmed = false, gValidateDone = false; // gVTypeStats: per piece type, for diagnosing a failing geometry kind
+// v1.90.2 (review item 2): the fallback hull sets now hold the shapes'
+// exact tessellation vertices (BuildFallbackHulls), so containment of
+// the rendered mesh holds by construction. The fallback validation
+// below therefore measures the hulls against the DENSE samples of the
+// continuous ideal surfaces (BuildFallbackSamples): the ideal surface
+// contains the tessellated mesh (its facets are chords inside it), and
+// at 128-angle sampling the surface-to-sample sagitta is ~0.0003 x r -
+// under 0.05 px even at 3840x2160 - so a zero-outside result against
+// the samples plus the construction identity closes the claim. (An
+// earlier v1.90.2 attempt captured vertices via GL feedback; under
+// llvmpipe the feedback stream did not contain the shapes' geometry,
+// so that route was dropped rather than trusted.)
+bool ConvexContains(const vector<pair<float, float>>& p, float x, float y, float& poke) {
+    int n = (int)p.size();
+    for (int i = 0; i < n; i++) {
+        float ax = p[i].first, ay = p[i].second, bx = p[(i + 1) % n].first, by = p[(i + 1) % n].second;
+        if ((bx - ax) * (y - ay) - (by - ay) * (x - ax) < -1e-3f) {
+            float best = 1e30f;
+            for (int j = 0; j < n; j++) {
+                float ex = p[j].first, ey = p[j].second, fx = p[(j + 1) % n].first, fy = p[(j + 1) % n].second;
+                float dx = fx - ex, dy = fy - ey, L2 = dx * dx + dy * dy;
+                float t = L2 > 0 ? ((x - ex) * dx + (y - ey) * dy) / L2 : 0; t = fmaxf(0.0f, fminf(1.0f, t));
+                float qx = ex + t * dx - x, qy = ey + t * dy - y, d = sqrtf(qx * qx + qy * qy);
+                if (d < best) best = d;
+            }
+            poke = best; return false;
+        }
+    }
+    poke = 0; return true;
+}
+void ValidateSource(const PieceRec& r, const Hull2D& h, const GLdouble comb[16], const vector<float>& src, VStat& st, VStat* tst) {
+    for (size_t k = 0; k + 2 < src.size(); k += 3) {
+        float sx, sy;
+        if (!ProjectPt(src[k], src[k + 1], src[k + 2], comb, sx, sy)) continue;
+        st.points++; if (tst) tst->points++;
+        float poke; if (!ConvexContains(h.p, sx, sy, poke)) { st.outside++; if (poke > st.maxPoke) st.maxPoke = poke; if (tst) { tst->outside++; if (poke > tst->maxPoke) tst->maxPoke = poke; } }
+    }
+}
+void ValidateInstance(const PieceRec& r, const Hull2D& h, const GLdouble comb[16]) {
+    int type = abs(r.code); if (type < 1 || type > 6) return;
+    VStat& st = gVStats[r.geo]; st.instances++;
+    VStat& tst = gVTypeStats[type]; tst.instances++;
+    if (r.geo == GEO_FALLBACK) {
+        if (!gFallbackSamplesReady) BuildFallbackSamples();
+        ValidateSource(r, h, comb, gFallbackSamples[type][r.code > 0 ? 1 : 0], st, &tst); // dense ideal-surface samples vs the exact-vertex hulls (see the note above)
+    } else {
+        if (gHullFull[r.geo][type].empty()) return;
+        ValidateSource(r, h, comb, gHullFull[r.geo][type], st, &tst);
+    }
+}
+
+void DrawMarkersPass() {
+    double t0 = PassNowUs();
+    vector<PieceRec> recs;
+    recs.swap(gRecs); // consume this frame's records whatever happens next
+    if (!gCapValid || gMarkersSuppress || NoMarkersEnv()) return;
+    static bool fbReady = false;
+    if (!fbReady) { BuildFallbackHulls(); fbReady = true; }
+    MatMulD(gCapProj, gCapMV, gCapComb); // this frame's combined matrix for all world-space marker points
+
+    // ---- predicates: copied verbatim from the v1.17 in-world block this pass replaces ----
     int checkSq = -1;
     if (InCheck(state, state.wt)) checkSq = FindKing(state, state.wt);
     bool hintActive = (hintTo >= 0 && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs);
+    bool hoverLive = (hoverSq >= 0 && ui == UI_GAME && !paused && !gameOver && !anim.active && !(aiEnabled && state.wt == aiPlaysWhite));
+    bool movesLive = (selectedFrom >= 0 && !gameOver && !anim.active);
+    bool anyMarker = lastMoveFrom >= 0 || checkSq >= 0 || selectedFrom >= 0 || hintActive || hoverLive;
+    if (!anyMarker) return;
+
+    // ---- protected hulls: every recorded instance, deduplicated ----
+    { static int armInit = 0; if (!armInit) { armInit = 1; const char* ve = getenv("STAUNTON_HULL_VALIDATE"); gValidateArmed = (ve && ve[0] == '1'); } } // v1.90.1
+    vector<Hull2D> hulls;
+    for (size_t i = 0; i < recs.size(); i++) {
+        bool dup = false;
+        for (size_t j = 0; j < i; j++)
+            if (recs[j].code == recs[i].code && recs[j].geo == recs[i].geo && memcmp(recs[j].mv, recs[i].mv, sizeof(recs[i].mv)) == 0) { dup = true; break; }
+        if (dup) continue;
+        int type = abs(recs[i].code);
+        if (type < 1 || type > 6) continue;
+        const vector<float>* pts = nullptr;
+        if (recs[i].geo != GEO_FALLBACK && !gHullModel[recs[i].geo][type].empty()) pts = &gHullModel[recs[i].geo][type];
+        else if (!gHullFallback[type][recs[i].code > 0 ? 1 : 0].empty()) pts = &gHullFallback[type][recs[i].code > 0 ? 1 : 0];
+        if (!pts) continue;
+        GLdouble mvD[16], combD[16];
+        for (int k = 0; k < 16; k++) mvD[k] = recs[i].mv[k];
+        MatMulD(gCapProj, mvD, combD);
+        vector<pair<float, float>> sp;
+        for (size_t k = 0; k + 2 < pts->size(); k += 3) {
+            float sx, sy;
+            if (ProjectPt((*pts)[k], (*pts)[k + 1], (*pts)[k + 2], combD, sx, sy)) sp.push_back(make_pair(sx, sy));
+        }
+        if (sp.empty()) continue;
+        Hull2D h;
+        h.p = ConvexHull2D(InflateHull(ConvexHull2D(sp), 3.0f)); // v1.90.1: re-hull after inflation - offset-line intersection can dent the polygon at a near-collinear vertex beside a short edge (found by the hull validation on the fallback rook's crenellation), and a dented hull is both non-convex for SAT and smaller than intended; the convex hull of the inflated vertices restores a convex, conservative outline
+        h.mnx = h.mny = 1e30f; h.mxx = h.mxy = -1e30f;
+        for (size_t k = 0; k < h.p.size(); k++) {
+            h.mnx = fminf(h.mnx, h.p[k].first); h.mxx = fmaxf(h.mxx, h.p[k].first);
+            h.mny = fminf(h.mny, h.p[k].second); h.mxy = fmaxf(h.mxy, h.p[k].second);
+        }
+        hulls.push_back(h);
+        if (gValidateArmed && !gValidateDone && glutGet(GLUT_ELAPSED_TIME) > 2000) ValidateInstance(recs[i], h, combD); // v1.90.1: complete-geometry containment test against this very hull
+    }
+    gLastHulls.clear();
+    for (size_t i = 0; i < hulls.size(); i++) gLastHulls.push_back(hulls[i].p);
+    if (gValidateArmed && !gValidateDone && glutGet(GLUT_ELAPSED_TIME) > 2000) {
+        gValidateDone = true;
+        const char* gn[4] = {"base", "lo", "hi", "fallback"};
+        for (int g = 0; g < 4; g++) if (gVStats[g].instances > 0)
+            printf("[hullvalidate] geo=%s instances=%ld points=%ld outside=%ld maxpoke=%.3f px (window %dx%d)\n", gn[g], gVStats[g].instances, gVStats[g].points, gVStats[g].outside, (double)gVStats[g].maxPoke, winW, winH);
+        if (gVStats[GEO_FALLBACK].outside > 0) { const char* tn[7] = {"-", "pawn", "knight", "bishop", "rook", "queen", "king"}; for (int t = 1; t <= 6; t++) if (gVTypeStats[t].outside > 0) printf("[hullvalidate]   fallback %s: points=%ld outside=%ld maxpoke=%.3f px\n", tn[t], gVTypeStats[t].points, gVTypeStats[t].outside, (double)gVTypeStats[t].maxPoke); }
+        { const char* xe = getenv("STAUNTON_HULL_VALIDATE_EXIT"); if (xe && xe[0] == '1') exit(0); } // v1.90.2: bounded runs at 3840x2160, where a frame is slow
+        fflush(stdout);
+    }
+    double tH = PassNowUs();
+    gHullUsTotal += tH - t0;
+
+    // ---- composition plan (brief v4 section 4): per-square lanes, priority by value ----
+    enum { L_NONE = 0, L_HOVER = 1, L_HINTFROM = 2, L_SELECT = 3 };        // Lane I, low to high
+    enum { O_NONE = 0, O_HINTTO = 1, O_CAPTURE = 2, O_CHECK = 3 };          // Lane O, low to high
+    int laneI[64] = {0}, laneO[64] = {0};
+    bool quietDisc[64] = {false}, underGlow[64] = {false};
+    if (checkSq >= 0) laneO[checkSq] = O_CHECK;
+    if (selectedFrom >= 0) laneI[selectedFrom] = L_SELECT;
+    if (movesLive) {
+        for (size_t i = 0; i < currentLegal.size(); i++) {
+            const Move& m = currentLegal[i];
+            if (m.from != selectedFrom) continue;
+            bool capture = state.b[m.to] != 0 || m.isEP;
+            if (capture) { if (laneO[m.to] < O_CAPTURE) laneO[m.to] = O_CAPTURE; }
+            else quietDisc[m.to] = true;
+        }
+    }
+    if (hintActive) {
+        if (laneI[hintFrom] < L_HINTFROM) laneI[hintFrom] = L_HINTFROM; // selection supersedes hint-from
+        if (laneO[hintTo] == O_NONE) { laneO[hintTo] = O_HINTTO; }
+        else if (laneI[hintTo] == L_NONE) { laneI[hintTo] = -1; } // -1 marks the hint-to dropped to Lane I
+        // else: both lanes taken on that square - the hint-to is suppressed there
+    }
+    if (hoverLive) {
+        if (selectedFrom >= 0) {
+            for (size_t i = 0; i < currentLegal.size(); i++)
+                if (currentLegal[i].from == selectedFrom && currentLegal[i].to == hoverSq) { underGlow[hoverSq] = true; break; }
+        } else if (state.b[hoverSq] != 0 && (state.b[hoverSq] > 0) == state.wt) {
+            for (size_t i = 0; i < currentLegal.size(); i++)
+                if (currentLegal[i].from == hoverSq) { if (laneI[hoverSq] == L_NONE) laneI[hoverSq] = L_HOVER; break; }
+        }
+    }
+
+    // ---- record the plan for the capture diagnostics ----
+    {
+        float my0 = (settings.quality == 2) ? 0.016f : 0.004f;
+        for (int sq = 0; sq < 64; sq++) {
+            gPlanI[sq] = laneI[sq]; gPlanO[sq] = laneO[sq];
+            gPlanDisc[sq] = quietDisc[sq]; gPlanGlow[sq] = underGlow[sq];
+            gPlanAccent[sq] = (lastMoveFrom >= 0 && (sq == lastMoveFrom || sq == lastMoveTo));
+            float px, py;
+            if (ProjectPt(sq % 8 - 4 + 0.5f, my0, sq / 8 - 4 + 0.5f, gCapComb, px, py)) { gSqX[sq] = px; gSqY[sq] = py; }
+        }
+        gPlanValid = true;
+    }
+
+    // ---- GL state: display-space ortho, everything saved and restored (brief v4 section 5) ----
+    float my = (settings.quality == 2) ? 0.016f : 0.004f; // the marker height offset, preserved
+    GLint matrixMode = 0;
+    glGetIntegerv(GL_MATRIX_MODE, &matrixMode);
+    GLboolean wasLight = glIsEnabled(GL_LIGHTING), wasTex = glIsEnabled(GL_TEXTURE_2D);
+    GLboolean wasDepth = glIsEnabled(GL_DEPTH_TEST), wasFog = glIsEnabled(GL_FOG), wasBlend = glIsEnabled(GL_BLEND);
+    GLint vpNow[4];
+    glGetIntegerv(GL_VIEWPORT, vpNow);
+    GLfloat curCol[4]; glGetFloatv(GL_CURRENT_COLOR, curCol); // the brief's state contract names the current colour explicitly: saved here, restored after the draw (the batch itself colours per-vertex and never touches it)
+    bool vpChanged = !(vpNow[0] == 0 && vpNow[1] == 0 && vpNow[2] == winW && vpNow[3] == winH);
+    if (vpChanged) glViewport(0, 0, winW, winH);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, winW, 0, winH, -1, 1);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glDisable(GL_LIGHTING); glDisable(GL_TEXTURE_2D); glDisable(GL_DEPTH_TEST); glDisable(GL_FOG);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+
+    const float DISC_PROF[4] = {1.0f, 0.88f, 0.5f, 0.12f};
+    const float GLOW_PROF[4] = {1.0f, 0.95f, 0.6f, 0.15f};
+    // last-move corner accents (inset 0.06, arms 0.16, every point >= 0.52 from the centre)
+    if (lastMoveFrom >= 0) {
+        int sqs[2] = {lastMoveFrom, lastMoveTo};
+        float seen[16][4]; int nSeen = 0;
+        for (int s = 0; s < 2; s++) {
+            float cx = sqs[s] % 8 - 4 + 0.5f, cz = sqs[s] / 8 - 4 + 0.5f;
+            for (int c = 0; c < 4; c++) {
+                float sx = (c & 1) ? 1.0f : -1.0f, sz = (c & 2) ? 1.0f : -1.0f;
+                // arm quads in world coords: (x0, z0, x1, z1)
+                float arms[2][4] = {
+                    {cx + sx * 0.28f, cz + sz * 0.44f, cx + sx * 0.49f, cz + sz * 0.49f}, // along the horizontal edge
+                    {cx + sx * 0.44f, cz + sz * 0.28f, cx + sx * 0.49f, cz + sz * 0.44f}, // along the vertical edge
+                };
+                for (int a = 0; a < 2; a++) {
+                    float* w = arms[a];
+                    bool dup = false;
+                    for (int k = 0; k < nSeen; k++)
+                        if (seen[k][0] == w[0] && seen[k][1] == w[1] && seen[k][2] == w[2] && seen[k][3] == w[3]) { dup = true; break; }
+                    if (dup) continue; // accents are deduplicated per board corner
+                    if (nSeen < 16) { seen[nSeen][0] = w[0]; seen[nSeen][1] = w[1]; seen[nSeen][2] = w[2]; seen[nSeen][3] = w[3]; nSeen++; }
+                    float wx[4] = {w[0], w[2], w[2], w[0]}, wz[4] = {w[1], w[1], w[3], w[3]};
+                    MVert v[4];
+                    bool ok = true;
+                    for (int k = 0; k < 4; k++) {
+                        float px, py;
+                        if (!ProjectPt(wx[k], my, wz[k], gCapComb, px, py)) { ok = false; break; }
+                        v[k].x = px; v[k].y = py; v[k].a = 0.55f;
+                    }
+                    if (ok) EmitPrim(v, 4, 1.0f, 0.80f, 0.42f, hulls);
+                }
+            }
+        }
+    }
+    // centre discs: the hover under-glow first (beneath), then the quiet discs at full strength
+    for (int sq = 0; sq < 64; sq++) {
+        float cx = sq % 8 - 4 + 0.5f, cz = sq / 8 - 4 + 0.5f;
+        if (underGlow[sq]) DrawDiscM(cx, cz, my, 0.34f, 0.93f, 0.96f, 1.00f, 0.10f, GLOW_PROF, hulls); // v1.90.1: same near-neutral white as the hover ring (one ivory family)
+        if (quietDisc[sq]) DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.82f, 0.45f, 0.60f, DISC_PROF, hulls);
+    }
+    // Lane I annuli (0.40-0.45), then Lane O annuli (0.45-0.50)
+    for (int sq = 0; sq < 64; sq++) {
+        if (laneI[sq] == L_NONE) continue;
+        float cx = sq % 8 - 4 + 0.5f, cz = sq / 8 - 4 + 0.5f;
+        if (laneI[sq] == L_SELECT) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 1.0f, 0.78f, 0.36f, 0.90f, hulls);
+        else if (laneI[sq] == L_HINTFROM) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 0.45f, 0.80f, 1.00f, 0.85f, hulls); // v1.90.1: stronger, more saturated cool - the v1.90 tint (0.62,0.85,0.90) at 0.55 measured Δcool 5.0 in Rich Midnight (knight hull drops most segments; scene grade eats the rest)
+        else if (laneI[sq] == L_HOVER) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 0.93f, 0.96f, 1.00f, 0.75f, hulls); // v1.90.1: brighter, near-neutral white - Δlum must clear +8 in every scene while Δwarmth stays < +15. The warmth difference is background-driven (marker minus a cool Midnight board), so even a neutral ivory reads warm there: the v1.90 ivory (1.0,0.95,0.85) at 0.35 measured Δlum 3.9-9.9 with Midnight Rich warmth already 13.6; a warm tint at 0.60 cleared Δlum but pushed Midnight Rich warmth to 17.2; this near-neutral tint at 0.60 put warmth at -18.6..+8.7 everywhere but left scene-2 Rich Δlum at 7.0, so the alpha rises to 0.75 - both bounds then hold with margin (final numbers in the v1.90.1 report)
+        else if (laneI[sq] == -1) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 0.45f, 0.80f, 1.00f, 0.80f, hulls); // hint-to, dropped a lane (same hint family colour)
+    }
+    for (int sq = 0; sq < 64; sq++) {
+        if (laneO[sq] == O_NONE) continue;
+        float cx = sq % 8 - 4 + 0.5f, cz = sq / 8 - 4 + 0.5f;
+        if (laneO[sq] == O_CHECK) DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.92f, 0.10f, 0.05f, 0.95f, hulls);
+        else if (laneO[sq] == O_CAPTURE) DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.92f, 0.10f, 0.05f, 0.85f, hulls);
+        else if (laneO[sq] == O_HINTTO) DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.45f, 0.80f, 1.00f, 0.80f, hulls);
+    }
+
+    double tE1 = PassNowUs();
+    FlushMarkerBatch(); // one draw call for every surviving primitive, in plan order
+    gDrawUsTotal += PassNowUs() - tE1;
+    glColor4fv(curCol); // current colour restored (see the save at state setup)
+    glDepthMask(GL_TRUE);
+    if (!wasBlend) glDisable(GL_BLEND);
+    if (wasFog) glEnable(GL_FOG);
+    if (wasDepth) glEnable(GL_DEPTH_TEST);
+    if (wasTex) glEnable(GL_TEXTURE_2D);
+    if (wasLight) glEnable(GL_LIGHTING);
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
+    glMatrixMode(GL_PROJECTION); glPopMatrix();
+    if (vpChanged) glViewport(vpNow[0], vpNow[1], vpNow[2], vpNow[3]);
+    glMatrixMode((GLenum)matrixMode);
+
+    double t1 = PassNowUs();
+    gMarkerUsTotal += t1 - t0;
+    gEmitUsTotal += t1 - tH;
+    gMarkerUsFrames++;
+}
+
+void DrawBoard() {
     bool grain = (grainTex != 0); // v1.80: the grain is the board's albedo, not a quality economy - gating it off below Medium (the pre-v1.80 condition) left the tiles at flat white, harness-measured at +43% luminance on empty squares (Low vs Medium), which is the washed-out shining Low the owner reported. The shadow system was measured innocent (a shadows-off pair showed the identical gap). Low's economies are the map size, MSAA, the model tier and the shadow filtering - not the board's surface.
     if (grain) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, grainTex); }
     else RichBindWhite();
@@ -1095,57 +1945,11 @@ void DrawBoard() {
         glMaterialfv(GL_FRONT, GL_SPECULAR, spec0);
         glMaterialf(GL_FRONT, GL_SHININESS, 0.0f);
     }
-    // ---- flat overlays: last move, check, selection, move hints ----
-    glDisable(GL_LIGHTING);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    ShaderFlat();
-    glDepthMask(GL_FALSE);
-    float my = (settings.quality == 2) ? 0.016f : 0.004f;
-    // v1.17: every marker is light, not paint — warm gold glows pooled
-    // on the squares (Chess Ultra language), feathered at the edges
-    if (lastMoveFrom >= 0) {
-        GlowSquare(lastMoveFrom % 8 - 4 + 0.5f, lastMoveFrom / 8 - 4 + 0.5f, my, 1.0f, 0.80f, 0.42f, 0.34f);
-        GlowSquare(lastMoveTo % 8 - 4 + 0.5f, lastMoveTo / 8 - 4 + 0.5f, my, 1.0f, 0.80f, 0.42f, 0.34f);
-    }
-    if (checkSq >= 0) { // the red glow stays: it was already light, not paint
-        float kx = checkSq % 8 - 4 + 0.5f, kz = checkSq / 8 - 4 + 0.5f;
-        GlowDisc(kx, kz, 0.56f, my, 0.92f, 0.10f, 0.05f, 0.95f);
-    }
-    if (selectedFrom >= 0) {
-        float sx = selectedFrom % 8 - 4 + 0.5f, sz = selectedFrom / 8 - 4 + 0.5f;
-        GlowDisc(sx, sz, 0.64f, my, 1.0f, 0.78f, 0.36f, 0.90f);
-    }
-    if (hoverSq >= 0 && ui == UI_GAME && !paused && !gameOver && !anim.active && !(aiEnabled && state.wt == aiPlaysWhite)) {
-        float hx = hoverSq % 8 - 4 + 0.5f, hz = hoverSq / 8 - 4 + 0.5f;
-        if (selectedFrom >= 0) {
-            for (size_t i = 0; i < currentLegal.size(); i++)
-                if (currentLegal[i].from == selectedFrom && currentLegal[i].to == hoverSq) { GlowDisc(hx, hz, 0.46f, my + 0.001f, 1.0f, 0.95f, 0.85f, 0.18f); break; } // v1.87: the hover joins the glow language (was a flat MarkerQuad)
-        } else if (state.b[hoverSq] != 0 && (state.b[hoverSq] > 0) == state.wt) {
-            for (size_t i = 0; i < currentLegal.size(); i++)
-                if (currentLegal[i].from == hoverSq) { GlowDisc(hx, hz, 0.46f, my + 0.001f, 1.0f, 0.95f, 0.85f, 0.12f); break; } // v1.87: glow, as above
-        }
-    }
-    if (selectedFrom >= 0 && !gameOver && !anim.active) {
-        for (size_t i = 0; i < currentLegal.size(); i++) {
-            const Move& m = currentLegal[i];
-            if (m.from != selectedFrom) continue;
-            float cx = m.to % 8 - 4 + 0.5f, cz = m.to / 8 - 4 + 0.5f;
-            bool capture = state.b[m.to] != 0 || m.isEP;
-            if (capture) GlowRing(cx, cz, my, 0.92f, 0.10f, 0.05f, 0.85f); // v1.87 (Phase 2 ruling): captures take the colour law's deep red; the ring geometry keeps them distinct from the check disc
-            else GlowDisc(cx, cz, 0.30f, my, 1.0f, 0.82f, 0.45f, 0.60f);
-        }
-    }
-    if (hintActive) { // the hint keeps its own cool tint: a suggestion, not a move
-        float hx = hintTo % 8 - 4 + 0.5f, hz = hintTo / 8 - 4 + 0.5f;
-        GlowRing(hx, hz, my, 0.62f, 0.85f, 0.90f, 0.80f);
-        float fx = hintFrom % 8 - 4 + 0.5f, fz = hintFrom / 8 - 4 + 0.5f;
-        GlowDisc(fx, fz, 0.26f, my, 0.62f, 0.85f, 0.90f, 0.55f);
-    }
-    ShaderLit();
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
-    glEnable(GL_LIGHTING);
+    // v1.90 (Phase 5): the flat in-world marker overlays that used to
+    // live here are gone - every marker is now drawn by the
+    // display-space pass (DrawMarkersPass, below) at the end of
+    // OnDisplay, clipped against the pieces' screen hulls. The
+    // visibility predicates moved there unchanged.
 }
 
 void DrawCapturedTrays() {
