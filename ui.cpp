@@ -3299,8 +3299,8 @@ void OnTimer(int gen) {
 
     if (started && !gameOver && !promoPending && !reviewing && clocksOn && ui == UI_GAME && !paused) {
         if (state.wt) state.wc -= clockDt; else state.bc -= clockDt;
-        if (state.wc <= 0.0f) { gameOver = true; gameResult = "0-1"; statusText = "Time - Black wins on time"; Snd(2); }
-        if (state.bc <= 0.0f) { gameOver = true; gameResult = "1-0"; statusText = "Time - White wins on time"; Snd(2); }
+        if (state.wc <= 0.0f) { gameOver = true; gameResult = "0-1"; HintInvalidate(); statusText = "Time - Black wins on time"; Snd(2); }
+        if (state.bc <= 0.0f) { gameOver = true; gameResult = "1-0"; HintInvalidate(); statusText = "Time - White wins on time"; Snd(2); }
     }
     // v1.42: the AI thinks on its worker thread (engine.cpp). Thinking
     // starts the moment the turn is owed - overlapping the move animation

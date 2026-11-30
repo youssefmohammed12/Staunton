@@ -63,7 +63,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.90.8"
+#define STAUNTON_VERSION "v1.90.9"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -446,6 +446,7 @@ void AIInvalidate();
 void AIThinkShutdown();
 void ShowHint();
 void HintService(); // v1.84 (E3): applies a finished hint worker's result on the main thread - called from the frame tick beside AIThinkService
+void HintInvalidate();
 void ApplyCinematic();
 void SetTransformations();
 void Lathe(float pts[][2], int n);

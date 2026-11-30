@@ -135,12 +135,14 @@ static unsigned long MusicVolPacked() {
 // left in place (a bounded leak on an already-failed path) and the
 // loader is blocked from stacking a second open on top.
 static bool g_MusBlocked = false;
+static bool g_MusPrepared = false;
 static void MusicCleanupFailedLoad(bool prepared) {
     if (g_WoHandle) {
         if (g_WoReset) g_WoReset(g_WoHandle);
         bool released = !prepared
             || (g_WoUnprepare && g_WoUnprepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) == 0);
         if (!released) { g_MusBlocked = true; return; }
+        g_MusPrepared = false;
         if (g_WoClose) g_WoClose(g_WoHandle);
         g_WoHandle = nullptr;
     }
@@ -165,6 +167,7 @@ static bool MusicLoadWin32() {
     g_WoHdr.dwFlags = 0x00000004ul | 0x00000008ul; // WHDR_BEGINLOOP | WHDR_ENDLOOP
     g_WoHdr.dwLoops = 0xFFFFFFFFul;
     if (g_WoPrepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) { MusicCleanupFailedLoad(false); return false; }
+    g_MusPrepared = true;
     if (g_WoWrite(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) { MusicCleanupFailedLoad(true); return false; }
     g_MusReady = true;
     return true;
@@ -278,8 +281,9 @@ void AudioShutdown() {
 #ifdef _WIN32
     if (g_WoHandle) {
         if (g_WoReset) g_WoReset(g_WoHandle);
-        bool released = !g_MusReady || (g_WoUnprepare && g_WoUnprepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) == 0);
+        bool released = !g_MusPrepared || (g_WoUnprepare && g_WoUnprepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) == 0);
         if (released) {
+            g_MusPrepared = false;
             if (g_WoClose) g_WoClose(g_WoHandle);
             delete[] g_MusData;
             g_MusData = nullptr;

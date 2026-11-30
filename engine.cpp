@@ -544,6 +544,7 @@ void Undo() {
     promoPending = false;
     resignArmed = false;
     drawOfferPending = false;
+    lastDrawDeclinePly = -1;
     aiPending = false;
     aiAfterAnim = false;
     anim.active = false;
