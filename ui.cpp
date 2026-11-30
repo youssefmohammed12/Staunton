@@ -28,7 +28,7 @@ string ClockText(float seconds) {
     return s;
 }
 
-int PromoX0() { return (winW - (4 * 64 + 3 * 8)) / 2; }
+// (PromoX0 retired in v1.89: ComputePromoLayout is the picker's one geometry source)
 
 
 // ---------------- v1.87 (UI remake Phase 2): the HUD ----------------
@@ -179,6 +179,111 @@ static void ValidateHUDLayout() {
     }
 }
 
+// -------------------- v1.89: pass-local UI opacity --------------------
+// The Phase 4 entrance fades share one opacity per surface,
+// applied to text (through the text module's scoped multiplier,
+// which multiplies the caller's alpha) and to the surfaces' own
+// geometry via OpA at the fill sites (Veil, ShellPanel,
+// ShellWash, the Look cards, DrawPageRow's wash, DrawMeter).
+// The overlay itself animates - never the scene behind it.
+// FadeScope push/restore is balanced by construction, so a
+// fade cannot leak into ordinary HUD text or the frozen
+// resolution-confirmation overlay (which never opens a scope).
+static float g_uiOpacity = 1.0f;
+static float OpA(float a) { return a * g_uiOpacity; }
+struct FadeScope {
+    float prevOp;
+    FadeScope(float op) { prevOp = g_uiOpacity; g_uiOpacity = op; UITextSetAlphaMul(op); }
+    ~FadeScope() { g_uiOpacity = prevOp; UITextSetAlphaMul(prevOp); }
+};
+
+// -------------------- v1.89: game-over panel layout --------------------
+// Content-first, like the earlier phases: GameOverParts yields
+// the title and subtitle, the subtitle wraps against the
+// panel's inner width, and the pure layout takes the wrapped
+// line count (review correction: a layout that grows with
+// content cannot be computed from window dimensions alone).
+// Base 460x128 ref px reserving two subtitle lines; beyond
+// two, the panel grows vertically instead of clipping.
+struct GameOverLayout {
+    float s = 1;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    float titleBase = 0, subBase0 = 0, subPitch = 0, hintBase = 0;
+    float innerW = 0;
+    int lines = 0;
+};
+
+static int WrapSubtitleLines(const string& text, int w, int h, vector<string>& out) {
+    float s = h / 700.0f;
+    float maxW = 412 * s; // the panel's inner width (460 - 2x24 padding)
+    out.clear();
+    string cur;
+    size_t i = 0;
+    while (i <= text.size()) {
+        size_t j = text.find(' ', i);
+        string word = text.substr(i, j == string::npos ? string::npos : j - i);
+        if (!cur.empty() && UITextWidthAtHeight((cur + " " + word).c_str(), 14, 0, h) > maxW) {
+            out.push_back(cur); cur = word;
+        } else cur = cur.empty() ? word : cur + " " + word;
+        if (j == string::npos) break;
+        i = j + 1;
+    }
+    if (!cur.empty() || out.empty()) out.push_back(cur);
+    return (int)out.size();
+}
+
+// -------------------- v1.89: promotion picker layout --------------------
+// One pure layout for the picker: the cells scale with s
+// (cell 64, pitch 72, strip 280, padding 12 - all ref px),
+// and the SAME rounded integer cell rectangles feed the GL
+// viewports, the scissor rectangles and the mouse hit boxes,
+// so the three can never drift apart by rounding.
+struct PromoLayout {
+    float s = 1;
+    int cell = 0, pitch = 0, stripW = 0, pad = 0;
+    int x0 = 0;   // first cell's left edge (window px)
+    int cellY = 0; // cell bottom in GL coordinates (viewport/scissor)
+    int topY = 0;  // cell top in top-origin screen coordinates (mouse)
+    int backX0 = 0, backY0 = 0, backX1 = 0, backY1 = 0; // backdrop, GL coords
+    int CellX(int i) const { return x0 + i * pitch; }
+};
+
+static PromoLayout ComputePromoLayout(int w, int h) {
+    PromoLayout L;
+    float s = h / 700.0f;
+    L.s = s;
+    L.cell = (int)lroundf(64 * s);
+    L.pitch = (int)lroundf(72 * s);
+    L.stripW = (int)lroundf(280 * s);
+    L.pad = (int)lroundf(12 * s);
+    L.x0 = (w - L.stripW) / 2;
+    L.topY = (int)lroundf(48 * s);
+    L.cellY = h - L.topY - L.cell;
+    L.backX0 = L.x0 - L.pad;
+    L.backX1 = L.CellX(3) + L.cell + L.pad; // derived from the cells themselves
+    L.backY0 = L.cellY - L.pad;
+    L.backY1 = L.cellY + L.cell + L.pad;
+    return L;
+}
+
+static GameOverLayout ComputeGameOverLayout(int w, int h, int subtitleLines) {
+    GameOverLayout L;
+    float s = h / 700.0f;
+    L.s = s;
+    L.lines = subtitleLines;
+    float pw = 460 * s;
+    float ph = 128 * s + (subtitleLines > 2 ? (subtitleLines - 2) * 17 * s : 0);
+    float cx = w / 2.0f, cy = h / 2.0f;
+    L.x0 = cx - pw / 2; L.x1 = cx + pw / 2;
+    L.y0 = cy - ph / 2; L.y1 = cy + ph / 2;
+    L.titleBase = L.y1 - 40 * s;       // the old panel's title sat 40 below its top
+    L.subBase0 = L.titleBase - 28 * s; // its subtitle 28 below the title
+    L.subPitch = 17 * s;
+    L.hintBase = L.y0 + 24 * s;        // anchored to the bottom: growth lifts the title side
+    L.innerW = pw - 48 * s;
+    return L;
+}
+
 void DrawHUD() {
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
@@ -291,14 +396,17 @@ void DrawHUD() {
     clockPlate(HL.bX0, HL.bW, hc.nameB, hc.clockB, false);
 
 
-    if (promoPending) { // dark backdrop behind the promotion picker pieces
+    if (promoPending) { // v1.89: the picker's backdrop, from the shared layout, in the plate family
+        PromoLayout P = ComputePromoLayout(winW, winH);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.10f, 0.12f, 0.10f, 0.88f);
-        float x0 = PromoX0() - 12, x1 = PromoX0() + 292;
-        float y0 = winH - 124, y1 = winH - 36;
+        glColor4f(0.039f, 0.043f, 0.039f, 0.78f);
         glBegin(GL_QUADS);
-            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
+            glVertex2f(P.backX0, P.backY0); glVertex2f(P.backX1, P.backY0); glVertex2f(P.backX1, P.backY1); glVertex2f(P.backX0, P.backY1);
+        glEnd();
+        glColor4f(0.90f, 0.86f, 0.75f, 0.14f);
+        glBegin(GL_LINE_LOOP);
+            glVertex2f(P.backX0, P.backY0); glVertex2f(P.backX1, P.backY0); glVertex2f(P.backX1, P.backY1); glVertex2f(P.backX0, P.backY1);
         glEnd();
         glDisable(GL_BLEND);
     }
@@ -367,21 +475,44 @@ void DrawHUD() {
             Text(winW - tw2 - 12, 28, cb, small, 0.35f, 0.85f, 0.45f);
         }
     }
-    if (gameOver && !reviewing) {
-        string title, sub;
-        GameOverParts(title, sub);
-        float x0 = winW / 2.0f - 230, x1 = winW / 2.0f + 230;
-        float y0 = winH / 2.0f - 64, y1 = winH / 2.0f + 64;
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.08f, 0.10f, 0.08f, 0.90f);
-        glBegin(GL_QUADS);
-            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
-        glEnd();
-        glDisable(GL_BLEND);
-        TextCentered(winW / 2.0f, winH / 2.0f + 24, title, big, 0.98f, 0.95f, 0.85f);
-        TextCentered(winW / 2.0f, winH / 2.0f - 4, sub, small, 0.85f, 0.85f, 0.80f);
-        TextCentered(winW / 2.0f, winH / 2.0f - 34, "N: new game   -   arrows: review   -   P: save PGN", small, 0.65f, 0.70f, 0.65f);
+    { // v1.89: the game-over panel - plate family, Manrope, its
+      // own visibility edge and opacity scope (the rest of the
+      // HUD never fades with it); returning from review counts
+      // as a new appearance and re-arms the fade + rise
+        static bool goWasVisible = false;
+        static int goStartMs = 0;
+        bool goVis = gameOver && !reviewing;
+        int nowMs = glutGet(GLUT_ELAPSED_TIME);
+        if (goVis && !goWasVisible) goStartMs = nowMs;
+        goWasVisible = goVis;
+        if (goVis) {
+            float p;
+            if (!settings.uianim) { goStartMs = nowMs - 150; p = 1.0f; } // v1.89.1: completed permanently, as with the surfaces
+            else { p = (nowMs - goStartMs) / 150.0f; if (p > 1) p = 1; }
+            FadeScope fade(p);
+            string title, sub;
+            GameOverParts(title, sub);
+            vector<string> subLines;
+            WrapSubtitleLines(sub, winW, winH, subLines);
+            GameOverLayout G = ComputeGameOverLayout(winW, winH, (int)subLines.size());
+            float rise = (1.0f - p) * -12.0f * G.s; // starts a touch low, rises into place
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glColor4f(0.039f, 0.043f, 0.039f, OpA(0.78f)); // the shell plate fill
+            glBegin(GL_QUADS);
+                glVertex2f(G.x0, G.y0 + rise); glVertex2f(G.x1, G.y0 + rise); glVertex2f(G.x1, G.y1 + rise); glVertex2f(G.x0, G.y1 + rise);
+            glEnd();
+            glColor4f(0.90f, 0.86f, 0.75f, OpA(0.14f)); // the shell hairline
+            glBegin(GL_LINE_LOOP);
+                glVertex2f(G.x0, G.y0 + rise); glVertex2f(G.x1, G.y0 + rise); glVertex2f(G.x1, G.y1 + rise); glVertex2f(G.x0, G.y1 + rise);
+            glEnd();
+            glDisable(GL_BLEND);
+            float cx = winW / 2.0f;
+            UITextDrawCentered(cx, G.titleBase + rise, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, title.c_str());
+            for (size_t i = 0; i < subLines.size(); i++)
+                UITextDrawCentered(cx, G.subBase0 - (float)i * G.subPitch + rise, 14, 0, 0.85f, 0.85f, 0.80f, 1.0f, subLines[i].c_str());
+            UITextDrawCentered(cx, G.hintBase + rise, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "N: new game   -   arrows: review   -   P: save PGN");
+        }
     }
 
     glEnable(GL_DEPTH_TEST);
@@ -392,15 +523,28 @@ void DrawHUD() {
     glPopMatrix();
 }
 
+// v1.89.1: the ONE promotion mapping - cell order and keys.
+// DrawPromoPicker, the click handler and the key handler all
+// consume these, and the validator asserts them, so the
+// Q/R/B/N order cannot drift between the three.
+static int PromoPieceCode(int i) { const int codes[4] = {QUEEN, ROOK, BISHOP, KNIGHT}; return (i >= 0 && i < 4) ? codes[i] : 0; }
+static int PromoPieceForKey(char k) { return k == 'q' ? QUEEN : k == 'r' ? ROOK : k == 'b' ? BISHOP : k == 'n' ? KNIGHT : 0; } // k is already lowercased by the caller
+
+// v1.89: the picker's hover state - the cell under the
+// pointer and each cell's eased raise amount (the frame tick
+// eases them; animations off snaps them)
+static int promoHover = -1;
+static float promoHoverAmt[4] = {0, 0, 0, 0};
+
 void DrawPromoPicker() {
     if (!promoPending) return;
-    int codes[4] = {QUEEN, ROOK, BISHOP, KNIGHT};
+    PromoLayout P = ComputePromoLayout(winW, winH);
     glEnable(GL_SCISSOR_TEST);
     for (int i = 0; i < 4; i++) {
-        int vx = PromoX0() + i * 72;
-        int vy = winH - 112;
-        glViewport(vx, vy, 64, 64);
-        glScissor(vx, vy, 64, 64);
+        int vx = P.CellX(i);
+        int vy = P.cellY;
+        glViewport(vx, vy, P.cell, P.cell);
+        glScissor(vx, vy, P.cell, P.cell);
         glClear(GL_DEPTH_BUFFER_BIT);
         glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
@@ -415,8 +559,9 @@ void DrawPromoPicker() {
         glEnable(GL_DEPTH_TEST);
         glEnable(GL_LIGHTING);
         glPushMatrix();
-            glRotatef(promoSpin + i * 15.0f, 0, 1, 0);
-            DrawShapeOnly(state.wt ? codes[i] : -codes[i]);
+            if (promoHoverAmt[i] > 0.001f) glTranslatef(0.0f, 0.10f * promoHoverAmt[i], 0.0f); // v1.89: the hover raise
+            glRotatef(settings.uianim ? promoSpin + i * 15.0f : i * 15.0f, 0, 1, 0); // v1.89: animations off = the fixed per-piece angles
+            DrawShapeOnly(state.wt ? PromoPieceCode(i) : -PromoPieceCode(i));
         glPopMatrix();
     }
     glDisable(GL_SCISSOR_TEST);
@@ -550,7 +695,7 @@ void PauseActivate() {
     glutPostRedisplay();
 }
 
-const int SETTINGS_ROWS = 6;
+const int SETTINGS_ROWS = 7; // v1.89: + "UI animations" before Back
 
 string SettingsRowLabel(int i) {
     char buf[64];
@@ -560,7 +705,8 @@ string SettingsRowLabel(int i) {
         case 2: return string("Camera speed: ") + (settings.camSpeed == 0 ? "Slow" : settings.camSpeed == 1 ? "Normal" : "Fast");
         case 3: return string("Scene: ") + SCENES[settings.scene].name;
         case 4: return string("Board theme: ") + THEMES[themeIndex].name;
-        case 5: return "Back";
+        case 5: return string("UI animations: ") + (settings.uianim ? "On" : "Off");
+        case 6: return "Back";
     }
     return "";
 }
@@ -573,6 +719,7 @@ void SettingsAdjust(int dir) {
         case 2: settings.camSpeed = (settings.camSpeed + dir + 3) % 3; break;
         case 3: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; break;
         case 4: themeIndex = (themeIndex + dir + 4) % 4; break;
+        case 5: if (dir != 0) settings.uianim = !settings.uianim; break; // v1.89: the Graphics bool-row pattern
     }
     SaveSettings();
     glutPostRedisplay();
@@ -1060,16 +1207,18 @@ static void DrawPageRow(const SettingsLayout& L, const string& label, const stri
     float ts = L.textSize;
     int now = glutGet(GLUT_ELAPSED_TIME);
     float nudge = 0, popL = 0, popR = 0;
-    if (selected) {
+    if (selected && settings.uianim) { // v1.89: the nudge/pop are UI motion - gated; the wash below is a state, not motion, and stays a snap
         nudge = sinf(now * 0.006f) * 1.6f;
         if (rowIdx == arrowPopRow && now - arrowPopStartMs < 220) {
             float k = 1.0f - (now - arrowPopStartMs) / 220.0f;
             if (arrowPopDir < 0) popL = -5.0f * k;
             else if (arrowPopDir > 0) popR = 5.0f * k;
         }
+    }
+    if (selected) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.72f, 0.55f, 0.25f, 0.38f);
+        glColor4f(0.72f, 0.55f, 0.25f, OpA(0.38f));
         float wc = y + L.bandOff, wh = L.washH / 2; // v1.88.1: centred on the band centre, height clamped to the pitch
         glBegin(GL_QUADS);
             glVertex2f(hx0, wc - wh); glVertex2f(hx1, wc - wh);
@@ -1355,6 +1504,312 @@ static void ValidateSettingsLayout() {
     themeIndex = savedTheme;
 }
 
+// -------------------- v1.89: Controls page + Phase 4 validator --------------------
+// The 22 bindings, unchanged from the GLUT page - file-scope
+// so the validator measures the REAL pairs the page draws.
+struct ControlsRow { const char* key; const char* act; };
+static const ControlsRow CONTROLS_LEFT[10] = {
+    {"Click", "Select a piece / move it"}, {"Drag", "Orbit the camera"},
+    {"Wheel", "Zoom"}, {"Left / Right", "Review the game"},
+    {"U", "Undo (in review: back to live)"}, {"F", "Flip the board"},
+    {"H", "Hint"}, {"Tab", "Info panel on / off"},
+    {"V", "Cinematic camera on / off"}, {"Esc", "Pause / back"}
+};
+static const ControlsRow CONTROLS_RIGHT[12] = {
+    {"A", "AI on / off"}, {"C", "AI plays the other colour"},
+    {"1 / 2 / 3", "Difficulty"}, {"K", "Time control"}, {"T", "Theme"},
+    {"D", "Offer a draw"}, {"X", "Resign (press twice)"},
+    {"P / L", "Save / load PGN"}, {"M", "Music on / off"}, {"N / R", "New game / restart"},
+    {"B", "Scene"}, {"F11", "Fullscreen"}
+};
+
+struct ControlsLayout {
+    float s = 1;
+    float titleBase = 0, footBase = 0;
+    float keyX[2] = {0, 0}, actX[2] = {0, 0};
+    float rowY0 = 0, pitch = 0;
+};
+
+static ControlsLayout ComputeControlsLayout(int w, int h) {
+    ControlsLayout L;
+    float s = h / 700.0f;
+    L.s = s;
+    float cx = w / 2.0f;
+    L.titleBase = h - 140 * s; // the old page's title sat at 0.80h
+    L.rowY0 = h - 210 * s;     // its first row at 0.70h
+    L.pitch = 27 * s;          // its row pitch, now scaled with the window
+    L.keyX[0] = cx - 320 * s; L.actX[0] = L.keyX[0] + 105 * s;
+    L.keyX[1] = cx + 15 * s;  L.actX[1] = L.keyX[1] + 105 * s;
+    L.footBase = 70 * s;       // the old footer sat at 0.10h
+    return L;
+}
+
+#ifdef _WIN32
+#include <direct.h>
+#define P4_GETCWD _getcwd
+#define P4_CHDIR _chdir
+#define P4_MKDIR(p) _mkdir(p)
+#define P4_RMDIR _rmdir
+#else
+#include <unistd.h>
+#include <sys/stat.h>
+#define P4_GETCWD getcwd
+#define P4_CHDIR chdir
+#define P4_MKDIR(p) mkdir(p, 0777)
+#define P4_RMDIR rmdir
+#endif
+
+// The uianim persistence checks, run ONCE inside a private
+// temp directory so the player's settings.txt is never
+// touched: a file without uianim= keeps the default On, and
+// both On and Off survive a save/load round trip. State
+// audit: the settings struct and the working directory are
+// saved and restored, and the temp files are removed - this
+// check writes only inside its own temp dir.
+static void ValidateUianimPersistence() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    Settings savedSettings = settings;
+    const char* fail = NULL;
+    char cwd[1024];
+    if (!P4_GETCWD(cwd, sizeof(cwd))) { printf("[phase4-persist] uianim persistence FAIL: could not read the working directory\n"); fflush(stdout); return; }
+    // v1.89.1 (review fix): a UNIQUE directory, created
+    // exclusively for this run - never a fixed or shared
+    // path, and never entered if it already existed, so the
+    // check cannot overwrite or delete files it did not
+    // create. Setup failures are test failures, not skips.
+    char dir[1200] = "";
+    bool dirCreated = false; // v1.89.2 (review fix): cleanup may only ever touch a directory THIS run created
+#ifdef _WIN32
+    char root[MAX_PATH];
+    DWORD tn = GetTempPathA(MAX_PATH, root);
+    if (!tn || tn >= MAX_PATH) fail = "no temp path available";
+    else {
+        snprintf(dir, sizeof(dir), "%sstaunton_persist_%lu_%lu", root, (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount());
+        if (!CreateDirectoryA(dir, NULL)) fail = "could not create a unique temp directory";
+        else dirCreated = true;
+    }
+#else
+    {
+        char tmpl[] = "/tmp/staunton_persist_XXXXXX";
+        if (!mkdtemp(tmpl)) fail = "could not create a unique temp directory";
+        else { snprintf(dir, sizeof(dir), "%s", tmpl); dirCreated = true; }
+    }
+#endif
+    bool entered = false;
+    if (!fail) { entered = (P4_CHDIR(dir) == 0); if (!entered) fail = "could not enter the temp directory"; }
+    if (!fail) {
+        FILE* f = fopen("settings.txt", "w");
+        if (!f) fail = "could not create the test settings file"; // a failed create must not let the default value pass the test untested
+        else { fputs("music=35\npanel=1\n", f); if (fclose(f) != 0) fail = "could not write the test settings file"; }
+    }
+    if (!fail) {
+        settings = Settings();
+        LoadSettings();
+        if (!settings.uianim) fail = "a missing uianim key did not keep the default On";
+    }
+    if (!fail) {
+        settings = savedSettings; settings.uianim = false;
+        if (!SaveSettings()) fail = "SaveSettings failed in the temp dir";
+        else { settings = Settings(); LoadSettings(); if (settings.uianim) fail = "uianim Off did not survive the round trip"; }
+    }
+    if (!fail) {
+        settings = savedSettings; settings.uianim = true;
+        if (!SaveSettings()) fail = "SaveSettings failed in the temp dir";
+        else { settings = Settings(); LoadSettings(); if (!settings.uianim) fail = "uianim On did not survive the round trip"; }
+    }
+    // cleanup and the trip back are checked too: a failure
+    // here is a test failure, not a silent side effect
+    if (entered) { remove("settings.txt"); remove("settings.txt.tmp"); }
+    bool backOk = (P4_CHDIR(cwd) == 0);
+    if (backOk) { char now[1024]; backOk = P4_GETCWD(now, sizeof(now)) && strcmp(now, cwd) == 0; }
+    if (!backOk && !fail) fail = "the working directory was not restored";
+    // v1.89.2: removal only for a directory this run created,
+    // and only once we are verifiably back outside it - if the
+    // restore failed we may still be inside, so the directory
+    // is preserved and the failure above stands
+    if (dirCreated && backOk && P4_RMDIR(dir) != 0 && !fail) fail = "could not remove the temp directory";
+    settings = savedSettings;
+    printf("[phase4-persist] uianim persistence %s%s\n", fail ? "FAIL: " : "OK", fail ? fail : "");
+    fflush(stdout);
+}
+
+// Print-only, in the established style: the three Phase 4
+// layouts at the three sizes, the REAL GameOverParts under
+// status fixtures (statusText saved and restored - the live
+// game is untouched), the promotion rect identity, and all
+// 22 Controls pairs measured for real.
+static void ValidatePhase4() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    ValidateUianimPersistence();
+
+    // the seven-row Settings wiring
+    {
+        bool savedAnim = settings.uianim;
+        char sfail[160] = "";
+        if (SETTINGS_ROWS != 7) snprintf(sfail, sizeof(sfail), "SETTINGS_ROWS is %d, expected 7", SETTINGS_ROWS);
+        settings.uianim = true;
+        if (!sfail[0] && SettingsRowLabel(5) != "UI animations: On") snprintf(sfail, sizeof(sfail), "row 5 reads '%s' with animations on", SettingsRowLabel(5).c_str());
+        settings.uianim = false;
+        if (!sfail[0] && SettingsRowLabel(5) != "UI animations: Off") snprintf(sfail, sizeof(sfail), "row 5 reads '%s' with animations off", SettingsRowLabel(5).c_str());
+        if (!sfail[0] && SettingsRowLabel(6) != "Back") snprintf(sfail, sizeof(sfail), "row 6 is '%s', expected Back", SettingsRowLabel(6).c_str());
+        settings.uianim = savedAnim;
+        printf("[phase4-layout] settings rows %s%s\n", sfail[0] ? "FAIL: " : "OK", sfail);
+        fflush(stdout);
+    }
+
+    // ---- game over: every GameOverParts branch, for real ----
+    string savedStatus = statusText;
+    struct Fixture { const char* status; const char* title; const char* sub; };
+    const Fixture fixtures[11] = {
+        {"Checkmate - White wins!", "White wins", "by checkmate"},
+        {"Checkmate - Black wins!", "Black wins", "by checkmate"},
+        {"Stalemate - Draw", "Draw", "by stalemate"},
+        {"Time - White wins on time", "White wins", "on time"},
+        {"Time - Black wins on time", "Black wins", "on time"},
+        {"Black resigned - White wins!", "White wins", "by resignation"},
+        {"Draw - fifty-move rule", "Draw", "fifty-move rule"},
+        {"Draw - insufficient material", "Draw", "insufficient material"},
+        {"Loaded 23 moves from PGN - Checkmate - Black wins!", "Black wins", "by checkmate"},
+        {"Loaded 9 moves from PGN - White wins", "White wins", "final result imported from PGN"},
+        {"Draw - by mutual agreement after a very long and hard-fought endgame struggle with no progress", "Draw", "by mutual agreement after a very long and hard-fought endgame struggle with no progress"}, // v1.89.1: the two-line subtitle case
+    };
+    // v1.89.1 (review fix): the fallback fixture is a long
+    // IMPORTED status that genuinely reaches GameOverParts'
+    // fallback branch (no mate/stalemate/time prefix, no
+    // "resigned", no " wins", no "Draw") - the subtitle must
+    // come back as the complete original status
+    const char* fallbackStatus = "Loaded 31 moves from PGN - The game ended in unusual circumstances after a long and complicated struggle across the whole board and neither side could find a way to break the balance despite many attempts";
+    char gfail[200] = "";
+    for (int i = 0; i < 11 && !gfail[0]; i++) {
+        statusText = fixtures[i].status;
+        string t, sb;
+        GameOverParts(t, sb);
+        if (t != fixtures[i].title || sb != fixtures[i].sub)
+            snprintf(gfail, sizeof(gfail), "fixture %d gave '%s' / '%s'", i, t.c_str(), sb.c_str());
+    }
+    if (!gfail[0]) {
+        statusText = fallbackStatus;
+        string t, sb;
+        GameOverParts(t, sb);
+        if (t != "Game over" || sb != string(fallbackStatus)) snprintf(gfail, sizeof(gfail), "the fallback fixture gave '%s'", t.c_str());
+    }
+    statusText = savedStatus;
+    const char* hintText = "N: new game   -   arrows: review   -   P: save PGN";
+
+    const int sizes[3][2] = {{700, 700}, {1280, 720}, {1536, 864}};
+    for (int si = 0; si < 3; si++) {
+        int w = sizes[si][0], h = sizes[si][1];
+        float s = h / 700.0f;
+        char fail[220] = "";
+        if (gfail[0]) snprintf(fail, sizeof(fail), "%s", gfail);
+
+        // ---- game over at this size ----
+        if (!fail[0]) {
+            GameOverLayout G2 = ComputeGameOverLayout(w, h, 2);
+            if (fabsf((G2.y1 - G2.y0) - 128 * s) > 0.6f) snprintf(fail, sizeof(fail), "base panel height %.1f, expected %.1f", G2.y1 - G2.y0, 128 * s);
+            else if (UITextWidthAtHeight(hintText, 12, 0, h) > G2.innerW) snprintf(fail, sizeof(fail), "the hint is wider than the panel's inner width");
+            for (int i = 0; i < 11 && !fail[0]; i++) {
+                vector<string> lines;
+                int n = WrapSubtitleLines(fixtures[i].sub, w, h, lines);
+                GameOverLayout G = ComputeGameOverLayout(w, h, n);
+                if (G.x0 < 0 || G.x1 > w || G.y0 < 0 || G.y1 > h) snprintf(fail, sizeof(fail), "fixture %d panel escapes the window", i);
+                else if (UITextWidthAtHeight(fixtures[i].title, 28, 1, h) > G.innerW) snprintf(fail, sizeof(fail), "fixture %d title wider than the inner width", i);
+                else if (i == 10 && n != 2) snprintf(fail, sizeof(fail), "the two-line fixture wrapped to %d lines", n);
+                else {
+                    for (int li = 0; li < n && !fail[0]; li++)
+                        if (UITextWidthAtHeight(lines[li].c_str(), 14, 0, h) > G.innerW + 0.6f)
+                            snprintf(fail, sizeof(fail), "fixture %d wrapped line wider than the inner width", i);
+                    // v1.89.1 (review fix): the clearance is the
+                    // layout's own arithmetic, measured - 36*s
+                    // with one subtitle line, 19*s with two or
+                    // more (growth adds exactly one pitch per
+                    // extra line while the hint stays anchored).
+                    // Against the text bounds (the 14px
+                    // subtitle's descent ~3*s plus the 12px
+                    // hint's ascent ~9*s, rounded up to 12*s)
+                    // the 19*s case still leaves ~7*s clear.
+                    float gap = (G.subBase0 - (n - 1) * G.subPitch) - G.hintBase;
+                    float want = (n == 1) ? 36 * s : 19 * s;
+                    if (!fail[0] && fabsf(gap - want) > 0.6f) snprintf(fail, sizeof(fail), "fixture %d subtitle/hint gap %.1f, expected %.1f", i, gap, want);
+                    else if (!fail[0] && gap - 12 * s < 6 * s) snprintf(fail, sizeof(fail), "fixture %d subtitle text crowds the hint text", i);
+                }
+            }
+            if (!fail[0]) { // the fallback grows the panel at this size too - and every one of its lines is measured, with the same clearance rule
+                vector<string> lines;
+                int n = WrapSubtitleLines(fallbackStatus, w, h, lines);
+                GameOverLayout G = ComputeGameOverLayout(w, h, n);
+                if (n < 3) snprintf(fail, sizeof(fail), "the fallback wrapped to %d lines at %dx%d, expected >= 3", n, w, h);
+                else if (G.y1 - G.y0 <= G2.y1 - G2.y0) snprintf(fail, sizeof(fail), "the panel did not grow for the %d-line fallback", n);
+                else if (G.y0 < 0 || G.y1 > h) snprintf(fail, sizeof(fail), "the grown panel escapes the window");
+                else {
+                    for (int li = 0; li < n && !fail[0]; li++)
+                        if (UITextWidthAtHeight(lines[li].c_str(), 14, 0, h) > G.innerW + 0.6f)
+                            snprintf(fail, sizeof(fail), "fallback line %d wider than the inner width", li);
+                    float gap = (G.subBase0 - (n - 1) * G.subPitch) - G.hintBase;
+                    if (!fail[0] && fabsf(gap - 19 * s) > 0.6f) snprintf(fail, sizeof(fail), "fallback subtitle/hint gap %.1f, expected %.1f", gap, 19 * s);
+                    else if (!fail[0] && gap - 12 * s < 6 * s) snprintf(fail, sizeof(fail), "fallback subtitle text crowds the hint text");
+                }
+            }
+        }
+
+        // ---- promotion at this size ----
+        if (!fail[0]) {
+            PromoLayout P = ComputePromoLayout(w, h);
+            if (P.pitch < P.cell) snprintf(fail, sizeof(fail), "promo cells overlap (pitch %d < cell %d)", P.pitch, P.cell);
+            else if (P.cellY != h - P.topY - P.cell) snprintf(fail, sizeof(fail), "promo GL/screen rect mismatch (cellY %d, topY %d)", P.cellY, P.topY);
+            else if (P.backX0 > P.CellX(0) || P.backX1 < P.CellX(3) + P.cell || P.backY0 > P.cellY || P.backY1 < P.cellY + P.cell)
+                snprintf(fail, sizeof(fail), "promo backdrop does not contain the cells");
+            else if (P.backX0 < 0 || P.backX1 > w || P.backY0 < 0 || P.backY1 > h)
+                snprintf(fail, sizeof(fail), "promo backdrop escapes the window");
+            else if (abs(P.x0 - (w - (P.CellX(3) + P.cell))) > 1)
+                snprintf(fail, sizeof(fail), "promo strip is not centred (margins %d / %d)", P.x0, w - (P.CellX(3) + P.cell));
+            else if (PromoPieceCode(0) != QUEEN || PromoPieceCode(1) != ROOK || PromoPieceCode(2) != BISHOP || PromoPieceCode(3) != KNIGHT)
+                snprintf(fail, sizeof(fail), "promo cell order is not Q/R/B/N");
+            else if (PromoPieceForKey('q') != QUEEN || PromoPieceForKey('r') != ROOK || PromoPieceForKey('b') != BISHOP || PromoPieceForKey('n') != KNIGHT || PromoPieceForKey('x') != 0)
+                snprintf(fail, sizeof(fail), "promo key mapping is not Q/R/B/N");
+        }
+
+        // ---- controls at this size ----
+        if (!fail[0]) {
+            ControlsLayout C = ComputeControlsLayout(w, h);
+            if (fabsf(C.pitch - 27 * s) > 0.6f) snprintf(fail, sizeof(fail), "controls pitch %.1f, expected %.1f", C.pitch, 27 * s);
+            for (int c = 0; c < 2 && !fail[0]; c++) {
+                const ControlsRow* rows = (c == 0) ? CONTROLS_LEFT : CONTROLS_RIGHT;
+                int n = (c == 0) ? 10 : 12;
+                float maxKey = 0, maxAct = 0;
+                for (int i = 0; i < n; i++) {
+                    float kw = UITextWidthAtHeight(rows[i].key, 13, 1, h);
+                    float aw = UITextWidthAtHeight(rows[i].act, 13, 0, h);
+                    if (kw > maxKey) maxKey = kw;
+                    if (aw > maxAct) maxAct = aw;
+                }
+                if (C.keyX[c] + maxKey > C.actX[c] - 8 * s) snprintf(fail, sizeof(fail), "controls column %d keys crowd their actions", c);
+                else if (c == 0 && C.actX[0] + maxAct > C.keyX[1] - 12 * s) snprintf(fail, sizeof(fail), "controls columns collide (left actions reach %.0f, right keys start %.0f)", C.actX[0] + maxAct, C.keyX[1]);
+                else if (c == 1 && C.actX[1] + maxAct > w - 8 * s) snprintf(fail, sizeof(fail), "controls right column runs off the window");
+            }
+            if (!fail[0] && C.keyX[0] < 8 * s) snprintf(fail, sizeof(fail), "controls left column starts off the window");
+            if (!fail[0] && C.titleBase + 21 * s > h) snprintf(fail, sizeof(fail), "controls title escapes the top");
+            if (!fail[0] && C.titleBase - C.rowY0 < 40 * s) snprintf(fail, sizeof(fail), "controls title crowds the first row");
+            if (!fail[0]) {
+                float lastRow = C.rowY0 - 11 * C.pitch; // the right column's 12th row
+                if (lastRow < C.footBase + 24 * s) snprintf(fail, sizeof(fail), "controls last row crowds the footer");
+            }
+            if (!fail[0]) { // v1.89.1 (review fix): the footer's own edges - width and bottom text bounds
+                if (UITextWidthAtHeight("Esc or click to go back", 12, 0, h) > w - 16 * s) snprintf(fail, sizeof(fail), "controls footer is wider than the window");
+                else if (C.footBase - 4 * s < 0) snprintf(fail, sizeof(fail), "controls footer text escapes the bottom"); // the 12px descent is ~3*s, rounded up
+            }
+            if (!fail[0] && w == 700 && h == 700 && C.pitch < 24 * s) snprintf(fail, sizeof(fail), "controls pitch %.1f is below the comfortable floor at 700x700", C.pitch);
+        }
+
+        printf("[phase4-layout] %dx%d %s%s\n", w, h, fail[0] ? "FAIL: " : "OK", fail);
+        fflush(stdout);
+    }
+}
+
 // v1.56: one impact meter - a label over five blocks, filled per level,
 // in the menu's gold. note (when given) sits beside the blocks.
 // v1.88: the text is UIText and all geometry comes from the layout.
@@ -1366,8 +1821,8 @@ static void DrawMeter(const SettingsLayout& L, float cx, const char* label, int 
     glBegin(GL_QUADS);
     for (int b = 0; b < 5; b++) {
         float bx = x0 + b * L.meterBlockPitch;
-        if (b < level) glColor4f(0.85f, 0.66f, 0.30f, 0.95f);
-        else glColor4f(0.42f, 0.44f, 0.40f, 0.35f);
+        if (b < level) glColor4f(0.85f, 0.66f, 0.30f, OpA(0.95f));
+        else glColor4f(0.42f, 0.44f, 0.40f, OpA(0.35f));
         glVertex2f(bx, L.meterBlockY); glVertex2f(bx + L.meterBlockW, L.meterBlockY);
         glVertex2f(bx + L.meterBlockW, L.meterBlockY + L.meterBlockH); glVertex2f(bx, L.meterBlockY + L.meterBlockH);
     }
@@ -1475,7 +1930,7 @@ void EndOverlay() {
 void Veil(float a) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glColor4f(0.04f, 0.05f, 0.04f, a);
+    glColor4f(0.04f, 0.05f, 0.04f, OpA(a));
     glBegin(GL_QUADS);
         glVertex2f(0, 0); glVertex2f((float)winW, 0); glVertex2f((float)winW, (float)winH); glVertex2f(0, (float)winH);
     glEnd();
@@ -1658,11 +2113,11 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
 static void ShellPanel(const ShellLayout& L) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glColor4f(0.039f, 0.043f, 0.039f, 0.78f);
+    glColor4f(0.039f, 0.043f, 0.039f, OpA(0.78f));
     glBegin(GL_QUADS);
         glVertex2f(L.px0, L.py0); glVertex2f(L.px1, L.py0); glVertex2f(L.px1, L.py1); glVertex2f(L.px0, L.py1);
     glEnd();
-    glColor4f(0.90f, 0.86f, 0.75f, 0.14f);
+    glColor4f(0.90f, 0.86f, 0.75f, OpA(0.14f));
     glBegin(GL_LINE_LOOP);
         glVertex2f(L.px0, L.py0); glVertex2f(L.px1, L.py0); glVertex2f(L.px1, L.py1); glVertex2f(L.px0, L.py1);
     glEnd();
@@ -1675,7 +2130,7 @@ static void ShellPanel(const ShellLayout& L) {
 static void ShellWash(const ShellLayout& L, float baseline) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glColor4f(0.72f, 0.55f, 0.25f, 0.38f);
+    glColor4f(0.72f, 0.55f, 0.25f, OpA(0.38f));
     glBegin(GL_QUADS);
         glVertex2f(L.px0 + 28 * L.s, baseline - 8 * L.s); glVertex2f(L.px1 - 28 * L.s, baseline - 8 * L.s);
         glVertex2f(L.px1 - 28 * L.s, baseline + 23 * L.s); glVertex2f(L.px0 + 28 * L.s, baseline + 23 * L.s);
@@ -1692,15 +2147,15 @@ static void DrawMenuSettingRow(const ShellLayout& L, float y, const string& labe
     float wL = UITextWidth("<", MENU_TEXT_SIZE, 0);
     int now = glutGet(GLUT_ELAPSED_TIME);
     float nudge = 0, popL = 0, popR = 0;
-    if (selected) {
+    if (selected && settings.uianim) { // v1.89: motion gated, wash not
         nudge = sinf(now * 0.006f) * 1.6f;
         if (rowIdx == arrowPopRow && now - arrowPopStartMs < 220) {
             float k = 1.0f - (now - arrowPopStartMs) / 220.0f;
             if (arrowPopDir < 0) popL = -5.0f * k;
             else if (arrowPopDir > 0) popR = 5.0f * k;
         }
-        ShellWash(L, y);
     }
+    if (selected) ShellWash(L, y);
     float tr = selected ? 1.0f : 0.80f, tg = selected ? 0.98f : 0.80f, tb = selected ? 0.92f : 0.74f;
     float ar = selected ? 0.92f : 0.72f, ag = selected ? 0.74f : 0.74f, ab = selected ? 0.42f : 0.70f;
     UITextDraw(leftCx - wL / 2 - nudge + popL, y, MENU_TEXT_SIZE, 0, ar, ag, ab, 1.0f, "<");
@@ -1718,7 +2173,7 @@ static void DrawLookCards(const ShellLayout& L, bool focused) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     if (focused) {
-        glColor4f(0.72f, 0.55f, 0.25f, 0.16f);
+        glColor4f(0.72f, 0.55f, 0.25f, OpA(0.16f));
         glBegin(GL_QUADS);
             glVertex2f(L.cardX[0] - 6 * s, L.cardBot - 6 * s); glVertex2f(L.cardX[1] + 196 * s + 6 * s, L.cardBot - 6 * s);
             glVertex2f(L.cardX[1] + 196 * s + 6 * s, L.cardTop + 6 * s); glVertex2f(L.cardX[0] - 6 * s, L.cardTop + 6 * s);
@@ -1728,12 +2183,12 @@ static void DrawLookCards(const ShellLayout& L, bool focused) {
         float x0 = L.cardX[i], x1 = x0 + 196 * s;
         bool isRich = i == 1;
         bool active = isRich ? richOn : !richOn;
-        glColor4f(0.07f, 0.075f, 0.07f, 0.92f);
+        glColor4f(0.07f, 0.075f, 0.07f, OpA(0.92f));
         glBegin(GL_QUADS);
             glVertex2f(x0, L.cardBot); glVertex2f(x1, L.cardBot); glVertex2f(x1, L.cardTop); glVertex2f(x0, L.cardTop);
         glEnd();
-        if (active) glColor4f(0.85f, 0.68f, 0.35f, 0.95f);
-        else glColor4f(0.90f, 0.86f, 0.75f, 0.14f);
+        if (active) glColor4f(0.85f, 0.68f, 0.35f, OpA(0.95f));
+        else glColor4f(0.90f, 0.86f, 0.75f, OpA(0.14f));
         glBegin(GL_LINE_LOOP);
             glVertex2f(x0, L.cardBot); glVertex2f(x1, L.cardBot); glVertex2f(x1, L.cardTop); glVertex2f(x0, L.cardTop);
         glEnd();
@@ -1762,8 +2217,35 @@ static void DrawLookCards(const ShellLayout& L, bool focused) {
     }
 }
 
+// The surface-identity tracker (Phase 4, ruled): the complete
+// visible surface - UI state, menu subpage, pause flag. A
+// change starts that surface's 150 ms entrance fade; the
+// frame tick also notes the identity (below in OnTimer), so
+// leaving to the bare game resets it and re-entry restarts.
+// Animations off: opacity is 1 - any running fade snaps to
+// done; turning them back on does not replay the current
+// surface, whose identity never changed while it was shown.
+static int g_fadeSurface = -1;
+static int g_fadeStartMs = 0;
+static int CurrentSurfaceId() {
+    if (ui == UI_MENU) return menuPage == MenuPage::Main ? 1 : 2;
+    if (ui == UI_GAME && paused) return 3;
+    if (ui == UI_SETTINGS) return 4;
+    if (ui == UI_GRAPHICS) return 5;
+    if (ui == UI_CONTROLS) return 6;
+    return 0;
+}
+static float FadeOpacityFor(int id) {
+    int now = glutGet(GLUT_ELAPSED_TIME);
+    if (id != g_fadeSurface) { g_fadeSurface = id; g_fadeStartMs = now; }
+    if (!settings.uianim) { g_fadeStartMs = now - 150; return 1.0f; } // v1.89.1 (review fix): the entrance is COMPLETED, not masked - re-enabling must not resume a half-finished fade
+    float p = (now - g_fadeStartMs) / 150.0f;
+    return p < 0 ? 0 : p > 1 ? 1 : p;
+}
+
 void DrawMenu() {
     BeginOverlay();
+    FadeScope fade(FadeOpacityFor(menuPage == MenuPage::Main ? 1 : 2));
     Veil(0.55f);
     int kind = menuPage == MenuPage::Main ? 0 : 1;
     ShellLayout L = ComputeShellLayout(winW, winH, kind);
@@ -1806,50 +2288,37 @@ void DrawMenu() {
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
-    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.88.2");
+    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.89.2");
     EndOverlay();
 }
 
 void DrawControls() {
-    void* small = GLUT_BITMAP_HELVETICA_12;
-    struct Row { const char* key; const char* act; };
-    const Row left[10] = {
-        {"Click", "Select a piece / move it"}, {"Drag", "Orbit the camera"},
-        {"Wheel", "Zoom"}, {"Left / Right", "Review the game"},
-        {"U", "Undo (in review: back to live)"}, {"F", "Flip the board"},
-        {"H", "Hint"}, {"Tab", "Info panel on / off"},
-        {"V", "Cinematic camera on / off"}, {"Esc", "Pause / back"}
-    };
-    const Row right[12] = {
-        {"A", "AI on / off"}, {"C", "AI plays the other colour"},
-        {"1 / 2 / 3", "Difficulty"}, {"K", "Time control"}, {"T", "Theme"},
-        {"D", "Offer a draw"}, {"X", "Resign (press twice)"},
-        {"P / L", "Save / load PGN"}, {"M", "Music on / off"}, {"N / R", "New game / restart"},
-        {"B", "Scene"}, {"F11", "Fullscreen"}
-    };
     BeginOverlay();
+    FadeScope fade(FadeOpacityFor(6));
     Veil(0.72f);
-    StrokeTextCentered(winW / 2.0f, winH * 0.80f, "CONTROLS", 0.30f, 0.98f, 0.95f, 0.85f, 2.0f);
-    float y0 = winH * 0.70f;
+    ControlsLayout L = ComputeControlsLayout(winW, winH);
+    ValidatePhase4();
+    UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "CONTROLS");
     for (int c = 0; c < 2; c++) {
-        const Row* rows = (c == 0) ? left : right;
+        const ControlsRow* rows = (c == 0) ? CONTROLS_LEFT : CONTROLS_RIGHT;
         int n = (c == 0) ? 10 : 12;
-        float kx = winW / 2.0f + (c == 0 ? -320 : 15);
         for (int i = 0; i < n; i++) {
-            float y = y0 - i * 27;
-            Text(kx, y, rows[i].key, small, 0.88f, 0.72f, 0.42f);
-            Text(kx + 105, y, rows[i].act, small, 0.92f, 0.92f, 0.88f);
+            float y = L.rowY0 - i * L.pitch;
+            UITextDraw(L.keyX[c], y, 13, 1, 0.88f, 0.72f, 0.42f, 1.0f, rows[i].key);
+            UITextDraw(L.actX[c], y, 13, 0, 0.92f, 0.92f, 0.88f, 1.0f, rows[i].act);
         }
     }
-    TextCentered(winW / 2.0f, winH * 0.10f, "Esc or click to go back", small, 0.60f, 0.62f, 0.58f);
+    UITextDrawCentered(winW / 2.0f, L.footBase, 12, 0, 0.60f, 0.62f, 0.58f, 1.0f, "Esc or click to go back");
     EndOverlay();
 }
 
 void DrawSettings() {
     BeginOverlay();
+    FadeScope fade(FadeOpacityFor(4));
     Veil(0.62f);
     SettingsLayout L = ComputeSettingsLayout(winW, winH, 0);
     ValidateSettingsLayout();
+    ValidatePhase4();
     UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "SETTINGS");
     for (int i = 0; i < SETTINGS_ROWS; i++) {
         string label, value;
@@ -1885,6 +2354,7 @@ void DrawResConfirmOverlay() {
 
 void DrawGraphics() {
     BeginOverlay();
+    FadeScope fade(FadeOpacityFor(5));
     Veil(0.62f);
     SettingsLayout L = ComputeSettingsLayout(winW, winH, 1);
     ValidateSettingsLayout();
@@ -2288,6 +2758,7 @@ void DrawTests() {
 }
 
 void DrawPause() {
+    FadeScope fade(FadeOpacityFor(3));
     // v1.86: pause joins the shell - same panel, same layout
     // discipline; the veil keeps its own 0.45 and the private
     // panel quad is retired. Heading and rows move from stroke /
@@ -2460,13 +2931,13 @@ void OnMouse(int button, int state_, int x, int y) {
                 return;
             }
             if (promoPending) {
-                int codes[4] = {QUEEN, ROOK, BISHOP, KNIGHT};
+                PromoLayout P = ComputePromoLayout(winW, winH);
                 for (int i = 0; i < 4; i++) {
-                    int bx = PromoX0() + i * 72;
-                    if (x >= bx && x < bx + 64 && y >= 48 && y < 112) {
+                    int bx = P.CellX(i);
+                    if (x >= bx && x < bx + P.cell && y >= P.topY && y < P.topY + P.cell) {
                         for (size_t j = 0; j < currentLegal.size(); j++) {
                             if (currentLegal[j].from == promoFrom && currentLegal[j].to == promoTo
-                                && currentLegal[j].promo == codes[i]) {
+                                && currentLegal[j].promo == PromoPieceCode(i)) {
                                 DoMove(currentLegal[j]);
                                 break;
                             }
@@ -2509,8 +2980,15 @@ void OnPassiveMotion(int x, int y) {
         if (r >= 0 && r != testsSel) { testsSel = r; glutPostRedisplay(); }
     }
     if (ui == UI_GAME && !paused) {
-        int sq = SquareAtPixel(x, y);
-        if (sq != hoverSq) { hoverSq = sq; glutPostRedisplay(); }
+        if (promoPending) { // v1.89: the picker owns the pointer - the board's hover square must not move under it; picker hover clears when the pointer leaves
+            PromoLayout P = ComputePromoLayout(winW, winH);
+            int hov = -1;
+            for (int i = 0; i < 4; i++) { int bx = P.CellX(i); if (x >= bx && x < bx + P.cell && y >= P.topY && y < P.topY + P.cell) hov = i; }
+            if (hov != promoHover) { promoHover = hov; glutPostRedisplay(); }
+        } else {
+            int sq = SquareAtPixel(x, y);
+            if (sq != hoverSq) { hoverSq = sq; glutPostRedisplay(); }
+        }
     }
 }
 
@@ -2575,12 +3053,7 @@ void OnKeyboard(unsigned char key, int, int) {
     if (key == '\t') { settings.panel = !settings.panel; SaveSettings(); glutPostRedisplay(); return; }
     if (tolower(key) == 'v') { settings.cine = !settings.cine; ApplyCinematic(); SaveSettings(); glutPostRedisplay(); return; }
     if (promoPending) {
-        int promo = 0;
-        char k = tolower(key);
-        if (k == 'q') promo = QUEEN;
-        else if (k == 'r') promo = ROOK;
-        else if (k == 'b') promo = BISHOP;
-        else if (k == 'n') promo = KNIGHT;
+        int promo = PromoPieceForKey(tolower(key));
         if (promo != 0) {
             for (size_t i = 0; i < currentLegal.size(); i++) {
                 if (currentLegal[i].from == promoFrom && currentLegal[i].to == promoTo
@@ -2753,15 +3226,22 @@ void OnTimer(int) {
     // With piece animation off, anim.active never runs - hand over
     // to the AI directly, or it would wait forever (v1.7.1 fix).
     if (!anim.active && aiAfterAnim) { aiAfterAnim = false; aiPending = true; aiWait = 0.0f; }
-    if (ui == UI_MENU) camThetaT += dt * 5.0f;
+    { int sid = CurrentSurfaceId(); if (sid != g_fadeSurface) { g_fadeSurface = sid; g_fadeStartMs = glutGet(GLUT_ELAPSED_TIME); } } // v1.89: the fade tracker notes the visible surface every tick
+    if (ui == UI_MENU && settings.uianim) camThetaT += dt * 5.0f; // v1.89: the menu's ambient drift is UI motion - frozen when animations are off
     if (capFlight.active) {
         capFlight.t += dt / capFlight.dur;
         if (capFlight.t >= 1.0f) capFlight.active = false;
         glutPostRedisplay();
     }
     TestDriverTick(dt); // v1.51: the self-test driver observes the animation state this tick just settled
-    promoSpin += dt * 50.0f;
-    if (promoSpin > 360.0f) promoSpin -= 360.0f;
+    { static bool prevUiAnim = true; if (prevUiAnim && !settings.uianim) promoSpin = 0.0f; prevUiAnim = settings.uianim; } // v1.89.1 (review fix): switching off zeroes the spin phase, so the fixed per-piece angles ARE the phase - re-enabling resumes from them with no jump
+    if (settings.uianim) { promoSpin += dt * 50.0f; if (promoSpin > 360.0f) promoSpin -= 360.0f; } // v1.89: spin is UI motion - frozen (not advanced) when off
+    if (!promoPending) { promoHover = -1; promoHoverAmt[0] = promoHoverAmt[1] = promoHoverAmt[2] = promoHoverAmt[3] = 0; } // v1.89: picker state never outlives the picker
+    else for (int i = 0; i < 4; i++) { // v1.89: the hover raise eases toward its target (snaps when animations are off)
+        float target = (i == promoHover) ? 1.0f : 0.0f;
+        if (!settings.uianim) promoHoverAmt[i] = target;
+        else { float d = target - promoHoverAmt[i], step = dt * 6.0f; promoHoverAmt[i] += d < -step ? -step : d > step ? step : d; }
+    }
 
     if (started && !gameOver && !promoPending && !reviewing && clocksOn && ui == UI_GAME && !paused) {
         if (state.wt) state.wc -= clockDt; else state.bc -= clockDt;

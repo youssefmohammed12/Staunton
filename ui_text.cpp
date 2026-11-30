@@ -606,9 +606,18 @@ float UITextWidthAtHeight(const char* text, float sizePx, int weight, int h) {
     return WidthAtEff(text, weight, sizePx * (h / 700.0f));
 }
 
+// v1.89: the Phase 4 fade multiplier. One application point at
+// the head of UITextDraw covers all three backends and both
+// entry points (DrawCentered delegates here). It multiplies
+// the caller's alpha - the caller's own transparency is
+// preserved, never replaced.
+static float g_alphaMul = 1.0f;
+void UITextSetAlphaMul(float m) { g_alphaMul = m; }
+
 void UITextDraw(float x, float baselineY, float sizePx, int weight,
                 float r, float g, float b, float a, const char* text) {
     if (!text || !*text) return;
+    a *= g_alphaMul;
     if (weight < 0 || weight >= kWeights) weight = 0;
     float eff = EffectiveSize(sizePx);
     const FontFace& face = g_faces[weight];

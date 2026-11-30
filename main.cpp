@@ -261,10 +261,10 @@ bool SaveSettings() {
     // a torn file behind for the next start to half-read
     FILE* f = fopen("settings.txt.tmp", "w");
     if (!f) return false;
-    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nautopreset=%d\nrectier=%d\nresw=%d\nresh=%d\nconfw=%d\nconfh=%d\nconfbpp=%d\nconfrate=%d\nconfmon=%s\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
+    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\nuianim=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nautopreset=%d\nrectier=%d\nresw=%d\nresh=%d\nconfw=%d\nconfh=%d\nconfbpp=%d\nconfrate=%d\nconfmon=%s\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
             settings.musicVol, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
-            settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0,
+            settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0, settings.uianim ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
             settings.sceneshadow ? 1 : 0, (g_mapsizeOverride && g_fileMapsize > 0) ? g_fileMapsize : settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.boarddetail, settings.autopreset, settings.rectier, settings.resw, settings.resh, settings.confw, settings.confh, settings.confbpp, settings.confrate, settings.confmon.c_str(), settings.bench, settings.benchlabel, settings.benchmatrix);
     // v1.61.1 (review follow-up): the v1.61 expression short-circuited -
@@ -316,6 +316,7 @@ void LoadSettings() {
         else if (sscanf(line, "perf=%d", &v) == 1) settings.perf = (v != 0);
         else if (sscanf(line, "fullscreen=%d", &v) == 1) settings.fullscreen = (v != 0);
         else if (sscanf(line, "panel=%d", &v) == 1) settings.panel = (v != 0);
+        else if (sscanf(line, "uianim=%d", &v) == 1) settings.uianim = (v != 0); // v1.89: absent in older files - the struct default (On) stands
         else if (sscanf(line, "cine=%d", &v) == 1) settings.cine = (v != 0);
         else if (sscanf(line, "rich=%d", &v) == 1) settings.rich = (v != 0);
         else if (sscanf(line, "sceneshadow=%d", &v) == 1) settings.sceneshadow = (v != 0) ? 1 : 0;
@@ -372,7 +373,7 @@ float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 
 bool fullscreenOn = false;
 int savedWinX = 80, savedWinY = 80, savedWinW = 700, savedWinH = 700;
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.88.2"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.89.2"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
 
 // ============================ v1.83: resolution ============================
 // The rework (plan: Resolution_Rework_Plan_v1.83.md, Rev 3 + Rev 4

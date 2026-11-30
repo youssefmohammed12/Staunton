@@ -78,6 +78,7 @@ struct Settings {
     bool perf = false; // performance overlay (Graphics tab)
     bool fullscreen = false; // start fullscreen (Graphics tab / F11)
     bool panel = true; // info side plate expanded (Tab toggles, v1.17.1)
+    bool uianim = true; // v1.89 (UI remake Phase 4): UI animations - entrance fades, arrow nudge/pop, promotion spin/hover ease, menu camera drift. Default On so settings files written before v1.89 keep animations
     bool cine = false; // cinematic camera (Graphics tab / V, v1.18)
     bool rich = false; // Rich renderer: per-pixel PBR-ish lighting (Graphics tab, v1.20)
     int sceneshadow = 1; // scene shadow map on/off, its own switch (Graphics tab, v1.33)
@@ -566,7 +567,6 @@ void Text(float x, float y, const string& s, void* font, float r, float g, float
 int TextWidth(const string& s, void* font);
 void TextCentered(float cx, float y, const string& s, void* font, float r, float g, float b);
 string ClockText(float seconds);
-int PromoX0();
 void DrawHUD();
 void DrawPromoPicker();
 bool MenuRowIsSetting(int i);
@@ -598,6 +598,7 @@ UITextBackend UITextInit();
 void UITextShutdown();
 UITextBackend UITextActiveBackend();
 void UITextDraw(float x, float baselineY, float sizePx, int weight, float r, float g, float b, float a, const char* text);
+void UITextSetAlphaMul(float m); // v1.89: scoped fade multiplier - UITextDraw multiplies the caller's alpha by it (never replaces it); callers push/restore around a surface pass
 void UITextDrawCentered(float cx, float baselineY, float sizePx, int weight, float r, float g, float b, float a, const char* text);
 float UITextWidth(const char* text, float sizePx, int weight);
 float UITextWidthAtHeight(const char* text, float sizePx, int weight, int h); // v1.87: measure as if the window were h px tall
