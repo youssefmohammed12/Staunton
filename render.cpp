@@ -1792,6 +1792,121 @@ void ValidateInstance(const PieceRec& r, const Hull2D& h, const GLdouble comb[16
     }
 }
 
+// -------------------- pixel-truth silhouette validation (diagnostic) --------------------
+// STAUNTON_PIXEL_VALIDATE=1: once per boot, DrawMarkersPass calls this
+// after it has consumed the frame's records and built the fallback
+// hulls, and returns immediately afterwards. Every piece type in both
+// colours is drawn ALONE under this frame's camera on a magenta clear;
+// the framebuffer is read back and every non-magenta pixel centre must
+// lie inside the piece's protected hull, built by the very
+// construction the pass ships. The point of the exercise:
+// STAUNTON_HULL_VALIDATE checks hulls against geometry samples
+// produced by the same assumptions that built the hulls, so a shared
+// wrong assumption passes silently (the v1.90.4 cone-axis bug - hull
+// builder and sampler both modelled GLUT cones on the wrong axis, and
+// "0 outside" was vacuous). Here the measurement side is the
+// rasterizer itself; nothing about what GLUT draws is assumed on the
+// measuring side, so a hull that fails to cover the drawn piece fails
+// here. The claim is narrow: for the tested piece, colour, geometry
+// tier and captured camera, every detected non-magenta pixel centre
+// lies inside the generated hull - it does not prove every internal
+// component of a model is represented (the cone experiment above is
+// exactly that distinction). Frame effect, stated plainly: the run
+// replaces the framebuffer, so the one presented frame is the test
+// image under the HUD - not a normal scene frame with its markers
+// missing. State: the function has a single exit and restores
+// everything it changes before it (settings.shadows, the clear
+// colour, gMarkersArm, the DEPTH_TEST / LIGHTING / BLEND / DITHER
+// enables, the unit-0 texture enable and binding, and both matrix
+// stacks). It never touches the viewport, the read buffer, the
+// pixel-pack alignment (an RGBA readback's rows are winW*4 bytes -
+// always 4-divisible, so the ambient alignment cannot skew it), the
+// scissor state (the game never enables scissor), or the colour /
+// depth write masks (the depth mask is true at this point in the
+// frame - the pass's own save/restore of it below is the standing
+// evidence). The framebuffer contents of the hijacked frame are the
+// one thing not restored, by design.
+static bool gPixelValidateArmed = false, gPixelValidateDone = false;
+static void PixelValidateRun() {
+    const char* gn[4] = {"base", "lo", "hi", "fallback"};
+    float savedClear[4];
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, savedClear);
+    int savedShadows = settings.shadows;
+    settings.shadows = 0; // DrawPieceWorld's blob shadow is not part of the piece hull; restored at the single exit below
+    bool savedArm = gMarkersArm;
+    bool enDepth = glIsEnabled(GL_DEPTH_TEST), enLight = glIsEnabled(GL_LIGHTING);
+    bool enBlend = glIsEnabled(GL_BLEND), enDither = glIsEnabled(GL_DITHER);
+    bool enTex = glIsEnabled(GL_TEXTURE_2D);
+    GLint savedTexBind = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &savedTexBind);
+    glMatrixMode(GL_PROJECTION); glPushMatrix();
+    glMatrixMode(GL_MODELVIEW); glPushMatrix();
+    vector<unsigned char> fb((size_t)winW * winH * 4);
+    long totPix = 0, totOut = 0;
+    for (int ci = 0; ci < 12; ci++) {
+        int code = (ci < 6) ? (ci + 1) : -(ci - 5);
+        int type = abs(code);
+        glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glMatrixMode(GL_PROJECTION);
+        glLoadMatrixd(gCapProj);
+        glMatrixMode(GL_MODELVIEW);
+        glLoadMatrixd(gCapMV);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_LIGHTING);
+        glDisable(GL_BLEND);
+        glDisable(GL_DITHER);
+        gRecs.clear();
+        gMarkersArm = true;
+        DrawPieceAt(code, 4, 4);
+        gMarkersArm = savedArm;
+        if (gRecs.empty()) { printf("[pixelvalidate] code=%+d: NO RECORD\n", code); totOut++; continue; }
+        PieceRec rec = gRecs.back();
+        gRecs.clear();
+        glReadPixels(0, 0, winW, winH, GL_RGBA, GL_UNSIGNED_BYTE, fb.data());
+        const vector<float>* pts = nullptr;
+        if (rec.geo != GEO_FALLBACK && !gHullModel[rec.geo][type].empty()) pts = &gHullModel[rec.geo][type];
+        else if (!gHullFallback[type][code > 0 ? 1 : 0].empty()) pts = &gHullFallback[type][code > 0 ? 1 : 0];
+        if (!pts) { printf("[pixelvalidate] code=%+d: NO HULL POINTS\n", code); totOut++; continue; }
+        GLdouble mvD[16], combD[16];
+        for (int k = 0; k < 16; k++) mvD[k] = rec.mv[k];
+        MatMulD(gCapProj, mvD, combD);
+        vector<pair<float, float>> sp;
+        for (size_t k = 0; k + 2 < pts->size(); k += 3) {
+            float sx, sy;
+            if (ProjectPt((*pts)[k], (*pts)[k + 1], (*pts)[k + 2], combD, sx, sy)) sp.push_back(make_pair(sx, sy));
+        }
+        Hull2D h;
+        h.p = ConvexHull2D(InflateHull(ConvexHull2D(sp), 3.0f));
+        long pixels = 0, outside = 0; float maxPoke = 0;
+        for (int gy = 0; gy < winH; gy++) {
+            for (int gx = 0; gx < winW; gx++) {
+                const unsigned char* px = &fb[((size_t)gy * winW + gx) * 4];
+                if (px[0] == 255 && px[1] == 0 && px[2] == 255) continue; // the magenta clear itself
+                pixels++;
+                float poke;
+                if (!ConvexContains(h.p, gx + 0.5f, gy + 0.5f, poke)) { outside++; if (poke > maxPoke) maxPoke = poke; }
+            }
+        }
+        printf("[pixelvalidate] code=%+d geo=%s pixels=%ld outside=%ld maxpoke=%.3f\n", code, gn[rec.geo], pixels, outside, (double)maxPoke);
+        fflush(stdout);
+        totPix += pixels; totOut += outside;
+    }
+    settings.shadows = savedShadows;
+    gMarkersArm = savedArm;
+    glClearColor(savedClear[0], savedClear[1], savedClear[2], savedClear[3]);
+    if (enDepth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    if (enLight) glEnable(GL_LIGHTING); else glDisable(GL_LIGHTING);
+    if (enBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    if (enDither) glEnable(GL_DITHER); else glDisable(GL_DITHER);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)savedTexBind);
+    if (enTex) glEnable(GL_TEXTURE_2D); else glDisable(GL_TEXTURE_2D);
+    glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
+    printf("[pixelvalidate] DONE pixels=%ld outside=%ld %s\n", totPix, totOut, totOut == 0 ? "PASS" : "FAIL");
+    fflush(stdout);
+}
+
 void DrawMarkersPass() {
     double t0 = PassNowUs();
     vector<PieceRec> recs;
@@ -1801,6 +1916,8 @@ void DrawMarkersPass() {
     if (!gCapValid || gMarkersSuppress || NoMarkersEnv()) return;
     static bool fbReady = false;
     if (!fbReady) { BuildFallbackHulls(); fbReady = true; }
+    { static int pvInit = 0; if (!pvInit) { pvInit = 1; const char* ve = getenv("STAUNTON_PIXEL_VALIDATE"); gPixelValidateArmed = (ve && ve[0] == '1'); } }
+    if (gPixelValidateArmed && !gPixelValidateDone && glutGet(GLUT_ELAPSED_TIME) > 2000) { gPixelValidateDone = true; PixelValidateRun(); return; } // diagnostic: placed after the record swap and the fallback build, so the run's scratch records can never touch a real frame's, and the fallback sets come from the pass's own initialization - never a second path. The return drops this frame's records: the frame is the test image, not a marker frame (see PixelValidateRun).
     MatMulD(gCapProj, gCapMV, gCapComb); // this frame's combined matrix for all world-space marker points
 
     // ---- predicates: copied verbatim from the v1.17 in-world block this pass replaces ----
