@@ -63,7 +63,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.90.6"
+#define STAUNTON_VERSION "v1.90.7"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -201,6 +201,7 @@ extern vector<string> moveLog;
 extern vector<string> coordHistory;
 extern vector<Move> currentLegal;
 extern bool gameOver;
+extern string gameResult;
 extern bool started;
 extern string statusText;
 extern int selectedFrom;
@@ -421,7 +422,7 @@ int EvalBoard(const GameState& s);
 int EvalSide(const GameState& s);
 int MoveScore(const GameState& s, const Move& m);
 void OrderMoves(const GameState& s, vector<Move>& mv);
-inline void SearchTick();
+void SearchTick();
 int Quiescence(GameState& s, int alpha, int beta, int ply); // v1.61.1: the header still declared the pre-v1.61 signatures - the ply parameters existed only in engine.cpp, so any other TU calling these would have failed to link
 int Search(GameState& s, int depth, int alpha, int beta, int ply);
 bool TryBookMove(const GameState& pos, const string& hist, Move& out);

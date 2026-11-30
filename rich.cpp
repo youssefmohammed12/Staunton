@@ -482,8 +482,12 @@ static GLuint RichUploadEnvChain(vector<vector<unsigned char> >& out, int w, int
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels - 1);
+    GLint prevAlign = 4;
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &prevAlign);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     for (int L = 0; L < levels; L++)
         glTexImage2D(GL_TEXTURE_2D, L, GL_RGB, w >> L, h >> L, 0, GL_RGB, GL_UNSIGNED_BYTE, out[L].data());
+    glPixelStorei(GL_UNPACK_ALIGNMENT, prevAlign);
     levelsOut = levels;
     return tex;
 }
@@ -1407,7 +1411,8 @@ static bool PostMsaaTryCandidate(int samples, int w, int h) {
         pPostGetRbParam(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &depthSamples);
         ok = glGetError() == GL_NO_ERROR && colorSamples == samples && depthSamples == samples;
         if (!ok) { // the packed layout failed: separate depth + stencil, three exact counts
-            pPostDelRb(1, &depthRb); depthRb = 0;
+            if (pPostDelRb) pPostDelRb(1, &depthRb);
+            depthRb = 0;
             pPostGenRb(1, &depthRb); pPostGenRb(1, &stencilRb);
             if (depthRb && stencilRb) {
                 while (glGetError() != GL_NO_ERROR) {}
@@ -1436,10 +1441,10 @@ static bool PostMsaaTryCandidate(int samples, int w, int h) {
     }
     pPostBindRb(GL_RENDERBUFFER, 0);
     if (!ok) {
-        if (fbo) pPostDelFbo(1, &fbo);
-        if (colorRb) pPostDelRb(1, &colorRb);
-        if (depthRb) pPostDelRb(1, &depthRb);
-        if (stencilRb) pPostDelRb(1, &stencilRb);
+        if (fbo && pPostDelFbo) pPostDelFbo(1, &fbo);
+        if (colorRb && pPostDelRb) pPostDelRb(1, &colorRb);
+        if (depthRb && pPostDelRb) pPostDelRb(1, &depthRb);
+        if (stencilRb && pPostDelRb) pPostDelRb(1, &stencilRb);
         return false;
     }
     msFbo = fbo; msColorRb = colorRb; msDepthRb = depthRb; msStencilRb = stencilRb;

@@ -649,6 +649,7 @@ static bool ResRecordMatches(const string& monId, int w, int h, int bpp, int rat
 // enumerate fresh, on the click.
 #ifdef _WIN32
 struct ResQueryCache { int w = -1, h = -1; bool offered = false, confirmed = false, above = false; int cw = 0, ch = 0; DWORD tick = 0; };
+static ResQueryCache g_resQueryCache;
 static void ResQueryMode(int w, int h, ResQueryCache& q) {
     DWORD now = GetTickCount();
     if (q.w == w && q.h == h && now - q.tick < 500) return;
@@ -665,14 +666,14 @@ static void ResQueryMode(int w, int h, ResQueryCache& q) {
 
 bool ResIsConfirmed(int w, int h) { // the row's description shares this one rule with the apply paths (which re-derive it fresh inside ResOpenModeTx)
 #ifdef _WIN32
-    static ResQueryCache q; ResQueryMode(w, h, q); return q.confirmed;
+    ResQueryMode(w, h, g_resQueryCache); return g_resQueryCache.confirmed;
 #else
     (void)w; (void)h; return false;
 #endif
 }
 bool ResModeOffered(int w, int h) {
 #ifdef _WIN32
-    static ResQueryCache q; ResQueryMode(w, h, q); return q.offered;
+    ResQueryMode(w, h, g_resQueryCache); return g_resQueryCache.offered;
 #else
     (void)w; (void)h; return false;
 #endif
@@ -680,7 +681,7 @@ bool ResModeOffered(int w, int h) {
 bool ResAboveCeiling(int w, int h, int& ceilW, int& ceilH) {
     ceilW = 0; ceilH = 0;
 #ifdef _WIN32
-    static ResQueryCache q; ResQueryMode(w, h, q); ceilW = q.cw; ceilH = q.ch; return q.above;
+    ResQueryMode(w, h, g_resQueryCache); ceilW = g_resQueryCache.cw; ceilH = g_resQueryCache.ch; return g_resQueryCache.above;
 #else
     (void)w; (void)h; return false;
 #endif
@@ -1073,11 +1074,19 @@ void RestoreAllDisplayModes() { // the central restoration (shutdown + atexit sa
 #endif
 }
 
+#ifdef _WIN32
+static UINT_PTR g_heartbeatTimerId = 0;
+#endif
+
 void ShutdownGame() {
     RestoreAllDisplayModes();
     AudioShutdown();
     UITextShutdown(); // v1.85: the font atlases and text program die while the GL context still exists (idempotent - several exit routes land here)
     AIThinkShutdown();
+#ifdef _WIN32
+    if (g_heartbeatTimerId) { KillTimer(nullptr, g_heartbeatTimerId); g_heartbeatTimerId = 0; }
+#endif
+    if (gQuad) { gluDeleteQuadric(gQuad); gQuad = nullptr; }
 }
 
 #ifdef _WIN32
@@ -1349,6 +1358,7 @@ void OnDisplay() {
     float lightAmb[4] = {LS.amb[0], LS.amb[1], LS.amb[2], 1.0f};
     glLightfv(GL_LIGHT0, GL_AMBIENT, lightAmb);
     glDisable(GL_LIGHT1); // off by default every frame; the Study's floor lamp enables it for itself (v1.35)
+    { float z[4] = {0.0f, 0.0f, 0.0f, 1.0f}; glLightfv(GL_LIGHT1, GL_DIFFUSE, z); glLightfv(GL_LIGHT1, GL_SPECULAR, z); glLightfv(GL_LIGHT1, GL_AMBIENT, z); } // GLSL gl_LightSource[1] ignores glDisable(GL_LIGHT1), so zero its terms every frame before RichBegin()
     if (sc.fogDensity > 0.0f) {
         float fogCol[4] = {LS.fogCol[0], LS.fogCol[1], LS.fogCol[2], 1.0f};
         glEnable(GL_FOG);
@@ -2649,7 +2659,7 @@ void InitGraphics(int argc, char** argv) {
         glutTimerFunc(16, OnTimer, 0);
     }
 #ifdef _WIN32
-    SetTimer(nullptr, 1, 100, (TIMERPROC)HeartbeatProc);
+    g_heartbeatTimerId = SetTimer(nullptr, 1, 100, (TIMERPROC)HeartbeatProc);
 #endif
     glutMainLoop();
 }

@@ -50,10 +50,6 @@ static bool ParseMtl(const string& path, map<string, RoomGroup>& mats) {
 
 static bool LoadRoomModel(const char* objPath, RoomModel& out) {
     out.ok = false;
-    string mtlPath(objPath);
-    if (mtlPath.size() > 4) mtlPath.replace(mtlPath.size() - 4, 4, ".mtl");
-    map<string, RoomGroup> mats;
-    ParseMtl(mtlPath, mats);
     FILE* f = fopen(objPath, "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
@@ -61,6 +57,10 @@ static bool LoadRoomModel(const char* objPath, RoomModel& out) {
     vector<char> buf((size_t)sz + 1);
     if (sz > 0 && fread(buf.data(), 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return false; }
     fclose(f); buf[(size_t)sz] = '\0';
+    string mtlPath(objPath);
+    if (mtlPath.size() > 4) mtlPath.replace(mtlPath.size() - 4, 4, ".mtl");
+    map<string, RoomGroup> mats;
+    ParseMtl(mtlPath, mats);
     vector<array<float, 3> > vs, ns;
     vector<array<float, 2> > ts;
     struct Idx { int v, t, n; };
@@ -283,7 +283,12 @@ void DrawRoomModel(const RoomModel& m) {
         }
         glCallList(g.list);
     }
-    if (rich) { RichSetSurface(1.0f, 0.0f, 1.30f); RichSetMaterial(-1.0f, 0.0f); } // back to the matte default; the board opts into lacquer itself
+    if (rich) {
+        RichSetSurface(1.0f, 0.0f, 1.30f); RichSetMaterial(-1.0f, 0.0f); // back to the matte default; the board opts into lacquer itself
+        pActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, richFlatNorTex);
+        pActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, richDefArmTex);
+        pActiveTexture(GL_TEXTURE0);
+    }
     glDisable(GL_TEXTURE_2D);
 }
 
@@ -303,6 +308,7 @@ void LoadTierBase() {
         GLuint list = glGenLists(1);
         if (LoadObjListAndHull(paths[t], list, gHullModel[GEO_BASE][t], wantFull ? &gHullFull[GEO_BASE][t] : nullptr))
             pieceLists[t] = list;
+        else if (list) glDeleteLists(list, 1);
     }
     baseLoaded = true;
 }
@@ -315,6 +321,7 @@ void LoadTierHi() {
         GLuint list = glGenLists(1);
         if (LoadObjListAndHull(pathsHi[t], list, gHullModel[GEO_HI][t], wantFull ? &gHullFull[GEO_HI][t] : nullptr))
             pieceListsHi[t] = list;
+        else if (list) glDeleteLists(list, 1);
     }
     hiLoaded = true;
 }
@@ -327,6 +334,7 @@ void LoadTierLo() {
         GLuint list = glGenLists(1);
         if (LoadObjListAndHull(pathsLo[t], list, gHullModel[GEO_LO][t], wantFull ? &gHullFull[GEO_LO][t] : nullptr))
             pieceListsLo[t] = list;
+        else if (list) glDeleteLists(list, 1);
     }
     loLoaded = true;
 }
@@ -2233,6 +2241,7 @@ void DrawScene() {
         DrawMidnightTemple();
         if (!useMap && settings.sceneshadow == 1) DrawMidnightSoftShadows(); // v1.47: the decal fallback serves only when scene shadows are wanted but the map is unavailable
         glDisable(GL_LIGHTING);
+        ShaderFlat();
         glColor3f(0.90f, 0.93f, 1.0f);
         glPointSize(1.6f);
         glBegin(GL_POINTS);
@@ -2243,6 +2252,7 @@ void DrawScene() {
                 glVertex3f(r * cosf(e) * cosf(a), r * sinf(e), r * cosf(e) * sinf(a));
             }
         glEnd();
+        glPointSize(1.0f);
         float ml = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]);
         float mx = liveLightPos[0] / ml * 52, my = liveLightPos[1] / ml * 52, mz = liveLightPos[2] / ml * 52;
         glColor3f(0.90f, 0.94f, 1.0f);
@@ -2265,6 +2275,7 @@ void DrawScene() {
             glEnd();
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
+        ShaderLit();
         if (settings.quality >= 1) { // the braziers' fire (v1.35): a coal heart, two nested glow fans breathing on a shared flicker, a warm pool on the stone, and a few rising embers - all sprite work, so Rich inherits every bit of it
             float bt = SceneAnimSeconds(); // v1.66: the scene-animation clock (frozen at phase 0 in benchmark mode)
             const float bx[2] = {-8.1f, 8.1f};

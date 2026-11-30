@@ -614,6 +614,23 @@ int main(int, char**) {
               "v1.84.3: a finished hint is discarded when the game has ended before delivery");
         AIThinkShutdown(); // releases any latch, then joins both workers - nothing outlives the process
     }
+    // Round 3 regressions: A2 (save from review) and A6 (empty/tag-only PGN + quoted ']' in tag)
+    {
+        Restart();
+        Check(ParsePGN("1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7#"), "setup decisive game for review-save test");
+        Check(gameOver && GameResult() == "1-0", "checkmate sets GameResult to 1-0");
+        EnterReview();
+        ShowPly(0);
+        string pgnOut = BuildPGN();
+        Check(pgnOut.find("[Result \"1-0\"]") != string::npos, "A2: BuildPGN preserves 1-0 while reviewing");
+        ExitReview();
+
+        Check(!ParsePGN("[Event \"Empty Game\"]\n\n"), "A6: tag-only PGN with zero moves is rejected");
+        Check(moveLog.size() == 7 && gameOver && GameResult() == "1-0", "A6: rejected tag-only PGN preserves the live game");
+
+        Check(ParsePGN("[Event \"Open [Group A]\"]\n\n1. d4 d5 *"), "A6: PGN with ']' inside quoted tag value loads");
+        Check(moveLog.size() == 2, "A6: quoted-bracket tag PGN applied both moves");
+    }
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures;
 }

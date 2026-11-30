@@ -39,6 +39,7 @@ vector<string> moveLog;
 vector<string> coordHistory;
 vector<Move> currentLegal;
 bool gameOver = false;
+string gameResult = "*";
 bool started = false;
 string statusText = "White to move";
 int selectedFrom = -1;
@@ -418,18 +419,20 @@ void EvaluateEnd() {
     currentLegal = LegalMoves(state, state.wt);
     bool inChk = InCheck(state, state.wt);
     gameOver = false;
+    gameResult = "*";
     if (currentLegal.empty()) {
         gameOver = true;
+        gameResult = inChk ? (state.wt ? "0-1" : "1-0") : "1/2-1/2";
         statusText = inChk ? (state.wt ? "Checkmate - Black wins!" : "Checkmate - White wins!")
                            : "Stalemate - Draw";
     }
-    else if (state.half >= 100) { gameOver = true; statusText = "Draw - fifty-move rule"; }
-    else if (InsufficientMaterial(state)) { gameOver = true; statusText = "Draw - insufficient material"; }
+    else if (state.half >= 100) { gameOver = true; gameResult = "1/2-1/2"; statusText = "Draw - fifty-move rule"; }
+    else if (InsufficientMaterial(state)) { gameOver = true; gameResult = "1/2-1/2"; statusText = "Draw - insufficient material"; }
     else {
         string key = PositionKey(state);
         int count = 0;
         for (size_t i = 0; i < positionHistory.size(); i++) if (positionHistory[i] == key) count++;
-        if (count >= 3) { gameOver = true; statusText = "Draw - threefold repetition"; }
+        if (count >= 3) { gameOver = true; gameResult = "1/2-1/2"; statusText = "Draw - threefold repetition"; }
         else statusText = string(state.wt ? "White" : "Black") + " to move" + (inChk ? " - Check!" : "");
     }
 }
@@ -585,9 +588,7 @@ void Restart() {
 // ----------------------------- PGN save / load -----------------------------
 string GameResult() {
     if (!gameOver) return "*";
-    if (statusText.find("White wins") != string::npos) return "1-0";
-    if (statusText.find("Black wins") != string::npos) return "0-1";
-    return "1/2-1/2";
+    return gameResult;
 }
 
 string BuildPGN() {
@@ -641,18 +642,28 @@ void SavePGN() {
 bool ParsePGN(const string& text) {
     // strip tag pairs [ ... ] and { ... } comments, then tokenise
     string body;
-    bool inTag = false, inBrace = false;
+    bool inTag = false, inTagQuote = false, inTagEsc = false, inBrace = false;
     int varDepth = 0;
     bool malformed = false;
     for (size_t i = 0; i < text.size(); i++) {
         char ch = text[i];
-        if (inTag) { if (ch == ']') inTag = false; continue; }
+        if (inTag) {
+            if (inTagQuote) {
+                if (inTagEsc) { inTagEsc = false; }
+                else if (ch == '\\') { inTagEsc = true; }
+                else if (ch == '"') { inTagQuote = false; }
+            } else {
+                if (ch == '"') inTagQuote = true;
+                else if (ch == ']') inTag = false;
+            }
+            continue;
+        }
         if (inBrace) { if (ch == '}') inBrace = false; continue; }
         // v1.41.2: a ';' comment runs to end-of-line and is recognised
         // BEFORE any structural character, inside variations too - its
         // contents (brackets included) must never touch the depth counter
         if (ch == ';') { while (i < text.size() && text[i] != '\n') i++; continue; }
-        if (ch == '[') { inTag = true; continue; }
+        if (ch == '[') { inTag = true; inTagQuote = false; inTagEsc = false; continue; }
         if (ch == '{') { inBrace = true; continue; }
         if (ch == '(') { varDepth++; continue; }
         if (ch == ')') { if (varDepth > 0) varDepth--; else malformed = true; continue; }
@@ -679,7 +690,7 @@ bool ParsePGN(const string& text) {
         vector<Move> currentLegal;
         bool gameOver, started, promoPending, aiPending, aiAfterAnim;
         bool reviewing, resignArmed, drawOfferPending, clocksOn;
-        string statusText, hintText; float aiWait;
+        string statusText, hintText, gameResult; float aiWait;
         int hintFrom, hintTo;
         int selectedFrom, lastMoveFrom, lastMoveTo, reviewPly, lastDrawDeclinePly, activeTc;
         AnimState anim; CapFlight capFlight;
@@ -694,7 +705,7 @@ bool ParsePGN(const string& text) {
     snap.selectedFrom = selectedFrom; snap.lastMoveFrom = lastMoveFrom; snap.lastMoveTo = lastMoveTo;
     snap.reviewPly = reviewPly; snap.lastDrawDeclinePly = lastDrawDeclinePly; snap.activeTc = activeTc;
     snap.anim = anim; snap.capFlight = capFlight;
-    snap.hintFrom = hintFrom; snap.hintTo = hintTo; snap.hintText = hintText;
+    snap.hintFrom = hintFrom; snap.hintTo = hintTo; snap.hintText = hintText; snap.gameResult = gameResult;
     Restart();
     stringstream ss(body);
     string tok;
@@ -757,7 +768,7 @@ bool ParsePGN(const string& text) {
             selectedFrom = snap.selectedFrom; lastMoveFrom = snap.lastMoveFrom; lastMoveTo = snap.lastMoveTo;
             reviewPly = snap.reviewPly; lastDrawDeclinePly = snap.lastDrawDeclinePly; activeTc = snap.activeTc;
             anim = snap.anim; capFlight = snap.capFlight;
-            hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintText = snap.hintText;
+            hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintText = snap.hintText; gameResult = snap.gameResult;
             statusText = buf;
             glutPostRedisplay();
             return false;
@@ -769,7 +780,24 @@ bool ParsePGN(const string& text) {
     string outcome;
     if (!gameOver && (result == "1-0" || result == "0-1" || result == "1/2-1/2")) {
         gameOver = true;
+        gameResult = result;
         outcome = result == "1-0" ? " - White wins" : result == "0-1" ? " - Black wins" : " - Draw";
+    }
+    if (applied == 0 && outcome.empty()) {
+        state = snap.state; undoStack = snap.undoStack;
+        positionHistory = snap.positionHistory; moveLog = snap.moveLog; coordHistory = snap.coordHistory;
+        currentLegal = snap.currentLegal;
+        gameOver = snap.gameOver; started = snap.started; promoPending = snap.promoPending;
+        aiPending = snap.aiPending; aiAfterAnim = snap.aiAfterAnim;
+        reviewing = snap.reviewing; resignArmed = snap.resignArmed; drawOfferPending = snap.drawOfferPending;
+        clocksOn = snap.clocksOn; aiWait = snap.aiWait;
+        selectedFrom = snap.selectedFrom; lastMoveFrom = snap.lastMoveFrom; lastMoveTo = snap.lastMoveTo;
+        reviewPly = snap.reviewPly; lastDrawDeclinePly = snap.lastDrawDeclinePly; activeTc = snap.activeTc;
+        anim = snap.anim; capFlight = snap.capFlight;
+        hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintText = snap.hintText; gameResult = snap.gameResult;
+        statusText = "PGN load failed - no moves found - your game was kept";
+        glutPostRedisplay();
+        return false;
     }
     aiPending = aiEnabled && !gameOver && state.wt == aiPlaysWhite;
     aiWait = 0.0f;
@@ -922,6 +950,7 @@ void Resign() {
     }
     resignArmed = false;
     gameOver = true;
+    gameResult = state.wt ? "0-1" : "1-0";
     aiPending = false;
     aiAfterAnim = false;
     HintInvalidate();
@@ -943,6 +972,7 @@ void OfferDraw() {
         int aiEval = aiPlaysWhite ? eval : -eval;
         if (aiEval <= 50) {
             gameOver = true;
+            gameResult = "1/2-1/2";
             HintInvalidate();
             statusText = "Draw - agreed with the AI";
             Snd(2);
@@ -957,6 +987,7 @@ void OfferDraw() {
     if (drawOfferPending && drawOfferByWhite != state.wt) {
         drawOfferPending = false;
         gameOver = true;
+        gameResult = "1/2-1/2";
         HintInvalidate();
         statusText = "Draw - agreed";
         Snd(2);
@@ -1128,7 +1159,7 @@ long searchNodes = 0;
 // HintInvalidate never touches the shared searchAborted flag.
 static std::atomic<int> hintEpoch{0};
 static thread_local int tlHintEpoch = -1;
-inline void SearchTick() {
+void SearchTick() {
     if ((++searchNodes & 1023) == 0) {
         if (searchCancel || NowMs() > searchDeadlineMs) searchAborted = true;
         if (tlHintEpoch >= 0 && tlHintEpoch != hintEpoch.load()) searchAborted = true; // the active hint search is stale - abandon it

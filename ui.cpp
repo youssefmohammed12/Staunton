@@ -1930,7 +1930,7 @@ void GraphicsAdjust(int dir) {
     // Resolution row - the transaction commits through its own checked
     // save on Enter, and only then. (The pending values never enter
     // settings early, so any OTHER row's save remains safe.)
-    if (!(graphicsSel == 8 && ResConfirmActive())) SaveSettings();
+    if (!(graphicsSel == 8 && (ResConfirmActive() || settings.fullscreen == 0))) SaveSettings();
     EnsureTiersForSettings();
     glutPostRedisplay();
 }
@@ -2891,7 +2891,7 @@ void PickSquare(int x, int y) {
 }
 
 void OnMouse(int button, int state_, int x, int y) {
-    if (ResConfirmActive()) return; // v1.82: modal - clicks do nothing during a confirmation
+    if (ResConfirmActive()) { leftDown = false; dragging = false; return; } // v1.82: modal - clicks do nothing during a confirmation (clear drag state so GLUT_UP isn't dropped)
     KickTimer();
     if (button == 3 && state_ == GLUT_DOWN) {
         camDistT -= 1.0f * CamFactor(); if (camDistT < 6.0f) camDistT = 6.0f;
@@ -3143,6 +3143,7 @@ void OnKeyboard(unsigned char key, int, int) {
         glutPostRedisplay();
     }
     else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
+    else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); }
     else if (k == 'k') {
         tcIndex = (tcIndex + 1) % 6;
         if (!started || gameOver) {
@@ -3298,8 +3299,8 @@ void OnTimer(int gen) {
 
     if (started && !gameOver && !promoPending && !reviewing && clocksOn && ui == UI_GAME && !paused) {
         if (state.wt) state.wc -= clockDt; else state.bc -= clockDt;
-        if (state.wc <= 0.0f) { gameOver = true; statusText = "Time - Black wins on time"; Snd(2); }
-        if (state.bc <= 0.0f) { gameOver = true; statusText = "Time - White wins on time"; Snd(2); }
+        if (state.wc <= 0.0f) { gameOver = true; gameResult = "0-1"; statusText = "Time - Black wins on time"; Snd(2); }
+        if (state.bc <= 0.0f) { gameOver = true; gameResult = "1-0"; statusText = "Time - White wins on time"; Snd(2); }
     }
     // v1.42: the AI thinks on its worker thread (engine.cpp). Thinking
     // starts the moment the turn is owed - overlapping the move animation

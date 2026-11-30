@@ -174,7 +174,7 @@ static bool MusicLoadWin32() {
 struct WavClip { MusWfx fmt; char* data = nullptr; unsigned long len = 0; bool ok = false; };
 static WavClip g_Clips[4];
 static bool g_ClipsTried = false;
-struct SfxVoice { void* handle = nullptr; MusWfx fmt = {}; MusHdr hdr; char* buf = nullptr; bool started = false; bool prepared = false; }; // v1.61.1: prepared is tracked separately - a written voice is both, a prepare-then-failed-write voice is prepared only
+struct SfxVoice { void* handle = nullptr; MusWfx fmt = {}; MusHdr hdr; char* buf = nullptr; unsigned long bufCap = 0; bool started = false; bool prepared = false; }; // v1.61.1: prepared is tracked separately - a written voice is both, a prepare-then-failed-write voice is prepared only
 static SfxVoice g_Voices[6];
 static int g_VoiceNext = 0;
 
@@ -229,8 +229,11 @@ static bool PlaySfxWaveOut(int kind) {
         if (g_WoOpen(&v.handle, 0xFFFFFFFFu, &c.fmt, nullptr, nullptr, 0) != 0 || !v.handle) return false;
         v.fmt = c.fmt;
     }
-    delete[] v.buf;
-    v.buf = new char[c.len];
+    if (c.len > v.bufCap) {
+        delete[] v.buf;
+        v.buf = new char[c.len];
+        v.bufCap = c.len;
+    }
     float vol = settings.sfxVol / 100.0f;
     const short* in = (const short*)c.data;
     short* out = (short*)v.buf;
