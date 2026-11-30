@@ -680,6 +680,15 @@ int main(int, char**) {
         Resign();
         Check(gameOver && GameResult() == "1-0", "R4 A3: second press on Black's turn resigns Black (1-0)");
     }
+    // Round 5 regression: B1 (Undo resets lastDrawDeclinePly)
+    {
+        Restart();
+        Check(ParsePGN("1. e4 e5"), "R5 B1: setup short game for draw-decline undo test");
+        lastDrawDeclinePly = (int)moveLog.size();
+        Check(lastDrawDeclinePly != -1, "R5 B1: lastDrawDeclinePly armed at current ply");
+        Undo();
+        Check(lastDrawDeclinePly == -1, "R5 B1: Undo resets lastDrawDeclinePly");
+    }
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures;
 }
