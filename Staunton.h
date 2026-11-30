@@ -163,7 +163,7 @@ typedef void (*PFNDELETEPROGRAM)(GLuint);  // v1.61
 struct ObjCorner { float px, py, pz, nx, ny, nz, tu, tv; };
 struct ObjCacheHdr { char magic[4]; unsigned ver; long long objSize; long long objMtime; unsigned corners; unsigned recSize; }; // v1.61 (audit): recSize = sizeof(ObjCorner) at write time, so a cache written by a build with a different record layout is rejected instead of silently misread; ver bumped to 2 for the new field
 struct RoomGroup { GLuint list; GLuint tex; GLuint texNor; GLuint texArm; float kd[3]; };
-struct RoomModel { vector<RoomGroup> groups; bool ok; float h; float minY; float cx; float cz; float bc[3]; float br; }; // v1.49: bc/br = the local bounding sphere (centre + radius) from the parsed extents, for tight-cascade caster culling
+struct RoomModel { vector<RoomGroup> groups; bool ok; float h; float minY; float cx; float cz; float bc[3]; float br; vector<float> hullPts; }; // v1.49: bc/br = the local bounding sphere (centre + radius) from the parsed extents, for tight-cascade caster culling; v1.90.3: hullPts = marker-pass support points (model space), filled by LoadRoomModel
 struct SceneDef {
     const char* name;
     float bg[3];
@@ -541,6 +541,8 @@ enum { GEO_BASE = 0, GEO_LO = 1, GEO_HI = 2, GEO_FALLBACK = 3 };
 extern vector<float> gHullModel[3][7];    // compact local hull point sets (xyz triples): model tier [GEO_BASE/LO/HI] x piece type
 extern vector<float> gHullFallback[7][2]; // the same for the procedural shapes: type x colour (knight/bishop are colour-specific)
 extern bool gMarkersArm;                  // recording armed (visible colour pass only)
+extern bool gFurnArm;                     // v1.90.3: furniture recording armed (around DrawScene only; its own flag because DrawScene's shadow casters re-run the piece draw)
+void MarkersRecordFurniture(const RoomModel& m); // v1.90.3: reads the CURRENT modelview - called by PlaceRoomModel at the draw point, visible pass only (never under g_roomShadowPass)
 extern bool gMarkersSuppress;             // diagnostics: STAUNTON_NO_MARKERS, and the A/B pair's second render
 void MarkersRecordInstance(int code, int geoKind); // reads the CURRENT modelview - call at the emission point only
 void MarkersCaptureWorld();               // capture this frame's base modelview/projection/viewport (called after SetTransformations)

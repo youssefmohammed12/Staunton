@@ -375,7 +375,7 @@ float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 
 bool fullscreenOn = false;
 int savedWinX = 80, savedWinY = 80, savedWinW = 700, savedWinH = 700;
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.90.2"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.90.3"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
 
 // ============================ v1.83: resolution ============================
 // The rework (plan: Resolution_Rework_Plan_v1.83.md, Rev 3 + Rev 4
@@ -1368,7 +1368,9 @@ void OnDisplay() {
 
     RichBegin(sc.fogDensity > 0.0f, LS.lightPos[0], LS.lightPos[1], LS.lightPos[2]);
     PerfTimerBegin(PT_SCENE); // v1.48.1: the scene draw, shadow-map passes included (they are timed separately inside it)
+    gFurnArm = true; // v1.90.3: record furniture placements for the marker pass - its own flag, armed only here: PlaceRoomModel itself refuses shadow-caster draws (g_roomShadowPass), and the piece recording stays on its own arm around DrawVisiblePieceSet below
     DrawScene();
+    gFurnArm = false;
     PerfTimerEnd(PT_SCENE); // v1.48.1
     if (soloIdx >= 0) { RichEnd(); PerfTimerFrameEnd(); return; } // solo stage: no board, no pieces
     PerfTimerBegin(PT_POST); // v1.48.1: the fallback shadow passes, frame, board and pieces
@@ -2431,6 +2433,8 @@ void InitGraphics(int argc, char** argv) {
         if (pe) camPhi = camPhiT = (float)atof(pe);
         const char* te = getenv("STAUNTON_THETA"); // v1.90.1: hull validation covers azimuth as well as elevation
         if (te) camTheta = camThetaT = (float)atof(te);
+        const char* de = getenv("STAUNTON_DIST"); // v1.90.3: the furniture-occlusion verification runs this fixture at the minimum orbit distance, where the lounge chair crosses the near squares (the owner's bug report was a close camera)
+        if (de) camDist = camDistT = (float)atof(de);
     }
 #endif
 #ifdef TESTV120

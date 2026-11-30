@@ -127,6 +127,25 @@ static bool LoadRoomModel(const char* objPath, RoomModel& out) {
     out.bc[2] = (minZ + maxZ) * 0.5f;
     { float dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
       out.br = 0.5f * sqrtf(dx * dx + dy * dy + dz * dz); }
+    { // v1.90.3: marker-pass support points - the extreme vertex in each of 160
+      // Fibonacci-sphere directions, the same construction LoadObjHull uses for
+      // the piece models, so a furniture hull inscribes its model exactly the
+      // way a piece hull inscribes its piece (the pass inflates by 3 px)
+        const int DIRS = 160;
+        out.hullPts.clear();
+        for (int i = 0; i < DIRS; i++) {
+            double yy = 1.0 - (i / (double)(DIRS - 1)) * 2.0;
+            double rad = sqrt(fmax(0.0, 1.0 - yy * yy));
+            double th = i * 2.39996322972865332;
+            double dx = cos(th) * rad, dz = sin(th) * rad;
+            float best = -1e30f; size_t bi = 0;
+            for (size_t j = 0; j < vs.size(); j++) {
+                float d = (float)(vs[j][0] * dx + vs[j][1] * yy + vs[j][2] * dz);
+                if (d > best) { best = d; bi = j; }
+            }
+            out.hullPts.push_back(vs[bi][0]); out.hullPts.push_back(vs[bi][1]); out.hullPts.push_back(vs[bi][2]);
+        }
+    }
     for (map<string, vector<array<Idx, 3> > >::iterator it = groupTris.begin(); it != groupTris.end(); ++it) {
         RoomGroup g; g.list = 0; g.tex = 0; g.texNor = 0; g.texArm = 0; g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
         map<string, RoomGroup>::iterator mi = mats.find(it->first);
@@ -543,6 +562,23 @@ void ContactShadow(float x, float z, float y, float sx, float sz, float lx, floa
     glEnable(GL_LIGHTING);
 }
 
+static const char* FurnModelName(const RoomModel& m) { // STAUNTON_FURN_DEBUG: identify a placement's model
+    struct E { const RoomModel* p; const char* n; };
+    static const E tab[] = {
+        {&rmTable, "table"}, {&rmArmchair, "armchair"}, {&rmShelf, "shelf"}, {&rmLamp, "lamp"}, {&rmBooks, "books"},
+        {&rmFrame, "frame"}, {&rmClock, "clock"}, {&rmSideTable, "sidetable"}, {&rmVase, "vase"},
+        {&rmChairMid, "chairmid"}, {&rmChairCn, "chaircn"}, {&rmChairMod, "chairmod"}, {&rmLampMod, "lampmod"}, {&rmShelf01, "shelf01"},
+        {&rmKLounge, "klounge"}, {&rmKChair, "kchair"}, {&rmKShelf, "kshelf"}, {&rmKTable, "ktable"}, {&rmKLamp, "klamp"},
+        {&rmKBooks, "kbooks"}, {&rmKCeiling, "kceiling"}, {&rmKSideTable, "ksidetable"}, {&rmKPlant, "kplant"}, {&rmKSofa, "ksofa"},
+        {&rmKDesk, "kdesk"}, {&rmKDeskChair, "kdeskchair"}, {&rmKLaptop, "klaptop"}, {&rmKRadio, "kradio"}, {&rmKTrash, "ktrash"},
+        {&rmKCoffee, "kcoffee"}, {&rmKRug, "krug"},
+        {&rmGTree, "gtree"}, {&rmGTree2, "gtree2"}, {&rmGBush, "gbush"}, {&rmGBushLg, "gbushlg"}, {&rmGFlower, "gflower"},
+        {&rmGFlower2, "gflower2"}, {&rmGFlower3, "gflower3"}, {&rmGGrass, "ggrass"}, {&rmGRock, "grock"}, {&rmGFence, "gfence"},
+    };
+    for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) if (tab[i].p == &m) return tab[i].n;
+    return "?";
+}
+
 // place a room model: position at its floor point, yaw, per-axis scale
 void PlaceRoomModel(const RoomModel& m, float x, float y, float z, float yawDeg, float sx, float sy, float sz) {
     if (!m.ok) return;
@@ -551,7 +587,7 @@ void PlaceRoomModel(const RoomModel& m, float x, float y, float z, float yawDeg,
         glRotatef(yawDeg, 0, 1, 0);
         glScalef(sx, sy, sz);
         glTranslatef(-m.cx, 0, -m.cz);
-        if (!CullSkipLocal(m.bc, m.br)) DrawRoomModel(m); // v1.49: the full placement transform is on the stack, so the model's own bounding sphere is tested exactly where it would be drawn (a no-op unless the tight cull box is armed)
+        if (!CullSkipLocal(m.bc, m.br)) { if (gFurnArm && !g_roomShadowPass) { { static int fdN = 0; const char* fe = getenv("STAUNTON_FURN_DEBUG"); if (fe && fe[0] == '1' && fdN < 60) { fdN++; printf("[furnrec] %s at (%.2f, %.2f, %.2f) scale (%.2f, %.2f, %.2f)\n", FurnModelName(m), (double)x, (double)y, (double)z, (double)sx, (double)sy, (double)sz); fflush(stdout); } } MarkersRecordFurniture(m); } DrawRoomModel(m); } // v1.49: the full placement transform is on the stack, so the model's own bounding sphere is tested exactly where it would be drawn (a no-op unless the tight cull box is armed); v1.90.3: record the placement for the marker pass - visible pass only, never a shadow caster (g_roomShadowPass), and only when the model is actually drawn (not culled)
     glPopMatrix();
 }
 

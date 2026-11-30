@@ -1081,6 +1081,13 @@ bool gMarkersSuppress = false;
 namespace {
 struct PieceRec { int code; int geo; float mv[16]; };
 vector<PieceRec> gRecs;
+// v1.90.3: furniture records for the marker pass - the room models a marker
+// must also respect (owner report on v1.90.2: quiet discs painted over a
+// lounge chair standing between the camera and the board). A record is one
+// PlaceRoomModel placement in the visible pass: the model's support points
+// plus the exact modelview it was drawn with.
+struct FurnRec { const vector<float>* pts; float mv[16]; };
+vector<FurnRec> gFurnRecs;
 GLdouble gCapMV[16], gCapProj[16];
 GLint gCapVP[4] = {0, 0, 0, 0};
 bool gCapValid = false;
@@ -1157,6 +1164,19 @@ void HullAddLatheVerts(vector<float>& s, const float prof[][2], int n) {
         }
 }
 } // namespace
+
+// v1.90.3: the furniture recording entry points live at global scope (declared
+// in Staunton.h) - scenes.cpp arms nothing itself, but PlaceRoomModel calls
+// MarkersRecordFurniture and main.cpp sets gFurnArm; the record store above
+// (gFurnRecs) stays file-local to this translation unit.
+bool gFurnArm = false;
+void MarkersRecordFurniture(const RoomModel& m) {
+    if (m.hullPts.empty()) return;
+    FurnRec r;
+    r.pts = &m.hullPts;
+    glGetFloatv(GL_MODELVIEW_MATRIX, r.mv);
+    gFurnRecs.push_back(r);
+}
 
 // Support-point hull set for one OBJ: for each of 160 Fibonacci-sphere
 // directions, the vertex farthest along it (a true hull vertex). The
@@ -1298,6 +1318,7 @@ void MarkersCaptureWorld() {
     for (int i = 0; i < 4; i++) gCapVP[i] = vp[i];
     gCapValid = true;
     gRecs.clear(); // a record whose pass never ran dies with its frame
+    gFurnRecs.clear(); // v1.90.3: same rule for the furniture records
 }
 
 double MarkersPassAvgUs() { return gMarkerUsFrames > 0 ? gMarkerUsTotal / (double)gMarkerUsFrames : 0.0; }
@@ -1417,6 +1438,30 @@ void MatMulD(const GLdouble* a, const GLdouble* b, GLdouble* out) { // out = a *
             for (int k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
             out[c * 4 + r] = s;
         }
+}
+bool MatInvD(const GLdouble* m, GLdouble* out) { // general 4x4 inverse (cofactor), column-major - v1.90.3, for the furniture board-space transform
+    double inv[16];
+    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+    double det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    if (det == 0.0) return false;
+    det = 1.0 / det;
+    for (int i = 0; i < 16; i++) out[i] = inv[i] * det;
+    return true;
 }
 bool ProjectPt(double ox, double oy, double oz, const GLdouble* comb, float& sx, float& sy) {
     double cx = comb[0] * ox + comb[4] * oy + comb[8] * oz + comb[12];
@@ -1704,6 +1749,8 @@ void DrawMarkersPass() {
     double t0 = PassNowUs();
     vector<PieceRec> recs;
     recs.swap(gRecs); // consume this frame's records whatever happens next
+    vector<FurnRec> frecs;
+    frecs.swap(gFurnRecs); // v1.90.3: the furniture placements, consumed the same way
     if (!gCapValid || gMarkersSuppress || NoMarkersEnv()) return;
     static bool fbReady = false;
     if (!fbReady) { BuildFallbackHulls(); fbReady = true; }
@@ -1751,8 +1798,67 @@ void DrawMarkersPass() {
         hulls.push_back(h);
         if (gValidateArmed && !gValidateDone && glutGet(GLUT_ELAPSED_TIME) > 2000) ValidateInstance(recs[i], h, combD); // v1.90.1: complete-geometry containment test against this very hull
     }
+    // ---- v1.90.3: furniture hulls, the same construction as the piece hulls,
+    // each keeping its support points' screen positions and eye depths. A
+    // furniture hull clips a square's markers only when the LOCAL depth gate
+    // (in the per-square clip-list build below) finds the furniture actually
+    // in front of that square: furniture behind the board - shelves, the far
+    // lounge - can never take a marker down, and furniture in front clips
+    // exactly like a piece does. ----
+    vector<Hull2D> furnHulls;
+    vector<float> furnNear;
+    vector<int> furnSrc; // v1.90.3 diagnostic: which record built each hull
+    GLdouble invCapD[16];
+    bool invOk = MatInvD(gCapMV, invCapD); // v1.90.3: world -> board space, for the marker-plane filter below
+    vector<vector<array<float, 3>>> furnPts; // v1.90.3: per-hull support points in screen space (x, y, eye depth) - the depth gate is LOCAL (see the clip-list build below), so the points are kept, not just the nearest depth
+    for (size_t i = 0; i < frecs.size(); i++) {
+        bool dup = false;
+        for (size_t j = 0; j < i; j++)
+            if (frecs[j].pts == frecs[i].pts && memcmp(frecs[j].mv, frecs[i].mv, sizeof(frecs[i].mv)) == 0) { dup = true; break; }
+        if (dup) continue;
+        const vector<float>* pts = frecs[i].pts;
+        GLdouble mvD[16], combD[16], boardMvD[16];
+        for (int k = 0; k < 16; k++) mvD[k] = frecs[i].mv[k];
+        MatMulD(gCapProj, mvD, combD);
+        MatMulD(invCapD, mvD, boardMvD); // this record's points in board space (the marker plane is y = 0 there)
+        vector<pair<float, float>> sp;
+        vector<array<float, 3>> sp3;
+        float nearD = 1e30f;
+        for (size_t k = 0; k + 2 < pts->size(); k += 3) {
+            // v1.90.3 marker-plane filter: the camera always orbits above the
+            // board plane, so a sightline to a marker (which lies ON the
+            // plane) never dips below it - a furniture point below the plane
+            // can therefore never occlude a marker, whatever its hull does in
+            // projection. Only above-plane points enter the hull: the rug and
+            // the board's own support tables (entirely below) vanish, and a
+            // chair contributes exactly the part that can cover a marker -
+            // its back above the board's surface.
+            if (invOk) {
+                double by = boardMvD[1] * (*pts)[k] + boardMvD[5] * (*pts)[k + 1] + boardMvD[9] * (*pts)[k + 2] + boardMvD[13];
+                if (by < -0.02) continue;
+            }
+            double ez = mvD[2] * (*pts)[k] + mvD[6] * (*pts)[k + 1] + mvD[10] * (*pts)[k + 2] + mvD[14];
+            if ((float)(-ez) < nearD) nearD = (float)(-ez);
+            float sx, sy;
+            if (ProjectPt((*pts)[k], (*pts)[k + 1], (*pts)[k + 2], combD, sx, sy)) { sp.push_back(make_pair(sx, sy)); sp3.push_back({sx, sy, (float)(-ez)}); }
+        }
+        if (sp.size() < 3) continue;
+        if (nearD < 1.5f) continue; // the camera is inside (or grazing) this furniture - the near lounge at minimum orbit distance is the case in point: its support points surround the camera and project wildly, so its "hull" is not a silhouette and must not clip anything
+        Hull2D h;
+        h.p = ConvexHull2D(InflateHull(ConvexHull2D(sp), 3.0f));
+        h.mnx = h.mny = 1e30f; h.mxx = h.mxy = -1e30f;
+        for (size_t k = 0; k < h.p.size(); k++) {
+            h.mnx = fminf(h.mnx, h.p[k].first); h.mxx = fmaxf(h.mxx, h.p[k].first);
+            h.mny = fminf(h.mny, h.p[k].second); h.mxy = fmaxf(h.mxy, h.p[k].second);
+        }
+        furnHulls.push_back(h);
+        furnNear.push_back(nearD);
+        furnPts.push_back(sp3);
+        furnSrc.push_back((int)i);
+    }
     gLastHulls.clear();
     for (size_t i = 0; i < hulls.size(); i++) gLastHulls.push_back(hulls[i].p);
+    for (size_t i = 0; i < furnHulls.size(); i++) gLastHulls.push_back(furnHulls[i].p); // the A/B dump's hulls.txt covers the furniture too, so the silhouette gate measures marker paint inside them as well
     if (gValidateArmed && !gValidateDone && glutGet(GLUT_ELAPSED_TIME) > 2000) {
         gValidateDone = true;
         const char* gn[4] = {"base", "lo", "hi", "fallback"};
@@ -1798,6 +1904,8 @@ void DrawMarkersPass() {
     }
 
     // ---- record the plan for the capture diagnostics ----
+    float sqDepth[64] = {0}; // v1.90.3: eye-space depth of each square's centre, for the furniture depth gate
+    float sqBox[64][4];      // v1.90.3: each square's screen bbox (minx, miny, maxx, maxy), for the gate's locality test
     {
         float my0 = (settings.quality == 2) ? 0.016f : 0.004f;
         for (int sq = 0; sq < 64; sq++) {
@@ -1806,9 +1914,59 @@ void DrawMarkersPass() {
             gPlanAccent[sq] = (lastMoveFrom >= 0 && (sq == lastMoveFrom || sq == lastMoveTo));
             float px, py;
             if (ProjectPt(sq % 8 - 4 + 0.5f, my0, sq / 8 - 4 + 0.5f, gCapComb, px, py)) { gSqX[sq] = px; gSqY[sq] = py; }
+            double bx = sq % 8 - 4 + 0.5, bz = sq / 8 - 4 + 0.5;
+            sqDepth[sq] = (float)(-(gCapMV[2] * bx + gCapMV[6] * my0 + gCapMV[10] * bz + gCapMV[14]));
+            float mnx = 1e30f, mny = 1e30f, mxx = -1e30f, mxy = -1e30f;
+            for (int c = 0; c < 4; c++) {
+                float cx2, cy2;
+                if (ProjectPt(sq % 8 - 4 + (c & 1), my0, sq / 8 - 4 + ((c & 2) ? 1 : 0), gCapComb, cx2, cy2)) {
+                    mnx = fminf(mnx, cx2); mxx = fmaxf(mxx, cx2); mny = fminf(mny, cy2); mxy = fmaxf(mxy, cy2);
+                }
+            }
+            if (mnx > mxx) { mnx = gSqX[sq] - 40; mxx = gSqX[sq] + 40; mny = gSqY[sq] - 40; mxy = gSqY[sq] + 40; } // a corner behind the camera: fall back to a centre box
+            sqBox[sq][0] = mnx; sqBox[sq][1] = mny; sqBox[sq][2] = mxx; sqBox[sq][3] = mxy;
         }
         gPlanValid = true;
     }
+
+    // ---- v1.90.3: per-square clip lists - every piece hull, plus the
+    // furniture hulls that pass this square's LOCAL depth gate: a furniture
+    // hull is admitted only if one of its own support points projects over
+    // this square's screen area (bbox grown by 48 px, so a part covering a
+    // marker at the square's edge counts) at a depth nearer than the
+    // square's centre (by 5 cm in board units). A global nearest-depth test
+    // is NOT enough for furniture: the rug's near edge is nearer than the
+    // far squares, yet the rug never covers them - its hull bridges over
+    // the board in projection while its surface stays beneath it. Locality
+    // in both screen space and depth is what makes the gate mean
+    // "this furniture is in front of this square, here". ----
+    vector<Hull2D> sqClip[64];
+    vector<int> sqAdmit[64]; // v1.90.3 diagnostic bookkeeping: which furniture hulls each square's clip list admitted
+    for (int sq = 0; sq < 64; sq++) {
+        bool has = laneI[sq] != L_NONE || laneO[sq] != O_NONE || quietDisc[sq] || underGlow[sq]
+                || (lastMoveFrom >= 0 && (sq == lastMoveFrom || sq == lastMoveTo));
+        if (!has) continue;
+        sqClip[sq] = hulls;
+        for (size_t f = 0; f < furnHulls.size(); f++) {
+            bool admit = false;
+            for (size_t k = 0; k < furnPts[f].size(); k++) {
+                const array<float, 3>& P = furnPts[f][k];
+                if (P[0] >= sqBox[sq][0] - 48 && P[0] <= sqBox[sq][2] + 48 && P[1] >= sqBox[sq][1] - 48 && P[1] <= sqBox[sq][3] + 48
+                    && P[2] < sqDepth[sq] - 0.05f) { admit = true; break; }
+            }
+            if (admit) { sqClip[sq].push_back(furnHulls[f]); sqAdmit[sq].push_back((int)f); }
+        }
+    }
+    { static bool fdInit = false, fdOn = false; // STAUNTON_FURN_DEBUG=1: one frame's furniture gate record (inert otherwise, like the other STAUNTON_* diagnostics)
+      if (!fdInit) { fdInit = true; const char* e = getenv("STAUNTON_FURN_DEBUG"); fdOn = (e && e[0] == '1'); }
+      if (fdOn) { static bool fdDone = false;
+        if (!fdDone && glutGet(GLUT_ELAPSED_TIME) > 2000) { fdDone = true;
+          printf("[furndebug] records=%d hulls=%d\n", (int)frecs.size(), (int)furnHulls.size());
+          for (size_t f = 0; f < furnHulls.size(); f++) printf("[furndebug] hull %d (rec %d) near=%.3f bbox=(%.0f,%.0f)-(%.0f,%.0f)\n", (int)f, furnSrc[f], (double)furnNear[f], (double)furnHulls[f].mnx, (double)furnHulls[f].mny, (double)furnHulls[f].mxx, (double)furnHulls[f].mxy);
+          for (int sq = 0; sq < 64; sq++) if (!sqAdmit[sq].empty())
+            { printf("[furndebug] sq %d depth=%.3f admits:", sq, (double)sqDepth[sq]); for (size_t k = 0; k < sqAdmit[sq].size(); k++) printf(" %d", sqAdmit[sq][k]); printf("\n"); }
+          fflush(stdout);
+        } } }
 
     // ---- GL state: display-space ortho, everything saved and restored (brief v4 section 5) ----
     float my = (settings.quality == 2) ? 0.016f : 0.004f; // the marker height offset, preserved
@@ -1857,7 +2015,7 @@ void DrawMarkersPass() {
                         if (!ProjectPt(wx[k], my, wz[k], gCapComb, px, py)) { ok = false; break; }
                         v[k].x = px; v[k].y = py; v[k].a = 0.55f;
                     }
-                    if (ok) EmitPrim(v, 4, 1.0f, 0.80f, 0.42f, hulls);
+                    if (ok) EmitPrim(v, 4, 1.0f, 0.80f, 0.42f, sqClip[sqs[s]]);
                 }
             }
         }
@@ -1865,24 +2023,24 @@ void DrawMarkersPass() {
     // centre discs: the hover under-glow first (beneath), then the quiet discs at full strength
     for (int sq = 0; sq < 64; sq++) {
         float cx = sq % 8 - 4 + 0.5f, cz = sq / 8 - 4 + 0.5f;
-        if (underGlow[sq]) DrawDiscM(cx, cz, my, 0.34f, 0.93f, 0.96f, 1.00f, 0.10f, GLOW_PROF, hulls); // v1.90.1: same near-neutral white as the hover ring (one ivory family)
-        if (quietDisc[sq]) DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.82f, 0.45f, 0.60f, DISC_PROF, hulls);
+        if (underGlow[sq]) DrawDiscM(cx, cz, my, 0.34f, 0.93f, 0.96f, 1.00f, 0.10f, GLOW_PROF, sqClip[sq]); // v1.90.1: same near-neutral white as the hover ring (one ivory family)
+        if (quietDisc[sq]) DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.82f, 0.45f, 0.60f, DISC_PROF, sqClip[sq]);
     }
     // Lane I annuli (0.40-0.45), then Lane O annuli (0.45-0.50)
     for (int sq = 0; sq < 64; sq++) {
         if (laneI[sq] == L_NONE) continue;
         float cx = sq % 8 - 4 + 0.5f, cz = sq / 8 - 4 + 0.5f;
-        if (laneI[sq] == L_SELECT) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 1.0f, 0.78f, 0.36f, 0.90f, hulls);
-        else if (laneI[sq] == L_HINTFROM) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 0.45f, 0.80f, 1.00f, 0.85f, hulls); // v1.90.1: stronger, more saturated cool - the v1.90 tint (0.62,0.85,0.90) at 0.55 measured Δcool 5.0 in Rich Midnight (knight hull drops most segments; scene grade eats the rest)
-        else if (laneI[sq] == L_HOVER) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 0.93f, 0.96f, 1.00f, 0.75f, hulls); // v1.90.1: brighter, near-neutral white - Δlum must clear +8 in every scene while Δwarmth stays < +15. The warmth difference is background-driven (marker minus a cool Midnight board), so even a neutral ivory reads warm there: the v1.90 ivory (1.0,0.95,0.85) at 0.35 measured Δlum 3.9-9.9 with Midnight Rich warmth already 13.6; a warm tint at 0.60 cleared Δlum but pushed Midnight Rich warmth to 17.2; this near-neutral tint at 0.60 put warmth at -18.6..+8.7 everywhere but left scene-2 Rich Δlum at 7.0, so the alpha rises to 0.75 - both bounds then hold with margin (final numbers in the v1.90.1 report)
-        else if (laneI[sq] == -1) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 0.45f, 0.80f, 1.00f, 0.80f, hulls); // hint-to, dropped a lane (same hint family colour)
+        if (laneI[sq] == L_SELECT) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 1.0f, 0.78f, 0.36f, 0.90f, sqClip[sq]);
+        else if (laneI[sq] == L_HINTFROM) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 0.45f, 0.80f, 1.00f, 0.85f, sqClip[sq]); // v1.90.1: stronger, more saturated cool - the v1.90 tint (0.62,0.85,0.90) at 0.55 measured Δcool 5.0 in Rich Midnight (knight hull drops most segments; scene grade eats the rest)
+        else if (laneI[sq] == L_HOVER) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 0.93f, 0.96f, 1.00f, 0.75f, sqClip[sq]); // v1.90.1: brighter, near-neutral white - Δlum must clear +8 in every scene while Δwarmth stays < +15. The warmth difference is background-driven (marker minus a cool Midnight board), so even a neutral ivory reads warm there: the v1.90 ivory (1.0,0.95,0.85) at 0.35 measured Δlum 3.9-9.9 with Midnight Rich warmth already 13.6; a warm tint at 0.60 cleared Δlum but pushed Midnight Rich warmth to 17.2; this near-neutral tint at 0.60 put warmth at -18.6..+8.7 everywhere but left scene-2 Rich Δlum at 7.0, so the alpha rises to 0.75 - both bounds then hold with margin (final numbers in the v1.90.1 report)
+        else if (laneI[sq] == -1) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 0.45f, 0.80f, 1.00f, 0.80f, sqClip[sq]); // hint-to, dropped a lane (same hint family colour)
     }
     for (int sq = 0; sq < 64; sq++) {
         if (laneO[sq] == O_NONE) continue;
         float cx = sq % 8 - 4 + 0.5f, cz = sq / 8 - 4 + 0.5f;
-        if (laneO[sq] == O_CHECK) DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.92f, 0.10f, 0.05f, 0.95f, hulls);
-        else if (laneO[sq] == O_CAPTURE) DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.92f, 0.10f, 0.05f, 0.85f, hulls);
-        else if (laneO[sq] == O_HINTTO) DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.45f, 0.80f, 1.00f, 0.80f, hulls);
+        if (laneO[sq] == O_CHECK) DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.92f, 0.10f, 0.05f, 0.95f, sqClip[sq]);
+        else if (laneO[sq] == O_CAPTURE) DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.92f, 0.10f, 0.05f, 0.85f, sqClip[sq]);
+        else if (laneO[sq] == O_HINTTO) DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.45f, 0.80f, 1.00f, 0.80f, sqClip[sq]);
     }
 
     double tE1 = PassNowUs();
