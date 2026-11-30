@@ -2774,3 +2774,7 @@ Two required fixes and the validator strengthenings from the v1.89 review. (1) A
 ## v1.89.2 - persistence-validator ownership correction (30 Nov)
 
 The v1.89.1 review's one remaining item: the persistence validator's cleanup now tracks directory ownership - a dirCreated flag set only on successful exclusive creation gates the removal, the path buffer is defensively initialised, and if the working-directory restore failed (so the process may still be inside the temp dir) the directory is preserved and the failure stands instead of removing it from inside.
+
+## v1.89.3 - hit-test round-trip assertions (30 Nov)
+
+Validator-only, from the v1.89.2 push review: ValidateSettingsLayout now asserts that the centre of every row's hit band maps back to that row through PageRowAt (the function the mouse handlers actually call) - Settings rows 0-6 and Graphics rows 0-18 including Back, across sizes producing both Graphics modes, plus the two-column 8 -> 9 column seam explicitly. No production code changed.

@@ -1289,6 +1289,40 @@ static void ValidateSettingsLayout() {
     }
     settings.rich = 0; settings.boarddetail = 1;
     expectDesc(17, "A faint wood relief on the board, made from the game's own grain. Rich renderer only.", 0, 0, "Rich only");
+    // --- v1.89.3 (push-review addition): hit-test round-trips.
+    // The centre of every row's hit band must map back to that
+    // row through PageRowAt - the same function the mouse
+    // handlers call - for Settings (rows 0-6) and Graphics
+    // (rows 0-18, Back included) in both modes; the sizes
+    // below produce single-column AND two-column Graphics, so
+    // the coverage does not depend on the geometry loop.
+    if (!why[0]) {
+        const int hw[3] = {700, 1280, 1536};
+        const int hh[3] = {700, 720, 864};
+        for (int t = 0; t < 3 && !why[0]; t++)
+            for (int kind = 0; kind < 2 && !why[0]; kind++) {
+                SettingsLayout L = ComputeSettingsLayout(hw[t], hh[t], kind);
+                for (int i = 0; i < L.rows; i++) {
+                    float mx = (L.rowHitX0[i] + L.rowHitX1[i]) / 2;
+                    float gy = (L.rowBandBot[i] + L.rowBandTop[i]) / 2;
+                    int got = PageRowAt(L, mx, gy);
+                    if (got != i) {
+                        snprintf(why, sizeof(why), "hit round-trip: %s row %d centre at %dx%d mapped to %d", kind == 0 ? "Settings" : "Graphics", i, hw[t], hh[t], got);
+                        break;
+                    }
+                }
+            }
+        if (!why[0]) { // the two-column 8 -> 9 column seam, explicitly
+            SettingsLayout L = ComputeSettingsLayout(1536, 864, 1);
+            if (L.mode != 1) snprintf(why, sizeof(why), "hit round-trip: 1536x864 Graphics is not two-column");
+            else {
+                float mx8 = (L.rowHitX0[8] + L.rowHitX1[8]) / 2, gy8 = (L.rowBandBot[8] + L.rowBandTop[8]) / 2;
+                float mx9 = (L.rowHitX0[9] + L.rowHitX1[9]) / 2, gy9 = (L.rowBandBot[9] + L.rowBandTop[9]) / 2;
+                if (PageRowAt(L, mx8, gy8) != 8 || PageRowAt(L, mx9, gy9) != 9)
+                    snprintf(why, sizeof(why), "hit round-trip: the two-column 8/9 seam does not map back");
+            }
+        }
+    }
     if (why[0]) printf("[settings-layout] branches FAIL: %s\n", why);
 
     // --- worst-case content under fixtures ---
@@ -2288,7 +2322,7 @@ void DrawMenu() {
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
-    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.89.2");
+    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton v1.89.3");
     EndOverlay();
 }
 
