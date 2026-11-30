@@ -375,7 +375,7 @@ float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 
 bool fullscreenOn = false;
 int savedWinX = 80, savedWinY = 80, savedWinW = 700, savedWinH = 700;
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.90.3"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton v1.90.4"; // the window title, shared by glutCreateWindow and the focus guard's window lookup (v1.82: moved above the resolution block - GameHwnd finds the window by it)
 
 // ============================ v1.83: resolution ============================
 // The rework (plan: Resolution_Rework_Plan_v1.83.md, Rev 3 + Rev 4
@@ -2174,7 +2174,10 @@ static void BenchWindowStatus(int s) {
 // difference is the marker pass itself.
 static void WritePPM(const char* path) {
     vector<unsigned char> px((size_t)winW * winH * 3);
+    GLint packWas = 4; glGetIntegerv(GL_PACK_ALIGNMENT, &packWas); // v1.90.4: the rows below are tightly packed, so read back at alignment 1 - at the default 4, a width not divisible by 4 would come back row-padded and skew the whole image (ChatGPT v1.90.2 review, minor)
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, winW, winH, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+    glPixelStorei(GL_PACK_ALIGNMENT, packWas);
     FILE* f = fopen(path, "wb");
     if (!f) return;
     fprintf(f, "P6\n%d %d\n255\n", winW, winH);

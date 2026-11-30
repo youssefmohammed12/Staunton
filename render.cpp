@@ -1140,13 +1140,18 @@ void HullAddGlutSphere(vector<float>& s, float r, int slices, int stacks, const 
     }
 }
 void HullAddGlutCone(vector<float>& s, float baseR, float h, int slices, int stacks, const float m[16]) {
-    // glutSolidCone: rings at each stack level (radius shrinking linearly
-    // to the apex) at its slices angles, plus the base fan centre
+    // glutSolidCone is oriented along local +Z (GLUT spec): the base ring
+    // lies in the XY plane at z = 0 and the apex is at z = h. Rings at each
+    // stack level (radius shrinking linearly to the apex) at its slices
+    // angles, plus the base fan centre. (v1.90.4: this helper previously
+    // generated the cone along +Y, so the bishop-tip and knight-ear hulls
+    // pointed along an axis the rendered cones never take - the blocker in
+    // ChatGPT's v1.90.2 push review.)
     for (int i = 0; i <= stacks; i++) {
-        float t = (float)i / (float)stacks, rr = baseR * (1.0f - t), yy = h * t;
+        float t = (float)i / (float)stacks, rr = baseR * (1.0f - t), zz = h * t;
         for (int k = 0; k < slices; k++) {
             float a = (float)k * 6.2831853f / (float)slices;
-            HullXfPush(s, m, rr * cosf(a), yy, rr * sinf(a));
+            HullXfPush(s, m, rr * cosf(a), rr * sinf(a), zz);
         }
     }
     HullXfPush(s, m, 0, 0, 0);
@@ -1578,6 +1583,17 @@ void DrawDiscM(float cx, float cz, float my, float rad, float r, float g, float 
 // the honest figure for the report.
 static double PassNowUs() {
 #ifdef _WIN32
+    // v1.90.4: the calling thread's CPU time, matching the Linux branch
+    // and this function's contract - the old steady_clock read wall time,
+    // so the Windows figures billed other threads' waits to the pass
+    // (ChatGPT v1.90.2 review item 3).
+    FILETIME ct, et, kt, ut;
+    if (GetThreadTimes(GetCurrentThread(), &ct, &et, &kt, &ut)) {
+        ULARGE_INTEGER k, u;
+        k.LowPart = kt.dwLowDateTime; k.HighPart = kt.dwHighDateTime;
+        u.LowPart = ut.dwLowDateTime; u.HighPart = ut.dwHighDateTime;
+        return (double)(k.QuadPart + u.QuadPart) / 10.0;   // 100 ns units -> us
+    }
     return chrono::duration<double, micro>(chrono::steady_clock::now().time_since_epoch()).count();
 #else
     struct timespec ts;
@@ -1623,9 +1639,9 @@ void DenseConeSurf(vector<float>& s, float bx, float by, float bz, float dx, flo
             s.push_back(cx + rr * (ca * vx + sa * wx)); s.push_back(cy + rr * (ca * vy + sa * wy)); s.push_back(cz + rr * (ca * vz + sa * wz));
         }
     }
-    for (int k = 0; k < 32; k++) {   // base disc interior points
-        float a = (float)k * 6.2831853f / 32.0f;
-        s.push_back(bx + baseR * 0.5f * cosf(a)); s.push_back(by); s.push_back(bz + baseR * 0.5f * sinf(a));
+    for (int k = 0; k < 32; k++) {   // base disc interior points, in the plane perpendicular to the axis (v1.90.4: built on the same v/w basis as the rings - the old code laid the disc in the XZ plane whatever the axis was, which is only correct for a +Y cone)
+        float a = (float)k * 6.2831853f / 32.0f, ca = cosf(a), sa = sinf(a);
+        s.push_back(bx + baseR * 0.5f * (ca * vx + sa * wx)); s.push_back(by + baseR * 0.5f * (ca * vy + sa * wy)); s.push_back(bz + baseR * 0.5f * (ca * vz + sa * wz));
     }
     s.push_back(bx); s.push_back(by); s.push_back(bz);
 }
@@ -1669,8 +1685,8 @@ void BuildFallbackSamples() {   // the BuildFallbackHulls inventory as continuou
             HullKnightXf(s, 0.105f, hy, hz, white); HullKnightXf(s, -0.105f, hy, hz, white); }
         vector<float> tmp;
         DenseEllipsoid(tmp, 0, 0.10f, 0.16f, 0.075f, 0.065f, 0.13f);
-        DenseConeSurf(tmp, -0.045f, 0.46f, -0.10f, 0, 0.96593f, -0.25882f, 0.032f, 0.10f);   // ears: the actual cone surface (v1.90.2 - the old r0.075 bounding spheres overshot the exact cone hulls by up to 0.73 px at phi 10/theta 45, a sampler artifact, not a hull gap)
-        DenseConeSurf(tmp, 0.045f, 0.46f, -0.10f, 0, 0.96593f, -0.25882f, 0.032f, 0.10f);
+        DenseConeSurf(tmp, -0.045f, 0.46f, -0.10f, 0, 0.25882f, 0.96593f, 0.032f, 0.10f);   // ears: the RENDERED cone axis - glutSolidCone runs along +Z and the shape's RotX(-15) takes +Z to (0, sin15, cos15) (v1.90.4 correction: v1.90.2 sampled (0, cos15, -sin15), the axis of the WRONG +Y hull cone, so hull and validator agreed with each other while both disagreed with the rendered ear)
+        DenseConeSurf(tmp, 0.045f, 0.46f, -0.10f, 0, 0.25882f, 0.96593f, 0.032f, 0.10f);
         DenseSphereV(tmp, -0.108f, 0.36f, 0.04f, 0.018f); DenseSphereV(tmp, 0.108f, 0.36f, 0.04f, 0.018f);
         HullKnightHeadPart(s, tmp, white); }
     for (int w = 0; w < 2; w++) {
@@ -1679,7 +1695,7 @@ void BuildFallbackSamples() {   // the BuildFallbackHulls inventory as continuou
         DenseLathe(s, prof, 14);
         DenseEllipsoid(s, 0, 0.585f, 0, 0.132f, 0.198f, 0.132f);
         DenseBox(s, 0, 0.585f, dir * 0.082f, 0.13f, 0.025f, 0.06f, -32.0f);
-        DenseConeSurf(s, 0, 0.775f, 0, 0, 1, 0, 0.045f, 0.07f); DenseSphereV(s, 0, 0.855f, 0, 0.038f); }
+        DenseConeSurf(s, 0, 0.775f, 0, 0, 0, 1, 0.045f, 0.07f); DenseSphereV(s, 0, 0.855f, 0, 0.038f); }   // tip cone axis (0,0,1): glutSolidCone is +Z and BishopShape applies no rotation (v1.90.4 - v1.90.2 sampled +Y, the wrong hull axis)
     {   vector<float>& s = gFallbackSamples[QUEEN][0];
         const float (*prof)[2] = QUEEN_PROF;
         DenseLathe(s, prof, 16);
@@ -1977,6 +1993,8 @@ void DrawMarkersPass() {
     GLint vpNow[4];
     glGetIntegerv(GL_VIEWPORT, vpNow);
     GLfloat curCol[4]; glGetFloatv(GL_CURRENT_COLOR, curCol); // the brief's state contract names the current colour explicitly: saved here, restored after the draw (the batch itself colours per-vertex and never touches it)
+    GLint blendSrc = GL_SRC_ALPHA, blendDst = GL_ONE_MINUS_SRC_ALPHA; glGetIntegerv(GL_BLEND_SRC, &blendSrc); glGetIntegerv(GL_BLEND_DST, &blendDst); // v1.90.4: the pass sets its own blend factors below, so the incoming pair is saved and restored like the rest (ChatGPT v1.90.2 review item 2)
+    GLboolean depthMaskWas = GL_TRUE; glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMaskWas); // v1.90.4: same for the depth mask - it was previously restored to a hard-coded GL_TRUE
     bool vpChanged = !(vpNow[0] == 0 && vpNow[1] == 0 && vpNow[2] == winW && vpNow[3] == winH);
     if (vpChanged) glViewport(0, 0, winW, winH);
     glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, winW, 0, winH, -1, 1);
@@ -2047,7 +2065,8 @@ void DrawMarkersPass() {
     FlushMarkerBatch(); // one draw call for every surviving primitive, in plan order
     gDrawUsTotal += PassNowUs() - tE1;
     glColor4fv(curCol); // current colour restored (see the save at state setup)
-    glDepthMask(GL_TRUE);
+    glDepthMask(depthMaskWas); // v1.90.4: the incoming mask, not a hard-coded GL_TRUE
+    glBlendFunc((GLenum)blendSrc, (GLenum)blendDst); // v1.90.4: the incoming blend factors
     if (!wasBlend) glDisable(GL_BLEND);
     if (wasFog) glEnable(GL_FOG);
     if (wasDepth) glEnable(GL_DEPTH_TEST);
