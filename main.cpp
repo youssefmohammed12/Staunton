@@ -1230,7 +1230,13 @@ static int ResEnterFullscreenMode() {
 // mandatory capture) is a failure, never permission to proceed.
 static bool ResLeaveFullscreenMode() {
 #ifdef _WIN32
-    if (!gFsModeApplied) return true;
+    if (!gFsModeApplied) {
+        if (gRecovery.active) {
+            ResRecoveryTick();
+            if (gRecovery.active) { ResSetStatus("Could not restore your display resolution - still fullscreen. Try again."); return false; }
+        }
+        return true;
+    }
     auto it = gOrigModes.find(gFsDevice);
     if (it == gOrigModes.end()) { ResSetStatus("Could not restore your display resolution - still fullscreen. Try again."); return false; }
     if (gRecovery.active && gRecovery.device == gFsDevice) ResRecoveryTick(); // one immediate retry of an outstanding recovery target before the leave's own restore

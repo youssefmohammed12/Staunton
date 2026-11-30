@@ -86,12 +86,16 @@ int themeIndex = 0;
 bool reviewing = false;
 int reviewPly = -1;
 GameState liveBackup;
+bool liveGameOverBackup = false;
+string liveGameResultBackup = "*";
+string liveStatusBackup;
 void ExitReview();
 void HintInvalidate(); // v1.84 (E3): defined with the hint worker below - declared here for the position-changing paths above it
 int EvalBoard(const GameState& s);
 
 // v1.5: resign + draw-offer state
 bool resignArmed = false;
+bool resignArmWhite = false;
 int resignArmUntilMs = 0;
 bool drawOfferPending = false;
 bool drawOfferByWhite = false;
@@ -551,7 +555,9 @@ void Undo() {
         lastMoveFrom = SquareFromName(co, 0);
         lastMoveTo = SquareFromName(co, 2);
     } else lastMoveFrom = lastMoveTo = -1;
+    started = !moveLog.empty();
     EvaluateEnd();
+    if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
     glutPostRedisplay();
 }
 
@@ -833,11 +839,12 @@ struct GameSnap {
     vector<Move> currentLegal;
     bool gameOver, started, promoPending, aiPending, aiAfterAnim;
     bool reviewing, resignArmed, drawOfferPending, clocksOn;
-    string statusText, hintText; float aiWait;
+    string statusText, hintText, gameResult; float aiWait;
     int hintFrom, hintTo;
     int selectedFrom, lastMoveFrom, lastMoveTo, reviewPly, lastDrawDeclinePly, activeTc;
     AnimState anim; CapFlight capFlight;
     GameState liveBackup; // v1.53 (review): one field beyond ParsePGN's set - the suite's own review step overwrites liveBackup via EnterReview, so an owner who launched the tests mid-review would otherwise get the scratch game back when exiting review
+    bool liveGameOverBackup; string liveGameResultBackup, liveStatusBackup;
 };
 GameSnap g_gameSnap;
 bool g_gameSnapValid = false;
@@ -850,11 +857,12 @@ void GameSnapshotSave() {
     g_gameSnap.gameOver = gameOver; g_gameSnap.started = started; g_gameSnap.promoPending = promoPending;
     g_gameSnap.aiPending = aiPending; g_gameSnap.aiAfterAnim = aiAfterAnim;
     g_gameSnap.reviewing = reviewing; g_gameSnap.resignArmed = resignArmed; g_gameSnap.drawOfferPending = drawOfferPending;
-    g_gameSnap.clocksOn = clocksOn; g_gameSnap.statusText = statusText; g_gameSnap.aiWait = aiWait;
+    g_gameSnap.clocksOn = clocksOn; g_gameSnap.statusText = statusText; g_gameSnap.gameResult = gameResult; g_gameSnap.aiWait = aiWait;
     g_gameSnap.selectedFrom = selectedFrom; g_gameSnap.lastMoveFrom = lastMoveFrom; g_gameSnap.lastMoveTo = lastMoveTo;
     g_gameSnap.reviewPly = reviewPly; g_gameSnap.lastDrawDeclinePly = lastDrawDeclinePly; g_gameSnap.activeTc = activeTc;
     g_gameSnap.anim = anim; g_gameSnap.capFlight = capFlight;
     g_gameSnap.liveBackup = liveBackup;
+    g_gameSnap.liveGameOverBackup = liveGameOverBackup; g_gameSnap.liveGameResultBackup = liveGameResultBackup; g_gameSnap.liveStatusBackup = liveStatusBackup;
     g_gameSnap.hintFrom = hintFrom; g_gameSnap.hintTo = hintTo; g_gameSnap.hintText = hintText;
     g_gameSnapValid = true;
 }
@@ -867,11 +875,12 @@ bool GameSnapshotRestore() {
     gameOver = g_gameSnap.gameOver; started = g_gameSnap.started; promoPending = g_gameSnap.promoPending;
     aiPending = g_gameSnap.aiPending; aiAfterAnim = g_gameSnap.aiAfterAnim;
     reviewing = g_gameSnap.reviewing; resignArmed = g_gameSnap.resignArmed; drawOfferPending = g_gameSnap.drawOfferPending;
-    clocksOn = g_gameSnap.clocksOn; statusText = g_gameSnap.statusText; aiWait = g_gameSnap.aiWait;
+    clocksOn = g_gameSnap.clocksOn; statusText = g_gameSnap.statusText; gameResult = g_gameSnap.gameResult; aiWait = g_gameSnap.aiWait;
     selectedFrom = g_gameSnap.selectedFrom; lastMoveFrom = g_gameSnap.lastMoveFrom; lastMoveTo = g_gameSnap.lastMoveTo;
     reviewPly = g_gameSnap.reviewPly; lastDrawDeclinePly = g_gameSnap.lastDrawDeclinePly; activeTc = g_gameSnap.activeTc;
     anim = g_gameSnap.anim; capFlight = g_gameSnap.capFlight;
     liveBackup = g_gameSnap.liveBackup;
+    liveGameOverBackup = g_gameSnap.liveGameOverBackup; liveGameResultBackup = g_gameSnap.liveGameResultBackup; liveStatusBackup = g_gameSnap.liveStatusBackup;
     hintFrom = g_gameSnap.hintFrom; hintTo = g_gameSnap.hintTo; hintText = g_gameSnap.hintText;
     HintInvalidate(); // v1.84 (E3): AFTER the snapshot's hint fields are restored - the restored overlay belongs to the snapshot's moment and must not reappear, and no worker result may land on the restored position
     glutPostRedisplay();
@@ -904,6 +913,9 @@ void ShowPly(int ply) {
 void EnterReview() {
     if (reviewing || moveLog.empty() || promoPending || anim.active) return;
     liveBackup = state;
+    liveGameOverBackup = gameOver;
+    liveGameResultBackup = gameResult;
+    liveStatusBackup = statusText;
     reviewing = true;
     hintFrom = hintTo = -1;
     hintText.clear();
@@ -925,6 +937,11 @@ void ExitReview() {
     } else lastMoveFrom = lastMoveTo = -1;
     HintInvalidate(); // v1.84 (E3): the live position is restored - hints computed against a reviewed position are stale
     EvaluateEnd();
+    if (liveGameOverBackup) {
+        gameOver = true;
+        gameResult = liveGameResultBackup;
+        statusText = liveStatusBackup;
+    }
 }
 
 void ReviewStep(int d) {
@@ -939,10 +956,12 @@ void ReviewStep(int d) {
 
 // ----------------------------- v1.5: resign & draw offers -----------------------------
 void Resign() {
-    if (gameOver || reviewing || promoPending) return;
+    if (gameOver || reviewing || promoPending || anim.active) return;
+    if (aiEnabled && state.wt == aiPlaysWhite) return; // cannot resign on the AI's turn
     int now = glutGet(GLUT_ELAPSED_TIME);
-    if (!resignArmed || now > resignArmUntilMs) {
+    if (!resignArmed || resignArmWhite != state.wt || now > resignArmUntilMs) {
         resignArmed = true;
+        resignArmWhite = state.wt;
         resignArmUntilMs = now + 4000;
         statusText = string(state.wt ? "White" : "Black") + " - press X again to resign";
         glutPostRedisplay();

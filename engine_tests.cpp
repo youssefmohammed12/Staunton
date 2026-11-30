@@ -631,6 +631,55 @@ int main(int, char**) {
         Check(ParsePGN("[Event \"Open [Group A]\"]\n\n1. d4 d5 *"), "A6: PGN with ']' inside quoted tag value loads");
         Check(moveLog.size() == 2, "A6: quoted-bracket tag PGN applied both moves");
     }
+    // Round 4 regressions: A1 (ExitReview preserves non-board endings), A2 (Undo AI-as-White + started), A3 (Resign guards), B1 (GameSnapshot preserves gameResult)
+    {
+        // A1: ExitReview preserves resigned ending & result
+        Restart();
+        Check(ParsePGN("1. e4 e5"), "R4 A1: setup game for resign-review test");
+        Resign(); Resign();
+        Check(gameOver && GameResult() == "0-1", "R4 A1: White resignation sets gameOver and 0-1");
+        EnterReview(); ShowPly(0); ExitReview();
+        Check(gameOver && GameResult() == "0-1" && statusText.find("resigned") != string::npos,
+              "R4 A1: ExitReview preserves resigned gameOver, 0-1 result, and statusText");
+
+        // B1: GameSnapshotSave / Restore preserves gameResult
+        GameSnapshotSave();
+        Restart();
+        Check(!gameOver && GameResult() == "*", "R4 B1: Restart clears gameResult to *");
+        Check(GameSnapshotRestore() && gameOver && GameResult() == "0-1",
+              "R4 B1: GameSnapshotRestore preserves gameOver and 0-1 gameResult");
+
+        // A2: Undo AI-as-White opening move re-arms AI and clears started
+        aiEnabled = true; aiPlaysWhite = true;
+        Restart();
+        Move e4{}; e4.from = 52; e4.to = 36;
+        DoMove(e4, true);
+        Check(started && !state.wt, "R4 A2: AI opening move sets started and switches to Black");
+        Undo();
+        Check(moveLog.empty() && !started && state.wt && aiPending,
+              "R4 A2: Undo of AI opening move clears started and re-arms aiPending for White");
+        aiEnabled = false; aiPlaysWhite = false; aiPending = false;
+
+        // A3: Resign guards (AI turn, anim.active, side-to-move change invalidates arm)
+        Restart();
+        aiEnabled = true; aiPlaysWhite = true;
+        Resign(); Resign();
+        Check(!gameOver && !resignArmed, "R4 A3: Resign ignored on AI turn");
+        aiEnabled = false; aiPlaysWhite = false;
+
+        anim.active = true;
+        Resign(); Resign();
+        Check(!gameOver && !resignArmed, "R4 A3: Resign ignored while anim.active");
+        anim.active = false;
+
+        Resign(); // arms for White
+        Check(resignArmed, "R4 A3: Resign arms for White");
+        state.wt = false; // side changed before confirmation
+        Resign();
+        Check(!gameOver && resignArmed, "R4 A3: side-to-move change re-arms for Black instead of resigning");
+        Resign();
+        Check(gameOver && GameResult() == "1-0", "R4 A3: second press on Black's turn resigns Black (1-0)");
+    }
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures;
 }

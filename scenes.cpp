@@ -288,6 +288,7 @@ void DrawRoomModel(const RoomModel& m) {
         pActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, richFlatNorTex);
         pActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, richDefArmTex);
         pActiveTexture(GL_TEXTURE0);
+        RichBindWhite();
     }
     glDisable(GL_TEXTURE_2D);
 }
@@ -381,6 +382,8 @@ void DrawShapeOnly(int code) {
             if (code > 0) glColor3f(1.0f, 0.98f, 0.94f);
             else glColor3f(0.62f, 0.58f, 0.55f);
         }
+    } else {
+        RichBindWhite();
     }
     if (lst != 0) {
         // models are baked facing +Z (Black's direction); White turns around
@@ -711,6 +714,7 @@ void SceneFloorTex(float x0, float z0, float x1, float z1, float y, GLuint tex, 
         glTexCoord2f(u, v); glVertex3f(x1, y, z1);
         glTexCoord2f(u, 0); glVertex3f(x1, y, z0);
     glEnd();
+    RichBindWhite();
     glDisable(GL_TEXTURE_2D);
 }
 
