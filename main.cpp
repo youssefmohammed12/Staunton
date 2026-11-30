@@ -263,8 +263,8 @@ bool SaveSettings() {
     // a torn file behind for the next start to half-read
     FILE* f = fopen("settings.txt.tmp", "w");
     if (!f) return false;
-    int rc = fprintf(f, "music=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\nuianim=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nautopreset=%d\nrectier=%d\nresw=%d\nresh=%d\nconfw=%d\nconfh=%d\nconfbpp=%d\nconfrate=%d\nconfmon=%s\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
-            settings.musicVol, settings.sfxVol, settings.shadows,
+    int rc = fprintf(f, "music=%d\nmusictrack=%d\nmusicauto=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\nuianim=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nautopreset=%d\nrectier=%d\nresw=%d\nresh=%d\nconfw=%d\nconfh=%d\nconfbpp=%d\nconfrate=%d\nconfmon=%s\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
+            settings.musicVol, settings.musicTrack, settings.musicAuto ? 1 : 0, settings.sfxVol, settings.shadows,
             settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0, settings.uianim ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
@@ -301,6 +301,8 @@ void LoadSettings() {
     while (fgets(line, sizeof(line), f)) {
         int v;
         if (sscanf(line, "music=%d", &v) == 1) settings.musicVol = max(0, min(100, v));
+        else if (sscanf(line, "musictrack=%d", &v) == 1) settings.musicTrack = max(0, min(MusicTrackCount() - 1, v)); // v1.91: absent in older files - the struct default (0) stands
+        else if (sscanf(line, "musicauto=%d", &v) == 1) settings.musicAuto = (v != 0); // v1.91: absent in older files - the struct default (on) stands
         else if (sscanf(line, "sfx=%d", &v) == 1) settings.sfxVol = max(0, min(100, v));
         else if (sscanf(line, "shadows=%d", &v) == 1) settings.shadows = max(0, min(2, v));
         else if (sscanf(line, "anim=%d", &v) == 1) settings.anim = (v != 0);

@@ -63,13 +63,15 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.90.9"
+#define STAUNTON_VERSION "v1.91"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
 // ------------------------------ types ------------------------------
 struct Settings {
     int musicVol = 35;
+    int musicTrack = 0; // v1.91: the menu music switcher's track index (the audio.cpp track table); clamped to [0, MusicTrackCount()-1] at load; written only after a successful switch
+    bool musicAuto = true; // v1.91: auto-play rotation (owner's ask, on by default) - advance to the next track every 3 minutes; toggled from the switcher's caption / the A key
     int sfxVol = 100;
     int shadows = 1;  // 0 off, 1 low, 2 high
     bool anim = true;
@@ -382,9 +384,26 @@ inline float SceneAnimSeconds() { // v1.66: the scene-visual animation clock (th
 float CamFactor();
 void ToggleFullscreen();
 void MusicStart();
-void MusicToggle();
-void MusicApplyVolume();
+bool MusicToggle(); // false = the device refused the transport change; musicOn is unchanged
+bool MusicApplyVolume(); // false = the device refused the new volume (live Settings adjustments report it; track commits check it as part of the load)
+void MusicAutoPoll(int nowMs); // v1.91: the auto-play rotation tick (OnTimer feeds it the elapsed clock; a no-op while muted or switched off)
+void MusicAutoRearm(); // v1.91: restart the rotation interval (called by the state-changing actions themselves: a successful MusicToggle, the auto-play toggle)
 void AudioShutdown();
+// v1.91: the Main-menu music switcher. The track table in audio.cpp
+// is the single source of truth for (file, display name). A switch
+// is transactional: the new file is parsed and format-validated
+// before the playing stream is touched, the old stream is released
+// through a checked release, and the new stream is committed in
+// the order open -> (pause, if muted) -> volume -> prepare ->
+// write. The result says exactly which of those stages decided
+// the outcome; on every failure the displayed index stays the old
+// track's.
+enum class MusSwitchResult { Switched, AbortedParse, AbortedBlocked, FailedRestored, FailedSilent, Deferred };
+int MusicTrackCount();
+const char* MusicTrackName(int i);
+int MusicActiveTrack();
+int MusicPendingTrack(); // v1.91: a deferred switch's target (the stream-age guard), or -1
+MusSwitchResult MusicSwitchTrack(int i);
 void Snd(int kind);
 Move Mk(int from, int to, int promo = 0, bool ep = false, bool ck = false, bool cq = false);
 string SquareName(int sq);

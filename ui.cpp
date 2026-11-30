@@ -593,8 +593,13 @@ const int PAUSE_ROWS = 7; // v1.51: + Tests; v1.55: hidden with the main menu's 
 // through these helpers; the actions themselves are unchanged.
 const int MAIN_STOPS = 7;
 const int NEWGAME_STOPS = 8;
+// v1.91: the Main page's music switcher is a focus stop of its
+// own, below the rows - MAIN_STOPS stays the row count, and the
+// keyboard count adds the music stop.
+const int MAIN_MUSIC_STOP = 7;
+static int musPopDir = 0, musPopStartMs = 0; // the switcher's arrow pop (the setting rows have their own)
 
-int MenuStopCount() { return menuPage == MenuPage::Main ? MAIN_STOPS : NEWGAME_STOPS; }
+int MenuStopCount() { return menuPage == MenuPage::Main ? MAIN_STOPS + 1 : NEWGAME_STOPS; }
 int& MenuSelRef() { return menuPage == MenuPage::Main ? mainMenuSel : newGameSel; }
 
 bool MenuRowIsSetting(int i) { return menuPage == MenuPage::NewGame && i >= 2 && i <= 6; }
@@ -636,9 +641,55 @@ void MenuSetLook(bool wantRich) {
     glutPostRedisplay();
 }
 
+// v1.91: step the menu music switcher. A successful switch
+// persists through the checked SaveSettings; a save failure
+// keeps the new track for the session and says so, rather than
+// claiming the choice was saved (the brief's persistence rule).
+// Every other outcome names itself on the status line.
+void MusicStepTrack(int dir) {
+    if (dir == 0) return;
+    musPopDir = dir; musPopStartMs = glutGet(GLUT_ELAPSED_TIME);
+    // rapid stepping continues from a deferred switch's target,
+    // so two quick presses still land two tracks away
+    int base = MusicPendingTrack() >= 0 ? MusicPendingTrack() : MusicActiveTrack();
+    int next = (base + dir + MusicTrackCount()) % MusicTrackCount();
+    MusSwitchResult r = MusicSwitchTrack(next);
+    switch (r) {
+        case MusSwitchResult::Switched:
+            // v1.91 review fix: a successful switch + save clears
+            // any stale error an earlier attempt left on the line
+            if (!SaveSettings()) menuStatus = "music choice could not be saved";
+            else menuStatus.clear();
+            break;
+        case MusSwitchResult::Deferred:
+            // accepted: the stream-age guard holds it for a few
+            // hundred ms; the poll executes and persists it there
+            menuStatus.clear();
+            break;
+        case MusSwitchResult::AbortedParse: menuStatus = "that track could not be read"; break;
+        case MusSwitchResult::AbortedBlocked: menuStatus = "music output is stuck - restart the game"; break;
+        case MusSwitchResult::FailedRestored: menuStatus = "switch failed - previous track restored"; break;
+        case MusSwitchResult::FailedSilent: menuStatus = "switch failed - music stopped"; break;
+    }
+    glutPostRedisplay();
+}
+
+// v1.91: the auto-play toggle (the switcher's caption row, or
+// the A key while the music stop is focused). Persisted like
+// the track choice; the caption itself shows the new state, so
+// the only status text is a save failure.
+void MusicAutoToggle() {
+    settings.musicAuto = !settings.musicAuto;
+    MusicAutoRearm(); // the toggle itself restarts the interval - enabling never fires late (review fix)
+    if (!SaveSettings()) menuStatus = "auto-play choice could not be saved";
+    else if (menuStatus == "auto-play choice could not be saved") menuStatus.clear();
+    glutPostRedisplay();
+}
+
 void MenuAdjust(int dir) {
     if (menuPage == MenuPage::Main) {
         if (mainMenuSel == 0) MenuSetLook(dir > 0); // the Look group: Left = Classic, Right = Rich
+        else if (mainMenuSel == MAIN_MUSIC_STOP) MusicStepTrack(dir); // v1.91: Left/Right step tracks
         return;
     }
     arrowPopRow = newGameSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
@@ -676,6 +727,7 @@ void MenuActivate() {
             case 4: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; break;
             case 5: controlsReturn = 0; ui = UI_CONTROLS; break;
             case 6: ShutdownGame(); exit(0); break; // v1.82: the central shutdown (display restoration + AI) replaces the direct call on every quit path
+            case MAIN_MUSIC_STOP: MusicStepTrack(1); break; // v1.91: Enter advances to the next track, like the setting rows
         }
     } else {
         switch (newGameSel) {
@@ -725,7 +777,12 @@ string SettingsRowLabel(int i) {
 void SettingsAdjust(int dir) {
     arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     switch (settingsSel) {
-        case 0: settings.musicVol = max(0, min(100, settings.musicVol + dir * 5)); MusicApplyVolume(); break;
+        case 0: { // v1.91 review fix: a refused volume reverts the row - displayed and saved stay what the device plays; DrawSettings renders the note, and a later accepted adjustment clears it
+            int prevVol = settings.musicVol;
+            settings.musicVol = max(0, min(100, settings.musicVol + dir * 5));
+            if (!MusicApplyVolume()) { settings.musicVol = prevVol; menuStatus = "music volume was refused by the device"; }
+            else if (menuStatus == "music volume was refused by the device") menuStatus.clear();
+            break; }
         case 1: settings.sfxVol = max(0, min(100, settings.sfxVol + dir * 5)); break;
         case 2: settings.camSpeed = (settings.camSpeed + dir + 3) % 3; break;
         case 3: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; break;
@@ -2047,6 +2104,11 @@ struct ShellLayout {
     float rowBase[8] = { 0 };
     int stops = 0;
     float hintBase = 0, verBase = 0;
+    // v1.91 (kind 0): the music control at the screen's bottom-left
+    float musX0 = 0, musX1 = 0, musCapBase = 0, musNameBase = 0;
+    float musLeftCx = 0, musRightCx = 0, musTop = 0, musBot = 0;
+    float musNameL = 0, musNameR = 0; // the longest track name's drawn span (validator + draw share it)
+    float musRX0 = 0, musRX1 = 0; // the bottom-right fallback's span (validated, not drawn)
 };
 
 static ShellLayout ComputeShellLayout(int w, int h, int kind) {
@@ -2068,6 +2130,42 @@ static ShellLayout ComputeShellLayout(int w, int h, int kind) {
     if (kind == 0) {
         L.stops = MAIN_STOPS;
         for (int stop = 1; stop < MAIN_STOPS; stop++) L.rowBase[stop] = L.top - (240 + (stop - 1) * 36) * s;
+        // v1.91: the music control lives at the screen's
+        // bottom-left, BELOW the panel - the panel's own footer
+        // band is fully occupied (Quit tile, hint/status, version,
+        // all measured in ValidateShellLayout), so the control
+        // takes the empty strip under the panel, in the rhythm of
+        // the footer's own baselines. Its width is set by the
+        // LONGEST stepper line ("< name >"), measured with the
+        // live text backend for every track name; the caption
+        // line ("MUSIC (MUTED) - n / 5") is measured against
+        // that width in the validator.
+        L.musX0 = 28 * s;
+        L.musCapBase = 24 * s;
+        L.musNameBase = 46 * s;
+        L.musBot = L.musCapBase - 10 * s;
+        L.musTop = L.musNameBase + 19 * s;
+        float wArrow = UITextWidth("<", 13, 0);
+        float wName = 0;
+        for (int i = 0; i < MusicTrackCount(); i++) {
+            float wn = UITextWidth(MusicTrackName(i), 13, 0);
+            if (wn > wName) wName = wn;
+        }
+        // the rect carries a 26s margin inside each end, so the
+        // arrows' hit zones (MusHitTol, measured by the
+        // validator) sit inside the control, never on its edge;
+        // the name sits 16s clear of each arrow glyph, which
+        // keeps the 14s hit zones off the name's characters
+        // (v1.91 review fix: at a 10s gap the zones reached
+        // ~6s into the name). The position indicator rides the
+        // caption line, not the stepper line.
+        L.musLeftCx = L.musX0 + 26 * s;
+        L.musNameL = L.musLeftCx + wArrow / 2 + 16 * s;
+        L.musNameR = L.musNameL + wName;
+        L.musRightCx = L.musNameR + 16 * s + wArrow / 2;
+        L.musX1 = L.musRightCx + 26 * s;
+        L.musRX1 = w - 28 * s; // the bottom-right fallback: same width, mirrored
+        L.musRX0 = L.musRX1 - (L.musX1 - L.musX0);
     } else if (kind == 1) {
         L.stops = NEWGAME_STOPS;
         for (int stop = 0; stop < NEWGAME_STOPS; stop++) L.rowBase[stop] = L.top - (168 + stop * 36) * s;
@@ -2109,6 +2207,13 @@ static int ShellCardAt(const ShellLayout& L, float mx, float gy) {
 // arrow click zones inside their row and mutually exclusive,
 // and every card string within the cards' 172 px usable width,
 // measured with the live text backend.
+// v1.91: the music arrows' hit-zone half-width, shared by the
+// hit test and the layout validator so the two can never drift
+// apart. 14s against the layout's 16s name gap (plus half the
+// arrow glyph) keeps a click on the name's first or last
+// character from stepping the track (v1.91 review fix).
+static float MusHitTol(float s) { return 14 * s; }
+
 static void ValidateShellLayout(int kind, const ShellLayout& L) {
     static int seenKind[3] = { 0, 0, 0 }, seenW[3] = { 0, 0, 0 }, seenH[3] = { 0, 0, 0 };
     if (seenKind[kind] && seenW[kind] == winW && seenH[kind] == winH) return;
@@ -2138,6 +2243,37 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
                 if (UITextWidth(lines[i], 12, 0) > 172 * s + 0.5f) fail = "a card line exceeds the usable card width";
             if (!fail && UITextWidth("CLASSIC", 20, 1) + UITextWidth("Active", 12, 0) + 8 * s > 172 * s + 0.5f)
                 fail = "card title + Active marker exceed the usable width";
+        }
+    }
+    if (!fail && kind == 0) {
+        // v1.91: the music control, measured like everything else
+        // here - inside the window; clear of the panel (whose
+        // lowest occupants, the hint/status and version lines,
+        // sit at py0 + 44s and py0 + 24s, so a control top at
+        // least 12s below py0 clears them, the cards and every
+        // row at once); arrow zones inside the control, mutually
+        // exclusive, and clear of the track name's drawn span
+        // (the bottom-right fallback's mirrored geometry is held
+        // to the same three checks); the caption inside the
+        // width the longest track name set; and the bottom-right
+        // fallback held to the same window bounds.
+        float mtol = MusHitTol(s);
+        if (L.musX0 < 0 || L.musX1 > winW || L.musBot < 0 || L.musTop > winH) fail = "music control escapes the window";
+        else if (L.musTop + 12 * s > L.py0) fail = "music control crowds the panel";
+        else if (L.musLeftCx - mtol < L.musX0 || L.musRightCx + mtol > L.musX1) fail = "a music arrow zone escapes the control";
+        else if (L.musLeftCx + mtol >= L.musRightCx - mtol) fail = "music arrow zones overlap";
+        else if (L.musLeftCx + mtol >= L.musNameL || L.musRightCx - mtol <= L.musNameR) fail = "a music arrow zone reaches the track name";
+        else if (UITextWidth("MUSIC (MUTED) AUTO - 5 / 5", 11, 0) > L.musX1 - L.musX0) fail = "music caption exceeds the control width";
+        else if (L.musNameBase - 10 * s <= L.musBot || L.musNameBase - 10 * s >= L.musTop) fail = "music caption band is degenerate"; // the hit test splits the control at that line
+        else if (L.musRX0 < 0 || L.musRX1 > winW) fail = "music bottom-right fallback escapes the window";
+        else {
+            // the fallback is the same control mirrored: run its
+            // arrow/name geometry through the same checks
+            float fbL = L.musRX0 + (L.musLeftCx - L.musX0), fbR = L.musRX1 - (L.musX1 - L.musRightCx);
+            float fbNL = L.musRX0 + (L.musNameL - L.musX0), fbNR = L.musRX1 - (L.musX1 - L.musNameR);
+            if (fbL - mtol < L.musRX0 || fbR + mtol > L.musRX1) fail = "a fallback arrow zone escapes its control";
+            else if (fbL + mtol >= fbR - mtol) fail = "fallback arrow zones overlap";
+            else if (fbL + mtol >= fbNL || fbR - mtol <= fbNR) fail = "a fallback arrow zone reaches the track name";
         }
     }
     if (!fail && kind == 1) {
@@ -2288,6 +2424,65 @@ static float FadeOpacityFor(int id) {
     return p < 0 ? 0 : p > 1 ? 1 : p;
 }
 
+// v1.91: the music switcher control (Main page only). Drawn from
+// the same ShellLayout rects the hit tests consume. Colours and
+// motion follow DrawMenuSettingRow: warm gold arrows, a breathing
+// nudge and a click pop while focused, the name in warm white.
+static void DrawMusicControl(const ShellLayout& L) {
+    float s = L.s;
+    bool focused = mainMenuSel == MAIN_MUSIC_STOP;
+    int now = glutGet(GLUT_ELAPSED_TIME);
+    float nudge = 0, popL = 0, popR = 0;
+    if (focused && settings.uianim) { // v1.89 pattern: motion gated, wash not
+        nudge = sinf(now * 0.006f) * 1.6f;
+        if (now - musPopStartMs < 220) {
+            float k = 1.0f - (now - musPopStartMs) / 220.0f;
+            if (musPopDir < 0) popL = -5.0f * k;
+            else if (musPopDir > 0) popR = 5.0f * k;
+        }
+    }
+    if (focused) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.72f, 0.55f, 0.25f, OpA(0.16f));
+        glBegin(GL_QUADS);
+            glVertex2f(L.musX0, L.musBot); glVertex2f(L.musX1, L.musBot);
+            glVertex2f(L.musX1, L.musTop); glVertex2f(L.musX0, L.musTop);
+        glEnd();
+        glDisable(GL_BLEND);
+    }
+    float ar = focused ? 0.92f : 0.72f, ag = 0.74f, ab = focused ? 0.42f : 0.70f;
+    float tr = focused ? 1.0f : 0.80f, tg = focused ? 0.98f : 0.80f, tb = focused ? 0.92f : 0.74f;
+    float cr = focused ? 0.78f : 0.55f, cg = focused ? 0.80f : 0.57f, cb = focused ? 0.74f : 0.53f;
+    float wArrow = UITextWidth("<", 13, 0);
+    UITextDraw(L.musLeftCx - wArrow / 2 - nudge + popL, L.musNameBase, 13, 0, ar, ag, ab, 1.0f, "<");
+    UITextDraw(L.musNameL, L.musNameBase, 13, 0, tr, tg, tb, 1.0f, MusicTrackName(MusicActiveTrack()));
+    UITextDraw(L.musRightCx - wArrow / 2 + nudge + popR, L.musNameBase, 13, 0, ar, ag, ab, 1.0f, ">");
+    char cap[48];
+    snprintf(cap, sizeof(cap), musicOn ? (settings.musicAuto ? "MUSIC AUTO - %d / %d" : "MUSIC - %d / %d")
+                                       : (settings.musicAuto ? "MUSIC (MUTED) AUTO - %d / %d" : "MUSIC (MUTED) - %d / %d"),
+             MusicActiveTrack() + 1, MusicTrackCount());
+    UITextDraw(L.musX0, L.musCapBase, 11, 0, cr, cg, cb, 1.0f, cap);
+}
+
+// The switcher's hit zones: 0 = left arrow, 1 = right arrow,
+// 2 = anywhere else in the NAME row (a click advances, like
+// Enter), 3 = the caption row (the auto-play toggle), -1 =
+// outside. Tested BEFORE the cards and rows. The arrow zones
+// live only in the name row's band (v1.91 review fix): the
+// first version classified by X across the whole control, so a
+// click on the caption's left end - which starts at musX0,
+// inside the left arrow's X span - stepped to the previous
+// track instead of doing what the caption row is for.
+static int MusicControlAt(const ShellLayout& L, float mx, float gy) {
+    if (mx < L.musX0 || mx > L.musX1 || gy < L.musBot || gy > L.musTop) return -1;
+    if (gy < L.musNameBase - 10 * L.s) return 3; // the caption row, clear of the name band
+    float tol = MusHitTol(L.s);
+    if (fabsf(mx - L.musLeftCx) <= tol) return 0;
+    if (fabsf(mx - L.musRightCx) <= tol) return 1;
+    return 2;
+}
+
 void DrawMenu() {
     BeginOverlay();
     FadeScope fade(FadeOpacityFor(menuPage == MenuPage::Main ? 1 : 2));
@@ -2334,6 +2529,7 @@ void DrawMenu() {
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
     UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton " STAUNTON_VERSION);
+    if (menuPage == MenuPage::Main) DrawMusicControl(L); // v1.91: Main page only (brief decision (c))
     EndOverlay();
 }
 
@@ -2354,6 +2550,8 @@ void DrawControls() {
         }
     }
     UITextDrawCentered(winW / 2.0f, L.footBase, 12, 0, 0.60f, 0.62f, 0.58f, 1.0f, "Esc or click to go back");
+    if (!menuStatus.empty()) // v1.91 review fix: the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
+        UITextDrawCentered(winW / 2.0f, L.footBase - 24 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     EndOverlay();
 }
 
@@ -2370,6 +2568,8 @@ void DrawSettings() {
         SplitRowLabel(SettingsRowLabel(i), label, value);
         DrawPageRow(L, label, value, i < SETTINGS_ROWS - 1, i == settingsSel, i);
     }
+    if (!menuStatus.empty()) // v1.91 review fix: the page carries its own feedback (a refused music volume) - DrawMenu's status line is not on this screen
+        UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Left / Right to change a setting - saved automatically");
     UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Esc to go back");
     EndOverlay();
@@ -2427,6 +2627,8 @@ void DrawGraphics() {
             DrawMeter(L, winW / 2.0f + L.meterOff, "PERFORMANCE COST", dcost, dnote);
         }
     }
+    if (!menuStatus.empty()) // v1.91 review fix: the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
+        UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Left / Right to change a setting - saved automatically");
     UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Esc to go back");
     EndOverlay();
@@ -2801,6 +3003,8 @@ void DrawTests() {
     float backY = TestsBackY();
     if (!g_testRunning && testsSel == 2) { RowBar(winW / 2.0f, backY); TextCentered(winW / 2.0f, backY, "Back", big, 1.0f, 0.98f, 0.92f); }
     else TextCentered(winW / 2.0f, backY, "Back", big, 0.72f, 0.74f, 0.70f);
+    if (!menuStatus.empty())
+        TextCentered(winW / 2.0f, 58, menuStatus, small, 0.95f, 0.55f, 0.45f); // v1.91 round 6: the auto-save report shows here too (the poll runs behind this page); 58 sits between the footer (28) and the Back row
     TextCentered(winW / 2.0f, 28, g_testRunning ? "The game is playing itself behind this panel - please wait" : "Enter to choose - Esc to go back", small, 0.55f, 0.57f, 0.53f);
     EndOverlay();
 }
@@ -2913,6 +3117,15 @@ void OnMouse(int button, int state_, int x, int y) {
                 float gy = (float)(winH - y);
                 ShellLayout L = ComputeShellLayout(winW, winH, menuPage == MenuPage::Main ? 0 : 1);
                 if (menuPage == MenuPage::Main) {
+                    // v1.91: the music control is hit-tested before the cards and rows
+                    int mz = MusicControlAt(L, (float)x, gy);
+                    if (mz >= 0) {
+                        mainMenuSel = MAIN_MUSIC_STOP;
+                        if (mz == 3) MusicAutoToggle(); // the caption row toggles auto-play
+                        else MusicStepTrack(mz == 0 ? -1 : 1);
+                        leftDown = false; dragging = false;
+                        return;
+                    }
                     int card = ShellCardAt(L, (float)x, gy);
                     if (card >= 0) { mainMenuSel = 0; MenuSetLook(card == 1); leftDown = false; dragging = false; return; }
                     if (card == -2) { mainMenuSel = 0; leftDown = false; dragging = false; return; } // the gap: focus only
@@ -3010,7 +3223,8 @@ void OnPassiveMotion(int x, int y) {
         float gy = (float)(winH - y);
         ShellLayout L = ComputeShellLayout(winW, winH, menuPage == MenuPage::Main ? 0 : 1);
         int target = -1;
-        if (menuPage == MenuPage::Main && ShellCardAt(L, (float)x, gy) != -1) target = 0;
+        if (menuPage == MenuPage::Main && MusicControlAt(L, (float)x, gy) >= 0) target = MAIN_MUSIC_STOP; // v1.91: hover focuses the switcher
+        else if (menuPage == MenuPage::Main && ShellCardAt(L, (float)x, gy) != -1) target = 0;
         else { int st = ShellStopAt(L, (float)x, gy); if (st >= 0) target = st; }
         if (target >= 0 && target != MenuSelRef()) { MenuSelRef() = target; glutPostRedisplay(); }
     } else if (ui == UI_GAME && paused) {
@@ -3072,7 +3286,8 @@ void OnKeyboard(unsigned char key, int, int) {
     if (ui == UI_MENU) {
         if (key == 27 && menuPage == MenuPage::NewGame) { menuPage = MenuPage::Main; glutPostRedisplay(); } // v1.86: this handler returns before the generic Escape handling, so the New Game page's Esc-to-main lives here explicitly (brief 9.1)
         else if (key == 13 || key == ' ') MenuActivate();
-        else if (tolower(key) == 'm') MusicToggle();
+        else if (tolower(key) == 'm') { if (!MusicToggle()) menuStatus = "music output did not respond"; else if (menuStatus == "music output did not respond") menuStatus.clear(); }
+        else if (tolower(key) == 'a' && menuPage == MenuPage::Main && mainMenuSel == MAIN_MUSIC_STOP) MusicAutoToggle(); // v1.91: A toggles auto-play while the switcher is focused
         return;
     }
     if (ui == UI_SETTINGS) {
@@ -3099,7 +3314,7 @@ void OnKeyboard(unsigned char key, int, int) {
         if (key == 13 || key == ' ') PauseActivate();
         return;
     }
-    if (tolower(key) == 'm') { MusicToggle(); return; }
+    if (tolower(key) == 'm') { if (!MusicToggle()) statusText = "Music output did not respond"; return; } // v1.91 review fix: statusText is the HUD's line - menuStatus is never drawn in game
     if (key == '\t') { settings.panel = !settings.panel; SaveSettings(); glutPostRedisplay(); return; }
     if (tolower(key) == 'v') { settings.cine = !settings.cine; ApplyCinematic(); SaveSettings(); glutPostRedisplay(); return; }
     if (promoPending) {
@@ -3170,8 +3385,8 @@ void OnSpecial(int key, int, int) {
         int& sel = MenuSelRef();
         if (key == GLUT_KEY_UP) sel = (sel + stops - 1) % stops;
         else if (key == GLUT_KEY_DOWN) sel = (sel + 1) % stops;
-        else if (key == GLUT_KEY_LEFT) { if (menuPage == MenuPage::Main ? sel == 0 : MenuRowIsSetting(sel)) MenuAdjust(-1); }
-        else if (key == GLUT_KEY_RIGHT) { if (menuPage == MenuPage::Main ? sel == 0 : MenuRowIsSetting(sel)) MenuAdjust(1); }
+        else if (key == GLUT_KEY_LEFT) { if (menuPage == MenuPage::Main ? (sel == 0 || sel == MAIN_MUSIC_STOP) : MenuRowIsSetting(sel)) MenuAdjust(-1); }
+        else if (key == GLUT_KEY_RIGHT) { if (menuPage == MenuPage::Main ? (sel == 0 || sel == MAIN_MUSIC_STOP) : MenuRowIsSetting(sel)) MenuAdjust(1); }
         glutPostRedisplay();
         return;
     }
@@ -3263,6 +3478,7 @@ void OnTimer(int gen) {
     // seconds means the process was suspended, not play - it is not charged.
     float clockDt = realDt > 10.0f ? 0.0f : realDt;
     lastTickMs = now;
+    MusicAutoPoll(now); // v1.91: the music auto-play rotation (a no-op while muted, off, or not yet due)
 
     {   // camera easing: glide to the target (v1.11.2)
         float k = 1.0f - expf(-dt * 16.0f);

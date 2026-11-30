@@ -7,10 +7,70 @@
 // played through a small pool of voices. PlaySound above remains as
 // the fallback when a WAV file is missing.
 bool musicOn = true;
-#ifdef _WIN32
+
+// ----------------------------- v1.91: music tracks -----------------------------
+// The switcher's single source of truth: (file, display name).
+// The selection state is platform-neutral - it loads, switches
+// and persists on every platform; only audible playback is
+// Windows-only (the waveOut machinery below).
+static const char* const MUSIC_FILES[5] = {
+    "sounds/music.wav", "sounds/music2.wav", "sounds/music3.wav",
+    "sounds/music4.wav", "sounds/music5.wav"
+};
+static const char* const MUSIC_NAMES[5] = {
+    "Staunton Theme", "Reverie", "Nightfall", "Moonlight", "First Light"
+};
+static int g_MusicTrack = 0; // the active track index; on a failed switch it keeps the old value
+
+int MusicTrackCount() { return 5; }
+const char* MusicTrackName(int i) {
+    if (i < 0) i = 0;
+    if (i > 4) i = 4;
+    return MUSIC_NAMES[i];
+}
+int MusicActiveTrack() { return g_MusicTrack; }
+static const char* MusicTrackFile(int i) {
+    if (i < 0) i = 0;
+    if (i > 4) i = 4;
+    return MUSIC_FILES[i];
+}
+static int MusicClampTrack(int i) {
+    if (i < 0) return 0;
+    if (i > 4) return 4;
+    return i;
+}
+
+// --- v1.91 review fix (round 5): the stream-age guard ---
+// Measured on the owner's machine (isolation probe, 1 Dec): a
+// bare audio-only process doing start -> switch -> switch ->
+// shutdown in one burst failed to exit cleanly 26 times out of
+// 26 (hangs and crashes inside the shutdown release), while
+// every switch itself succeeded - releasing a stream in the
+// first instants after its commit is what this driver cannot
+// be trusted with. The guard: a stream is never released
+// younger than MUS_MIN_STREAM_AGE_MS (the window; see below). A switch requested too early is
+// DEFERRED - recorded here, executed by MusicAutoPoll once the
+// stream is old enough, so the UI never waits. AudioShutdown,
+// the one release that cannot defer, waits out the remaining
+// age in bounded slices before closing. The window is 1000 ms:
+// at 500 ms the isolation probe still lost 1 run in 40 (a
+// shutdown release after a just-landed switch), so the tail of
+// the driver's danger window is longer than the first settle
+// that measured safe suggested.
+static const int MUS_MIN_STREAM_AGE_MS = 1000;
+static int g_MusCommitMs = 0;       // GLUT elapsed time of the current stream's commit
+static int g_MusPendingTrack = -1;  // a deferred switch's target; -1 = none
+static bool g_MusPendingManual = false; // a deferred switch from the menu (its save and failures are reported like a manual switch); false = from the rotation
+int MusicPendingTrack() { return g_MusPendingTrack; }
+
 struct MusWfx {
+    // fixed-width fields on purpose: the parser memcpys the
+    // file's fmt chunk into this struct, so its layout must match
+    // the file on every platform (unsigned long is 8 bytes under
+    // LP64, which silently shifted the fields off Windows). The
+    // layout on Windows is unchanged - DWORD is 4 bytes there too.
     unsigned short wFormatTag, nChannels;
-    unsigned long nSamplesPerSec, nAvgBytesPerSec;
+    unsigned int nSamplesPerSec, nAvgBytesPerSec;
     unsigned short nBlockAlign, wBitsPerSample, cbSize;
 };
 struct MusHdr {
@@ -21,6 +81,7 @@ struct MusHdr {
     void* lpNext;
     void* reserved;
 };
+#ifdef _WIN32
 typedef unsigned int (WINAPI *WoOpenFn)(void**, unsigned int, const MusWfx*, void*, void*, unsigned long);
 typedef unsigned int (WINAPI *WoHdrFn)(void*, MusHdr*, unsigned int);
 typedef unsigned int (WINAPI *WoSimpleFn)(void*);
@@ -49,7 +110,10 @@ static bool AudioInitFns() {
     g_AudioOk = (g_WoOpen && g_WoPrepare && g_WoWrite);
     return g_AudioOk;
 }
+#endif
 
+// The WAV parser is platform-neutral file I/O (the v1.91 parse
+// phase and its tests run anywhere); only playback is Windows-only.
 static bool ParseWavFile(const char* path, MusWfx& wfx, char*& data, unsigned long& len) {
     data = nullptr; len = 0;
     FILE* f = fopen(path, "rb");
@@ -114,65 +178,186 @@ static bool ParseWavFile(const char* path, MusWfx& wfx, char*& data, unsigned lo
     return true;
 }
 
-// --- music: one looping buffer ---
-static void* g_WoHandle = nullptr;
-static MusHdr g_WoHdr;
-static char* g_MusData = nullptr;
-static bool g_MusReady = false;
+#ifdef _WIN32
+// --- music: one looping buffer, loaded through a checked stream ---
+// v1.91: the v1.90.9 globals became a MusStream so a switch can
+// stage a replacement stream beside the playing one. The rules
+// the brief settled:
+//  - a stream is released only when the release call proves the
+//    driver has let go; on refusal everything is retained and
+//    the state is blocked - no second stream is ever loaded on
+//    top of an unreleased one (the v1.61.1 rule, generalised);
+//  - a load commits in the order open -> pause (muted only) ->
+//    volume -> prepare -> write, so no fragment of a new track
+//    can sound at the wrong volume, and a muted load is held
+//    silent by pausing the device BEFORE its first buffer is
+//    submitted. The load path never calls waveOutRestart: an
+//    unmuted device plays from the write, a muted one stays
+//    paused until MusicToggle restarts it.
+//
+// The release call is waveOutClose, NOT waveOutUnprepareHeader -
+// measured on the owner's ZBook (30 Nov 2026, probes in the
+// v1.91 test session): for this driver's looping buffer,
+// unprepare returns WAVERR_STILLPLAYING (33) after waveOutReset
+// in every state tried (playing, paused, restarted, polled for
+// 2 s - the header's INQUEUE flag never clears), and a failed
+// unprepare then makes waveOutClose fail with INVALHANDLE (5).
+// The sequence reset -> close returns 0 and a fresh load plays
+// immediately after. So the checked release is: reset, then
+// close; the close result is the verdict, and only a successful
+// close frees the buffer. Scope of that claim, stated plainly:
+// this is a deliberate driver-compatibility decision for the
+// measured machine, not a proof about every Windows driver.
+// Microsoft's documentation says unprepare must be called
+// before freeing the buffer and does not establish close as a
+// general substitute for it; what the ZBook evidence shows is
+// that on THIS driver the documented path can never release
+// the looping stream at all, while reset -> close released it
+// every time, across the failure-injection suite's repeated
+// switches and reloads. The retain-on-refusal rule above is
+// what bounds the risk on a driver that behaves otherwise:
+// if close ever refuses, nothing is freed and nothing is
+// loaded on top.
+struct MusStream {
+    void* handle = nullptr;
+    MusHdr hdr = {};
+    char* data = nullptr;
+    unsigned long len = 0;
+    bool prepared = false;
+};
+static MusStream* g_Mus = nullptr; // the active stream (or a retained, blocked one), heap-owned:
+// the driver holds &g_Mus->hdr from prepare until release, so a
+// committed stream's object must never move or be copied - it is
+// allocated once, adopted by pointer, and deleted only after its
+// release succeeds (v1.91 review round 6: the by-value adoption
+// left the driver pointing at a dead stack header)
+static bool g_MusReady = false; // g_Mus is written and playing (or paused by the mute)
+static bool g_MusBlocked = false; // g_Mus holds a stream whose release is unproven
 
 static unsigned long MusicVolPacked() {
     unsigned long v = (unsigned long)(settings.musicVol * 65535 / 100);
     return (v << 16) | v;
 }
 
-// v1.61 (audit): unwind a music load that failed partway - the old code
-// returned with the handle open and the sample buffer owned, so a later
-// retry leaked both and stacked a second open on top of the first.
-// v1.61.1 (review follow-up): the unwind honoured unprepare's result
-// nowhere - if the device still owned the buffer, closing and freeing
-// raced it. Now the buffer is released only when unprepare proves the
-// device has let go; if it refuses, handle and buffer are deliberately
-// left in place (a bounded leak on an already-failed path) and the
-// loader is blocked from stacking a second open on top.
-static bool g_MusBlocked = false;
-static bool g_MusPrepared = false;
-static void MusicCleanupFailedLoad(bool prepared) {
-    if (g_WoHandle) {
-        if (g_WoReset) g_WoReset(g_WoHandle);
-        bool released = !prepared
-            || (g_WoUnprepare && g_WoUnprepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) == 0);
-        if (!released) { g_MusBlocked = true; return; }
-        g_MusPrepared = false;
-        if (g_WoClose) g_WoClose(g_WoHandle);
-        g_WoHandle = nullptr;
+// The one checked release. Returns true only when the stream is
+// provably gone (handle closed, buffer freed, struct zeroed).
+// The verdict call is waveOutClose after waveOutReset - see the
+// measured-driver note above for why unprepare is not used. On
+// a close refusal it retains handle, header, buffer and the
+// prepared flag and returns false.
+static bool MusStreamRelease(MusStream& st) {
+    if (st.handle) {
+        if (g_WoReset) g_WoReset(st.handle);
+        if (!g_WoClose || g_WoClose(st.handle) != 0) return false;
+        st.prepared = false;
+        st.handle = nullptr;
     }
-    delete[] g_MusData;
-    g_MusData = nullptr;
-}
-
-static bool MusicLoadWin32() {
-    if (g_MusReady) return true;
-    if (g_MusBlocked) return false; // v1.61.1: a previous failed load could not prove ownership was released
-    MusWfx wfx;
-    unsigned long len = 0;
-    if (!ParseWavFile("sounds/music.wav", wfx, g_MusData, len)) return false;
-    if (!AudioInitFns()) { delete[] g_MusData; g_MusData = nullptr; return false; }
-    void* handle = nullptr;
-    if (g_WoOpen(&handle, 0xFFFFFFFFu, &wfx, nullptr, nullptr, 0) != 0) { delete[] g_MusData; g_MusData = nullptr; return false; }
-    g_WoHandle = handle;
-    if (g_WoSetVol) g_WoSetVol(g_WoHandle, MusicVolPacked());
-    memset(&g_WoHdr, 0, sizeof(g_WoHdr));
-    g_WoHdr.lpData = g_MusData;
-    g_WoHdr.dwBufferLength = len;
-    g_WoHdr.dwFlags = 0x00000004ul | 0x00000008ul; // WHDR_BEGINLOOP | WHDR_ENDLOOP
-    g_WoHdr.dwLoops = 0xFFFFFFFFul;
-    if (g_WoPrepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) { MusicCleanupFailedLoad(false); return false; }
-    g_MusPrepared = true;
-    if (g_WoWrite(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) != 0) { MusicCleanupFailedLoad(true); return false; }
-    g_MusReady = true;
+    delete[] st.data;
+    st.data = nullptr;
+    st.len = 0;
     return true;
 }
 
+// Release the active stream (a switch step, and the blocked-state
+// retry). Keeps g_MusReady/g_MusBlocked truthful either way.
+static bool MusicReleaseActive() {
+    if (!g_Mus || (!g_Mus->handle && !g_Mus->data)) { delete g_Mus; g_Mus = nullptr; g_MusReady = false; g_MusBlocked = false; return true; }
+    g_MusReady = false; // the reset inside the release stops playback regardless of the outcome
+    bool ok = MusStreamRelease(*g_Mus);
+    if (ok) { delete g_Mus; g_Mus = nullptr; }
+    g_MusBlocked = !ok;
+    return ok;
+}
+
+// Close a stream the device never took a prepared buffer from
+// (open or pause or prepare failed). Nothing was ever queued on
+// it, so close is the sever attempt - but the attempt is still
+// CHECKED (v1.91 review fix): if close refuses, the handle is
+// retained and false is returned, so the caller treats the
+// stream as retained (blocked) instead of dropping the handle
+// and reporting a clean failure the next open would build on.
+static bool MusStreamAbandon(MusStream& st) {
+    if (st.handle) {
+        if (!g_WoClose || g_WoClose(st.handle) != 0) return false;
+        st.handle = nullptr;
+    }
+    st.prepared = false;
+    delete[] st.data;
+    st.data = nullptr;
+    st.len = 0;
+    return true;
+}
+
+// Load outcomes shared by the startup load and the switcher.
+enum class MusLoadRc { Ok, ParseFail, CleanFail, RetainedFail };
+
+// The parse phase: read and validate one track file. Runs before
+// anything audible is touched, so a failure here leaves the
+// playing stream completely alone. The format check validates
+// the shipped spec itself rather than letting waveOut discover
+// a surprise (brief section 2, step 2).
+static bool MusParseTrack(int idx, MusWfx& wfx, char*& data, unsigned long& len) {
+    data = nullptr;
+    len = 0;
+    if (!ParseWavFile(MusicTrackFile(idx), wfx, data, len)) return false;
+    if (wfx.wFormatTag != 1 || wfx.nSamplesPerSec != 22050 || wfx.nChannels != 1 || wfx.wBitsPerSample != 16) {
+        delete[] data;
+        data = nullptr;
+        len = 0;
+        return false;
+    }
+    return true;
+}
+
+// The commit phase: take ownership of a parsed buffer and put it
+// on a fresh device, in the brief's order - open -> pause (muted
+// only) -> volume -> prepare -> write. `out` must start empty.
+// On RetainedFail, `out` owns a stream the driver would not
+// release - the caller must adopt it as the blocked stream,
+// never load over it.
+static MusLoadRc MusCommitLoad(const MusWfx& wfx, char* data, unsigned long len, MusStream& out) {
+    if (!AudioInitFns()) { delete[] data; return MusLoadRc::CleanFail; }
+    out.data = data;
+    out.len = len;
+    void* handle = nullptr;
+    if (g_WoOpen(&handle, 0xFFFFFFFFu, &wfx, nullptr, nullptr, 0) != 0 || !handle) { return MusStreamAbandon(out) ? MusLoadRc::CleanFail : MusLoadRc::RetainedFail; }
+    out.handle = handle;
+    if (!musicOn) {
+        // muted: the device is paused BEFORE the first buffer is
+        // submitted, so no fragment can sound. A failed pause is a
+        // failed load - never write into an unpaused muted device.
+        if (!g_WoPause || g_WoPause(out.handle) != 0) { return MusStreamAbandon(out) ? MusLoadRc::CleanFail : MusLoadRc::RetainedFail; }
+    }
+    // a failed volume application is a failed load (v1.91 review
+    // fix): the ordering above buys nothing if the track would
+    // start at a volume other than the configured one
+    if (g_WoSetVol && g_WoSetVol(out.handle, MusicVolPacked()) != 0) { return MusStreamAbandon(out) ? MusLoadRc::CleanFail : MusLoadRc::RetainedFail; }
+    memset(&out.hdr, 0, sizeof(out.hdr));
+    out.hdr.lpData = out.data;
+    out.hdr.dwBufferLength = out.len;
+    out.hdr.dwFlags = 0x00000004ul | 0x00000008ul; // WHDR_BEGINLOOP | WHDR_ENDLOOP
+    out.hdr.dwLoops = 0xFFFFFFFFul;
+    if (g_WoPrepare(out.handle, &out.hdr, sizeof(out.hdr)) != 0) { return MusStreamAbandon(out) ? MusLoadRc::CleanFail : MusLoadRc::RetainedFail; }
+    out.prepared = true;
+    g_MusCommitMs = glutGet(GLUT_ELAPSED_TIME); // the stream-age guard dates the stream from its submission
+    if (g_WoWrite(out.handle, &out.hdr, sizeof(out.hdr)) != 0) {
+        return MusStreamRelease(out) ? MusLoadRc::CleanFail : MusLoadRc::RetainedFail;
+    }
+    return MusLoadRc::Ok;
+}
+
+// Parse + commit in one call (the startup load, and the switch's
+// restore path). The switch itself parses separately, earlier.
+static MusLoadRc MusTryLoad(int idx, MusStream& out) {
+    MusWfx wfx;
+    char* data = nullptr;
+    unsigned long len = 0;
+    if (!MusParseTrack(idx, wfx, data, len)) return MusLoadRc::ParseFail;
+    return MusCommitLoad(wfx, data, len, out);
+}
+#endif
+
+#ifdef _WIN32
 // --- effects: clips + a pool of voices, samples scaled by volume ---
 struct WavClip { MusWfx fmt; char* data = nullptr; unsigned long len = 0; bool ok = false; };
 static WavClip g_Clips[4];
@@ -257,38 +442,242 @@ static bool PlaySfxWaveOut(int kind) {
 }
 #endif
 
+// --- v1.91 auto-play rotation state ---
+// A track (re)start ARMS the rotation; the next MusicAutoPoll
+// turns the arm into a deadline one interval out, so the clock
+// is set by the poll's own time source and a start never needs
+// a clock of its own. While auto-play is off or the music is
+// muted the poll re-arms instead of firing, so enabling or
+// unmuting always starts a fresh full interval.
+static const int MUS_AUTO_INTERVAL_MS = 180000; // 3 minutes (owner's figure)
+static bool g_MusAutoArm = true;
+static int g_MusAutoDueMs = 0;
+
+// v1.91 review fix: the re-arm is part of the state-changing
+// actions themselves (a successful MusicToggle, the auto-play
+// toggle), not something the poll infers from having observed
+// an intermediate off/muted state - the fresh-interval promise
+// then holds by construction, whatever the poll cadence is.
+void MusicAutoRearm() { g_MusAutoArm = true; }
+
 void MusicStart() {
+    // the saved selection is adopted on every platform; the
+    // audible load is Windows-only. A muted start commits through
+    // the pause-before-write path, so it cannot sound a fragment.
+    g_MusicTrack = MusicClampTrack(settings.musicTrack);
+    g_MusAutoArm = true;
 #ifdef _WIN32
-    if (MusicLoadWin32() && !musicOn && g_WoPause) g_WoPause(g_WoHandle);
+    if (g_MusReady) return;
+    if (g_MusBlocked && !MusicReleaseActive()) return; // a retained stream gets one release retry at startup
+    MusStream* st = new MusStream();
+    MusLoadRc rc = MusTryLoad(g_MusicTrack, *st);
+    if (rc == MusLoadRc::Ok) { g_Mus = st; g_MusReady = true; }
+    else if (rc == MusLoadRc::RetainedFail) { g_Mus = st; g_MusBlocked = true; }
+    else { delete st; }
 #endif
 }
-void MusicToggle() {
-    musicOn = !musicOn;
+
+// The transactional switch (brief section 2). Parse first, while
+// the old track keeps playing; release through the checked
+// release; commit; only then does the active index move. Every
+// failure path leaves the old index displayed and the stream
+// ownership in exactly one place. `manual` marks a request from
+// the player (the menu arrows) as opposed to the auto-play
+// rotation: it decides how a DEFERRED switch's outcome is
+// reported when the poll later executes it.
+static MusSwitchResult MusSwitchInternal(int idx, bool manual, bool force = false) {
+    idx = MusicClampTrack(idx);
+#ifndef _WIN32
+    // logical switch only: selection and persistence work on
+    // every platform; audible playback is Windows-only
+    (void)manual; (void)force;
+    g_MusicTrack = idx;
+    settings.musicTrack = idx;
+    g_MusAutoArm = true; // the rotation clock restarts with the track
+    return MusSwitchResult::Switched;
+#else
+    if (idx == g_MusicTrack && g_MusReady) { g_MusPendingTrack = -1; return MusSwitchResult::Switched; } // staying is the newest intent: it cancels a deferred switch
+    // the stream-age guard (see the note at g_MusCommitMs): a
+    // switch that would release a just-committed stream is
+    // deferred to MusicAutoPoll instead of executed now. The
+    // poll's deferred-switch service passes force=true: it has
+    // already made the age judgement on its own clock read, so
+    // the guard is not re-litigated here on a second read.
+    if (!force && (g_Mus && (g_Mus->handle || g_Mus->data)) && glutGet(GLUT_ELAPSED_TIME) - g_MusCommitMs < MUS_MIN_STREAM_AGE_MS) {
+        g_MusPendingTrack = idx;
+        g_MusPendingManual = manual;
+        return MusSwitchResult::Deferred;
+    }
+    g_MusPendingTrack = -1; // an executed switch supersedes any deferred one
+    if (g_MusBlocked && !MusicReleaseActive()) return MusSwitchResult::AbortedBlocked;
+    MusWfx wfx;
+    char* data = nullptr;
+    unsigned long len = 0;
+    if (!MusParseTrack(idx, wfx, data, len)) return MusSwitchResult::AbortedParse;
+    int oldIdx = g_MusicTrack;
+    bool hadStream = g_Mus && (g_Mus->handle != nullptr || g_Mus->data != nullptr);
+    if (hadStream && !MusicReleaseActive()) { delete[] data; return MusSwitchResult::AbortedBlocked; }
+    MusStream* st = new MusStream();
+    MusLoadRc rc = MusCommitLoad(wfx, data, len, *st);
+    if (rc == MusLoadRc::Ok) {
+        g_Mus = st;
+        g_MusReady = true;
+        g_MusicTrack = idx;
+        settings.musicTrack = idx;
+        g_MusAutoArm = true; // the rotation clock restarts with the track
+        return MusSwitchResult::Switched;
+    }
+    if (rc == MusLoadRc::RetainedFail) {
+        // the replacement's own cleanup could not prove release:
+        // it stays owned and blocked, the old index stays
+        // displayed, and no restore is attempted over it - the
+        // next switch retries this release first
+        g_Mus = st;
+        g_MusBlocked = true;
+        return MusSwitchResult::AbortedBlocked;
+    }
+    delete st; // CleanFail: the commit's own cleanup already released and emptied it
+    // clean commit failure: try to put the old track back
+    if (hadStream) {
+        MusStream* back = new MusStream();
+        MusLoadRc rr = MusTryLoad(oldIdx, *back);
+        if (rr == MusLoadRc::Ok) { g_Mus = back; g_MusReady = true; return MusSwitchResult::FailedRestored; }
+        if (rr == MusLoadRc::RetainedFail) { g_Mus = back; g_MusBlocked = true; return MusSwitchResult::AbortedBlocked; }
+        delete back;
+    }
+    return MusSwitchResult::FailedSilent;
+#endif
+}
+
+// The player's switch entry point (the menu arrows, via ui.cpp).
+MusSwitchResult MusicSwitchTrack(int idx) { return MusSwitchInternal(idx, true); }
+// v1.91 review fix: the transport result is checked, and
+// musicOn moves only when the device actually entered the
+// requested state - a refused restart leaves the game muted on
+// screen AND in fact, a refused pause leaves it playing in
+// both. Returns false on a refusal so the caller can surface
+// it; with no ready stream the toggle is purely logical.
+bool MusicToggle() {
 #ifdef _WIN32
     if (g_MusReady) {
-        if (musicOn) { if (g_WoRestart) g_WoRestart(g_WoHandle); }
-        else if (g_WoPause) g_WoPause(g_WoHandle);
+        if (!musicOn) {
+            if (!g_WoRestart || g_WoRestart(g_Mus->handle) != 0) { glutPostRedisplay(); return false; }
+            musicOn = true;
+        } else {
+            if (!g_WoPause || g_WoPause(g_Mus->handle) != 0) { glutPostRedisplay(); return false; }
+            musicOn = false;
+        }
+        g_MusAutoArm = true; // a successful transport change restarts the rotation interval; a refusal above changed nothing, the arm included
+        glutPostRedisplay();
+        return true;
     }
 #endif
+    musicOn = !musicOn;
+    g_MusAutoArm = true;
     glutPostRedisplay();
+    return true;
 }
-void MusicApplyVolume() {
+// v1.91 review fix: the live volume path reports a refusal
+// instead of discarding it - the Settings row reverts its value
+// on false, so what the player sees (and what gets saved) stays
+// what the device actually plays. With no live stream there is
+// nothing to refuse: the value applies, checked, at the next
+// track commit.
+bool MusicApplyVolume() {
 #ifdef _WIN32
-    if (g_MusReady && g_WoSetVol) g_WoSetVol(g_WoHandle, MusicVolPacked());
+    if (g_MusReady && g_WoSetVol) return g_WoSetVol(g_Mus->handle, MusicVolPacked()) == 0;
 #endif
+    return true;
+}
+
+// The auto-play tick, fed by OnTimer's clock. Fires at most one
+// rotation per interval through the same transactional switch
+// the menu arrows use; a successful rotation persists like a
+// manual switch. Any failure simply defers to the next interval
+// (a restored failure keeps the old track playing; a blocked one
+// waits for the release retry a manual switch would also need).
+// Persist a switch that happened outside the menu's own
+// handling (a rotation, a deferred switch landing). A failed
+// save is reported on the status line of the screen the player
+// is actually looking at - the switch itself stands, only its
+// persistence failed. A successful save clears the message an
+// earlier failed save left (v1.91 review fix: only this exact
+// message, never an unrelated one).
+static void MusSaveAfterSwitch() {
+    if (!SaveSettings()) {
+        if (ui == UI_GAME) statusText = "Music choice could not be saved";
+        else menuStatus = "music choice could not be saved";
+    } else {
+        if (menuStatus == "music choice could not be saved") menuStatus.clear();
+        if (statusText == "Music choice could not be saved") statusText.clear();
+    }
+}
+
+// Execute a deferred switch once the stream is old enough to
+// release. Runs before everything else in the poll, muted or
+// not: a deferred switch is a committed player request, not a
+// rotation. Its save is persisted like a rotation's; a deferred
+// MANUAL switch that fails on execution is reported with the
+// manual path's own strings, on the menu status line (the
+// request came from the menu, and every menu page renders it).
+static void MusServicePending(int nowMs) {
+#ifdef _WIN32
+    if (g_MusPendingTrack < 0) return;
+    if ((g_Mus && (g_Mus->handle || g_Mus->data)) && nowMs - g_MusCommitMs < MUS_MIN_STREAM_AGE_MS) return; // a stream exists and is still too young to release
+    int target = g_MusPendingTrack;
+    bool manual = g_MusPendingManual;
+    g_MusPendingTrack = -1;
+    MusSwitchResult r = MusSwitchInternal(target, manual, true); // force: the age judgement was made just above, on this poll's clock
+    if (r == MusSwitchResult::Switched) { MusSaveAfterSwitch(); return; }
+    if (manual) {
+        switch (r) {
+            case MusSwitchResult::AbortedParse: menuStatus = "that track could not be read"; break;
+            case MusSwitchResult::AbortedBlocked: menuStatus = "music output is stuck - restart the game"; break;
+            case MusSwitchResult::FailedRestored: menuStatus = "switch failed - previous track restored"; break;
+            case MusSwitchResult::FailedSilent: menuStatus = "switch failed - music stopped"; break;
+            default: break;
+        }
+    }
+#else
+    (void)nowMs;
+#endif
+}
+
+void MusicAutoPoll(int nowMs) {
+    MusServicePending(nowMs); // a deferred switch lands as soon as the stream is old enough
+    if (!settings.musicAuto || !musicOn) { g_MusAutoArm = true; return; } // off or muted: stay armed, never fire
+    if (g_MusAutoArm) { g_MusAutoDueMs = nowMs + MUS_AUTO_INTERVAL_MS; g_MusAutoArm = false; return; }
+    if (nowMs < g_MusAutoDueMs) return;
+#ifdef _WIN32
+    if (!g_MusReady || g_MusBlocked) { g_MusAutoDueMs = nowMs + MUS_AUTO_INTERVAL_MS; return; }
+#endif
+    int next = (g_MusicTrack + 1) % MusicTrackCount();
+    MusSwitchResult r = MusSwitchInternal(next, false);
+    g_MusAutoArm = false; // the switch armed itself; the deadline below is the one that counts
+    g_MusAutoDueMs = nowMs + MUS_AUTO_INTERVAL_MS;
+    if (r == MusSwitchResult::Switched) MusSaveAfterSwitch();
 }
 void AudioShutdown() {
 #ifdef _WIN32
-    if (g_WoHandle) {
-        if (g_WoReset) g_WoReset(g_WoHandle);
-        bool released = !g_MusPrepared || (g_WoUnprepare && g_WoUnprepare(g_WoHandle, &g_WoHdr, sizeof(g_WoHdr)) == 0);
+    if (g_Mus && g_Mus->handle) {
+        // the stream-age guard: shutdown is the one release that
+        // cannot defer, so it waits out the stream's remaining
+        // youth in bounded slices before closing (exit path only)
+        for (int waited = 0; glutGet(GLUT_ELAPSED_TIME) - g_MusCommitMs < MUS_MIN_STREAM_AGE_MS && waited < MUS_MIN_STREAM_AGE_MS; waited += 10)
+            Sleep(10);
+        // exit path only (the switcher never calls this): the
+        // release verdict is waveOutClose after reset, as in
+        // MusStreamRelease; on a failed close the handle is
+        // still dropped, as before - the process is going away
+        if (g_WoReset) g_WoReset(g_Mus->handle);
+        bool released = g_WoClose && g_WoClose(g_Mus->handle) == 0;
         if (released) {
-            g_MusPrepared = false;
-            if (g_WoClose) g_WoClose(g_WoHandle);
-            delete[] g_MusData;
-            g_MusData = nullptr;
+            delete[] g_Mus->data;
+            delete g_Mus;
+            g_Mus = nullptr;
+        } else {
+            g_Mus->handle = nullptr; // dropped, as before; the object is left allocated - the process is going away and a refused driver may still reference its header
         }
-        g_WoHandle = nullptr;
         g_MusReady = false;
     }
     for (int i = 0; i < 6; i++) {
