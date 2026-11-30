@@ -539,6 +539,11 @@ static float promoHoverAmt[4] = {0, 0, 0, 0};
 void DrawPromoPicker() {
     if (!promoPending) return;
     PromoLayout P = ComputePromoLayout(winW, winH);
+    glPushAttrib(GL_LIGHTING_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
     glEnable(GL_SCISSOR_TEST);
     for (int i = 0; i < 4; i++) {
         int vx = P.CellX(i);
@@ -565,6 +570,12 @@ void DrawPromoPicker() {
         glPopMatrix();
     }
     glDisable(GL_SCISSOR_TEST);
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glPopAttrib();
     glViewport(0, 0, winW, winH);
     glDisable(GL_TEXTURE_2D);
 }
@@ -2824,9 +2835,11 @@ void DrawPause() {
 int SquareAtPixel(int x, int y) {
     double modelview[16], projection[16];
     int viewport[4];
-    glGetDoublev(GL_MODELVIEW_MATRIX, modelview);
-    glGetDoublev(GL_PROJECTION_MATRIX, projection);
-    glGetIntegerv(GL_VIEWPORT, viewport);
+    if (!MarkersGetCapturedMatrices(modelview, projection, viewport)) {
+        glGetDoublev(GL_MODELVIEW_MATRIX, modelview);
+        glGetDoublev(GL_PROJECTION_MATRIX, projection);
+        glGetIntegerv(GL_VIEWPORT, viewport);
+    }
     double winY = viewport[3] - y;
     double x0, y0, z0, x1, y1, z1;
     gluUnProject(x, winY, 0.0, modelview, projection, viewport, &x0, &y0, &z0);

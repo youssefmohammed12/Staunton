@@ -110,7 +110,7 @@ static bool LoadRoomModel(const char* objPath, RoomModel& out) {
         if (p < end) p++;
     }
     if (vs.empty() || groupTris.empty()) return false;
-    float maxY = 0.001f, minY = 1e9f;
+    float maxY = -1e9f, minY = 1e9f;
     float minX = 1e9f, maxX = -1e9f, minZ = 1e9f, maxZ = -1e9f;
     for (size_t i = 0; i < vs.size(); i++) {
         if (vs[i][1] > maxY) maxY = vs[i][1];
@@ -165,7 +165,7 @@ static bool LoadRoomModel(const char* objPath, RoomModel& out) {
                 if (c.n >= 0 && c.n < (int)ns.size()) { nx = ns[c.n][0]; ny = ns[c.n][1]; nz = ns[c.n][2]; }
                 float tu = 0, tv = 0;
                 if (c.t >= 0 && c.t < (int)ts.size()) { tu = ts[c.t][0]; tv = ts[c.t][1]; }
-                else { tu = (atan2f(pz, px) / 6.28318f + 0.5f) * 3.0f; tv = (py / maxY) * 1.5f; }
+                else { float uvMaxY = maxY > 0.001f ? maxY : 0.001f; tu = (atan2f(pz, px) / 6.28318f + 0.5f) * 3.0f; tv = (py / uvMaxY) * 1.5f; }
                 glNormal3f(nx, ny, nz);
                 glTexCoord2f(tu, tv);
                 glVertex3f(px, py, pz);
@@ -289,12 +289,20 @@ void DrawRoomModel(const RoomModel& m) {
 
 bool baseLoaded = false, hiLoaded = false, loLoaded = false;
 
+static bool HullValidateWanted() {
+    static int c = -1;
+    if (c < 0) { const char* e = getenv("STAUNTON_HULL_VALIDATE"); c = (e && e[0] == '1') ? 1 : 0; }
+    return c == 1;
+}
+
 void LoadTierBase() {
     const char* paths[7] = {"", "models/pawn.obj", "models/knight.obj", "models/bishop.obj",
                             "models/rook.obj", "models/queen.obj", "models/king.obj"};
+    bool wantFull = HullValidateWanted();
     for (int t = 1; t <= 6; t++) {
         GLuint list = glGenLists(1);
-        if (LoadObjAsList(paths[t], list)) { pieceLists[t] = list; LoadObjHull(paths[t], gHullModel[GEO_BASE][t], &gHullFull[GEO_BASE][t]); } // v1.90: the tier's hull point set, built from the same vertices
+        if (LoadObjListAndHull(paths[t], list, gHullModel[GEO_BASE][t], wantFull ? &gHullFull[GEO_BASE][t] : nullptr))
+            pieceLists[t] = list;
     }
     baseLoaded = true;
 }
@@ -302,9 +310,11 @@ void LoadTierBase() {
 void LoadTierHi() {
     const char* pathsHi[7] = {"", "models-hi/pawn.obj", "models-hi/knight.obj", "models-hi/bishop.obj",
                               "models-hi/rook.obj", "models-hi/queen.obj", "models-hi/king.obj"};
+    bool wantFull = HullValidateWanted();
     for (int t = 1; t <= 6; t++) {
         GLuint list = glGenLists(1);
-        if (LoadObjAsList(pathsHi[t], list)) { pieceListsHi[t] = list; LoadObjHull(pathsHi[t], gHullModel[GEO_HI][t], &gHullFull[GEO_HI][t]); } // v1.90
+        if (LoadObjListAndHull(pathsHi[t], list, gHullModel[GEO_HI][t], wantFull ? &gHullFull[GEO_HI][t] : nullptr))
+            pieceListsHi[t] = list;
     }
     hiLoaded = true;
 }
@@ -312,9 +322,11 @@ void LoadTierHi() {
 void LoadTierLo() {
     const char* pathsLo[7] = {"", "models-lo/pawn.obj", "models-lo/knight.obj", "models-lo/bishop.obj",
                               "models-lo/rook.obj", "models-lo/queen.obj", "models-lo/king.obj"};
+    bool wantFull = HullValidateWanted();
     for (int t = 1; t <= 6; t++) {
         GLuint list = glGenLists(1);
-        if (LoadObjAsList(pathsLo[t], list)) { pieceListsLo[t] = list; LoadObjHull(pathsLo[t], gHullModel[GEO_LO][t], &gHullFull[GEO_LO][t]); } // v1.90
+        if (LoadObjListAndHull(pathsLo[t], list, gHullModel[GEO_LO][t], wantFull ? &gHullFull[GEO_LO][t] : nullptr))
+            pieceListsLo[t] = list;
     }
     loLoaded = true;
 }
@@ -367,6 +379,7 @@ void DrawShapeOnly(int code) {
         glRotatef(MODEL_ROT[t] + (code > 0 ? 180.0f : 0.0f), 0, 1, 0);
         if (gMarkersArm) MarkersRecordInstance(code, lst == pieceListsHi[t] ? GEO_HI : lst == pieceListsLo[t] ? GEO_LO : GEO_BASE); // v1.90: recorded AFTER the facing rotation, at the emission point (brief v4 section 3.2)
         glCallList(lst);
+        if (settings.quality >= 1) glDisable(GL_TEXTURE_2D);
         return;
     }
     if (gMarkersArm) MarkersRecordInstance(code, GEO_FALLBACK); // v1.90: the fallback shapes emit in exactly this local space
@@ -1782,21 +1795,20 @@ static void CastGarden() { DrawGardenModels(); }
 // pass and the shadow-map caster pass, tier-aware.
 static void DrawTempleColumn(float x, float z, float shaftH, bool broken) {
     const float G = -0.51f;
-    static GLUquadric* q = gluNewQuadric();
     SceneBox(x, G + 0.25f, z, 1.7f, 0.5f, 1.7f, 0.46f, 0.45f, 0.50f); // plinth
     glColor3f(0.40f, 0.39f, 0.45f); // shaft
     glPushMatrix();
         glTranslatef(x, G + 0.5f, z);
         glRotatef(-90.0f, 1, 0, 0);
-        gluCylinder(q, 0.86, 0.74, shaftH, 14, 1);
+        gluCylinder(gQuad, 0.86, 0.74, shaftH, 14, 1);
         glTranslatef(0, 0, shaftH);
-        gluDisk(q, 0.0, 0.74, 14, 1); // v1.38: cap the shaft - gluCylinder is open-ended, and the broken column's stub showed a hollow tube
+        gluDisk(gQuad, 0.0, 0.74, 14, 1); // v1.38: cap the shaft - gluCylinder is open-ended, and the broken column's stub showed a hollow tube
     glPopMatrix();
     if (!broken) {
         glPushMatrix();
             glTranslatef(x, G + 0.5f + shaftH, z);
             glRotatef(-90.0f, 1, 0, 0);
-            gluCylinder(q, 0.74, 1.06, 0.75, 14, 1); // capital flare
+            gluCylinder(gQuad, 0.74, 1.06, 0.75, 14, 1); // capital flare
         glPopMatrix();
         SceneBox(x, G + 0.5f + shaftH + 0.75f + 0.18f, z, 1.95f, 0.36f, 1.95f, 0.46f, 0.45f, 0.50f); // abacus
     }
@@ -1817,12 +1829,11 @@ static void DrawBrazierStone(float x, float z) {
     const float G = -0.51f;
     SceneBox(x, G + 0.25f, z, 1.6f, 0.5f, 1.6f, 0.42f, 0.41f, 0.47f);
     SceneBox(x, G + 0.95f, z, 0.85f, 0.9f, 0.85f, 0.45f, 0.44f, 0.50f);
-    static GLUquadric* qb = gluNewQuadric();
     glColor3f(0.38f, 0.37f, 0.44f);
     glPushMatrix();
         glTranslatef(x, G + 1.40f, z);
         glRotatef(-90.0f, 1, 0, 0);
-        gluCylinder(qb, 0.55, 1.05, 0.5, 16, 1);
+        gluCylinder(gQuad, 0.55, 1.05, 0.5, 16, 1);
     glPopMatrix();
 }
 
@@ -1846,16 +1857,15 @@ static void DrawMidnightTemple() {
         // the broken column's capital, on the ground beside it
         SceneBox(-2.4f, G + 0.55f, 10.2f, 1.6f, 1.1f, 1.6f, 0.44f, 0.43f, 0.48f);
         // a fallen column drum
-        static GLUquadric* q2 = gluNewQuadric();
         glColor3f(0.40f, 0.39f, 0.45f);
         glPushMatrix();
             glTranslatef(7.2f, G + 0.82f, -5.2f);
             glRotatef(35.0f, 0, 1, 0);
             glRotatef(90.0f, 1, 0, 0);
-            gluCylinder(q2, 0.82, 0.82, 2.4, 14, 1);
-            gluDisk(q2, 0.0, 0.82, 14, 1); // v1.38: cap the far end (it read as an open tube from above)
+            gluCylinder(gQuad, 0.82, 0.82, 2.4, 14, 1);
+            gluDisk(gQuad, 0.0, 0.82, 14, 1); // v1.38: cap the far end (it read as an open tube from above)
             glTranslatef(0, 0, 2.4f);
-            gluDisk(q2, 0.0, 0.82, 14, 1); // and the near end
+            gluDisk(gQuad, 0.0, 0.82, 14, 1); // and the near end
         glPopMatrix();
     }
     if (props) { // rubble

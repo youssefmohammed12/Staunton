@@ -1043,12 +1043,7 @@ void SaveObjCache(const char* path, const vector<ObjCorner>& corners) {
     if (!FileReplace(tp.c_str(), cp.c_str())) remove(tp.c_str());
 }
 
-bool LoadObjAsList(const char* path, GLuint list) {
-    vector<ObjCorner> corners;
-    if (!LoadObjCache(path, corners)) {
-        if (!ParseObjFast(path, corners)) return false;
-        SaveObjCache(path, corners);
-    }
+static void CompileCornersAsList(const vector<ObjCorner>& corners, GLuint list) {
     glNewList(list, GL_COMPILE);
     glBegin(GL_TRIANGLES);
     for (size_t i = 0; i < corners.size(); i++) {
@@ -1059,6 +1054,15 @@ bool LoadObjAsList(const char* path, GLuint list) {
     }
     glEnd();
     glEndList();
+}
+
+bool LoadObjAsList(const char* path, GLuint list) {
+    vector<ObjCorner> corners;
+    if (!LoadObjCache(path, corners)) {
+        if (!ParseObjFast(path, corners)) return false;
+        SaveObjCache(path, corners);
+    }
+    CompileCornersAsList(corners, list);
     return true;
 }
 
@@ -1192,13 +1196,8 @@ void MarkersRecordFurniture(const RoomModel& m) {
 // convex hull of the support set inscribes the true hull with a
 // sub-percent radial gap - far inside the 3 px protection margin.
 vector<float> gHullFull[3][7]; // v1.90.1: every unique vertex position of each tier model, kept for the hull-conservatism validation (STAUNTON_HULL_VALIDATE)
-bool LoadObjHull(const char* path, vector<float>& out, vector<float>* fullOut) {
+static bool BuildHullFromCorners(const vector<ObjCorner>& corners, vector<float>& out, vector<float>* fullOut) {
     out.clear();
-    vector<ObjCorner> corners;
-    if (!LoadObjCache(path, corners)) {
-        if (!ParseObjFast(path, corners)) return false;
-        SaveObjCache(path, corners);
-    }
     if (corners.empty()) return false;
     if (fullOut) {  // the complete vertex set (deduplicated), for the validation diagnostic only
         vector<array<float, 3>> vp;
@@ -1228,6 +1227,27 @@ bool LoadObjHull(const char* path, vector<float>& out, vector<float>* fullOut) {
         out.push_back(corners[keep[i]].px); out.push_back(corners[keep[i]].py); out.push_back(corners[keep[i]].pz);
     }
     return !out.empty();
+}
+
+bool LoadObjHull(const char* path, vector<float>& out, vector<float>* fullOut) {
+    out.clear();
+    vector<ObjCorner> corners;
+    if (!LoadObjCache(path, corners)) {
+        if (!ParseObjFast(path, corners)) return false;
+        SaveObjCache(path, corners);
+    }
+    return BuildHullFromCorners(corners, out, fullOut);
+}
+
+bool LoadObjListAndHull(const char* path, GLuint list, vector<float>& hullOut, vector<float>* fullOut) {
+    vector<ObjCorner> corners;
+    if (!LoadObjCache(path, corners)) {
+        if (!ParseObjFast(path, corners)) return false;
+        SaveObjCache(path, corners);
+    }
+    CompileCornersAsList(corners, list);
+    BuildHullFromCorners(corners, hullOut, fullOut);
+    return true;
 }
 
 // The fallback point sets: the exact tessellation vertices of the
@@ -1328,6 +1348,13 @@ void MarkersCaptureWorld() {
     gCapValid = true;
     gRecs.clear(); // a record whose pass never ran dies with its frame
     gFurnRecs.clear(); // v1.90.3: same rule for the furniture records
+}
+
+bool MarkersGetCapturedMatrices(GLdouble mv[16], GLdouble proj[16], GLint vp[4]) {
+    if (!gCapValid) return false;
+    for (int i = 0; i < 16; i++) { mv[i] = gCapMV[i]; proj[i] = gCapProj[i]; }
+    for (int i = 0; i < 4; i++) vp[i] = gCapVP[i];
+    return true;
 }
 
 double MarkersPassAvgUs() { return gMarkerUsFrames > 0 ? gMarkerUsTotal / (double)gMarkerUsFrames : 0.0; }

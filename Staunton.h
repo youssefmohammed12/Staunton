@@ -523,6 +523,8 @@ bool ParseObjFast(const char* path, vector<ObjCorner>& out);
 bool LoadObjCache(const char* path, vector<ObjCorner>& out);
 void SaveObjCache(const char* path, const vector<ObjCorner>& corners);
 bool LoadObjAsList(const char* path, GLuint list);
+bool LoadObjListAndHull(const char* path, GLuint list, vector<float>& hullOut, vector<float>* fullOut);
+bool MarkersGetCapturedMatrices(GLdouble mv[16], GLdouble proj[16], GLint vp[4]);
 void LoadRoomModels();
 void DrawRoomModel(const RoomModel& m);
 void LoadTierBase();
