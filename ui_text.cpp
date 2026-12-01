@@ -1,4 +1,4 @@
-// Staunton - ui_text.cpp (v1.85, UI remake Phase 0): the UI text backend.
+// Staunton - ui_text.cpp: the UI text backend.
 //
 // One module owns fonts so the screens never do: it loads the two
 // bundled Manrope weights, bakes them into texture atlases and draws
@@ -30,7 +30,7 @@ using std::unordered_map;
 
 // GL tokens beyond the 1.1 baseline this project builds against -
 // values supplied locally, functions only ever called through the
-// loaded pointers below (the v1.70 rule).
+// loaded pointers below.
 #ifndef GL_VERTEX_SHADER
 #define GL_VERTEX_SHADER 0x8B31
 #endif
@@ -55,7 +55,7 @@ using std::unordered_map;
 
 namespace {
 
-// ---------------- configuration (Phase 0 brief, review s9) --------
+// ---------------- configuration -----------------------------------
 const int   kFirstChar    = 32;
 const int   kNumChars     = 95;              // printable ASCII 32..126
 const float kSdfHeight    = 48.0f;           // SDF reference bake height
@@ -104,18 +104,18 @@ PFNUNIFORM1F           pUniform1f = nullptr;
 PFNUNIFORM4F           pUniform4f = nullptr;
 PFNDELETESHADER        pDeleteShader = nullptr;
 PFNDELETEPROGRAM       pDeleteProgram = nullptr;
-// Module-private active-texture pointer (v1.85 review correction):
-// the project's shared pActiveTexture is loaded by Rich's loader,
-// which does not reject the wgl sentinel values - a non-null check
-// there does not prove the pointer callable. This module loads its
-// own through the strict loader below and never touches Rich's.
+// Module-private active-texture pointer: the project's shared
+// pActiveTexture is loaded by Rich's loader, which does not reject
+// the wgl sentinel values - a non-null check there does not prove
+// the pointer callable. This module loads its own through the
+// strict loader below and never touches Rich's.
 PFNUIACTIVETEXTURE     uiTextActiveTexture = nullptr;
 
 void* TextGetProc(const char* name) {
 #ifdef _WIN32
     void* p = (void*)wglGetProcAddress(name);
-    // wglGetProcAddress reports failure with sentinel values as well
-    // as NULL (the review's loader-strictness condition) - reject all.
+    // wglGetProcAddress reports failure with sentinel values as
+    // well as NULL - reject all.
     if (p == (void*)1 || p == (void*)2 || p == (void*)3 || p == (void*)-1) return nullptr;
     return p;
 #else
@@ -164,7 +164,7 @@ struct FontFace {
 FontFace g_faces[kWeights];
 
 UITextBackend g_backend = UI_TEXT_GLUT;
-bool g_bitmapReady = false; // v1.86 review fix: in SDF mode the bitmap atlases may ALSO be built, as the small-text fallback (see UITextInit)
+bool g_bitmapReady = false; // in SDF mode the bitmap atlases may ALSO be built, as the small-text fallback (see UITextInit)
 bool g_initDone = false;
 bool g_shutdownDone = false;
 GLuint g_sdfTex = 0;
@@ -178,11 +178,9 @@ int MapChar(int cp) { return (cp >= kFirstChar && cp < kFirstChar + kNumChars) ?
 // it. A valid multi-byte sequence yields its codepoint; MapChar
 // then maps anything outside printable ASCII to a single '?', so
 // one unsupported character costs exactly one replacement glyph
-// in BOTH measuring and drawing (v1.85.1: the first version
-// iterated raw bytes, so a two-byte character drew and measured
-// as "??" - and the review noted the two could drift apart;
-// every consumer now shares this one iterator). A malformed or
-// stray byte yields one out-of-range value and consumes 1 byte.
+// in BOTH measuring and drawing - every consumer shares this one
+// iterator, so the two cannot drift apart. A malformed or stray
+// byte yields one out-of-range value and consumes 1 byte.
 int NextChar(const char*& p) {
     unsigned char c = (unsigned char)*p;
     if (c < 0x80) { p++; return c; }
@@ -195,11 +193,11 @@ int NextChar(const char*& p) {
         cp = (cp << 6) | (cc & 0x3F);
     }
     p += extra + 1;
-    // Reject the well-formed but invalid decodings (v1.85.2):
-    // overlong forms (a value encoded in more bytes than it
-    // needs - C1 A1 would otherwise decode to a real 'a' and
-    // PRINT as one), UTF-16 surrogates, and values past the
-    // Unicode range. All become the single replacement '?'.
+    // Reject the well-formed but invalid decodings: overlong
+    // forms (a value encoded in more bytes than it needs - C1 A1
+    // would otherwise decode to a real 'a' and PRINT as one),
+    // UTF-16 surrogates, and values past the Unicode range. All
+    // become the single replacement '?'.
     int minCp = extra == 1 ? 0x80 : extra == 2 ? 0x800 : 0x10000;
     if (cp < minCp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return 0x110000;
     return cp;
@@ -231,8 +229,7 @@ unsigned char* ReadWholeFile(const char* path) {
 // consults GPOS first and the legacy kern table second - the
 // stbtt_GetKerningTable query exposes ONLY the legacy table (empty
 // in these Manrope builds) and would report no kerning where 763
-// GPOS pairs per weight actually exist (v1.85 review correction;
-// the first implementation made exactly that mistake).
+// GPOS pairs per weight actually exist.
 int BuildKern(const stbtt_fontinfo& info, FontFace& face) {
     float scale = stbtt_ScaleForPixelHeight(&info, kSdfHeight);
     int count = 0;
@@ -254,17 +251,16 @@ GLuint UploadAtlas(const unsigned char* pixels, int size, bool mipmaps) {
     glBindTexture(GL_TEXTURE_2D, tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, size, size, 0, GL_ALPHA, GL_UNSIGNED_BYTE, pixels);
     if (mipmaps) {
-        // v1.86: the SDF atlas gets a CPU box-filtered mip chain
-        // (pure GL 1.1 calls - no glGenerateMipmap anywhere).
-        // It improves minified SDF at display sizes. It does
-        // NOT cure the small-size breakup (12-19 px thin strokes
-        // under some renderers) - that is what the hybrid bitmap
-        // path in UITextDraw/UITextWidth is for; the two fixes
-        // are separate, and this one alone was tried first and
-        // measured insufficient. Averaging a distance field is
-        // approximate but sound at these scales, and the 6 px
-        // glyph padding keeps neighbours out of each other
-        // until the deep levels.
+        // the SDF atlas gets a CPU box-filtered mip chain (pure
+        // GL 1.1 calls - no glGenerateMipmap anywhere). It improves
+        // minified SDF at display sizes. It does NOT cure the
+        // small-size breakup (12-19 px thin strokes under some
+        // renderers) - that is what the hybrid bitmap path in
+        // UITextDraw/UITextWidth is for; the two are separate, and
+        // this one alone was measured insufficient. Averaging a
+        // distance field is approximate but sound at these scales,
+        // and the 6 px glyph padding keeps neighbours out of each
+        // other until the deep levels.
         std::vector<unsigned char> cur(pixels, pixels + (size_t)size * size), nxt;
         int level = 1, w = size;
         while (w > 1) {
@@ -449,15 +445,14 @@ bool TryInitBitmap(const unsigned char* ttfData[kWeights]) {
 }
 
 // ---------------- shared layout -----------------------------------
-// v1.86 review fix: SDF text at small effective sizes breaks up
-// on thin strokes on some renderers (reproduced under Mesa).
-// The boundary probe set the limit empirically: at 18 px and
-// below the bitmap path is clean, and SDF torture strings are
-// still broken at 19 px, while SDF headings at 28 px and up
-// are clean - so text at or below 24 px effective (the largest
-// near-native bitmap bake) goes through the bitmap path, and
-// SDF serves display sizes. Measure and draw both consult
-// this one predicate, so they cannot disagree.
+// SDF text at small effective sizes breaks up on thin strokes
+// on some renderers (reproduced under Mesa). The limit is
+// empirical: at 18 px and below the bitmap path is clean, SDF
+// torture strings are still broken at 19 px, and SDF headings
+// at 28 px and up are clean - so text at or below 24 px
+// effective (the largest near-native bitmap bake) goes through
+// the bitmap path, and SDF serves display sizes. Measure and
+// draw both consult this one predicate, so they cannot disagree.
 const float kSmallTextBitmapMaxEff = 24.0f;
 bool SmallTextBitmap(float effSize) {
     return g_backend == UI_TEXT_SDF && g_bitmapReady && effSize <= kSmallTextBitmapMaxEff;
@@ -532,9 +527,9 @@ UITextBackend UITextInit() {
         g_backend = UI_TEXT_SDF;
         printf("[ui-text] SDF backend: %d glyphs packed, atlas %d%% used (Manrope Regular + SemiBold)\n",
                glyphCount, usedPct);
-        // v1.86 review fix: build the bitmap atlases too, as the
-        // small-text fallback (SmallTextBitmap). Best-effort: if
-        // they fail, small text simply stays on SDF as before.
+        // build the bitmap atlases too, as the small-text
+        // fallback (SmallTextBitmap). Best-effort: if they fail,
+        // small text simply stays on SDF.
         const unsigned char* raw[kWeights] = { data[0], data[1] };
         if (TryInitBitmap(raw)) {
             g_bitmapReady = true;
@@ -575,9 +570,9 @@ UITextBackend UITextActiveBackend() { return g_backend; }
 static float WidthAtEff(const char* text, int weight, float eff) {
     if (g_backend == UI_TEXT_GLUT) {
         // measured through the SAME decoded sequence the draw loop
-        // emits (v1.85.1: glutBitmapLength on the raw string priced
+        // emits: glutBitmapLength on the raw string would price
         // non-ASCII bytes at GLUT's own widths while the draw loop
-        // printed '?' for them - centering drifted on such strings)
+        // prints '?' for them, and centering would drift
         void* font = GlutFontFor(eff);
         float total = 0.0f;
         const char* p = text;
@@ -594,23 +589,23 @@ float UITextWidth(const char* text, float sizePx, int weight) {
     return WidthAtEff(text, weight, EffectiveSize(sizePx));
 }
 
-// v1.87 (Phase 2): the same measurement with the effective size
-// computed from an explicit window height instead of the live
-// winH - for layout code that must measure for a size other
-// than the running window (the HUD layout validator). Same
-// advance path, same SmallTextBitmap predicate; only the
-// height behind the effective size differs.
+// the same measurement with the effective size computed from an
+// explicit window height instead of the live winH - for layout
+// code that must measure for a size other than the running
+// window (the HUD layout validator). Same advance path, same
+// SmallTextBitmap predicate; only the height behind the
+// effective size differs.
 float UITextWidthAtHeight(const char* text, float sizePx, int weight, int h) {
     if (!text) return 0.0f;
     if (weight < 0 || weight >= kWeights) weight = 0;
     return WidthAtEff(text, weight, sizePx * (h / 700.0f));
 }
 
-// v1.89: the Phase 4 fade multiplier. One application point at
-// the head of UITextDraw covers all three backends and both
-// entry points (DrawCentered delegates here). It multiplies
-// the caller's alpha - the caller's own transparency is
-// preserved, never replaced.
+// the fade multiplier. One application point at the head of
+// UITextDraw covers all three backends and both entry points
+// (DrawCentered delegates here). It multiplies the caller's
+// alpha - the caller's own transparency is preserved, never
+// replaced.
 static float g_alphaMul = 1.0f;
 void UITextSetAlphaMul(float m) { g_alphaMul = m; }
 
@@ -624,11 +619,11 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
 
     if (g_backend == UI_TEXT_GLUT) {
         void* font = GlutFontFor(eff);
-        // v1.85.2: blend like the other backends, and restore the
-        // state afterwards. The menu's Veil() leaves GL_BLEND
-        // disabled, so without this the caller's alpha was dead
-        // even after the glColor4f fix. GL_CURRENT_BIT covers the
-        // colour AND the raster position the bitmap calls advance.
+        // blend like the other backends, and restore the state
+        // afterwards. The menu's Veil() leaves GL_BLEND disabled,
+        // so without this the caller's alpha would be dead.
+        // GL_CURRENT_BIT covers the colour AND the raster position
+        // the bitmap calls advance.
         glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -642,16 +637,15 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
     }
 
     if (g_backend == UI_TEXT_SDF && !SmallTextBitmap(eff)) {
-        // explicit state save/restore (the review's condition: a
-        // bound program is not covered by glPopAttrib). The unit-0
-        // binding is saved AFTER switching to unit 0 - saving it
-        // before would record the previously active unit's binding
-        // and restore THAT into unit 0, losing unit 0's own
-        // (v1.85 review correction; the first version saved first).
+        // explicit state save/restore (a bound program is not
+        // covered by glPopAttrib). The unit-0 binding is saved
+        // AFTER switching to unit 0 - saving it before would record
+        // the previously active unit's binding and restore THAT
+        // into unit 0, losing unit 0's own.
         GLint prevProgram = 0, prevActive = GL_TEXTURE0, prevBinding0 = 0;
         glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
-        glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT); // CURRENT added v1.85.3: the glyph loop writes glTexCoord2f, which lives in CURRENT state - the last branch still leaking draw state
+        glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT); // CURRENT: the glyph loop writes glTexCoord2f, which lives in CURRENT state
         if (prevActive != GL_TEXTURE0) uiTextActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevBinding0);
         pUseProgram(g_program);
@@ -697,7 +691,7 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
         float bs = eff / (float)kBitmapSizes[s];
         GLint prevBinding = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevBinding);
-        glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT); // CURRENT added v1.85.2: this branch's glColor4f was likewise unrestored
+        glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT); // CURRENT: this branch's glColor4f must be restored too
         glEnable(GL_TEXTURE_2D);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

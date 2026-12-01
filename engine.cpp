@@ -1,15 +1,15 @@
-// Staunton - engine.cpp (split from the single-file build in v1.23)
+// Staunton - engine.cpp
 #include "Staunton.h"
 #include <thread>
 #include <atomic>
 #include <mutex>
-#include <condition_variable> // v1.84.3: the test synchronization hooks
+#include <condition_variable> // the test synchronization hooks
 #include <chrono>
 #include <random>
 
-// v1.42: the search measures time on the monotonic clock, not GLUT's -
-// GLUT entry points belong to the main thread, and the AI search now runs
-// on a worker thread
+// the search measures time on the monotonic clock, not GLUT's -
+// GLUT entry points belong to the main thread, and the AI search
+// runs on a worker thread
 static std::atomic<bool> g_testClockArmed{false};
 static std::atomic<long long> g_testClockMs{0};
 void TestClockSet(long long ms) { g_testClockMs.store(ms); g_testClockArmed.store(true); }
@@ -43,7 +43,7 @@ string gameResult = "*";
 bool started = false;
 string statusText = "White to move";
 int selectedFrom = -1;
-int hoverSq = -1; // square under the mouse (v1.15 hover frame)
+int hoverSq = -1; // square under the mouse
 int lastMoveFrom = -1, lastMoveTo = -1;
 bool promoPending = false;
 int promoFrom = -1, promoTo = -1;
@@ -54,8 +54,8 @@ bool aiPending = false;
 bool aiAfterAnim = false;
 float aiWait = 0.0f;
 AnimState anim;
-// a captured piece's flight to its tray slot (v1.16): it holds on
-// its square for the impact, then arcs to the tray, shrinking to
+// a captured piece's flight to its tray slot: it holds on its
+// square for the impact, then arcs to the tray, shrinking to
 // tray size, and the tray starts drawing it the frame it lands
 CapFlight capFlight;
 float promoSpin = 0.0f;
@@ -66,7 +66,7 @@ int hintFrom = -1, hintTo = -1;
 int hintUntilMs = 0;
 string hintText;
 
-// ----------------------------- v1.4: time controls, themes, review -----------------------------
+// ----------------------------- time controls, themes, review -----------------------------
 const TimeControl TC_LIST[6] = {
     {"10+0", 600.0f, 0.0f}, {"5+0", 300.0f, 0.0f}, {"3+2", 180.0f, 2.0f},
     {"5+3", 300.0f, 3.0f}, {"15+10", 900.0f, 10.0f}, {"No clock", 0.0f, 0.0f}
@@ -90,10 +90,10 @@ bool liveGameOverBackup = false;
 string liveGameResultBackup = "*";
 string liveStatusBackup;
 void ExitReview();
-void HintInvalidate(); // v1.84 (E3): defined with the hint worker below - declared here for the position-changing paths above it
+void HintInvalidate(); // defined with the hint worker below - declared here for the position-changing paths above it
 int EvalBoard(const GameState& s);
 
-// v1.5: resign + draw-offer state
+// resign + draw-offer state
 bool resignArmed = false;
 bool resignArmWhite = false;
 int resignArmUntilMs = 0;
@@ -101,11 +101,11 @@ bool drawOfferPending = false;
 bool drawOfferByWhite = false;
 int lastDrawDeclinePly = -1;
 
-// v1.6: UI states, menu, music
+// UI states, menu, music
 UiState ui = UI_MENU;
 bool paused = false;
 MenuPage menuPage = MenuPage::Main;
-int mainMenuSel = 1; // v1.86: initial focus is the New Game row (brief 9.6)
+int mainMenuSel = 1; // initial focus is the New Game row
 int newGameSel = 0;
 int pauseSel = 0;
 int controlsReturn = 0; // 0 = main menu, 1 = pause
@@ -113,7 +113,7 @@ int settingsSel = 0;
 int settingsReturn = 0; // 0 = main menu, 1 = pause
 int graphicsSel = 0;    // graphics tab state (functions live below)
 int graphicsReturn = 0; // 0 = main menu, 1 = pause
-int testsSel = 0;       // v1.51: Tests screen state (functions in ui.cpp)
+int testsSel = 0;       // Tests screen state (functions in ui.cpp)
 int testsReturn = 0;    // 0 = main menu, 1 = pause
 int arrowPopRow = -1, arrowPopDir = 0, arrowPopStartMs = 0;
 bool playAsBlack = false;
@@ -146,10 +146,10 @@ string PositionKey(const GameState& s) {
     for (int i = 0; i < 64; i++) { k += char('a' + (s.b[i] + 6)); }
     k += s.wt ? 'w' : 'b';
     k += char('0' + s.castling);
-    // v1.41: the en-passant target belongs to the position's identity only
+    // the en-passant target belongs to the position's identity only
     // when a pawn of the side to move actually stands to capture it - an
-    // unusable target grants no extra move, so positions differing only by
-    // it are the same position for repetition (review finding)
+    // unusable target grants no extra move, so positions differing only
+    // by it are the same position for repetition
     int epKey = -1;
     if (s.ep >= 0) {
         int ef = s.ep % 8, pawnRow = s.wt ? s.ep / 8 + 1 : s.ep / 8 - 1;
@@ -158,10 +158,10 @@ string PositionKey(const GameState& s) {
             for (int df = -1; df <= 1; df += 2) {
                 int f = ef + df;
                 if (f < 0 || f >= 8 || s.b[pawnRow * 8 + f] != pawnCode) continue;
-                // v1.41.1: presence is not enough - the capture must be
-                // legal. The rare pinned case (both pawns leaving the
-                // rank/file exposes the king) grants no extra move, so
-                // play the capture on a scratch copy and test the king
+                // presence is not enough - the capture must be legal.
+                // The rare pinned case (both pawns leaving the rank/file
+                // exposes the king) grants no extra move, so the capture
+                // is played on a scratch copy and the king tested
                 Move m; m.from = pawnRow * 8 + f; m.to = s.ep; m.promo = 0;
                 m.isEP = true; m.isCastleK = false; m.isCastleQ = false;
                 GameState child = s; Apply(child, m);
@@ -442,7 +442,7 @@ void EvaluateEnd() {
 }
 
 void DoMove(const Move& m, bool instant ) {
-    AIInvalidate(); // v1.42: the position is about to change - any AI think in flight is stale
+    AIInvalidate(); // the position is about to change - any AI think in flight is stale
     bool moverWhite = state.wt;
     resignArmed = false;
     if (drawOfferPending && state.wt != drawOfferByWhite) drawOfferPending = false; // moving declines an offer
@@ -528,10 +528,10 @@ void Undo() {
     AIInvalidate();
     if (reviewing) { ExitReview(); glutPostRedisplay(); return; }
     if (undoStack.empty()) return;
-    // v1.61 (audit): two plies only when the AI has actually replied -
-    // i.e. it is the human's turn again. The old test (aiEnabled && at
-    // least two snapshots) also fired when the human had just moved and
-    // the AI was still to respond, silently taking back the AI's
+    // two plies only when the AI has actually replied - i.e. it is
+    // the human's turn again. Testing aiEnabled && at least two
+    // snapshots alone would also fire when the human had just moved
+    // and the AI was still to respond, silently taking back the AI's
     // previous move along with the human's.
     int n = (aiEnabled && state.wt != aiPlaysWhite && undoStack.size() >= 2) ? 2 : 1;
     while (n-- > 0 && !undoStack.empty()) {
@@ -666,31 +666,31 @@ bool ParsePGN(const string& text) {
             continue;
         }
         if (inBrace) { if (ch == '}') inBrace = false; continue; }
-        // v1.41.2: a ';' comment runs to end-of-line and is recognised
-        // BEFORE any structural character, inside variations too - its
+        // a ';' comment runs to end-of-line and is recognised BEFORE
+        // any structural character, inside variations too - its
         // contents (brackets included) must never touch the depth counter
         if (ch == ';') { while (i < text.size() && text[i] != '\n') i++; continue; }
         if (ch == '[') { inTag = true; inTagQuote = false; inTagEsc = false; continue; }
         if (ch == '{') { inBrace = true; continue; }
         if (ch == '(') { varDepth++; continue; }
         if (ch == ')') { if (varDepth > 0) varDepth--; else malformed = true; continue; }
-        if (varDepth > 0) continue; // v1.41: variation contents are not mainline moves
+        if (varDepth > 0) continue; // variation contents are not mainline moves
         if (ch == ']' || ch == '}') { malformed = true; continue; } // a closer with nothing open
         body += ch;
     }
-    // v1.41.1: the structure must balance. An unclosed tag, comment or
-    // variation (or a stray closer) makes the file malformed - reject it
-    // here, before Restart(), so a truncated PGN can never replace the
-    // live game with a partial import (re-check finding #1)
+    // the structure must balance. An unclosed tag, comment or
+    // variation (or a stray closer) makes the file malformed - reject
+    // it here, before Restart(), so a truncated PGN can never replace
+    // the live game with a partial import
     if (inTag || inBrace || varDepth > 0) malformed = true;
     if (malformed) {
         statusText = "PGN load failed - the file is malformed (unbalanced brackets) - your game was kept";
         glutPostRedisplay();
         return false;
     }
-    // v1.41: loading is transactional - snapshot the live game and restore
-    // it whole if the file turns out to be invalid, instead of destroying
-    // the game in progress and leaving a half-import behind (review P1)
+    // loading is transactional - snapshot the live game and restore it
+    // whole if the file turns out to be invalid, instead of destroying
+    // the game in progress and leaving a half-import behind
     struct Snap {
         GameState state; vector<GameState> undoStack;
         vector<string> positionHistory, moveLog, coordHistory;
@@ -720,11 +720,11 @@ bool ParsePGN(const string& text) {
     int applied = 0;
     while (ss >> tok) {
         if (tok == "1-0" || tok == "0-1" || tok == "1/2-1/2" || tok == "*") { result = tok; break; }
-        // v1.61 (audit): compact move numbers glued to the move -
-        // "1.e4", "1...e5", "23.Nf3" - strip a leading digits-and-dots
-        // prefix before the SAN match. The result tokens are checked
-        // first, and "0-0" castling is safe: its digit is followed by
-        // '-', not a dot, so nothing is stripped.
+        // compact move numbers glued to the move - "1.e4", "1...e5",
+        // "23.Nf3" - strip a leading digits-and-dots prefix before the
+        // SAN match. The result tokens are checked first, and "0-0"
+        // castling is safe: its digit is followed by '-', not a dot,
+        // so nothing is stripped.
         {
             size_t p = 0;
             while (p < tok.size() && tok[p] >= '0' && tok[p] <= '9') p++;
@@ -781,7 +781,7 @@ bool ParsePGN(const string& text) {
             return false;
         }
     }
-    // v1.41: a PGN that ended by resignation or agreement carries its
+    // a PGN that ended by resignation or agreement carries its
     // result as a token, not a mating position - honour it, so the loaded
     // game is finished rather than playable-on
     string outcome;
@@ -828,11 +828,11 @@ bool LoadPGN() {
     return ParsePGN(ss.str());
 }
 
-// ----------------------------- v1.51: full game snapshot -----------------------------
+// ----------------------------- full game snapshot -----------------------------
 // The self-test driver plays real moves in a scratch game and hands the
 // owner's game back untouched afterwards. The snapshot field set mirrors
-// ParsePGN's exactly - it is the proven list of everything a game in
-// progress consists of.
+// ParsePGN's exactly - the proven list of everything a game in progress
+// consists of.
 namespace {
 struct GameSnap {
     GameState state; vector<GameState> undoStack;
@@ -844,7 +844,7 @@ struct GameSnap {
     int hintFrom, hintTo;
     int selectedFrom, lastMoveFrom, lastMoveTo, reviewPly, lastDrawDeclinePly, activeTc;
     AnimState anim; CapFlight capFlight;
-    GameState liveBackup; // v1.53 (review): one field beyond ParsePGN's set - the suite's own review step overwrites liveBackup via EnterReview, so an owner who launched the tests mid-review would otherwise get the scratch game back when exiting review
+    GameState liveBackup; // one field beyond ParsePGN's set - the suite's own review step overwrites liveBackup via EnterReview, so an owner who launched the tests mid-review would otherwise get the scratch game back when exiting review
     bool liveGameOverBackup; string liveGameResultBackup, liveStatusBackup;
 };
 GameSnap g_gameSnap;
@@ -883,7 +883,7 @@ bool GameSnapshotRestore() {
     liveBackup = g_gameSnap.liveBackup;
     liveGameOverBackup = g_gameSnap.liveGameOverBackup; liveGameResultBackup = g_gameSnap.liveGameResultBackup; liveStatusBackup = g_gameSnap.liveStatusBackup;
     hintFrom = g_gameSnap.hintFrom; hintTo = g_gameSnap.hintTo; hintText = g_gameSnap.hintText;
-    HintInvalidate(); // v1.84 (E3): AFTER the snapshot's hint fields are restored - the restored overlay belongs to the snapshot's moment and must not reappear, and no worker result may land on the restored position
+    HintInvalidate(); // AFTER the snapshot's hint fields are restored - the restored overlay belongs to the snapshot's moment and must not reappear, and no worker result may land on the restored position
     glutPostRedisplay();
     return true;
 }
@@ -908,7 +908,7 @@ void ShowPly(int ply) {
     snprintf(buf, sizeof(buf), "Reviewing move %d of %d - U for live",
              ply, (int)moveLog.size());
     statusText = buf;
-    HintInvalidate(); // v1.84 (E3): the board now shows a historical position - a hint for the live one must neither land nor linger
+    HintInvalidate(); // the board now shows a historical position - a hint for the live one must neither land nor linger
 }
 
 void EnterReview() {
@@ -936,7 +936,7 @@ void ExitReview() {
         lastMoveFrom = SquareFromName(co, 0);
         lastMoveTo = SquareFromName(co, 2);
     } else lastMoveFrom = lastMoveTo = -1;
-    HintInvalidate(); // v1.84 (E3): the live position is restored - hints computed against a reviewed position are stale
+    HintInvalidate(); // the live position is restored - hints computed against a reviewed position are stale
     EvaluateEnd();
     if (liveGameOverBackup) {
         gameOver = true;
@@ -955,7 +955,7 @@ void ReviewStep(int d) {
     glutPostRedisplay();
 }
 
-// ----------------------------- v1.5: resign & draw offers -----------------------------
+// ----------------------------- resign & draw offers -----------------------------
 void Resign() {
     if (gameOver || reviewing || promoPending || anim.active) return;
     if (aiEnabled && state.wt == aiPlaysWhite) return; // cannot resign on the AI's turn
@@ -1024,7 +1024,7 @@ void OfferDraw() {
 void GameOverParts(string& title, string& sub) {
     bool whiteWins = statusText.find("White wins") != string::npos;
     bool imported = statusText.find("from PGN") != string::npos;
-    // v1.41.2: an imported finished game carries the loader's prefix
+    // an imported finished game carries the loader's prefix
     // ("Loaded N moves from PGN - "); judge the ending by what follows it,
     // so a mate or stalemate reached on the board keeps its real reason
     // instead of collapsing into the generic imported-result line
@@ -1163,14 +1163,14 @@ void OrderMoves(const GameState& s, vector<Move>& mv) {
     for (size_t i = 0; i < n; i++) mv[i] = scored[i].second;
 }
 
-// think-time budget (v1.12.2): iterative deepening under a hard
-// deadline - the search unwinds when the budget is spent and the
-// best move of the last COMPLETED depth is played.
+// think-time budget: iterative deepening under a hard deadline -
+// the search unwinds when the budget is spent and the best move
+// of the last COMPLETED depth is played.
 long long searchDeadlineMs = 4000000000000LL;
 std::atomic<bool> searchAborted{false};
-std::atomic<bool> searchCancel{false}; // v1.42.1: set only by shutdown, never reset by a search
+std::atomic<bool> searchCancel{false}; // set only by shutdown, never reset by a search
 long searchNodes = 0;
-// v1.84 (E3): hint cancellation context. hintEpoch is bumped by
+// hint cancellation context. hintEpoch is bumped by
 // HintInvalidate() on the main thread whenever the position changes;
 // tlHintEpoch is THREAD-LOCAL - the hint worker sets it to its
 // expected epoch only while it searches, so SearchTick's staleness
@@ -1186,21 +1186,19 @@ void SearchTick() {
     }
 }
 
-// v1.61 (audit): search termination and draw recognition. The search
-// previously recognised only the fifty-move rule: quiescence had no
-// depth limit at all (a chain of quiet checks and evasions could run
-// until the node-count deadline check happened to fire), no position
-// repeating inside the search path was ever scored as a draw, and
-// dead-material positions were evaluated as if play could continue.
+// search termination and draw recognition:
 // - g_searchPath holds the positions along the current search path
 //   (seeded with the root position by RootIteration / ShowHint); a
-//   node whose position already appears on the path scores 0. Both
-//   searches run under searchMutex (v1.42), so the shared path is safe.
-// - Quiescence is capped at QSEARCH_MAX_PLY plies from the root.
-// - InsufficientMaterial (the game-level test) also ends a search node.
-// - v1.61.1 (review follow-up): Quiescence also honours the fifty-move
-//   rule (Search's depth-0 nodes land here), scores stalemate as the
-//   draw it is, and tests terminal positions before the ply cap.
+//   node whose position already appears on the path scores 0 - a
+//   position repeating inside the search path is a draw. Both
+//   searches run under searchMutex, so the shared path is safe.
+// - Quiescence is capped at QSEARCH_MAX_PLY plies from the root, so
+//   a chain of quiet checks and evasions cannot run unbounded.
+// - InsufficientMaterial (the game-level test) also ends a search
+//   node: dead material is a draw, not a position to evaluate.
+// - Quiescence also honours the fifty-move rule (Search's depth-0
+//   nodes land here), scores stalemate as the draw it is, and tests
+//   terminal positions before the ply cap.
 static unsigned long long SearchKey(const GameState& s) {
     unsigned long long h = 1469598103934665603ULL; // FNV-1a
     for (int i = 0; i < 64; i++) { h ^= (unsigned long long)(s.b[i] + 16); h *= 1099511628211ULL; }
@@ -1215,11 +1213,11 @@ static bool SearchPathHas(unsigned long long key) {
     return false;
 }
 static const int QSEARCH_MAX_PLY = 48;
-// v1.84 (E1 + Decision 2): one mate convention for both searches -
-// -MATE_SCORE + ply, ply always the distance from the root. A mate
-// found sooner scores worse for the mated side; delaying a forced
-// mate scores better; the same mate found through either search at
-// the same root distance scores identically.
+// one mate convention for both searches: -MATE_SCORE + ply, ply
+// always the distance from the root. A mate found sooner scores
+// worse for the mated side; delaying a forced mate scores better;
+// the same mate found through either search at the same root
+// distance scores identically.
 static const int MATE_SCORE = 100000;
 
 int Quiescence(GameState& s, int alpha, int beta, int ply) {
@@ -1229,21 +1227,20 @@ int Quiescence(GameState& s, int alpha, int beta, int ply) {
     if (SearchPathHas(key)) return 0;          // repetition on the path: draw
     if (InsufficientMaterial(s)) return 0;     // dead material: draw
     bool inChk = InCheck(s, s.wt);
-    // v1.84 (E1): the terminal block. In check the full legal list is
-    // needed anyway (every evasion is searched below), so it comes
-    // from LegalMoves exactly as before. Outside check, pseudo-moves
-    // are generated ONCE: tactical candidates (captures, en passant,
-    // every promotion - quiet promotions included) are legality-tested
-    // individually with the same copy + Apply + InCheck test
-    // LegalMoves uses, and only when NO legal tactical move exists
-    // does a quiet existence pass run, stopping at the first legal
-    // quiet move; if none exists the position is stalemate. The whole
-    // block still precedes the fifty-move rule, the ply cap AND the
-    // stand-pat cutoff (v1.61.1 / v1.61.2 ordering, completed by the
-    // v1.84 Rev 3 addendum: a stalemate whose static eval beats beta
-    // still scores 0). v1.83 and earlier ran the full LegalMoves here
-    // and discarded the quiet moves unsearched - the legality filter
-    // was ~87% of this function's cost.
+    // the terminal block. In check the full legal list is needed
+    // anyway (every evasion is searched below), so it comes from
+    // LegalMoves. Outside check, pseudo-moves are generated ONCE:
+    // tactical candidates (captures, en passant, every promotion -
+    // quiet promotions included) are legality-tested individually
+    // with the same copy + Apply + InCheck test LegalMoves uses,
+    // and only when NO legal tactical move exists does a quiet
+    // existence pass run, stopping at the first legal quiet move;
+    // if none exists the position is stalemate. The whole block
+    // precedes the fifty-move rule, the ply cap AND the stand-pat
+    // cutoff (a stalemate whose static eval beats beta still
+    // scores 0). Generating the full LegalMoves here and discarding
+    // the quiet moves unsearched would waste most of the cost -
+    // the legality filter was ~87% of this function's cost.
     vector<Move> mv;
     if (inChk) {
         mv = LegalMoves(s, s.wt);
@@ -1267,19 +1264,18 @@ int Quiescence(GameState& s, int alpha, int beta, int ply) {
                 Apply(copy, m);
                 if (!InCheck(copy, s.wt)) { anyLegal = true; break; }
             }
-            if (!anyLegal) return 0;              // stalemate is a draw - v1.61.1: the static eval is NOT returned here
+            if (!anyLegal) return 0;              // stalemate is a draw - the static eval is NOT returned here
         }
     }
-    // v1.61.2: the fifty-move draw is tested only after terminal
-    // positions - a mating move that lands on the 100th half-move wins
-    // the game, it does not draw it. v1.61.1 tested the clock first, so
-    // a mated position with half >= 100 scored 0 here while Search (and
-    // EvaluateEnd) scored the same position mate: the terminal test now
-    // leads, matching both.
-    if (s.half >= 100) return 0;               // v1.61.1: the fifty-move rule - Search's depth-0 nodes land here, and v1.61 left this check only in Search
-    // v1.61.1: the ply cap settles only NON-terminal positions - a mate or
-    // stalemate sitting exactly at the cap must still score as itself,
-    // not as the static evaluation
+    // the fifty-move draw is tested only after terminal positions -
+    // a mating move that lands on the 100th half-move wins the game,
+    // it does not draw it. Testing the clock first would score a
+    // mated position with half >= 100 as 0 here while Search (and
+    // EvaluateEnd) score the same position mate.
+    if (s.half >= 100) return 0;               // the fifty-move rule - Search's depth-0 nodes land here
+    // the ply cap settles only NON-terminal positions - a mate or
+    // stalemate sitting exactly at the cap must still score as
+    // itself, not as the static evaluation
     if (ply >= QSEARCH_MAX_PLY) return EvalSide(s); // hard ceiling for check/evasion chains
     int stand = EvalSide(s);
     if (!inChk) {
@@ -1307,13 +1303,13 @@ int Search(GameState& s, int depth, int alpha, int beta, int ply) {
     if (depth == 0) return Quiescence(s, alpha, beta, ply);
     vector<Move> mv = LegalMoves(s, s.wt);
     if (mv.empty()) {
-        if (InCheck(s, s.wt)) return -MATE_SCORE + ply; // v1.84: the shared distance-from-root mate score (was -100000 - depth, which disagreed with Quiescence's flat -100000)
+        if (InCheck(s, s.wt)) return -MATE_SCORE + ply; // the shared distance-from-root mate score
         return 0;
     }
     if (s.half >= 100) return 0;
     unsigned long long key = SearchKey(s);
-    if (SearchPathHas(key)) return 0;          // v1.61: repetition on the path is a draw
-    if (InsufficientMaterial(s)) return 0;     // v1.61: dead material is a draw
+    if (SearchPathHas(key)) return 0;          // repetition on the path is a draw
+    if (InsufficientMaterial(s)) return 0;     // dead material is a draw
     g_searchPath.push_back(key);
     OrderMoves(s, mv);
     int best = -2000000;
@@ -1372,7 +1368,7 @@ bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, i
     vector<Move> mv = LegalMoves(root, root.wt);
     if (mv.empty()) return false;
     OrderMoves(root, mv);
-    g_searchPath.clear(); // v1.61: seed the search path with the root position
+    g_searchPath.clear(); // seed the search path with the root position
     g_searchPath.push_back(SearchKey(root));
     int bestScore = -2000000;
     vector<pair<Move, int> > scored;
@@ -1384,9 +1380,9 @@ bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, i
         if (sc > bestScore) bestScore = sc;
         scored.push_back(make_pair(mv[i], sc));
     }
-    // v1.41: select from the FINAL qualifying set - the old incremental
-    // list kept early candidates that a later, slightly better score had
-    // pushed outside the tolerance band (review finding)
+    // select from the FINAL qualifying set - an incremental list
+    // would keep early candidates that a later, slightly better
+    // score had pushed outside the tolerance band
     vector<Move> best;
     for (size_t i = 0; i < scored.size(); i++)
         if (scored[i].second >= bestScore - tolerance) best.push_back(scored[i].first);
@@ -1396,14 +1392,14 @@ bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, i
     return true;
 }
 
-// v1.42: the AI's move is COMPUTED here, on a snapshot, with no game
-// state touched and nothing applied - safe to run on a worker thread.
-// The search control block is shared with ShowHint, so it runs under
-// searchMutex; only one search exists at any moment.
-// v1.84.2 (v1.84 review finding 2): observable search activity, so
-// tests can ESTABLISH that a worker is searching under searchMutex
-// instead of assuming it from timing. Set by the workers themselves
-// for exactly the span they hold the mutex in a search.
+// the AI's move is COMPUTED here, on a snapshot, with no game
+// state touched and nothing applied - safe to run on a worker
+// thread. The search control block is shared with ShowHint, so
+// it runs under searchMutex; only one search exists at any moment.
+// The flags below are observable search activity, so tests can
+// ESTABLISH that a worker is searching under searchMutex instead
+// of assuming it from timing. Set by the workers themselves for
+// exactly the span they hold the mutex in a search.
 static std::atomic<bool> aiSearching{false}, hintSearching{false};
 struct SearchActivityGuard {
     std::atomic<bool>& flag;
@@ -1413,15 +1409,15 @@ struct SearchActivityGuard {
 bool AISearching() { return aiSearching; }
 bool HintSearching() { return hintSearching; }
 
-// -------------------- test synchronization hooks (v1.84.3) -------
+// -------------------- test synchronization hooks --------------------
 // Inert in the game: nothing outside engine_tests.cpp ever arms
 // them, and the hold points return immediately when unarmed. They
 // exist because the contention interleavings must be FORCED, not
-// observed (the v1.84.2 review's remaining finding): a worker held
-// at one of these latches provably holds searchMutex at a known
-// point, and a hint worker that has signalled it is about to block
-// provably cannot acquire the mutex while the AI is latched - so
-// the test sequences below are deterministic by construction.
+// observed: a worker held at one of these latches provably holds
+// searchMutex at a known point, and a hint worker that has
+// signalled it is about to block provably cannot acquire the
+// mutex while the AI is latched - so the test sequences are
+// deterministic by construction.
 struct SearchTestHook {
     std::mutex m;
     std::condition_variable cv;
@@ -1460,10 +1456,10 @@ static void TestHookHoldHint() { // the hint worker's hold point - called with s
 
 static bool ComputeAIMove(const GameState& pos, const string& hist, int level, Move& out, int& msOut) {
     std::lock_guard<std::mutex> searchLock(searchMutex);
-    SearchActivityGuard activity(aiSearching); // v1.84.2: held for the whole computation, every return path included
-    TestHookHoldAI(); // v1.84.3: the deterministic tests may latch the AI here, provably holding searchMutex
-    long long t0 = NowMs(); // v1.84 (E3): the budget clock starts AFTER the mutex is held - time spent queued behind a hint search is not thinking time (previously t0 preceded the lock and a wait silently ate the budget)
-    searchAborted = false; // v1.42.1: reset once, here - a shutdown arriving mid-search is never undone by an iteration
+    SearchActivityGuard activity(aiSearching); // held for the whole computation, every return path included
+    TestHookHoldAI(); // the deterministic tests may latch the AI here, provably holding searchMutex
+    long long t0 = NowMs(); // the budget clock starts AFTER the mutex is held - time spent queued behind a hint search is not thinking time
+    searchAborted = false; // reset once, here - a shutdown arriving mid-search is never undone by an iteration
     Move bookMove;
     if (TryBookMove(pos, hist, bookMove)) { out = bookMove; msOut = (int)(NowMs() - t0); return true; }
     vector<Move> mv = LegalMoves(pos, pos.wt);
@@ -1485,7 +1481,7 @@ static bool ComputeAIMove(const GameState& pos, const string& hist, int level, M
         if (RootIteration(pos, d, tolerance, cand, candScore)) {
             chosen = cand;
             have = true;
-            if (candScore > MATE_SCORE - 10000) break; // forced mate - stop thinking (v1.84: the threshold named against MATE_SCORE; the value is unchanged)
+            if (candScore > MATE_SCORE - 10000) break; // forced mate - stop thinking
         }
         if (searchAborted) break;
     }
@@ -1496,7 +1492,7 @@ static bool ComputeAIMove(const GameState& pos, const string& hist, int level, M
     return true;
 }
 
-// -------------------- AI worker thread (v1.42) --------------------
+// -------------------- AI worker thread --------------------
 // The worker searches a snapshot of the position; the main thread keeps
 // rendering and ticking clocks, then applies the finished move itself
 // (all GLUT/GL and game-state writes stay on the main thread). Every
@@ -1511,7 +1507,7 @@ static bool aiHeld = false;
 static Move aiHeldMove;
 static int aiHeldMs = 0;
 
-void AIInvalidate() { aiEpoch++; aiHeld = false; HintInvalidate(); } // v1.84 (E3): every AI-invalidating change also invalidates hints - the one central mechanism, plus the direct calls on the paths AIInvalidate does not cover
+void AIInvalidate() { aiEpoch++; aiHeld = false; HintInvalidate(); } // every AI-invalidating change also invalidates hints - the one central mechanism, plus the direct calls on the paths AIInvalidate does not cover
 
 static string CoordHistoryText() {
     string hist;
@@ -1565,18 +1561,19 @@ bool AIPendingMove(Move& out, int& msOut) {
 
 void AIPendingConsume() { aiHeld = false; }
 
-// -------------------- hint worker (v1.84, E3) --------------------
-// The hint search runs on its own worker thread, mirroring the v1.42
-// AI pattern: ShowHint() snapshots the position on the main thread,
-// the worker searches under searchMutex, and HintService() - called
-// from the frame tick beside AIThinkService - applies the result on
-// the main thread. All hint display state is written only there; the
-// worker calls no GLUT functions. Staleness is the dedicated atomic
-// hintEpoch (above): any position change bumps it via
-// HintInvalidate(), an active hint search notices through its
-// thread-local tick context and abandons, a queued one re-checks
-// after acquiring the mutex and exits without searching, and the
-// service drops a result whose epoch no longer matches.
+// -------------------- hint worker --------------------
+// The hint search runs on its own worker thread, mirroring the
+// AI worker pattern: ShowHint() snapshots the position on the
+// main thread, the worker searches under searchMutex, and
+// HintService() - called from the frame tick beside
+// AIThinkService - applies the result on the main thread. All
+// hint display state is written only there; the worker calls no
+// GLUT functions. Staleness is the dedicated atomic hintEpoch:
+// any position change bumps it via HintInvalidate(), an active
+// hint search notices through its thread-local tick context and
+// abandons, a queued one re-checks after acquiring the mutex and
+// exits without searching, and the service drops a result whose
+// epoch no longer matches.
 static std::thread hintThread;
 static std::atomic<bool> hintBusy{false}, hintDone{false};
 static int hintWorkerEpoch = -1;
@@ -1592,21 +1589,21 @@ void HintInvalidate() {
 
 static void HintSearchRun(const GameState& pos, int epoch) {
     // searchMutex is HELD by the caller for the whole search. The
-    // 600 ms budget starts here - after the mutex (E3 rule).
-    SearchActivityGuard activity(hintSearching); // v1.84.2: observable for the deterministic contention tests
+    // 600 ms budget starts here - after the mutex.
+    SearchActivityGuard activity(hintSearching); // observable for the deterministic contention tests
     tlHintEpoch = epoch;
     searchAborted = false;
     searchNodes = 0;
     searchDeadlineMs = NowMs() + 600;
-    TestHookHoldHint(); // v1.84.3: the deterministic tests may latch the hint here - after its deadline is set, before any root move is searched
-    g_searchPath.clear(); // v1.61: seed the search path with the root position
+    TestHookHoldHint(); // the deterministic tests may latch the hint here - after its deadline is set, before any root move is searched
+    g_searchPath.clear(); // seed the search path with the root position
     g_searchPath.push_back(SearchKey(pos));
     vector<Move> mv = LegalMoves(pos, pos.wt);
     if (!mv.empty()) {
         OrderMoves(pos, mv);
         int bestScore = -2000000;
         Move best = mv[0];
-        bool haveBest = false; // v1.84.2 (v1.84 review finding 1): a root move counts only when its search COMPLETED - if the deadline expires during the first one, there is no hint, never the unevaluated first move in the ordering
+        bool haveBest = false; // a root move counts only when its search COMPLETED - if the deadline expires during the first one, there is no hint, never the unevaluated first move in the ordering
         for (size_t i = 0; i < mv.size(); i++) {
             GameState child = pos;
             Apply(child, mv[i]);
@@ -1625,7 +1622,7 @@ static void HintSearchRun(const GameState& pos, int epoch) {
 }
 
 static void HintThreadMain(GameState pos, int epoch) {
-    { std::lock_guard<std::mutex> lk(g_testHook.m); g_testHook.hintWaiting = true; g_testHook.cv.notify_all(); } // v1.84.3: the deterministic tests observe the queueing here - while the AI is latched this worker cannot proceed past the next line's lock
+    { std::lock_guard<std::mutex> lk(g_testHook.m); g_testHook.hintWaiting = true; g_testHook.cv.notify_all(); } // the deterministic tests observe the queueing here - while the AI is latched this worker cannot proceed past the next line's lock
     {
         std::lock_guard<std::mutex> searchLock(searchMutex); // blocks HERE, on the worker - never on the GLUT thread
         { std::lock_guard<std::mutex> lk(g_testHook.m); g_testHook.hintWaiting = false; }
@@ -1653,7 +1650,7 @@ void ShowHint() {
     try {
         hintThread = std::thread(HintThreadMain, pos, epoch);
     } catch (...) {
-        hintBusy = false; // v1.84 (E3): NO synchronous fallback - the hint is simply unavailable; the freeze never returns to the GLUT thread
+        hintBusy = false; // NO synchronous fallback - the hint is simply unavailable; the freeze never returns to the GLUT thread
     }
 }
 
@@ -1662,7 +1659,7 @@ void HintService() {
     hintThread.join();
     hintBusy = false;
     if (hintWorkerEpoch != hintEpoch.load()) return; // the position changed while it thought - the result is stale
-    if (gameOver) return; // v1.84.2 (v1.84 review finding 3): the game may have ENDED while the worker searched (resign, agreed draw) - that changes no position, so the epoch cannot catch it; a hint never lands on a finished game
+    if (gameOver) return; // the game may have ENDED while the worker searched (resign, agreed draw) - that changes no position, so the epoch cannot catch it; a hint never lands on a finished game
     if (hintFoundFrom < 0) return;
     hintFrom = hintFoundFrom;
     hintTo = hintFoundTo;
@@ -1672,12 +1669,12 @@ void HintService() {
 }
 
 void AIThinkShutdown() {
-    TestHookReleaseAll(); // v1.84.3: a latched test worker is released before any join, so shutdown can never hang on a hook
+    TestHookReleaseAll(); // a latched test worker is released before any join, so shutdown can never hang on a hook
     searchCancel = true; // dedicated flag: nothing in the search ever clears it
     searchAborted = true;
     if (aiThread.joinable()) aiThread.join();
     aiBusy = false;
-    if (hintThread.joinable()) hintThread.join(); // v1.84 (E3): shutdown cancels BOTH workers before joining them - the hint's tick sees searchCancel and unwinds, and a queued hint skips its search entirely
+    if (hintThread.joinable()) hintThread.join(); // shutdown cancels BOTH workers before joining them - the hint's tick sees searchCancel and unwinds, and a queued hint skips its search entirely
     hintBusy = false;
 }
 

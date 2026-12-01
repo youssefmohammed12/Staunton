@@ -1,9 +1,9 @@
-// Staunton - rich.cpp (split from the single-file build in v1.23)
+// Staunton - rich.cpp
 #include "Staunton.h"
 
-// v1.37.1: the Code::Blocks MinGW headers stop at GL_TEXTURE4 - guard the
-// unit-5 token the same way v1.29.1 guarded the tex-env tokens (a clean
-// cross-compile here does not prove his build; his headers are older)
+// the Code::Blocks MinGW headers stop at GL_TEXTURE4 - guard the
+// later tokens the same way (a clean cross-compile here does not
+// prove his build; his headers are older)
 #ifndef GL_TEXTURE5
 #define GL_TEXTURE5 0x84C5
 #endif
@@ -20,7 +20,7 @@
 #define GL_TEXTURE_MAX_LEVEL 0x813D
 #endif
 
-// -------------------- Rich renderer (v1.20) --------------------
+// -------------------- Rich renderer --------------------
 // An opt-in GLSL path for the 3D world: per-pixel lighting, normal
 // mapping (derivative cotangent frame - no tangents needed), and
 // AO / roughness / metalness from the ARM maps Poly Haven ships.
@@ -47,8 +47,8 @@ static PFNUNIFORM3F pUniform3f = 0;
 static PFNUNIFORMMATRIX3FV pUniformMatrix3fv = 0;
 static PFNUNIFORMMATRIX4FV pUniformMatrix4fv = 0;
 PFNACTIVETEX pActiveTexture = 0;
-static PFNDELETESHADER pDeleteShader = 0;   // v1.61
-static PFNDELETEPROGRAM pDeleteProgram = 0; // v1.61
+static PFNDELETESHADER pDeleteShader = 0;
+static PFNDELETEPROGRAM pDeleteProgram = 0;
 
 static GLuint richProg = 0;
 static bool richOK = false;
@@ -65,11 +65,11 @@ static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocDepthMap = -1, uLocDepthMap2 = -1, uLocShPcss = -1, uLocShDepth = -1, uLocShLight = -1, uLocShHalf = -1, uLocShCorr = -1, uLocShCorr2 = -1, uLocShLightDist = -1;
 GLuint richWhiteTex = 0, richFlatNorTex = 0, richDefArmTex = 0;
 static GLuint richEnvTex = 0, richEnvIrrTex = 0;
-static bool g_postBound = false; // v1.64: the HDR post target is bound for this frame's world render (set by PostBeginWorld, read by RichBegin for the shader's output mode, cleared by PostComposite) - declared here, the pipeline itself lives below
-static int richEnvLevels = 0;      // v1.60: mip levels in the prefiltered env chain
-static int richEnvW = 1024, richEnvH = 512; // L2 (Stage 5 investigation): the loaded env source dims, carried to the shader fallback as uEnvSize - defaults are the historical source size
-static long richPrefilterMs = -1;  // v1.60: loader convolution time, reported in the stage evidence
-static bool richLodARB = false;    // v1.60: GL_ARB_shader_texture_lod present -> absolute texture2DLod in the shader
+static bool g_postBound = false; // the HDR post target is bound for this frame's world render (set by PostBeginWorld, read by RichBegin for the shader's output mode, cleared by PostComposite) - declared here, the pipeline itself lives below
+static int richEnvLevels = 0;      // mip levels in the prefiltered env chain
+static int richEnvW = 1024, richEnvH = 512; // the loaded env source dims, carried to the shader fallback as uEnvSize - defaults are the historical source size
+static long richPrefilterMs = -1;  // loader convolution time
+static bool richLodARB = false;    // GL_ARB_shader_texture_lod present -> absolute texture2DLod in the shader
 
 static const char* RICH_VS =
     "#version 120\n"
@@ -95,20 +95,20 @@ static const char* RICH_VS =
     "    gl_Position = gl_ProjectionMatrix * mv;\n"
     "}\n";
 
-static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extension are composed at compile time in InitRichRenderer (GL_ARB_shader_texture_lod when present)
+static const char* RICH_FS_BODY = // the version line and the LOD extension are composed at compile time in InitRichRenderer (GL_ARB_shader_texture_lod when present)
     "uniform sampler2D uTex; uniform sampler2D uNor; uniform sampler2D uArm;\n"
     "uniform sampler2D uEnvMap; uniform sampler2D uEnvIrr;\n"
     "uniform sampler2DShadow uShadowMap; uniform float uShadow; uniform vec2 uShTexel; uniform float uShPen; uniform sampler2DShadow uShadowMap2; uniform float uShadow2; uniform float uShPen2; uniform vec2 uShBlend; uniform vec2 uShGate; uniform sampler2D uDepthMap; uniform sampler2D uDepthMap2; uniform float uShPcss; uniform vec2 uShDepth; uniform vec2 uShLight; uniform vec2 uShHalf; uniform vec2 uShCorr; uniform vec2 uShCorr2; uniform float uShLightDist;\n"
     "uniform float uFlat; uniform float uFogOn; uniform float uNorStrength;\n"
     "uniform float uMatte; uniform float uHasNor; uniform float uExpo;\n"
     "uniform float uAmb; uniform float uRough; uniform float uEnvAmt;\n"
-    "uniform float uIblAmt;\n" // v1.62: diffuse image-based lighting gain (visual additions, Stage 1)
-    "uniform float uIblOK;\n" // v1.62.1: the irradiance texture's own availability - the two uploads can fail independently, so each env term is gated on its own texture
-    "uniform float uPost;\n" // v1.64: output mode - 0 = the original finish in-shader (ACES + gamma, pixel-identical to v1.61.1); 1 = linear HDR out, the composite applies the curve once at the end
+    "uniform float uIblAmt;\n" // diffuse image-based lighting gain
+    "uniform float uIblOK;\n" // the irradiance texture's own availability - the two uploads can fail independently, so each env term is gated on its own texture
+    "uniform float uPost;\n" // output mode - 0 = the original finish in-shader (ACES + gamma); 1 = linear HDR out, the composite applies the curve once at the end
     "uniform float uAtten; uniform float uEnvScale;\n"
     "uniform float uEnvOK;\n"
-    "uniform float uEnvMaxLod;\n" // v1.60: the prefiltered env chain's LOD range (levels - 1)
-    "uniform vec2 uEnvSize;\n" // L2 (Stage 5 investigation): the env source size in texels - the fallback LOD branch must not hardcode it
+    "uniform float uEnvMaxLod;\n" // the prefiltered env chain's LOD range (levels - 1)
+    "uniform vec2 uEnvSize;\n" // the env source size in texels - the fallback LOD branch must not hardcode it
     "uniform vec3 uUpEye; uniform vec3 uLampDirEye; uniform vec3 uLampDirW;\n"
     "varying vec3 vN; varying vec3 vEyePos; varying vec2 vUv;\n"
     "varying vec4 vColor; varying float vFogDepth;\n"
@@ -126,20 +126,20 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "vec3 EnvColor(vec3 R) {\n"
     "    float up = dot(R, uUpEye) * 0.5 + 0.5;\n"
     "    vec3 c = mix(vec3(0.10, 0.075, 0.055), vec3(0.40, 0.35, 0.28), pow(clamp(up, 0.0, 1.0), 1.4));\n"
-    "    return c;\n" // v1.60: the synthetic lamp lobe that used to be added here is gone - the GGX direct term answers for the lamp now (the builder's controlled comparison showed the lobe adding almost nothing on top: 916 px)
+    "    return c;\n" // the synthetic lamp lobe that used to be added here is gone - the GGX direct term answers for the lamp now (a controlled comparison showed it added almost nothing on top: 916 px)
     "}\n"
     "vec2 EnvUV(vec3 d) {\n"
     "    return vec2(atan(d.z, d.x) * 0.15915494 + 0.5,\n"
     "                acos(clamp(d.y, -1.0, 1.0)) * 0.31830989);\n"
     "}\n"
-    "vec2 EnvBRDFApprox(float roughness, float NdotV) {\n" // v1.60: the Karis two-factor fit, verbatim - it embodies its own IBL geometry convention and is used as fitted, never re-derived from the direct term
+    "vec2 EnvBRDFApprox(float roughness, float NdotV) {\n" // the Karis two-factor fit, verbatim - it embodies its own IBL geometry convention and is used as fitted, never re-derived from the direct term
     "    vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);\n"
     "    vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);\n"
     "    vec4 r = roughness * c0 + c1;\n"
     "    float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;\n"
     "    return vec2(-1.04, 1.04) * a004 + r.zw;\n"
     "}\n"
-    "vec3 EnvPrefiltered(vec3 wR, float rough) {\n" // v1.60: samples the GGX-prefiltered mip chain (built in the loader); the decode matches the prefilter's storage convention
+    "vec3 EnvPrefiltered(vec3 wR, float rough) {\n" // samples the GGX-prefiltered mip chain (built in the loader); the decode matches the prefilter's storage convention
     "    vec3 d = normalize(wR);\n"
     "    vec2 uv = EnvUV(d);\n"
     "    float lod = rough * uEnvMaxLod;\n"
@@ -153,11 +153,11 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "    vec3 c = texture2D(uEnvMap, uv, lod - implicit).rgb;\n"
     "#endif\n"
     "    vec3 e = pow(c, vec3(2.2)) * 1.6;\n"
-    "    return e;\n" // v1.60: no synthetic lamp lobe here either - see EnvColor
+    "    return e;\n" // no synthetic lamp lobe here either - see EnvColor
     "}\n"
-    "vec3 SpecGGX(vec3 N, vec3 V, vec3 L, float rough, vec3 F0, out vec3 Fout) {\n" // v1.60: one microfacet BRDF for both direct lights - GGX distribution, Schlick-GGX geometry (k = (r+1)^2/8, the direct-light convention), Schlick Fresnel; returns f_spec, the caller multiplies N.L and its own plumbing
+    "vec3 SpecGGX(vec3 N, vec3 V, vec3 L, float rough, vec3 F0, out vec3 Fout) {\n" // one microfacet BRDF for both direct lights - GGX distribution, Schlick-GGX geometry (k = (r+1)^2/8, the direct-light convention), Schlick Fresnel; returns f_spec, the caller multiplies N.L and its own plumbing
     "    vec3 H = normalize(L + V + vec3(1e-5));\n"
-    "    float ndv = clamp(dot(N, V), 0.0, 1.0);\n" // v1.64.2: the dots of unit vectors are clamped BOTH ways - fp32 rounding can push dot(V, H) a hair past 1.0 near the highlight centre, and pow(1.0 - vdh, 5.0) with a negative base is undefined in GLSL (it returned NaN on the builder's driver - the 36 NaN texels at the board centre)
+    "    float ndv = clamp(dot(N, V), 0.0, 1.0);\n" // the dots of unit vectors are clamped BOTH ways - fp32 rounding can push dot(V, H) a hair past 1.0 near the highlight centre, and pow(1.0 - vdh, 5.0) with a negative base is undefined in GLSL (it returned NaN on the owner's driver - 36 NaN texels at the board centre)
     "    float ndl = clamp(dot(N, L), 0.0, 1.0);\n"
     "    float ndh = clamp(dot(N, H), 0.0, 1.0);\n"
     "    float vdh = clamp(dot(V, H), 0.0, 1.0);\n"
@@ -179,7 +179,7 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "    vec4 outCol;\n"
     "    if (uFlat > 0.5) {\n"
     "        outCol = vColor;\n"
-    "        if (uPost > 0.5) outCol.rgb = pow(outCol.rgb, vec3(2.2));\n" // v1.64: flat colours (glow markers, shadow quads, the bulb, contact shadows) are display values - in post mode they enter the HDR target linear, and the fog colour converts with them so the mix happens in one space
+    "        if (uPost > 0.5) outCol.rgb = pow(outCol.rgb, vec3(2.2));\n" // flat colours (glow markers, shadow quads, the bulb, contact shadows) are display values - in post mode they enter the HDR target linear, and the fog colour converts with them so the mix happens in one space
     "        if (uFogOn > 0.5) {\n"
     "            float f = 1.0 - exp(-gl_Fog.density * gl_Fog.density * vFogDepth * vFogDepth);\n"
     "            vec3 fogC = (uPost > 0.5) ? pow(gl_Fog.color.rgb, vec3(2.2)) : gl_Fog.color.rgb;\n"
@@ -209,7 +209,7 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "        vec3 diff0 = pow(gl_LightSource[0].diffuse.rgb, vec3(2.2));\n"
     "        vec3 amb = pow(gl_LightSource[0].ambient.rgb, vec3(2.2)) * uAmb + diff0 * 0.12;\n"
     "        vec3 col = alb * amb * ao;\n"
-        "        float shGate = smoothstep(uShGate.x, uShGate.y, abs(normalize(vWorldN).y));\n" // v1.65 (backlog item 1): the receiver gate is evaluated FIRST, and the whole shadow block below runs only where the gate is nonzero - where it is zero the final mix discards shf anyway (mix(1.0, shf, 0.0) == 1.0 == the initialised shf), so the samples were pure waste on near-vertical surfaces. No epsilon, no approximation: smoothstep is exactly 0 at and below its lower edge
+        "        float shGate = smoothstep(uShGate.x, uShGate.y, abs(normalize(vWorldN).y));\n" // the receiver gate is evaluated FIRST, and the whole shadow block below runs only where the gate is nonzero - where it is zero the final mix discards shf anyway (mix(1.0, shf, 0.0) == 1.0 == the initialised shf), so the samples are pure waste on near-vertical surfaces. No epsilon, no approximation: smoothstep is exactly 0 at and below its lower edge
     "        float shf = 1.0;\n"
     "        if (shGate > 0.0 && uShadow > 0.5 && vShCoord.w > 0.0) {\n"
     "            vec2 pk[12];\n"
@@ -294,8 +294,8 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "                }\n"
     "            }\n"
     "        }\n"
-"        shf = mix(1.0, shf, shGate);\n" // v1.65: same mix, gate computed once above
-    "        vec3 F0 = mix(vec3(0.04), alb, metal);\n" // v1.60: GGX replaces Blinn-Phong - an energy-aware direct-light split within the existing model: each light's diffuse is scaled by kD = (1 - F)(1 - metal) with that light's own Fresnel; the ambient term, the 1.25 calibration and the matte gate are unchanged
+"        shf = mix(1.0, shf, shGate);\n" // same mix, gate computed once above
+    "        vec3 F0 = mix(vec3(0.04), alb, metal);\n" // GGX direct-light split: each light's diffuse is scaled by kD = (1 - F)(1 - metal) with that light's own Fresnel; the ambient term, the 1.25 calibration and the matte gate are unchanged
     "        vec3 Fh0;\n"
     "        vec3 sp0 = SpecGGX(N, V, L, rough, F0, Fh0);\n"
     "        vec3 kD0 = (vec3(1.0) - Fh0) * (1.0 - metal);\n"
@@ -312,10 +312,10 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "        col += alb * pow(gl_LightSource[1].diffuse.rgb, vec3(2.2)) * ndl1 * att1 * (0.45 + 0.55 * ao) * 1.25 * kD1;\n"
     "        col += pow(gl_LightSource[1].diffuse.rgb, vec3(2.2)) * sp1 * ndl1 * att1 * (1.0 - uMatte * 0.75);\n"
     "        vec3 R = reflect(-V, N);\n"
-    "        vec2 ebrdf = EnvBRDFApprox(rough, max(dot(N, V), 0.0));\n" // v1.60: split-sum - the prefiltered radiance times (F0*A + B) IS the whole env response; the old Schlick multiplier and (1 - rough^2) factor are gone, not stacked
+    "        vec2 ebrdf = EnvBRDFApprox(rough, max(dot(N, V), 0.0));\n" // split-sum - the prefiltered radiance times (F0*A + B) IS the whole env response; no extra Schlick multiplier or (1 - rough^2) factor is stacked on top
     "        vec3 envC = (uEnvOK > 0.5) ? EnvPrefiltered(wR, rough) : EnvColor(R);\n"
     "        col += envC * (F0 * ebrdf.x + ebrdf.y) * ao * (1.0 - uMatte) * uEnvAmt * uEnvScale;\n"
-    "        if (uIblOK > 0.5) {\n" // v1.62: diffuse IBL - the irradiance strip of the same fingerprinted asset (E/pi stored, so no pi factor here); decoded WITHOUT the specular chain's 1.6 calibration, which belongs to that chain alone. kD uses the view Fresnel, the same energy split as the direct lights; matte surfaces receive it in full (they are the diffuse-dominant ones)
+    "        if (uIblOK > 0.5) {\n" // diffuse IBL - the irradiance strip of the same fingerprinted asset (E/pi stored, so no pi factor here); decoded WITHOUT the specular chain's 1.6 calibration, which belongs to that chain alone. kD uses the view Fresnel, the same energy split as the direct lights; matte surfaces receive it in full (they are the diffuse-dominant ones)
     "            vec3 irr = pow(texture2D(uEnvIrr, EnvUV(wN)).rgb, vec3(2.2));\n"
     "            float ndvI = max(dot(N, V), 0.0);\n"
     "            vec3 Fv = F0 + (1.0 - F0) * pow(1.0 - ndvI, 5.0);\n"
@@ -327,7 +327,7 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "            col = mix(col, pow(gl_Fog.color.rgb, vec3(2.2)), clamp(f, 0.0, 1.0));\n"
     "        }\n"
     "        if (uPost > 0.5) {\n"
-    "            outCol = vec4(col, vColor.a);\n" // v1.64: linear HDR out - exposure is NOT applied here; the composite applies the same ACES at the same exposure once, at the end. Every RichBegin/RichSetSurface call site passes 1.30, so the single composite exposure is exact (the v3 addendum's recorded assumption, re-verified in source for this build)
+    "            outCol = vec4(col, vColor.a);\n" // linear HDR out - exposure is NOT applied here; the composite applies the same ACES at the same exposure once, at the end. Every RichBegin/RichSetSurface call site passes 1.30, so the single composite exposure is exact
     "        } else {\n"
     "            col = ACES(col * uExpo);\n"
     "            col = pow(col, vec3(1.0 / 2.2));\n"
@@ -337,12 +337,12 @@ static const char* RICH_FS_BODY = // v1.60: the version line and the LOD extensi
     "    gl_FragColor = outCol;\n"
     "}\n";
 
-// the environment pair (v1.22): a 24-bit BMP equirect. v1.60: the
-// decode is shared with the GGX prefilter below; the sharp texture's
-// gluBuild2DMipmaps chain is gone - its mips are now real GGX
-// convolutions (RichLoadEnvPrefiltered). v1.62: the irradiance is
-// generated by the same loader from the same source and shipped in
-// the same asset; the shader samples it for diffuse IBL.
+// the environment pair: a 24-bit BMP equirect. The decode is
+// shared with the GGX prefilter below; the sharp texture's mips
+// are real GGX convolutions (RichLoadEnvPrefiltered), not a
+// gluBuild2DMipmaps chain. The irradiance is generated by the
+// same loader from the same source and shipped in the same
+// asset; the shader samples it for diffuse IBL.
 static bool RichDecodeBMP(const char* path, int& w, int& h, vector<unsigned char>& rgb) {
     FILE* f = fopen(path, "rb");
     if (!f) return false;
@@ -389,10 +389,10 @@ static GLuint RichUploadTexBytes(const vector<unsigned char>& rgb, int w, int h)
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
     glPixelStorei(GL_UNPACK_ALIGNMENT, prevAlign);
-    // v1.62.2: a texture name is not an upload - verify the storage
-    // actually landed (level-0 dimensions as requested, no GL error)
-    // before the caller treats the texture as available. On failure
-    // the name is deleted and 0 returned, so uIblOK simply stays off.
+    // a texture name is not an upload - verify the storage actually
+    // landed (level-0 dimensions as requested, no GL error) before
+    // the caller treats the texture as available. On failure the
+    // name is deleted and 0 returned, so uIblOK simply stays off.
     GLint tw = 0, th = 0;
     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw);
     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
@@ -403,7 +403,7 @@ static GLuint RichUploadTexBytes(const vector<unsigned char>& rgb, int w, int h)
     return tex;
 }
 
-// -------------------- v1.60: the GGX environment prefilter --------------------
+// -------------------- the GGX environment prefilter --------------------
 // Split-sum, done properly: every mip level below the top is a GGX
 // importance-sampled convolution of the ORIGINAL environment, computed
 // in linear light (the shader's pow-2.2 convention, inverted on store
@@ -477,7 +477,7 @@ static unsigned char EnvEncode(float v) {
 // implementation of the math), read back byte-identically on every
 // normal start - the CPU convolution remains the fallback when the
 // asset is missing, its dimensions do not match the source env, or
-// its source fingerprint is stale (v1.61).
+// its source fingerprint is stale.
 static GLuint RichUploadEnvChain(vector<vector<unsigned char> >& out, int w, int h, int levels, int& levelsOut) {
     GLuint tex = 0;
     glGenTextures(1, &tex);
@@ -497,34 +497,35 @@ static GLuint RichUploadEnvChain(vector<vector<unsigned char> >& out, int w, int
     return tex;
 }
 
-// v1.61 (GGX review follow-up): the asset carries a fingerprint of the
-// source environment image in one extra canvas row below the levels -
-// magic "STNF" + a 64-bit FNV-1a hash of the decoded source pixels.
-// The v1.60 asset validated dimensions only, so replacing env_map.bmp
-// with another image of the same size would have left the old prefilter
-// silently in use; a mismatch now rejects the asset and the loader
-// falls back to the convolution (and GGXGEN writes a fresh asset).
+// the asset carries a fingerprint of the source environment image
+// in one extra canvas row below the levels - magic "STNF" + a
+// 64-bit FNV-1a hash of the decoded source pixels. Validating
+// dimensions only would let a replaced env_map.bmp of the same
+// size leave the old prefilter silently in use; a mismatch rejects
+// the asset and the loader falls back to the convolution (and
+// GGXGEN writes a fresh asset).
 static unsigned long long RichEnvSourceHash(const vector<unsigned char>& rgb) {
     unsigned long long h = 1469598103934665603ULL; // FNV-1a
     for (size_t i = 0; i < rgb.size(); i++) { h ^= rgb[i]; h *= 1099511628211ULL; }
     return h;
 }
 
-// v1.62: the asset format grows to container version 2 - the GGX levels
-// plus a 128x64 diffuse-irradiance strip and a fuller metadata row:
+// the asset format is container version 2 - the GGX levels plus a
+// 128x64 diffuse-irradiance strip and a fuller metadata row:
 // source fingerprint, container version, GGX algorithm version,
-// irradiance algorithm version, irradiance dimensions and its storage
-// convention. Any algorithm change bumps its version and invalidates
-// old assets exactly as a source change does. The irradiance strip
-// stores E/pi (see RichBuildIrradiance), pow-2.2 encoded like the rest.
-// v1.75 (Stage 5 L1a): GGX algorithm version 2 = the specular convolution
-// at 2048 samples/texel (was 512 at version 1); pre-v1.75 assets fail
+// irradiance algorithm version, irradiance dimensions and its
+// storage convention. Any algorithm change bumps its version and
+// invalidates old assets exactly as a source change does. The
+// irradiance strip stores E/pi (see RichBuildIrradiance), pow-2.2
+// encoded like the rest.
+// GGX algorithm version 2 = the specular convolution at 2048
+// samples/texel (was 512 at version 1); older assets fail
 // validation on the version and are regenerated via STAUNTON_GGXGEN.
 static const int ENV_IRR_W = 128, ENV_IRR_H = 64;
 static const unsigned int ENV_ASSET_CONTAINER_VER = 2, ENV_GGX_ALG_VER = 2,
                           ENV_IRR_ALG_VER = 1, ENV_IRR_CONVENTION = 1; // 1 = E/pi cosine-weighted average, pow-2.2 storage
 
-// v1.62: diffuse irradiance - a cosine-weighted convolution of the same
+// diffuse irradiance - a cosine-weighted convolution of the same
 // source the GGX prefilter reads. The plain average of radiance over
 // cosine-weighted directions IS E/pi (the cosine-weighted pdf is
 // cos/pi, so the pi cancels), which is exactly the factor the Lambert
@@ -584,7 +585,7 @@ static bool RichReadEnvAsset(const char* assetPath, int w, int h, int levels, un
     if (!RichDecodeBMP(assetPath, cw, ch, canvas)) return false;
     int totalH = 0;
     for (int L = 0; L < levels; L++) totalH += h >> L;
-    if (cw != w || ch != totalH + ENV_IRR_H + 1) return false; // v1.62 layout: levels + irradiance strip + metadata row; v1/v2-container-1 assets are rejected here and regenerated
+    if (cw != w || ch != totalH + ENV_IRR_H + 1) return false; // layout: levels + irradiance strip + metadata row; older-format assets are rejected here and regenerated
     const unsigned char* meta = &canvas[(size_t)(totalH + ENV_IRR_H) * w * 3];
     if (memcmp(meta, "STNF", 4) != 0) return false;
     unsigned long long stored = 0;
@@ -623,7 +624,7 @@ static void RichWriteEnvAsset(const char* assetPath, vector<vector<unsigned char
     }
     for (int y = 0; y < ENV_IRR_H; y++)
         memcpy(&canvas[((size_t)(totalH + y) * w) * 3], &irr[(size_t)y * ENV_IRR_W * 3], (size_t)ENV_IRR_W * 3);
-    unsigned char* meta = &canvas[(size_t)(totalH + ENV_IRR_H) * w * 3]; // the metadata row (v1.61 fingerprint, v1.62 full set)
+    unsigned char* meta = &canvas[(size_t)(totalH + ENV_IRR_H) * w * 3]; // the metadata row
     memcpy(meta, "STNF", 4);
     for (int i = 0; i < 8; i++) meta[4 + i] = (unsigned char)((srcHash >> (8 * i)) & 0xff);
     EnvMetaPutU32(meta, 12, ENV_ASSET_CONTAINER_VER);
@@ -632,9 +633,9 @@ static void RichWriteEnvAsset(const char* assetPath, vector<vector<unsigned char
     EnvMetaPutU32(meta, 24, (unsigned int)ENV_IRR_W);
     EnvMetaPutU32(meta, 28, (unsigned int)ENV_IRR_H);
     EnvMetaPutU32(meta, 32, ENV_IRR_CONVENTION);
-    // v1.61 (builder find): RichDecodeBMP returns every pixel with its
-    // channels swapped (it reads the file's BGR order into RGB), so the
-    // canvas is pre-swapped here and reads back exactly as generated.
+    // RichDecodeBMP returns every pixel with its channels swapped
+    // (it reads the file's BGR order into RGB), so the canvas is
+    // pre-swapped here and reads back exactly as generated.
     for (size_t i = 0; i + 2 < canvas.size(); i += 3) {
         unsigned char t = canvas[i]; canvas[i] = canvas[i + 2]; canvas[i + 2] = t;
     }
@@ -651,9 +652,9 @@ static void RichWriteEnvAsset(const char* assetPath, vector<vector<unsigned char
     *(int*)(hdr + 22) = rows;
     *(short*)(hdr + 26) = 1;
     *(short*)(hdr + 28) = 24;
-    // v1.62 (addendum): publish like settings and caches - write a temp
-    // file with checked writes and close, then FileReplace over the
-    // final path. The old code wrote direct and unchecked.
+    // publish like settings and caches - write a temp file with
+    // checked writes and close, then FileReplace over the final
+    // path, never a direct unchecked write.
     string tmpPath = string(assetPath) + ".tmp";
     FILE* f = fopen(tmpPath.c_str(), "wb");
     if (!f) return;
@@ -669,8 +670,8 @@ static GLuint RichLoadEnvPrefiltered(const char* path, int& levelsOut, GLuint& i
     int w, h;
     vector<unsigned char> rgb;
     if (!RichDecodeBMP(path, w, h, rgb)) return 0;
-    richEnvW = w; richEnvH = h; // L2: publish the loaded source dims for uEnvSize
-    unsigned long long srcHash = RichEnvSourceHash(rgb); // v1.61: the asset must have been generated from THIS source image
+    richEnvW = w; richEnvH = h; // publish the loaded source dims for uEnvSize
+    unsigned long long srcHash = RichEnvSourceHash(rgb); // the asset must have been generated from THIS source image
     clock_t t0 = clock();
     int levelsPre = 0;
     { int tw = w, th = h; while (true) { levelsPre++; if (tw <= 8 || th <= 4) break; tw /= 2; th /= 2; } }
@@ -713,7 +714,7 @@ static GLuint RichLoadEnvPrefiltered(const char* path, int& levelsOut, GLuint& i
     for (size_t i = 0; i < (size_t)w * h; i++) {
         out[0][i * 3] = EnvEncode(lin[i].r); out[0][i * 3 + 1] = EnvEncode(lin[i].g); out[0][i * 3 + 2] = EnvEncode(lin[i].b);
     }
-    const int SAMPLES = 2048; // v1.75 (Stage 5 L1a): 2048 = the measured convergence knee (2048->4096 sat at the 8-bit floor); generation is one-time/offline, the shipped asset is precomputed
+    const int SAMPLES = 2048; // 2048 = the measured convergence knee (2048->4096 sat at the 8-bit floor); generation is one-time/offline, the shipped asset is precomputed
     for (int L = 1; L < levels; L++) {
         int ow = w >> L, oh = h >> L;
         float rough = (float)L / (float)(levels - 1);
@@ -760,7 +761,7 @@ static GLuint RichLoadEnvPrefiltered(const char* path, int& levelsOut, GLuint& i
         }
     }
     vector<unsigned char> irr;
-    RichBuildIrradiance(src, irr); // v1.62: the diffuse half of the same convolution pass
+    RichBuildIrradiance(src, irr); // the diffuse half of the same convolution pass
     irrTexOut = RichUploadTexBytes(irr, ENV_IRR_W, ENV_IRR_H);
     if (getenv("STAUNTON_GGXGEN")) RichWriteEnvAsset("textures/env_prefiltered.bmp", out, irr, w, h, levels, srcHash); // one-time generation: the shipped asset comes from this same code, never a second implementation
     richPrefilterMs = (long)((clock() - t0) * 1000 / CLOCKS_PER_SEC);
@@ -788,7 +789,7 @@ static GLuint RichCompile(GLenum type, const char* src) {
         char log[1024];
         pGetShaderInfoLog(sh, sizeof(log), 0, log);
         fprintf(stderr, "Rich shader compile failed: %s\n", log);
-        pDeleteShader(sh); // v1.61.1: the failed object is deleted here - the caller only ever sees 0 and cannot reclaim it
+        pDeleteShader(sh); // the failed object is deleted here - the caller only ever sees 0 and cannot reclaim it
         return 0;
     }
     return sh;
@@ -826,25 +827,25 @@ void InitRichRenderer() {
     pActiveTexture = (PFNACTIVETEX)RichGetProc("glActiveTexture");
     pDeleteShader = (PFNDELETESHADER)RichGetProc("glDeleteShader");
     pDeleteProgram = (PFNDELETEPROGRAM)RichGetProc("glDeleteProgram");
-    // v1.61 (audit): validate every entry point the renderer actually
-    // calls unguarded - the old code checked three of them and would
-    // have jumped through a null pointer on a driver missing any other.
-    // (The two matrix-uniform pointers stay optional: both call sites
-    // already guard them.) Any miss leaves richOK false and the game
-    // falls back to Classic, exactly as a shader failure does.
+    // validate every entry point the renderer actually calls
+    // unguarded - checking only some of them would leave a null
+    // pointer to jump through on a driver missing any other. (The
+    // two matrix-uniform pointers stay optional: both call sites
+    // already guard them.) Any miss leaves richOK false and the
+    // game falls back to Classic, exactly as a shader failure does.
     if (!pCreateShader || !pShaderSource || !pCompileShader || !pGetShaderiv || !pGetShaderInfoLog
         || !pCreateProgram || !pAttachShader || !pLinkProgram || !pGetProgramiv || !pUseProgram
         || !pGetUniformLocation || !pUniform1i || !pUniform1f || !pUniform2f || !pUniform3f
         || !pActiveTexture || !pDeleteShader || !pDeleteProgram) return;
     GLuint vs = RichCompile(GL_VERTEX_SHADER, RICH_VS);
     const char* extStr = (const char*)glGetString(GL_EXTENSIONS);
-    richLodARB = extStr && strstr(extStr, "GL_ARB_shader_texture_lod"); // v1.60: the DESKTOP extension - it adds texture2DLod to fragment shaders under GLSL 1.20; the GLES GL_EXT variant is absent on these renderers (verified on the builder)
+    richLodARB = extStr && strstr(extStr, "GL_ARB_shader_texture_lod"); // the DESKTOP extension - it adds texture2DLod to fragment shaders under GLSL 1.20; the GLES GL_EXT variant is absent on these renderers
     std::string fsSrc = "#version 120\n";
     if (richLodARB) fsSrc += "#extension GL_ARB_shader_texture_lod : enable\n#define STAUNTON_LOD_OK 1\n";
     else fsSrc += "#define STAUNTON_LOD_OK 0\n";
     fsSrc += RICH_FS_BODY;
     GLuint fs = RichCompile(GL_FRAGMENT_SHADER, fsSrc.c_str());
-    if (!vs || !fs) {   // v1.61 (audit): delete whichever shader did compile - the old code leaked it
+    if (!vs || !fs) {   // delete whichever shader did compile - never leak it
         if (vs) pDeleteShader(vs);
         if (fs) pDeleteShader(fs);
         return;
@@ -855,7 +856,7 @@ void InitRichRenderer() {
     pLinkProgram(richProg);
     GLint ok = 0;
     pGetProgramiv(richProg, GL_LINK_STATUS, &ok);
-    if (!ok) {   // v1.61 (audit): the failed program and both shaders are deleted, not leaked
+    if (!ok) {   // the failed program and both shaders are deleted, not leaked
         pDeleteProgram(richProg);
         pDeleteShader(vs);
         pDeleteShader(fs);
@@ -879,7 +880,7 @@ void InitRichRenderer() {
     uLocMatte = pGetUniformLocation(richProg, "uMatte");
     uLocHasNor = pGetUniformLocation(richProg, "uHasNor");
     uLocExpo = pGetUniformLocation(richProg, "uExpo");
-    uLocPost = pGetUniformLocation(richProg, "uPost"); // v1.64
+    uLocPost = pGetUniformLocation(richProg, "uPost");
     uLocAmb = pGetUniformLocation(richProg, "uAmb");
     uLocRough = pGetUniformLocation(richProg, "uRough");
     uLocEnvAmt = pGetUniformLocation(richProg, "uEnvAmt");
@@ -916,13 +917,13 @@ void InitRichRenderer() {
     richWhiteTex = RichSolidTex(255, 255, 255);
     richFlatNorTex = RichSolidTex(128, 128, 255);
     richDefArmTex = RichSolidTex(255, 128, 0); // AO 1, roughness 0.5, no metal
-    richEnvTex = RichLoadEnvPrefiltered("textures/env_map.bmp", richEnvLevels, richEnvIrrTex); // v1.62: reflections and irradiance from the one fingerprinted asset (the old separate env_irr.bmp load is gone)
+    richEnvTex = RichLoadEnvPrefiltered("textures/env_map.bmp", richEnvLevels, richEnvIrrTex); // reflections and irradiance from the one fingerprinted asset
     fprintf(stderr, "Rich GGX: env LOD path = %s; prefilter %ld ms over %d levels\n", richLodARB ? "ARB texture2DLod" : "derivative-compensated bias", richPrefilterMs, richEnvLevels);
     richOK = true;
 }
 
 bool RichActive() { return settings.rich && richOK; }
-bool RichReady() { return richOK; } // v1.41: lets the UI say honestly when Rich was requested but failed to initialise
+bool RichReady() { return richOK; } // lets the UI say honestly when Rich was requested but failed to initialise
 
 // binds the three default maps; textured draws rebind unit 0 (and
 // the room models units 1/2) with their own maps as they go
@@ -934,10 +935,10 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     pUniform1i(uLocArm, 2);
     pUniform1i(uLocEnvMap, 3);
     pUniform1i(uLocEnvIrr, 4);
-    pUniform1f(uLocEnvOK, richEnvTex ? 1.0f : 0.0f); // v1.60: availability follows the reflection texture; the specular term needs nothing else
-    pUniform1f(uLocIblOK, richEnvIrrTex ? 1.0f : 0.0f); // v1.62.1: the diffuse term is gated on the irradiance texture itself - one asset and one loader call, but two independent GPU uploads, and a failed second upload must not leave the shader sampling texture 0 (review follow-up)
+    pUniform1f(uLocEnvOK, richEnvTex ? 1.0f : 0.0f); // availability follows the reflection texture; the specular term needs nothing else
+    pUniform1f(uLocIblOK, richEnvIrrTex ? 1.0f : 0.0f); // the diffuse term is gated on the irradiance texture itself - one asset and one loader call, but two independent GPU uploads, and a failed second upload must not leave the shader sampling texture 0
     pUniform1f(uLocEnvMaxLod, richEnvLevels > 0 ? (float)(richEnvLevels - 1) : 0.0f);
-    pUniform2f(uLocEnvSize, (float)richEnvW, (float)richEnvH); // L2: the fallback branch scales derivatives by the real source size
+    pUniform2f(uLocEnvSize, (float)richEnvW, (float)richEnvH); // the fallback branch scales derivatives by the real source size
     {
         float ll = sqrtf(lampX * lampX + lampY * lampY + lampZ * lampZ);
         if (ll > 0.001f) pUniform3f(uLocLampW, lampX / ll, lampY / ll, lampZ / ll);
@@ -945,33 +946,33 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     pUniform1f(uLocFlat, 0.0f);
     pUniform1f(uLocFog, fogOn ? 1.0f : 0.0f);
     pUniform1f(uLocNorStr, 1.0f);
-    pUniform1f(uLocMatte, 1.0f); // v1.36: the world is matte by default; gloss is opt-in (the board and pieces ask for it)
+    pUniform1f(uLocMatte, 1.0f); // the world is matte by default; gloss is opt-in (the board and pieces ask for it)
     pUniform1f(uLocHasNor, 0.0f);
     pUniform1f(uLocExpo, 1.30f);
-    pUniform1f(uLocPost, g_postBound ? 1.0f : 0.0f); // v1.64: the output mode follows the frame's target - PostBeginWorld has already decided (and bound) before RichBegin runs
-    pUniform1f(uLocAmb, 0.60f); // v1.62: reduced share - diffuse IBL (below) now carries part of the ambient; the scene's own light ambient stays for its colour identity, the two calibrated together against the v1.61.2 means
+    pUniform1f(uLocPost, g_postBound ? 1.0f : 0.0f); // the output mode follows the frame's target - PostBeginWorld has already decided (and bound) before RichBegin runs
+    pUniform1f(uLocAmb, 0.60f); // reduced share - diffuse IBL (below) now carries part of the ambient; the scene's own light ambient stays for its colour identity, the two calibrated together against the measured pre-IBL scene means
     pUniform1f(uLocRough, -1.0f);
     pUniform1f(uLocEnvAmt, 0.0f); // no photo reflection unless a surface opts in
-    {   // v1.36: falloff and reflection strength follow the scene's own
+    {   // falloff and reflection strength follow the scene's own
         // light - an intimate lamp pools, a moon stays faint, a sun carries
         static const float attenByScene[4] = {0.030f, 0.045f, 0.010f, 0.055f};
         int sc = settings.scene < 0 ? 0 : (settings.scene > 3 ? 3 : settings.scene);
         pUniform1f(uLocAtten, attenByScene[sc]);
-        // v1.62: diffuse IBL gain per scene, calibrated on the frozen
-        // four-scene means against v1.61.2 (probe method: the ambient
-        // cut 1.15 -> 0.60 cost A luminance, IBL at 0.85 added B; the
-        // restoring gain is A/(B/0.85) - scenes 1 and 2 use it
-        // exactly. Scene 3 is a deliberate override: the formula
-        // gives 0.067, which would make the Garden's IBL nearly
-        // invisible; 0.15 keeps it present at a measured cost of
-        // +0.82 mean luminance on the darkest scene, subject to the
-        // owner's look verdict. The scenes sample the one
-        // environment very differently - the dark Garden's matte
-        // surfaces face its bright upper half, the Study's face its
-        // dim walls - so one global gain cannot hold all four means:
-        // A/B measured {S0: 0.00/1.75, S1: 0.91/5.46, S2: 3.29/3.69,
-        // S3: 0.58/7.40}. Scene 0's ambient is nil (A = 0), so its
-        // gain is set by eye against its bright baseline instead.
+        // diffuse IBL gain per scene, calibrated on the frozen
+        // four-scene means (probe method: the ambient cut 1.15 ->
+        // 0.60 cost A luminance, IBL at 0.85 added B; the restoring
+        // gain is A/(B/0.85)) - scenes 1 and 2 use it exactly.
+        // Scene 3 is a deliberate override: the formula gives
+        // 0.067, which would make the Garden's IBL nearly invisible;
+        // 0.15 keeps it present at a measured cost of +0.82 mean
+        // luminance on the darkest scene, subject to the owner's
+        // look verdict. The scenes sample the one environment very
+        // differently - the dark Garden's matte surfaces face its
+        // bright upper half, the Study's face its dim walls - so
+        // one global gain cannot hold all four means: A/B measured
+        // {S0: 0.00/1.75, S1: 0.91/5.46, S2: 3.29/3.69, S3: 0.58/7.40}.
+        // Scene 0's ambient is nil (A = 0), so its gain is set by
+        // eye against its bright baseline instead.
         static const float iblByScene[4] = {0.50f, 0.14f, 0.76f, 0.15f};
         pUniform1f(uLocIblAmt, iblByScene[sc]);
         float dc[4] = {0.4f, 0.4f, 0.4f, 1.0f};
@@ -979,25 +980,25 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
         float lum = 0.2126f * dc[0] + 0.7152f * dc[1] + 0.0722f * dc[2];
         pUniform1f(uLocEnvScale, 0.20f + 0.80f * lum);
     }
-    if (pActiveTexture) { pActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE0); } // units 5/7 are the shadow maps', 6/8 their raw-depth twins (v1.37/v1.39/v1.44)
+    if (pActiveTexture) { pActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, 0); pActiveTexture(GL_TEXTURE0); } // units 5/7 are the shadow maps', 6/8 their raw-depth twins
     pUniform1i(uLocShadowMap2, 7);
     pUniform1f(uLocShadow2, 0.0f);
     pUniform1i(uLocShadowMap, 5);
     pUniform1f(uLocShadow, 0.0f); // RenderShadowMap turns it on when a map exists
     pUniform1i(uLocDepthMap, 6);
     pUniform1i(uLocDepthMap2, 8);
-    pUniform1f(uLocShPcss, 0.0f); // v1.44: PCSS off until RichShadowUpdate confirms the raw-depth twins exist
+    pUniform1f(uLocShPcss, 0.0f); // PCSS off until RichShadowUpdate confirms the raw-depth twins exist
     pUniform2f(uLocShCorr, 0.0f, 0.0f);
     pUniform2f(uLocShCorr2, 0.0f, 0.0f);
     pUniform1f(uLocShLightDist, 0.0f);
-    pUniform2f(uLocShBlend, 11.0f, 12.5f); // v1.43: defaults equal the pre-table literals, so scenes that render no map this frame (the Rich Study) sample exactly as before; RichShadowUpdate overwrites them per scene
+    pUniform2f(uLocShBlend, 11.0f, 12.5f); // defaults, so scenes that render no map this frame (the Rich Study) sample exactly as before; RichShadowUpdate overwrites them per scene
     pUniform2f(uLocShGate, 0.30f, 0.55f);
     pUniform2f(uLocShTexel, 1.0f / 1024.0f, 1.0f / 1024.0f);
     float mv[16];
     glGetFloatv(GL_MODELVIEW_MATRIX, mv);
     {   // the view transform at frame start is a pure orbit (no scale):
         // its inverse rotation takes eye-space normals/positions back to
-        // world space exactly, whatever the model transforms do (v1.36)
+        // world space exactly, whatever the model transforms do
         float inv[9] = {mv[0], mv[4], mv[8], mv[1], mv[5], mv[9], mv[2], mv[6], mv[10]};
         if (pUniformMatrix3fv) pUniformMatrix3fv(uLocViewRot, 1, GL_FALSE, inv);
         pUniform3f(uLocViewT, mv[12], mv[13], mv[14]);
@@ -1035,7 +1036,7 @@ void RichEnd() {
 void ShaderFlat() { if (RichActive()) pUniform1f(uLocFlat, 1.0f); }
 void ShaderLit() { if (RichActive()) pUniform1f(uLocFlat, 0.0f); }
 
-// per-surface terms for the lit path (v1.25): matte = a mapless
+// per-surface terms for the lit path: matte = a mapless
 // flat-colour material (the furniture kit) - no normal perturbation,
 // no environment reflection, neutral ambient, its own exposure;
 // hasNor = a real normal map is bound on unit 1
@@ -1046,23 +1047,21 @@ void RichSetSurface(float matte, float hasNor, float expo) {
     pUniform1f(uLocExpo, expo);
 }
 
-// explicit material terms (v1.36): rough >= 0 overrides the ARM/default
-// roughness; envAmt scales the environment reflection (0 = none)
 void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWorld, unsigned int tex2, const float* mat2, float halfWorld2, unsigned int rawTex, unsigned int rawTex2, float corrU, float corrV, float corrU2, float corrV2, float lightDist) {
     if (!richOK || !pUniform1f) return;
     if (pActiveTexture) { pActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, tex); pActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, tex2); pActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, rawTex); pActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, rawTex2); pActiveTexture(GL_TEXTURE0); }
     if (pUniformMatrix4fv) { pUniformMatrix4fv(uLocShadowMat, 1, GL_FALSE, mat); pUniformMatrix4fv(uLocShadowMat2, 1, GL_FALSE, mat2); }
     pUniform2f(uLocShTexel, 1.0f / (float)size, 1.0f / (float)size);
     float texelWorld = 2.0f * halfWorld / (float)size;
-    pUniform1f(uLocShBiasW, texelWorld * 1.6f); // normal-offset bias base, ~1.6 texels, slope-scaled in the vertex shader (v1.38/v1.39)
-    const ShadowConfig& cfg = CurrentShadowCfg(); // v1.43: the table feeds the shader now (values unchanged in S1)
-    pUniform1f(uLocShPen, cfg.penScale); // penumbra growth per unit of blocker gap (v1.38 heuristic; true PCSS reads lightRadius/lightAngle from S2)
+    pUniform1f(uLocShBiasW, texelWorld * 1.6f); // normal-offset bias base, ~1.6 texels, slope-scaled in the vertex shader
+    const ShadowConfig& cfg = CurrentShadowCfg(); // the per-scene table feeds the shader
+    pUniform1f(uLocShPen, cfg.penScale); // penumbra growth per unit of blocker gap (probe heuristic; true PCSS reads lightRadius/lightAngle from the config)
     pUniform2f(uLocShBlend, cfg.blendStart, cfg.blendEnd);
     pUniform2f(uLocShGate, cfg.gateLo, cfg.gateHi);
     float texelWorld2 = 2.0f * halfWorld2 / (float)size;
     pUniform1f(uLocShBiasW2, texelWorld2 * 1.6f);
     pUniform1f(uLocShPen2, cfg.penScale * (halfWorld / halfWorld2)); // the same world softness is more texels on the tight map
-    // v1.44 (S2): true PCSS inputs - the raw-depth twins switch the
+    // true PCSS inputs - the raw-depth twins switch the
     // shader from the probe heuristic to a real blocker search; the
     // ortho light projection makes texture depth linear in distance,
     // so (near, far-near) converts samples to world units exactly.
@@ -1075,18 +1074,20 @@ void RichShadowUpdate(unsigned int tex, const float* mat, int size, float halfWo
     pUniform2f(uLocShHalf, halfWorld, halfWorld2);
     pUniform2f(uLocShCorr, corrU, corrV);
     pUniform2f(uLocShCorr2, corrU2, corrV2);
-    pUniform1f(uLocShLightDist, lightDist); // v1.44.1: PCSS distances are measured from the actual light - the shadow camera sits at twice its position, so raw map depths are offset by exactly this amount (review finding)
+    pUniform1f(uLocShLightDist, lightDist); // PCSS distances are measured from the actual light - the shadow camera sits at twice its position, so raw map depths are offset by exactly this amount
     pUniform1f(uLocShadow, 1.0f);
     pUniform1f(uLocShadow2, 1.0f);
 }
 
+// explicit material terms: rough >= 0 overrides the ARM/default
+// roughness; envAmt scales the environment reflection (0 = none)
 void RichSetMaterial(float rough, float envAmt) {
     if (!RichActive()) return;
     pUniform1f(uLocRough, rough);
     pUniform1f(uLocEnvAmt, envAmt);
 }
 
-// -------------------- v1.64: the HDR post pipeline --------------------
+// -------------------- the HDR post pipeline --------------------
 // The world renders into an RGBA16F target (with its own depth+stencil)
 // in linear colour - the Rich shader's uPost mode - and one composite
 // finishes the picture: bloom added, the SAME ACES equation at the SAME
@@ -1104,7 +1105,7 @@ void RichSetMaterial(float rough, float envAmt) {
 // and is forced off in solo mode (the solo path in OnDisplay returns
 // before the composite; PostBeginWorld simply never binds there).
 //
-// The linear inventory (plan v2 + v3 addendum, item 5) - every colour
+// The linear inventory - every colour
 // path that reaches the world target, and where it converts:
 //   1. lit material output - the shader's uPost branch (this file)
 //   2. flat geometry + its fog - the shader's flat branch (this file)
@@ -1191,9 +1192,9 @@ typedef void (*PFNPOSTBINDRB)(GLenum, GLuint);
 typedef void (*PFNPOSTRBSTORAGE)(GLenum, GLenum, GLsizei, GLsizei);
 typedef void (*PFNPOSTFBORB)(GLenum, GLenum, GLenum, GLuint);
 typedef void (*PFNPOSTDELRB)(GLsizei, const GLuint*);
-typedef void (*PFNPOSTRBSTORAGEMULTI)(GLenum, GLsizei, GLenum, GLsizei, GLsizei); // v1.69
-typedef void (*PFNPOSTBLITFBO)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum); // v1.69
-typedef void (*PFNPOSTGETRBPARAM)(GLenum, GLenum, GLint*); // v1.69
+typedef void (*PFNPOSTRBSTORAGEMULTI)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+typedef void (*PFNPOSTBLITFBO)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+typedef void (*PFNPOSTGETRBPARAM)(GLenum, GLenum, GLint*);
 static PFNPOSTGENFBO pPostGenFbo = 0;
 static PFNPOSTBINDFBO pPostBindFbo = 0;
 static PFNPOSTFBOTEX pPostFboTex = 0;
@@ -1204,9 +1205,9 @@ static PFNPOSTBINDRB pPostBindRb = 0;
 static PFNPOSTRBSTORAGE pPostRbStorage = 0;
 static PFNPOSTFBORB pPostFboRb = 0;
 static PFNPOSTDELRB pPostDelRb = 0;
-static PFNPOSTRBSTORAGEMULTI pPostRbStorageMulti = 0; // v1.69
-static PFNPOSTBLITFBO pPostBlitFbo = 0;               // v1.69
-static PFNPOSTGETRBPARAM pPostGetRbParam = 0;         // v1.69
+static PFNPOSTRBSTORAGEMULTI pPostRbStorageMulti = 0;
+static PFNPOSTBLITFBO pPostBlitFbo = 0;              
+static PFNPOSTGETRBPARAM pPostGetRbParam = 0;        
 
 static GLuint postFbo = 0, postTex = 0, postDepthRb = 0, postStencilRb = 0;
 static GLuint ldrFbo = 0, ldrTex = 0;
@@ -1218,14 +1219,14 @@ static GLint pfLocTex = -1, pfLocTexel = -1;
 static int postW = 0, postH = 0;         // the size the live resources were built at
 static int postFailW = -1, postFailH = -1; // a size that already failed init - not retried until the size changes
 static bool postOK = false;
-static float postBloomAmt = 0.55f; // STAUNTON_BLOOM overrides it for measurement runs (the solo/TESTRICH env-hook precedent); unset, this is the shipped value
+static float postBloomAmt = 0.55f; // STAUNTON_BLOOM overrides it for measurement runs; unset, this is the shipped value
 
-// v1.69 (graphics-ceiling Stage 1): the HDR MSAA satellite. These
-// resources are deliberately NOT part of the post lifecycle above -
-// their failure must never tear the single-sample pipeline down, so
-// they have their own build/free and their own latches, and the
-// latches live outside the resource functions entirely (a resize
-// frees and rebuilds resources; it must never clear a latch).
+// the HDR MSAA satellite. These resources are deliberately NOT
+// part of the post lifecycle above - their failure must never
+// tear the single-sample pipeline down, so they have their own
+// build/free and their own latches, and the latches live outside
+// the resource functions entirely (a resize frees and rebuilds
+// resources; it must never clear a latch).
 static GLuint msFbo = 0, msColorRb = 0, msDepthRb = 0, msStencilRb = 0;
 static int postMsaaEffective = 0;      // the sample count actually in use (0 = single-sample)
 static bool postMsaaFallback = false;  // an eligible request was honoured lower, or not at all
@@ -1243,20 +1244,21 @@ static const char* POST_BRIGHT_FS =
     "#version 120\n"
     "uniform sampler2D uTex; uniform vec2 uKnee;\n"
     "varying vec2 vUv;\n"
-    // v1.64 fix: the world shader can emit isolated NaN texels (a pre-existing
-    // finding - 36 px at the board centre in scenes 0/2/3, present in the
-    // direct path too, where they render as dark specks). Stored raw in the
-    // HDR target, one NaN texel poisons every blur tap that touches it and
-    // the composite renders the whole smeared patch black. A texel with any
-    // non-finite channel is garbage: drop it to black here, at the source,
-    // so the bloom chain can never contain a non-finite value. notEqual(c,c)
-    // is true exactly where c is NaN (portable GLSL 1.20, no isnan needed);
-    // the clamp bounds +/-Inf and any stray negative into the half range.
+    // the world shader can emit isolated NaN texels (36 px at the
+    // board centre in scenes 0/2/3, present in the direct path too,
+    // where they render as dark specks). Stored raw in the HDR
+    // target, one NaN texel poisons every blur tap that touches it
+    // and the composite renders the whole smeared patch black. A
+    // texel with any non-finite channel is garbage: drop it to
+    // black here, at the source, so the bloom chain can never
+    // contain a non-finite value. notEqual(c,c) is true exactly
+    // where c is NaN (portable GLSL 1.20, no isnan needed); the
+    // clamp bounds +/-Inf and any stray negative into the half range.
     "vec3 San(vec3 c) { if (any(notEqual(c, c))) return vec3(0.0); return clamp(c, vec3(0.0), vec3(65504.0)); }\n"
     "void main() {\n"
     "    vec3 c = San(texture2D(uTex, vUv).rgb);\n"
     "    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
-    "    float s = smoothstep(uKnee.x, uKnee.y, l);\n" // per-scene soft knee (uKnee, set from bloomKneeByScene): this game's linear range tops out near 1.0 and differs per scene, so the plan's fixed 1.0-1.8 threshold extracted nothing anywhere - measured HDR ranges are in the v1.64 stage report
+    "    float s = smoothstep(uKnee.x, uKnee.y, l);\n" // per-scene soft knee (uKnee, set from bloomKneeByScene): this game's linear range tops out near 1.0 and differs per scene, so a fixed 1.0-1.8 threshold would extract nothing anywhere
     "    gl_FragColor = vec4(c * s, 1.0);\n"
     "}\n";
 
@@ -1271,7 +1273,7 @@ static const char* POST_BLUR_FS =
     "    gl_FragColor = vec4(c, 1.0);\n"
     "}\n";
 
-// v1.64.1: the vignette falloff is written 1.0 - smoothstep(0.35, 1.0, d).
+// the vignette falloff is written 1.0 - smoothstep(0.35, 1.0, d).
 // The reversed-edge form smoothstep(1.0, 0.35, d) is undefined in
 // GLSL 1.20 (results are undefined when edge0 >= edge1) - it happened
 // to evaluate as this same curve on llvmpipe, but a conforming driver
@@ -1282,7 +1284,7 @@ static const char* POST_COMP_FS =
     "uniform sampler2D uHdr; uniform sampler2D uBloom;\n"
     "uniform float uExpo; uniform float uBloomAmt; uniform float uVig;\n"
     "varying vec2 vUv;\n"
-    "vec3 ACES(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" // the world's own equation, verbatim - the A/B isolates WHERE the curve is applied, not a new curve
+    "vec3 ACES(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" // the world's own equation, verbatim - the composite changes WHERE the curve is applied, not the curve
     "vec3 San(vec3 c) { if (any(notEqual(c, c))) return vec3(0.0); return clamp(c, vec3(0.0), vec3(65504.0)); }\n" // defence in depth (see POST_BRIGHT_FS): a non-finite HDR texel renders black - the direct path's local behaviour for those texels - never a smeared hole; ACES(NaN) would be undefined
     "void main() {\n"
     "    vec3 c = San(texture2D(uHdr, vUv).rgb) + San(texture2D(uBloom, vUv).rgb) * uBloomAmt;\n"
@@ -1347,7 +1349,7 @@ static GLuint PostMakeTex(int w, int h, GLint internal) {
     return t;
 }
 
-// v1.69: the MSAA entry points load through the same wgl/glX path as
+// the MSAA entry points load through the same wgl/glX path as
 // the rest of the post pipeline, with the wglGetProcAddress sentinels
 // (1, 2, 3, -1) rejected - they are not NULL but not callable either.
 static void* PostMsGetProc(const char* name) {
@@ -1358,9 +1360,8 @@ static void* PostMsGetProc(const char* name) {
     return p;
 }
 
-// v1.69: capability evidence for the resolve path - a GL >= 3.0
-// version string, or the GL_ARB_framebuffer_object token (the
-// scenes.cpp Item 2 pattern, SMBlitCapable).
+// capability evidence for the resolve path - a GL >= 3.0 version
+// string, or the GL_ARB_framebuffer_object token.
 static bool PostMsaaCapable() {
     const char* ver = (const char*)glGetString(GL_VERSION);
     if (ver) {
@@ -1391,7 +1392,7 @@ static void PostFreeMsaa() {
     postMsaaBound = false;
 }
 
-// v1.69: one ladder candidate. Exact-count admission is deliberate
+// one ladder candidate. Exact-count admission is deliberate
 // policy: glRenderbufferStorageMultisample treats its count as a
 // MINIMUM, so an allocation returning more samples than requested is
 // rejected and cleaned up like any other failure - a 2x request must
@@ -1456,7 +1457,7 @@ static bool PostMsaaTryCandidate(int samples, int w, int h) {
     return true;
 }
 
-// v1.69: (re)build the satellite for the CURRENT settings.hdrmsaa, or
+// (re)build the satellite for the CURRENT settings.hdrmsaa, or
 // idle it (request Off). The ladder is 4x -> 2x: a 4x failure steps
 // down WITHOUT latching; only a 2x failure (or a resolve failure)
 // latches the session. Owns postMsaaEffective / postMsaaFallback /
@@ -1500,7 +1501,7 @@ static void PostBuildMsaa(int w, int h) {
     fprintf(stderr, "Post: HDR MSAA could not allocate %dx at %dx%d - single-sample for this session\n", requested, w, h);
 }
 
-// v1.69: step 0 of the composite - resolve the multisample target
+// step 0 of the composite - resolve the multisample target
 // into the single-sample post texture. Colour only: nothing
 // downstream reads the world depth/stencil (the shadow maps are
 // separate targets). Scissor is disabled around the blit (a leftover
@@ -1534,10 +1535,9 @@ static bool PostResolveMsaa() {
     return true;
 }
 
-// v1.69: the STAUNTON_FXAA diagnostic kill (config 4 of the Stage 1
-// acceptance matrix - MSAA with FXAA off, isolating the two edge
-// treatments). Mirrors the STAUNTON_BLOOM precedent: read once,
-// shipped value unaffected when unset.
+// the STAUNTON_FXAA diagnostic kill (MSAA with FXAA off isolates
+// the two edge treatments). Read once; the shipped value is
+// unaffected when unset.
 static bool PostFxaaEnvOff() {
     static int cached = -1;
     if (cached < 0) { const char* e = getenv("STAUNTON_FXAA"); cached = (e && e[0] == '0') ? 1 : 0; }
@@ -1545,7 +1545,7 @@ static bool PostFxaaEnvOff() {
 }
 
 static void PostFreeResources() {
-    PostFreeMsaa(); // v1.69: the satellite dies with the pipeline's resources; its latch (above) does not
+    PostFreeMsaa(); // the satellite dies with the pipeline's resources; its latch (above) does not
     if (pPostBindFbo) pPostBindFbo(GL_FRAMEBUFFER, 0);
     GLuint fb[4] = {postFbo, ldrFbo, bloomFboA, bloomFboB};
     for (int i = 0; i < 4; i++) if (fb[i] && pPostDelFbo) pPostDelFbo(1, &fb[i]);
@@ -1573,7 +1573,7 @@ static bool PostInitResources(int w, int h) {
         pPostDelRb = (PFNPOSTDELRB)RichGetProc("glDeleteRenderbuffers");
     }
     if (!pPostGenFbo || !pPostBindFbo || !pPostFboTex || !pPostCheckFbo || !pPostGenRb || !pPostBindRb || !pPostRbStorage || !pPostFboRb) return false;
-    {   // the plan's one diagnostic: what the default framebuffer actually
+    {   // one diagnostic: what the default framebuffer actually
         // grants for multisampling today (queried now, while it is bound)
         GLint sb = 0, sm = 0;
         glGetIntegerv(GL_SAMPLE_BUFFERS, &sb);
@@ -1663,7 +1663,7 @@ static bool PostInitResources(int w, int h) {
 
 bool PostReady() { return postOK; }
 
-// v1.69: the HDR MSAA satellite's public state (Staunton.h)
+// the HDR MSAA satellite's public state (Staunton.h)
 int PostHdrMsaaEffective() { return postMsaaEffective; }
 bool PostHdrMsaaFallback() { return postMsaaFallback; }
 bool PostHdrMsaaActive() { return postMsaaEffective > 0 && postOK && settings.post && RichActive() && soloIdx < 0; }
@@ -1674,13 +1674,13 @@ bool PostTargetActive() { return g_postBound; }
 
 bool PostBeginWorld() {
     g_postBound = false;
-    if (!settings.post || !RichActive() || soloIdx >= 0) return false; // solo: forced off (addendum item 8) - the diagnostic path renders direct, as it always has
+    if (!settings.post || !RichActive() || soloIdx >= 0) return false; // solo: forced off - the diagnostic path renders direct, as it always has
     if (!postOK || postW != winW || postH != winH) {
         if (postFailW == winW && postFailH == winH) return false; // this size already failed once - do not retry every frame
         PostFreeResources();
         if (!PostInitResources(winW, winH)) { postFailW = winW; postFailH = winH; return false; }
     }
-    // v1.69: the HDR MSAA satellite follows the request live - a
+    // the HDR MSAA satellite follows the request live - a
     // changed setting (or satellite resources freed by the resize
     // above) rebuilds or idles it here; a latched session never
     // retries. The world then renders into the multisample target
@@ -1704,7 +1704,7 @@ static void PostQuad() {
 void PostComposite() {
     if (!g_postBound) return;
     g_postBound = false;
-    // v1.69, step 0: resolve the multisample world target into the
+    // step 0: resolve the multisample world target into the
     // single-sample post texture. On failure PostResolveMsaa has
     // latched MSAA off and raised the presentation skip - return
     // without compositing the stale texture (DisplayAll skips the
@@ -1715,7 +1715,7 @@ void PostComposite() {
     }
     int w = postW, h = postH;
     int bw = w / 4 < 1 ? 1 : w / 4, bh = h / 4 < 1 ? 1 : h / 4;
-    // v1.64.1: GL_COLOR_BUFFER_BIT is deliberately NOT in this mask. The
+    // GL_COLOR_BUFFER_BIT is deliberately NOT in this mask. The
     // push happens with the HDR FBO bound and the pop after binding the
     // default framebuffer; COLOR_BUFFER_BIT carries GL_DRAW_BUFFER,
     // whose saved value (GL_COLOR_ATTACHMENT0, an FBO name) is not a
@@ -1736,21 +1736,22 @@ void PostComposite() {
     glViewport(0, 0, bw, bh);
     pUseProgram(postBrightProg);
     pUniform1i(pbrLocTex, 0);
-    {   // v1.64: bloom knee per scene, calibrated on the measured linear
-        // HDR range of each frozen scene (builder readback dumps, frame 10):
-        // scene 0 peaks at luminance 1.000 - its white background plateau -
-        // so its knee starts AT 1.0 and nothing blooms there (correct: the
-        // bare board has no glow source; blooming the void would haze the
-        // whole backdrop). The Study peaks at 0.607 (the lamp), the Garden
-        // at 0.973 (sun/sky peaks, max channel 1.156), Midnight at 0.595
-        // (moon/flames). Each knee sits just below its scene's designed
-        // glow source. Extraction is PARTIAL by design (v1.64.1 comment
-        // correction - the peaks sit below the upper knee, so nothing
-        // reaches full extraction): at each scene's measured peak the
-        // factor is S0 0%, Study 40%, Garden 28%, Midnight 83%, and the
-        // share of pixels above the lower knee is 0.00% / 4.14% / 3.44% /
-        // 2.12%. That partial extraction IS the restraint. Subject to the
-        // owner's look verdict, like the v1.62 IBL gains.
+    {   // bloom knee per scene, calibrated on the measured linear
+        // HDR range of each frozen scene (frame-10 readback): scene 0
+        // peaks at luminance 1.000 - its white background plateau -
+        // so its knee starts AT 1.0 and nothing blooms there (correct:
+        // the bare board has no glow source; blooming the void would
+        // haze the whole backdrop). The Study peaks at 0.607 (the
+        // lamp), the Garden at 0.973 (sun/sky peaks, max channel
+        // 1.156), Midnight at 0.595 (moon/flames). Each knee sits just
+        // below its scene's designed glow source. Extraction is
+        // PARTIAL by design (the peaks sit below the upper knee, so
+        // nothing reaches full extraction): at each scene's measured
+        // peak the factor is S0 0%, Study 40%, Garden 28%, Midnight
+        // 83%, and the share of pixels above the lower knee is 0.00% /
+        // 4.14% / 3.44% / 2.12%. That partial extraction IS the
+        // restraint. Subject to the owner's look verdict, like the
+        // IBL gains.
         static const float bloomKneeByScene[4][2] = {
             {1.00f, 1.60f}, {0.42f, 0.85f}, {0.80f, 1.30f}, {0.30f, 0.70f}};
         int sc = settings.scene < 0 ? 0 : (settings.scene > 3 ? 3 : settings.scene);
@@ -1774,7 +1775,7 @@ void PostComposite() {
     }
     // 3) composite: HDR + bloom -> ACES -> gamma -> vignette, into the
     //    LDR intermediate (or straight to the screen if FXAA is absent)
-    bool useFxaa = postFxaaProg != 0 && settings.fxaa && !PostFxaaEnvOff(); // v1.69.1: the Graphics FXAA row is the owner's switch; STAUNTON_FXAA=0 remains the diagnostic override
+    bool useFxaa = postFxaaProg != 0 && settings.fxaa && !PostFxaaEnvOff(); // the Graphics FXAA row is the owner's switch; STAUNTON_FXAA=0 remains the diagnostic override
     pPostBindFbo(GL_FRAMEBUFFER, useFxaa ? ldrFbo : 0);
     glViewport(0, 0, w, h);
     pUseProgram(postCompProg);
@@ -1808,7 +1809,7 @@ void RichBindWhite() {
     if (RichActive()) glBindTexture(GL_TEXTURE_2D, richWhiteTex);
 }
 
-// quality-tier model sets (v1.12): Hi = full-detail set, Lo = its
+// quality-tier model sets: Hi = full-detail set, Lo = its
 // low-poly twins; the original models/ set stays as the Low tier.
 GLuint pieceListsHi[7] = {0, 0, 0, 0, 0, 0, 0};
 GLuint pieceListsLo[7] = {0, 0, 0, 0, 0, 0, 0};

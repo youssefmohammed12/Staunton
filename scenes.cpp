@@ -1,11 +1,10 @@
-// Staunton - scenes.cpp (split from the single-file build in v1.23)
+// Staunton - scenes.cpp
 #include "Staunton.h"
 
-// -------------------- room models (v1.19) --------------------
-// Poly Haven furniture (CC0) ships as multi-material OBJ: every
-// usemtl group owns a diffuse BMP named in the sibling .mtl, so a
-// model is a set of display lists, one per material, each with its
-// own texture. The piece loader above stays single-material.
+// -------------------- room models --------------------
+// Each usemtl group becomes a display list. Its .mtl may name
+// diffuse, normal and ARM maps; Kd supplies the base colour
+// for mapless groups. The piece loader stays single-material.
 
 static bool ParseMtl(const string& path, map<string, RoomGroup>& mats) {
     FILE* f = fopen(path.c_str(), "rb");
@@ -28,15 +27,15 @@ static bool ParseMtl(const string& path, map<string, RoomGroup>& mats) {
         } else if (!cur.empty() && line.rfind("map_Kd ", 0) == 0) {
             string tp = line.substr(7);
             while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
-            mats[cur].tex = LoadBmpTexture(tp.c_str(), TEX_COLOUR); // v1.70: the semantic is explicit - one loader serves all three map kinds
+            mats[cur].tex = LoadBmpTexture(tp.c_str(), TEX_COLOUR); // the semantic is explicit - one loader serves all three map kinds
         } else if (!cur.empty() && line.rfind("map_nor ", 0) == 0) {
             string tp = line.substr(8);
             while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
-            mats[cur].texNor = LoadBmpTexture(tp.c_str(), TEX_NORMAL); // v1.70: vectors, never gamma-averaged
+            mats[cur].texNor = LoadBmpTexture(tp.c_str(), TEX_NORMAL); // vectors, never gamma-averaged
         } else if (!cur.empty() && line.rfind("map_arm ", 0) == 0) {
             string tp = line.substr(8);
             while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
-            mats[cur].texArm = LoadBmpTexture(tp.c_str(), TEX_DATA); // v1.70: raw channel data
+            mats[cur].texArm = LoadBmpTexture(tp.c_str(), TEX_DATA); // raw channel data
         } else if (!cur.empty() && line.rfind("Kd ", 0) == 0) {
             float r = 1, g = 1, b = 1;
             if (sscanf(line.c_str(), "Kd %f %f %f", &r, &g, &b) == 3) {
@@ -124,15 +123,16 @@ static bool LoadRoomModel(const char* objPath, RoomModel& out) {
     out.minY = minY;
     out.cx = (minX + maxX) * 0.5f;
     out.cz = (minZ + maxZ) * 0.5f;
-    out.bc[0] = (minX + maxX) * 0.5f; // v1.49: the local bounding sphere, from the same extents - it follows the asset if the asset is ever replaced
+    out.bc[0] = (minX + maxX) * 0.5f; // the local bounding sphere, from the same extents - it follows the asset if the asset is ever replaced
     out.bc[1] = (minY + maxY) * 0.5f;
     out.bc[2] = (minZ + maxZ) * 0.5f;
     { float dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
       out.br = 0.5f * sqrtf(dx * dx + dy * dy + dz * dz); }
-    { // v1.90.3: marker-pass support points - the extreme vertex in each of 160
-      // Fibonacci-sphere directions, the same construction LoadObjHull uses for
-      // the piece models, so a furniture hull inscribes its model exactly the
-      // way a piece hull inscribes its piece (the pass inflates by 3 px)
+    { // marker-pass support points - the extreme vertex in each of 160
+      // Fibonacci-sphere directions, the same construction LoadObjHull uses
+      // for the piece models, so a furniture hull inscribes its model
+      // exactly the way a piece hull inscribes its piece (the pass
+      // inflates by 3 px)
         const int DIRS = 160;
         out.hullPts.clear();
         for (int i = 0; i < DIRS; i++) {
@@ -181,10 +181,10 @@ static bool LoadRoomModel(const char* objPath, RoomModel& out) {
 }
 
 RoomModel rmTable, rmArmchair, rmShelf, rmLamp, rmBooks, rmFrame, rmClock, rmSideTable, rmVase;
-RoomModel rmChairMid, rmChairCn, rmChairMod, rmLampMod, rmShelf01; // Phase 0 candidates (v1.21)
-RoomModel rmKLounge, rmKChair, rmKShelf, rmKTable, rmKLamp; // Kenney stylised kit (v1.23 proof)
-RoomModel rmKBooks, rmKCeiling, rmKSideTable, rmKPlant, rmKSofa, rmKDesk, rmKDeskChair, rmKLaptop, rmKRadio, rmKTrash, rmKCoffee, rmKRug; // the rest of the stylised Study (v1.23)
-RoomModel rmGTree, rmGTree2, rmGBush, rmGBushLg, rmGFlower, rmGFlower2, rmGFlower3, rmGGrass, rmGRock, rmGFence; // the Garden remake candidates (Kenney Nature Kit, CC0)
+RoomModel rmChairMid, rmChairCn, rmChairMod, rmLampMod, rmShelf01; // judging candidates, not placed in any room
+RoomModel rmKLounge, rmKChair, rmKShelf, rmKTable, rmKLamp; // Kenney stylised kit
+RoomModel rmKBooks, rmKCeiling, rmKSideTable, rmKPlant, rmKSofa, rmKDesk, rmKDeskChair, rmKLaptop, rmKRadio, rmKTrash, rmKCoffee, rmKRug; // the rest of the stylised Study
+RoomModel rmGTree, rmGTree2, rmGBush, rmGBushLg, rmGFlower, rmGFlower2, rmGFlower3, rmGGrass, rmGRock, rmGFence; // the Garden candidates (Kenney Nature Kit, CC0)
 bool roomLoaded = false;
 
 void LoadRoomModels() {
@@ -234,7 +234,7 @@ void LoadRoomModels() {
 }
 
 // when set, DrawRoomModel renders silhouettes only (display lists,
-// no material state) - the furniture shadow pass (v1.24)
+// no material state) - the furniture shadow pass
 bool g_roomShadowPass = false;
 float g_roomTint[3] = {1.0f, 1.0f, 1.0f}; // multiplied into room-model colours; a scene may grade its dressing (Midnight's night grade)
 
@@ -250,10 +250,10 @@ void DrawRoomModel(const RoomModel& m) {
     for (size_t i = 0; i < m.groups.size(); i++) {
         const RoomGroup& g = m.groups[i];
         if (rich) {
-            // v1.25: a group with no maps of its own is a flat-colour
+            // a group with no maps of its own is a flat-colour
             // material - matte surface terms; a real normal map is
             // the only thing that may perturb the normal
-            RichSetSurface(1.0f, g.texNor != 0 ? 1.0f : 0.0f, 1.30f); // v1.36: every room model is kit now - matte, always
+            RichSetSurface(1.0f, g.texNor != 0 ? 1.0f : 0.0f, 1.30f); // every room model is kit now - matte, always
             // unit 0 diffuse (white when the group has none), unit 1
             // normal map, unit 2 ARM - defaults stand in for any map
             // the material does not ship
@@ -340,9 +340,9 @@ void LoadTierLo() {
     loLoaded = true;
 }
 
-// v1.12.2: only load the tiers the current settings can actually
-// use; EnsureTiersForSettings tops up on demand when the player
-// raises quality or shadow detail mid-session.
+// only load the tiers the current settings can actually use;
+// EnsureTiersForSettings tops up on demand when the player raises
+// quality or shadow detail mid-session.
 void EnsureTiersForSettings() {
     if (settings.quality == 2 && !hiLoaded) LoadTierHi();
     if ((settings.quality >= 1 || settings.shadows == 2) && !loLoaded) LoadTierLo();
@@ -354,7 +354,7 @@ void LoadModels() {
 }
 
 GLuint ActivePieceList(int t) {
-    static int forceFB = -1; // v1.90 diagnostic (brief v4 section 6.1): STAUNTON_FORCE_FALLBACK=1 makes every piece take the procedural path, so the fallback hull point sets are what the A/B gate exercises
+    static int forceFB = -1; // diagnostic: STAUNTON_FORCE_FALLBACK=1 makes every piece take the procedural path, so the fallback hull point sets are what the A/B gate exercises
     if (forceFB < 0) { const char* e = getenv("STAUNTON_FORCE_FALLBACK"); forceFB = (e && e[0] == '1') ? 1 : 0; }
     if (forceFB) return 0;
     if (settings.quality == 2 && pieceListsHi[t] != 0) return pieceListsHi[t];
@@ -388,12 +388,12 @@ void DrawShapeOnly(int code) {
     if (lst != 0) {
         // models are baked facing +Z (Black's direction); White turns around
         glRotatef(MODEL_ROT[t] + (code > 0 ? 180.0f : 0.0f), 0, 1, 0);
-        if (gMarkersArm) MarkersRecordInstance(code, lst == pieceListsHi[t] ? GEO_HI : lst == pieceListsLo[t] ? GEO_LO : GEO_BASE); // v1.90: recorded AFTER the facing rotation, at the emission point (brief v4 section 3.2)
+        if (gMarkersArm) MarkersRecordInstance(code, lst == pieceListsHi[t] ? GEO_HI : lst == pieceListsLo[t] ? GEO_LO : GEO_BASE); // recorded AFTER the facing rotation, at the emission point
         glCallList(lst);
         if (settings.quality >= 1) glDisable(GL_TEXTURE_2D);
         return;
     }
-    if (gMarkersArm) MarkersRecordInstance(code, GEO_FALLBACK); // v1.90: the fallback shapes emit in exactly this local space
+    if (gMarkersArm) MarkersRecordInstance(code, GEO_FALLBACK); // the fallback shapes emit in exactly this local space
     switch (t) {
         case PAWN:   PawnShape();           break;
         case ROOK:   RookShape();           break;
@@ -440,21 +440,21 @@ void DrawPieceAt(int code, int row, int col) {
     DrawPieceWorld(code, col - 4 + 0.5f, row - 4 + 0.5f, 1.0f, 0.0f);
 }
 
-// ----------------------------- scenes (v1.8) -----------------------------
+// ----------------------------- scenes -----------------------------
 // The board sits in a place now. Each scene brings its own light,
 // air (fog) and set dressing; Classic is the original empty white.
 const SceneDef SCENES[4] = {
     {"Classic",   {1.00f, 1.00f, 1.00f}, {5.0f, 10.0f, 5.0f},  {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {1.00f, 1.00f, 1.00f}, 0.0f,   0},
     {"The Study", {0.10f, 0.07f, 0.05f}, {3.5f, 6.5f, 2.5f},   {1.00f, 0.85f, 0.62f}, {0.22f, 0.16f, 0.10f}, {0.10f, 0.07f, 0.05f}, 0.016f, 1},
     {"The Garden",{0.62f, 0.78f, 0.92f}, {8.0f, 14.0f, 4.0f},  {1.00f, 1.00f, 0.97f}, {0.36f, 0.36f, 0.33f}, {0.62f, 0.78f, 0.92f}, 0.007f, 2},
-    {"Midnight",  {0.03f, 0.04f, 0.08f}, {-6.0f, 9.0f, -3.0f}, {0.65f, 0.75f, 1.00f}, {0.10f, 0.12f, 0.20f}, {0.03f, 0.04f, 0.08f}, 0.015f, 3} // fog 0.020 -> 0.015 in the v1.31 remake: the tree ring needs a visible stage,
+    {"Midnight",  {0.03f, 0.04f, 0.08f}, {-6.0f, 9.0f, -3.0f}, {0.65f, 0.75f, 1.00f}, {0.10f, 0.12f, 0.20f}, {0.03f, 0.04f, 0.08f}, 0.015f, 3} // fog 0.015: thin enough that the tree ring stays visible
 };
 const int SCENE_COUNT = 4;
 
-// ---------------- tight-cascade caster culling (v1.49) ----------------
-// The S5 per-pass split showed the tight cascade costs as much as the
-// wide one although its frustum covers a fraction of the room: it
-// re-submits every caster in the scene. While the tight pass renders
+// ---------------- tight-cascade caster culling ----------------
+// The tight cascade costs as much as the wide one although its
+// frustum covers a fraction of the room: it re-submits every
+// caster in the scene. While the tight pass renders
 // (and only then), a cull box is armed with that cascade's own
 // half/near/far; the placement helpers below test each item's bounding
 // sphere against it and skip items that are certainly outside.
@@ -474,8 +474,8 @@ const int SCENE_COUNT = 4;
 static bool g_cullArmed = false;
 static float g_cullHalf = 0.0f, g_cullNear = 0.0f, g_cullFar = 0.0f;
 static const float CULL_PAD = 0.5f; // world units of safety on every face - about 41 tight-map texels at 2048
-static unsigned long long g_cullTested = 0, g_cullSkipped = 0; // per profiler window; printed by PTReport when non-zero. v1.49.1 (review note): explicitly 64-bit - a 32-bit long (Windows) reset only by the profiler report could overflow across a very long profiler-off session with culling enabled; the width makes the question moot
-unsigned long long g_cullTestedTotal = 0, g_cullSkippedTotal = 0; // v1.51: session totals for the Tests screen - the window pair above resets at every PTReport, these never do
+static unsigned long long g_cullTested = 0, g_cullSkipped = 0; // per profiler window; printed by PTReport when non-zero. Explicitly 64-bit: a 32-bit long (Windows) reset only by the profiler report could overflow across a very long profiler-off session with culling enabled; the width makes the question moot
+unsigned long long g_cullTestedTotal = 0, g_cullSkippedTotal = 0; // session totals for the Tests screen - the window pair above resets at every PTReport, these never do
 
 static bool CullSkipLocal(const float localC[3], float localR) {
     if (!g_cullArmed || localR <= 0.0f) return false;
@@ -487,8 +487,8 @@ static bool CullSkipLocal(const float localC[3], float localR) {
     float sx = sqrtf(mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2]);
     float sy = sqrtf(mv[4] * mv[4] + mv[5] * mv[5] + mv[6] * mv[6]);
     float sz = sqrtf(mv[8] * mv[8] + mv[9] * mv[9] + mv[10] * mv[10]);
-    float r = localR * (sx > sy ? (sx > sz ? sx : sz) : (sy > sz ? sy : sz)); // the largest axis scale - a sphere stays a bound under non-uniform scale. v1.49.1 (review note, documented assumption): the largest basis-column length equals the maximum stretch only while the transformed basis stays orthogonal - true for every current placement path (rotations, uniform scales, and the Study tables' non-uniform scale, which has no non-uniformly scaled parent). A future nested non-uniform scale followed by another rotation would introduce shear and could make this bound underestimate; that path would need an operator-norm-safe scale bound instead
-    g_cullTested++; g_cullTestedTotal++; // v1.51: the total follows the window counter
+    float r = localR * (sx > sy ? (sx > sz ? sx : sz) : (sy > sz ? sy : sz)); // the largest axis scale - a sphere stays a bound under non-uniform scale. Documented assumption: the largest basis-column length equals the maximum stretch only while the transformed basis stays orthogonal - true for every current placement path (rotations, uniform scales, and the Study tables' non-uniform scale, which has no non-uniformly scaled parent). A future nested non-uniform scale followed by another rotation would introduce shear and could make this bound underestimate; that path would need an operator-norm-safe scale bound instead
+    g_cullTested++; g_cullTestedTotal++; // the total follows the window counter
     float h = g_cullHalf + CULL_PAD;
     bool out = (cx - r > h) || (cx + r < -h) || (cy - r > h) || (cy + r < -h)
             || (cz - r > -g_cullNear + CULL_PAD) || (cz + r < -g_cullFar - CULL_PAD); // view space: visible z runs [-far, -near]
@@ -497,7 +497,7 @@ static bool CullSkipLocal(const float localC[3], float localR) {
 }
 
 void SceneBox(float cx, float cy, float cz, float sx, float sy, float sz, float r, float g, float b) {
-    if (g_cullArmed) { // v1.49: an explicit bound from the box's own parameters - its half-diagonal
+    if (g_cullArmed) { // an explicit bound from the box's own parameters - its half-diagonal
         float c[3] = {cx, cy, cz};
         if (CullSkipLocal(c, 0.5f * sqrtf(sx * sx + sy * sy + sz * sz))) return;
     }
@@ -550,8 +550,8 @@ void SceneWall(float cx, float cz, float rotDeg, float w, float h, float r, floa
     glPopMatrix();
 }
 
-// a wall whose base sits at a given height (the Study floor dropped
-// in v1.19; the other scenes keep SceneWall's original base)
+// a wall whose base sits at a given height (the Study floor is
+// dropped; the other scenes keep SceneWall's original base)
 void SceneWallAt(float cx, float cz, float rotDeg, float w, float h, float baseY, float r, float g, float b) {
     glColor3f(r, g, b);
     glPushMatrix();
@@ -566,7 +566,7 @@ void SceneWallAt(float cx, float cz, float rotDeg, float w, float h, float baseY
 }
 
 // a soft contact shadow on a horizontal surface, stretched away from
-// the light so the furniture agrees with the piece shadows (v1.19)
+// the light so the furniture agrees with the piece shadows
 static bool g_suppressContacts = false; // the shadow map grounds the furniture when it is active; contact quads would double the shade
 void ContactShadow(float x, float z, float y, float sx, float sz, float lx, float lz, float strength) {
     if (g_suppressContacts) return;
@@ -613,7 +613,7 @@ void PlaceRoomModel(const RoomModel& m, float x, float y, float z, float yawDeg,
         glRotatef(yawDeg, 0, 1, 0);
         glScalef(sx, sy, sz);
         glTranslatef(-m.cx, 0, -m.cz);
-        if (!CullSkipLocal(m.bc, m.br)) { if (gFurnArm && !g_roomShadowPass) { static int fdOn = -1; if (fdOn < 0) { const char* fe = getenv("STAUNTON_FURN_DEBUG"); fdOn = (fe && fe[0] == '1') ? 1 : 0; } if (fdOn) { static int fdN = 0; if (fdN < 60) { fdN++; printf("[furnrec] %s at (%.2f, %.2f, %.2f) scale (%.2f, %.2f, %.2f)\n", FurnModelName(m), (double)x, (double)y, (double)z, (double)sx, (double)sy, (double)sz); fflush(stdout); } } MarkersRecordFurniture(m); } DrawRoomModel(m); } // v1.49: the full placement transform is on the stack, so the model's own bounding sphere is tested exactly where it would be drawn (a no-op unless the tight cull box is armed); v1.90.3: record the placement for the marker pass - visible pass only, never a shadow caster (g_roomShadowPass), and only when the model is actually drawn (not culled)
+        if (!CullSkipLocal(m.bc, m.br)) { if (gFurnArm && !g_roomShadowPass) { static int fdOn = -1; if (fdOn < 0) { const char* fe = getenv("STAUNTON_FURN_DEBUG"); fdOn = (fe && fe[0] == '1') ? 1 : 0; } if (fdOn) { static int fdN = 0; if (fdN < 60) { fdN++; printf("[furnrec] %s at (%.2f, %.2f, %.2f) scale (%.2f, %.2f, %.2f)\n", FurnModelName(m), (double)x, (double)y, (double)z, (double)sx, (double)sy, (double)sz); fflush(stdout); } } MarkersRecordFurniture(m); } DrawRoomModel(m); } // the full placement transform is on the stack, so the model's own bounding sphere is tested exactly where it would be drawn (a no-op unless the tight cull box is armed); the placement is also recorded for the marker pass - visible pass only, never a shadow caster (g_roomShadowPass), and only when the model is actually drawn (not culled)
     glPopMatrix();
 }
 
@@ -624,11 +624,11 @@ void PlaceRoomModelC(const RoomModel& m, float x, float y, float z, float yawDeg
     PlaceRoomModel(m, x, y, z, yawDeg, s, s, s);
 }
 
-// book rows for the Study shelves (v1.19): the Poly Haven shelf
-// unit ships empty, so its shelves are filled with simple spines -
-// at reading distance they carry the library read, and the muted
-// palette stays inside the room's colours. Drawn in the shelf
-// unit's local units (the caller matches the unit's placement).
+// book rows for the Study shelves: the shelf unit ships empty,
+// so its shelves are filled with simple spines - at reading
+// distance they carry the library read, and the muted palette
+// stays inside the room's colours. Drawn in the shelf unit's
+// local units (the caller matches the unit's placement).
 void ShelfBookRows(float x, float y, float z, float yawDeg, unsigned seed) {
     static const float floors[5] = {0.09f, 0.50f, 0.91f, 1.32f, 1.73f};
     static const float pal[8][3] = {
@@ -662,8 +662,8 @@ void ShelfBookRows(float x, float y, float z, float yawDeg, unsigned seed) {
 
 extern float liveLightPos[3]; // defined with the scene lighting below
 
-// a box with real UVs on every face (v1.13) - glutSolidCube only
-// knows 0..1 per face, which stretches textures on long parts
+// a box with real UVs on every face - glutSolidCube only knows
+// 0..1 per face, which stretches textures on long parts
 void TexBox(float cx, float cy, float cz, float sx, float sy, float sz, float urep, float vrep) {
     float x0 = cx - sx / 2, x1 = cx + sx / 2, y0 = cy - sy / 2, y1 = cy + sy / 2, z0 = cz - sz / 2, z1 = cz + sz / 2;
     glBegin(GL_QUADS);
@@ -718,7 +718,7 @@ void SceneFloorTex(float x0, float z0, float x1, float z1, float y, GLuint tex, 
     glDisable(GL_TEXTURE_2D);
 }
 
-// ---------------- solo stage (Phase 0 judging, v1.21) ----------------
+// ---------------- solo stage ----------------
 // STAUNTON_SOLO=<n> shows one room model alone under the Study's
 // light in Rich, at a fixed framing, so a piece of furniture is
 // approved from this engine's own render before it enters a room.
@@ -783,14 +783,14 @@ void DrawSoloStage() {
 }
 
 // the Study's furniture, placed once for the render and once for
-// the furniture shadow pass (v1.24) - one list, two uses
+// the furniture shadow pass - one list, two uses
 void DrawStudyFurniture(bool shadows) {
     const float FY = -4.2f;
     const float TT = -0.516f;
     float lx = liveLightPos[0], lz = liveLightPos[2];
     (void)TT;
-    // quality tiers in the Study (v1.26): High dresses the room
-    // fully; Medium drops the small props; Low also drops the shelf
+    // quality tiers in the Study: High dresses the room fully;
+    // Medium drops the small props; Low also drops the shelf
     // dressing and the two side zones. Below High the contact
     // shadows carry the grounding alone, so they run stronger.
     const bool dressing = settings.quality >= 1;
@@ -806,7 +806,7 @@ void DrawStudyFurniture(bool shadows) {
         PlaceRoomModel(rmKTable, -2.94f, FY,  2.95f, 0, 7.0f, tsy, 13.1f);
         PlaceRoomModel(rmKTable,  2.94f, FY,  2.95f, 0, 7.0f, tsy, 13.1f);
     }
-    if (!shadows) { // the board table's grounding pool; in shadow-map mode it stays on, fainter, as a static anchor while the map's cast shadow moves around it (v1.30.1)
+    if (!shadows) { // the board table's grounding pool; in shadow-map mode it stays on, fainter, as a static anchor while the map's cast shadow moves around it
         bool saveSuppress = g_suppressContacts; g_suppressContacts = false;
         ContactShadow(0, 0, FY + 0.045f, 12.8f, 12.8f, lx, lz, (saveSuppress ? 0.12f : 0.18f) * ca);
         g_suppressContacts = saveSuppress;
@@ -828,7 +828,7 @@ void DrawStudyFurniture(bool shadows) {
                     if ((l + sg + u) % 4 == 3) continue; // a lived-in gap
                     float dx = -0.09f + sg * 0.18f; // the case interior is only +-0.18 in local x
                     float jit = (float)((l * 7 + sg * 3 + u * 5) % 9) - 4.0f;
-                    PlaceRoomModelC(rmKBooks, units[u] - dx * 10.8f, FY + levels[l] * 10.8f, -21.68f, 180.0f + jit, 10.8f); // on the board, not in front of it);
+                    PlaceRoomModelC(rmKBooks, units[u] - dx * 10.8f, FY + levels[l] * 10.8f, -21.68f, 180.0f + jit, 10.8f);
                 }
     }
     if (dressing) PlaceRoomModelC(rmKRadio, -7.0f, FY + 9.5f, -21.9f, 165.0f, 4.2f); // the radio lives on top of the left bookcase
@@ -861,17 +861,11 @@ void DrawStudyFurniture(bool shadows) {
     if (!shadows) ContactShadow(-18.8f, 17.8f, FY + 0.045f, 2.4f, 2.4f, lx, lz, 0.18f * ca);
     }
     // book rows where they belong: on the coffee table and the desk
-    if (dressing) PlaceRoomModelC(rmKBooks, 16.9f, FY + 1.84f, -0.6f, 100.0f, 10.8f); // v1.39: at z=-1.7 the stack overhung the table's end by ~0.4 (measured against the kit bounds); -0.6 sits fully on the top
+    if (dressing) PlaceRoomModelC(rmKBooks, 16.9f, FY + 1.84f, -0.6f, 100.0f, 10.8f); // at z=-1.7 the stack overhung the table's end by ~0.4 (measured against the kit bounds); -0.6 sits fully on the top
     if (dressing) PlaceRoomModelC(rmKBooks, -21.2f, FY + 3.8f, -5.4f, 262.0f, 10.8f);
 }
 
-// v1.24: the Study's furniture casts real projected shadows on the
-// floor - the same stencil technique as the pieces, with the shadow
-// matrix built for the floor plane and depth testing left ON, so a
-// shadow lands only on floor/rug the camera can actually see (never
-// on the furniture itself or through the table). The stencil marks
-// are cleared afterwards so the piece pass starts clean.
-// one soft shadow (v1.28): concentric ellipses whose alpha ramps to
+// one soft shadow: concentric ellipses whose alpha ramps to
 // the centre - a feathered pool of shade with no hard edge to crawl
 // while the camera moves and no stacked layers to fight. Depth
 // writing stays OFF (the old flat contact quads wrote depth, which
@@ -914,10 +908,10 @@ static void PlantShadow(float x, float z, float r, float h, float strength) {
     SoftShadow(x + ox * 0.5f, z + oz * 0.5f, G + 0.03f, r + len * 0.5f, r, ang, strength);
 }
 
-// the Garden's dressing (v1.27): Kenney Nature Kit models on the
-// lawn - one list for the render and the ground shadow pass, the
-// same pattern as the Study furniture
-static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, float s, float phase); // defined with the scene helpers below (v1.35)
+// the Garden's dressing: Kenney Nature Kit models on the lawn -
+// one list for the render and the ground shadow pass, the same
+// pattern as the Study furniture
+static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, float s, float phase); // defined with the scene helpers below
 
 static void DrawGardenModels() {
     const float G = -0.51f; // the lawn
@@ -935,7 +929,7 @@ static void DrawGardenModels() {
             PlaceRoomModelC(rmGBushLg, x, G, z, (float)((i * 71 + side * 31) % 180), sc);
         }
     }
-    // five trees: oaks and defaults mixed, at the old tree spots and the back corners - swaying gently since v1.35
+    // five trees: oaks and defaults mixed, at the old tree spots and the back corners - swaying gently
     PlaceTreeSway(rmGTree, -10.5f, -8.5f, 20.0f, 5.2f, 0.0f);
     PlaceTreeSway(rmGTree, 10.5f, -8.5f, 140.0f, 4.7f, 1.9f);
     PlaceTreeSway(rmGTree2, -11.0f, 11.0f, 75.0f, 3.9f, 3.7f);
@@ -978,8 +972,8 @@ static void DrawGardenModels() {
     }
 }
 
-// the v1.28 soft shadows, kept as the fallback for when shadow
-// mapping is unavailable (v1.29)
+// the soft shadows, kept as the fallback for when shadow
+// mapping is unavailable
 static void DrawGardenSoftShadows() {
     const float G = -0.51f;
     const bool dressing = settings.quality >= 1;
@@ -1016,7 +1010,7 @@ void DrawGardenDressing(bool soft) {
     if (soft) DrawGardenSoftShadows();
 }
 
-// -------------------- true shadow mapping (v1.29, the Garden) --------------------
+// -------------------- true shadow mapping (the Garden) --------------------
 // The scene's depth is rendered from the sun into a depth texture
 // on an FBO; the Garden's draws then sample it on texture unit 1
 // with hardware comparison, so shade lands on every surface it
@@ -1052,20 +1046,18 @@ void DrawGardenDressing(bool soft) {
 #ifndef GL_DRAW_FRAMEBUFFER_BINDING_SM
 #define GL_DRAW_FRAMEBUFFER_BINDING_SM 0x8CA6
 #endif
-// v1.64 (post stage, step 1): framebuffer save/restore, shared by the
-// shadow passes below. InitShadowMap and RenderShadowMapEx used to end
-// by binding framebuffer 0 unconditionally; once the world renders
-// into an off-screen target (the HDR post target), a shadow pass
-// inside the world render must hand back the binding it found, not
-// the screen. The query is plain glGetIntegerv; restoring the incoming
-// binding is a behavioural no-op while only the default framebuffer
-// exists (verified pixel-identical on all four Rich scenes + Classic).
-// The binding token is 0x8CA6 (GL_FRAMEBUFFER_BINDING) - NOT 0x8D41,
-// which is GL_RENDERBUFFER: the first build of this helper used
-// 0x8D41, the query failed with GL_INVALID_ENUM and the value silently
-// stayed 0, indistinguishable while every incoming binding WAS 0.
-// Caught in the step-2 survey and proven by a focused drill (bind a
-// real FBO, query: 0x8CA6 returns it, 0x8D41 errors).
+// framebuffer save/restore, shared by the shadow passes below.
+// A shadow pass inside the world render must hand back the binding
+// it found, not the screen: once the world renders into an
+// off-screen target (the HDR post target), binding framebuffer 0
+// unconditionally would lose it. The query is plain glGetIntegerv;
+// restoring the incoming binding is a behavioural no-op while only
+// the default framebuffer exists (verified pixel-identical on all
+// four Rich scenes + Classic). The binding token is 0x8CA6
+// (GL_FRAMEBUFFER_BINDING) - NOT 0x8D41, which is GL_RENDERBUFFER:
+// with 0x8D41 the query fails with GL_INVALID_ENUM and the value
+// silently stays 0 (proven by a focused drill: bind a real FBO,
+// 0x8CA6 returns it, 0x8D41 errors).
 static GLint SMIncomingFbo() { GLint b = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING_SM, &b); return b; }
 #ifndef GL_DEPTH_ATTACHMENT
 #define GL_DEPTH_ATTACHMENT 0x8D00
@@ -1113,7 +1105,7 @@ static PFNGENFBO pGenFramebuffers = 0;
 static PFNBINDFBO pBindFramebuffer = 0;
 static PFNFBOTEX pFramebufferTexture2D = 0;
 static PFNCHECKFBO pCheckFramebufferStatus = 0;
-static PFNBLITFBO pBlitFramebuffer = 0; // v1.67: optional - null (or a failed first blit) keeps the twin re-render below
+static PFNBLITFBO pBlitFramebuffer = 0; // optional - null (or a failed first blit) keeps the twin re-render below
 static void* SMGetProc(const char* name) {
 #ifdef _WIN32
     void* p = (void*)wglGetProcAddress(name);
@@ -1124,18 +1116,17 @@ static void* SMGetProc(const char* name) {
 #endif
 }
 
-// v1.67.1 (review): capability detection for the depth blit. A
-// non-null result from glXGetProcAddress does NOT prove the current
-// context supports the function - the GLX spec allows a dispatch
-// stub to be returned for unsupported entry points, and Mesa does
-// exactly that (measured during v1.67's testing: a misspelled name
-// returned a callable no-op, the twins were never written, and no
-// error was raised - the error-latch fallback cannot catch that
-// case). The unsuffixed glBlitFramebuffer is supported by OpenGL
-// 3.0 core or by GL_ARB_framebuffer_object; enable the blit only
-// when one of those is established for this context. (The
-// EXT-suffixed blit entry points are a different path and are not
-// loaded here.)
+// capability detection for the depth blit. A non-null result
+// from glXGetProcAddress does NOT prove the current context
+// supports the function - the GLX spec allows a dispatch stub to
+// be returned for unsupported entry points, and Mesa does exactly
+// that (measured: a misspelled name returned a callable no-op, the
+// twins were never written, and no error was raised - the
+// error-latch fallback cannot catch that case). The unsuffixed
+// glBlitFramebuffer is supported by OpenGL 3.0 core or by
+// GL_ARB_framebuffer_object; enable the blit only when one of
+// those is established for this context. (The EXT-suffixed blit
+// entry points are a different path and are not loaded here.)
 static bool SMBlitCapable() {
     const char* ver = (const char*)glGetString(GL_VERSION);
     if (ver) {
@@ -1156,29 +1147,30 @@ static bool SMBlitCapable() {
 }
 
 static GLuint smTex = 0, smFbo = 0;
-static GLuint smTex2 = 0, smFbo2 = 0; // v1.39: the tight cascade map (Rich only)
-static GLuint smRawTex = 0, smRawFbo = 0, smRawTex2 = 0, smRawFbo2 = 0; // v1.44: raw-depth twins (compare mode off) - true PCSS reads blocker depths from these
+static GLuint smTex2 = 0, smFbo2 = 0; // the tight cascade map (Rich only)
+static GLuint smRawTex = 0, smRawFbo = 0, smRawTex2 = 0, smRawFbo2 = 0; // raw-depth twins (compare mode off) - true PCSS reads blocker depths from these
 static bool smRawOK = false;
-static bool smBlitOK = true; // v1.67: latched off forever if a depth blit ever reports a GL error - the twin re-render takes over from that frame on
-static bool smBlitCapable = false; // v1.67.1 (review): the context's actual capability, established once at setup - a non-null loader result alone does not prove support (see SMBlitCapable below)
+static bool smBlitOK = true; // latched off forever if a depth blit ever reports a GL error - the twin re-render takes over from that frame on
+static bool smBlitCapable = false; // the context's actual capability, established once at setup - a non-null loader result alone does not prove support (see SMBlitCapable)
 static bool smTried = false, smOK = false;
-static bool smTightOK = false; // v1.47: the tight map's own verdict - its failure no longer condemns the wide map (audit finding C)
-static int smBuiltSize = 0; // the resolution smTex was built at (v1.33: the map size is a setting)
-static bool smCfgTight = false, smCfgRaw = false; // v1.47.1: the configuration the current resource state was ATTEMPTED for - success or failure, the answer is settled until the configuration changes (v1.47 review finding)
+static bool smTightOK = false; // the tight map's own verdict - its failure does not condemn the wide map
+static int smBuiltSize = 0; // the resolution smTex was built at (the map size is a setting)
+static bool smCfgTight = false, smCfgRaw = false; // the configuration the current resource state was ATTEMPTED for - success or failure, the answer is settled until the configuration changes
 static float smPlanes[4][4];
-static float smM[16]; // the same matrix, kept whole for the Rich shader (v1.37)
-static float smM2[16]; // the tight map's matrix (v1.39)
+static float smM[16]; // the same matrix, kept whole for the Rich shader
+static float smM2[16]; // the tight map's matrix
 
-// v1.50: scene-0 shadow-map caching (S5 step 3; plan + review in the v1.50
-// folder). The map resources above are SHARED by every scene, so a cached
-// scene-0 map can be silently overwritten by another scene's render, or
-// destroyed by a resource rebuild, while the board that produced it never
-// changes. Two generation counters make both events visible to the cache:
-// g_smWriteGen is bumped by every actual render into the shared textures
-// (in RenderShadowMap, on the render path only - a cache hit must not
-// invalidate itself), and g_smResGen by every InitShadowMap rebuild.
+// scene-0 shadow-map caching. The map resources above are SHARED
+// by every scene, so a cached scene-0 map can be silently
+// overwritten by another scene's render, or destroyed by a resource
+// rebuild, while the board that produced it never changes. Two
+// generation counters make both events visible to the cache:
+// g_smWriteGen is bumped by every actual render into the shared
+// textures (in RenderShadowMap, on the render path only - a cache
+// hit must not invalidate itself), and g_smResGen by every
+// InitShadowMap rebuild.
 static unsigned long long g_smWriteGen = 0;
-unsigned long long g_smWritesTotal = 0; // v1.51: the same count, readable outside this file - the self-test driver waits on it to know another scene has really rendered into the shared textures
+unsigned long long g_smWritesTotal = 0; // the same count, readable outside this file - the self-test driver waits on it to know another scene has really rendered into the shared textures
 static unsigned long long g_smResGen = 0;
 // The cache record: everything the cached scene-0 map is a function of.
 // The board is compared EXACTLY (all 64 entries) - the captured trays are
@@ -1193,26 +1185,27 @@ static int g_c0Board[64];
 static int g_c0Quality = -1, g_c0Shadows = -1, g_c0Mapsize = 0, g_c0Snapmode = -2, g_c0BuiltSize = 0;
 static unsigned long long g_c0WriteGen = 0, g_c0ResGen = 0;
 static float g_c0Mat[16], g_c0Corr[2], g_c0LightDist = 0.0f, g_c0LightPos[3];
-// Per profiler window; printed by PTReport when non-zero (64-bit, as v1.49.1).
+// Per profiler window; printed by PTReport when non-zero (64-bit).
 static unsigned long long g_c0Hits = 0, g_c0MissFirst = 0, g_c0MissBoard = 0, g_c0MissAnim = 0, g_c0MissConfig = 0, g_c0MissOver = 0, g_c0MissRes = 0;
-// v1.50.1: session totals + the latest miss reason, for the perf overlay -
+// session totals + the latest miss reason, for the perf overlay -
 // the window counters above reset at every PTReport, the overlay must not.
 unsigned long long g_c0HitsTotal = 0, g_c0MissTotal = 0;
 int g_c0LastMiss = -1; // 0 first, 1 board, 2 anim, 3 config, 4 overwritten, 5 resource; -1 = no miss yet
-unsigned long long g_c0MissWhy[6] = {0, 0, 0, 0, 0, 0}; // v1.51: cumulative per-reason counts - the self-test driver's evidence (same reason codes)
-unsigned long long g_c0FlightHitViolations = 0; // v1.52: hits served while a piece was in flight, counted at the cache decision - must stay 0 forever
+unsigned long long g_c0MissWhy[6] = {0, 0, 0, 0, 0, 0}; // cumulative per-reason counts - the self-test driver's evidence (same reason codes)
+unsigned long long g_c0FlightHitViolations = 0; // hits served while a piece was in flight, counted at the cache decision - must stay 0 forever
 
 static bool InitShadowMap() {
-    // v1.47 (design 5.9; audit findings A+C): the Rich-only resources are
-    // allocated only for the modes that use them - the tight cascade is a
-    // Rich High-tier resource, the raw-depth twins serve PCSS at Medium
-    // and up, and Classic needs the wide map alone.
-    bool needTight = RichActive() && settings.quality == 2 && CurrentShadowCfg().tight.half < CurrentShadowCfg().wide.half; // v1.48 (S5): a 'tight' cascade no tighter than the wide one is a duplicate frustum (scene 0) - never allocated
+    // the Rich-only resources are allocated only for the modes that
+    // use them - the tight cascade is a Rich High-tier resource, the
+    // raw-depth twins serve PCSS at Medium and up, and Classic needs
+    // the wide map alone.
+    bool needTight = RichActive() && settings.quality == 2 && CurrentShadowCfg().tight.half < CurrentShadowCfg().wide.half; // a 'tight' cascade no tighter than the wide one is a duplicate frustum (scene 0) - never allocated
     bool needRaw = RichActive() && settings.quality >= 1;
-    // v1.47.1: the early return keys on the attempted configuration, not on
-    // success. v1.47 required every optional resource to have succeeded, so
-    // a failed tight framebuffer or raw twin - with the wide map healthy -
-    // fell through and rebuilt everything on every frame.
+    // the early return keys on the attempted configuration, not on
+    // success: if it required every optional resource to have
+    // succeeded, a failed tight framebuffer or raw twin - with the
+    // wide map healthy - would fall through and rebuild everything
+    // on every frame.
     if (smBuiltSize == settings.mapsize && smCfgTight == needTight && smCfgRaw == needRaw) {
         if (smOK) return true;     // built for this configuration; an optional resource that failed stays failed - its fallback is already wired
         if (smTried) return false; // the wide map itself failed for this configuration - settled until the configuration changes
@@ -1223,21 +1216,21 @@ static bool InitShadowMap() {
         pBindFramebuffer = (PFNBINDFBO)SMGetProc("glBindFramebuffer");
         pFramebufferTexture2D = (PFNFBOTEX)SMGetProc("glFramebufferTexture2D");
         pCheckFramebufferStatus = (PFNCHECKFBO)SMGetProc("glCheckFramebufferStatus");
-        pBlitFramebuffer = (PFNBLITFBO)SMGetProc("glBlitFramebuffer"); // v1.67: optional, deliberately NOT in the required check below - its absence only costs the twin optimisation
+        pBlitFramebuffer = (PFNBLITFBO)SMGetProc("glBlitFramebuffer"); // optional, deliberately NOT in the required check below - its absence only costs the twin optimisation
 #ifdef _WIN32
-        { // v1.67.1 (review): wglGetProcAddress reports failure not only as NULL but also as the sentinel values 1, 2, 3 and -1 - none of them is callable, so reject them all
+        { // wglGetProcAddress reports failure not only as NULL but also as the sentinel values 1, 2, 3 and -1 - none of them is callable, so reject them all
             uintptr_t pv = (uintptr_t)(void*)pBlitFramebuffer;
             if (pv == 1 || pv == 2 || pv == 3 || pv == ~(uintptr_t)0) pBlitFramebuffer = 0;
         }
 #endif
-        smBlitCapable = SMBlitCapable(); // v1.67.1: pointer AND capability - both are required before the blit may run
+        smBlitCapable = SMBlitCapable(); // pointer AND capability - both are required before the blit may run
         if (!pGenFramebuffers || !pBindFramebuffer || !pFramebufferTexture2D || !pCheckFramebufferStatus || !pActiveTexture) return false;
         pGenFramebuffers(1, &smFbo);
     }
     if (!pGenFramebuffers) return false;
-    GLint fboIn = SMIncomingFbo(); // v1.64: restored at the end instead of a hard bind to 0 (the early returns above bind nothing, so they need no restore)
-    // v1.47.1: a downgrade at the same resolution releases what the new
-    // mode does not use, instead of holding it until the next resize
+    GLint fboIn = SMIncomingFbo(); // restored at the end instead of a hard bind to 0 (the early returns above bind nothing, so they need no restore)
+    // a downgrade at the same resolution releases what the new mode
+    // does not use, instead of holding it until the next resize
     if (!needTight && smTex2 != 0) { glDeleteTextures(1, &smTex2); smTex2 = 0; smTightOK = false; }
     if (!needTight && smRawTex2 != 0) { glDeleteTextures(1, &smRawTex2); smRawTex2 = 0; }
     if (!needRaw && smRawTex != 0) { glDeleteTextures(1, &smRawTex); smRawTex = 0; smRawOK = false; }
@@ -1260,7 +1253,7 @@ static bool InitShadowMap() {
     glReadBuffer(GL_NONE);
     smOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
     smTightOK = false;
-    if (smOK && needTight) { // v1.39: the tight map - same size and format, its own FBO. v1.47: Rich High only, and the verdict is its own (smTightOK) - a tight failure costs the tight cascade, never the wide map
+    if (smOK && needTight) { // the tight map - same size and format, its own FBO. Rich High only, and the verdict is its own (smTightOK) - a tight failure costs the tight cascade, never the wide map
         if (smTex2 != 0) glDeleteTextures(1, &smTex2);
         glGenTextures(1, &smTex2);
         glBindTexture(GL_TEXTURE_2D, smTex2);
@@ -1280,13 +1273,13 @@ static bool InitShadowMap() {
         smTightOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
     }
     if (!needRaw) smRawOK = false;
-    if (smOK && needRaw) { // v1.44: raw-depth twins of both maps - same attachment, compare mode OFF and nearest filtering, so the Rich shader can read true blocker depths (a compare-mode texture returns no usable depth when sampled raw; measured in v1.38). A failure here costs PCSS only, never the maps themselves - the probe heuristic remains as the fallback.
+    if (smOK && needRaw) { // raw-depth twins of both maps - same attachment, compare mode OFF and nearest filtering, so the Rich shader can read true blocker depths (a compare-mode texture returns no usable depth when sampled raw - measured). A failure here costs PCSS only, never the maps themselves - the probe heuristic remains as the fallback.
         if (smRawFbo == 0) pGenFramebuffers(1, &smRawFbo);
         if (smRawFbo2 == 0) pGenFramebuffers(1, &smRawFbo2);
         smRawOK = true;
         GLuint* rawTexP[2] = {&smRawTex, &smRawTex2};
         GLuint rawFboA[2] = {smRawFbo, smRawFbo2};
-        int rawCount = smTightOK ? 2 : 1; // v1.47: no tight map, no tight twin
+        int rawCount = smTightOK ? 2 : 1; // no tight map, no tight twin
         for (int i = 0; i < rawCount && smRawOK; i++) {
             if (*rawTexP[i] != 0) glDeleteTextures(1, rawTexP[i]);
             glGenTextures(1, rawTexP[i]);
@@ -1307,9 +1300,9 @@ static bool InitShadowMap() {
             smRawOK = pCheckFramebufferStatus(GL_FRAMEBUFFER_SM) == GL_FRAMEBUFFER_COMPLETE;
         }
     }
-    g_smResGen++; // v1.50: the rebuild path replaced texture contents (or deleted them) - any cached map recorded against the old resources is void
+    g_smResGen++; // the rebuild path replaced texture contents (or deleted them) - any cached map recorded against the old resources is void
     smBuiltSize = settings.mapsize;
-    if (settings.mapsize == 4096) { // v1.72 EXP (Stage 4 diagnostic; 4096 arrives via the STAUNTON_MAPSIZE override or, since v1.73, the Graphics row): report the ACTUAL allocated dimensions - smBuiltSize above records the request, not the result - plus the FBO verdicts and the viewport ceiling the shadow renders must fit under
+    if (settings.mapsize == 4096) { // 4096 diagnostic (4096 arrives via the STAUNTON_MAPSIZE override or the Graphics row): report the ACTUAL allocated dimensions - smBuiltSize above records the request, not the result - plus the FBO verdicts and the viewport ceiling the shadow renders must fit under
         GLint vp[2] = {0, 0}; glGetIntegerv(GL_MAX_VIEWPORT_DIMS, vp);
         char dimBuf[4][24];
         auto texDim = [&dimBuf](GLuint t, int slot) -> const char* { if (!t) { snprintf(dimBuf[slot], 24, "absent"); return dimBuf[slot]; } glBindTexture(GL_TEXTURE_2D, t); GLint w = 0, h = 0; glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w); glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h); snprintf(dimBuf[slot], 24, "%dx%d", (int)w, (int)h); return dimBuf[slot]; };
@@ -1317,8 +1310,8 @@ static bool InitShadowMap() {
                settings.scene, settings.mapsize, texDim(smTex, 0), texDim(smTex2, 1), texDim(smRawTex, 2), texDim(smRawTex2, 3), smOK ? 1 : 0, smTightOK ? 1 : 0, smRawOK ? 1 : 0, (int)vp[0], (int)vp[1]);
         fflush(stdout);
     }
-    smCfgTight = needTight; smCfgRaw = needRaw; // v1.47.1: record the attempted configuration, whatever the outcome
-    pBindFramebuffer(GL_FRAMEBUFFER_SM, (GLuint)fboIn); // v1.64: restore the incoming binding (0 today - the same value this line used to hard-code)
+    smCfgTight = needTight; smCfgRaw = needRaw; // record the attempted configuration, whatever the outcome
+    pBindFramebuffer(GL_FRAMEBUFFER_SM, (GLuint)fboIn); // restore the incoming binding (0 today)
     glBindTexture(GL_TEXTURE_2D, 0);
     return smOK;
 }
@@ -1332,15 +1325,15 @@ static void MatMul4(float out[16], const float a[16], const float b[16]) {
         }
 }
 
-// the table itself: values are exactly the pre-v1.43 hard-coded
-// constants, so S1 changes no picture - it changes where the numbers
-// live. lightRadius/lightAngle are placeholders until true PCSS (S2+)
-// reads them; penScale/gate/blend already feed the shader below.
+// the table itself: values are exactly the constants that used to
+// be hard-coded at their call sites, so the table changes no
+// picture - it changes where the numbers live. lightRadius and
+// lightAngle feed true PCSS; penScale/gate/blend feed the shader.
 static const ShadowConfig SHADOW_CFG[4] = {
-    // scene 0 (Classic board scene): no dressing - but since v1.45 (S3) a board-only map serves Rich piece shadows here (the S3 scene-0 decision: a valid board-only configuration, both cascades the same frustum); a distant light with a small angular radius
+    // scene 0 (Classic board scene): no dressing - a board-only map serves Rich piece shadows here (a valid board-only configuration, both cascades the same frustum); a distant light with a small angular radius
     { { 13.0f, 4.0f, 42.0f, true }, { 13.0f, 4.0f, 42.0f, true }, 11.0f, 12.5f, 0.0f, 0.020f, 150.0f, 0.30f, 0.55f },
     // scene 1, the Study - the lamp: a finite light, world radius
-    { { 27.0f, 4.0f, 50.0f, true }, { 12.5f, 4.0f, 50.0f, true }, 11.0f, 12.5f, 0.30f, 0.0f, 150.0f, 0.30f, 0.55f }, // v1.44: lightRadius starts at the drawn bulb's physical radius (glutSolidSphere 0.30); a larger effective emitter only as a documented S2 calibration
+    { { 27.0f, 4.0f, 50.0f, true }, { 12.5f, 4.0f, 50.0f, true }, 11.0f, 12.5f, 0.30f, 0.0f, 150.0f, 0.30f, 0.55f }, // lightRadius starts at the drawn bulb's physical radius (glutSolidSphere 0.30); a larger effective emitter only as a documented calibration
     // scene 2, the Garden - the sun: a distant light, angular radius
     { { 20.0f, 10.0f, 56.0f, true }, { 12.5f, 10.0f, 56.0f, true }, 11.0f, 12.5f, 0.0f, 0.010f, 150.0f, 0.30f, 0.55f },
     // scene 3, Midnight - the moon: a distant light, angular radius
@@ -1348,31 +1341,30 @@ static const ShadowConfig SHADOW_CFG[4] = {
 };
 const ShadowConfig& CurrentShadowCfg() { return SHADOW_CFG[settings.scene]; }
 
-// ---------------- per-pass profiler (v1.48.3: CPU timing) ----------------
-// Built for the S5 follow-up the Quadro measurements demanded: the tier
-// totals said the tight-cascade package costs ~34 GPU points, but not
-// which of its parts (map rendering, raw-depth generation, sampling) is
-// the heavy one. The same segments are bracketed as before: the four
-// shadow-map sub-passes inside RenderShadowMapEx, the scene draw
-// (PT_SCENE, map passes included) and the post-scene stretch (PT_POST:
-// fallbacks, frame, board, pieces) in OnDisplay. v1.68 (graphics-ceiling
-// Stage 0): PT_COMP separately brackets PostComposite() - bloom, the
-// tone map, gamma, vignette and FXAA - which PT_POST never covered.
+// ---------------- per-pass profiler (CPU timing) ----------------
+// Built to answer what the tier totals could not: the tight-cascade
+// package costs ~34 GPU points (Quadro measurements), but not which
+// of its parts (map rendering, raw-depth generation, sampling) is
+// the heavy one. The segments bracketed: the four shadow-map
+// sub-passes inside RenderShadowMapEx, the scene draw (PT_SCENE,
+// map passes included) and the post-scene stretch (PT_POST:
+// fallbacks, frame, board, pieces) in OnDisplay; PT_COMP separately
+// brackets PostComposite() - bloom, the tone map, gamma, vignette
+// and FXAA - which PT_POST never covered.
 //
-// v1.48.1/v1.48.2 measured with GL timer queries - and on the owner's
-// Quadro that path produced no output at all, across two different
-// harvest designs, while working under the builder's software renderer.
-// The technique class was therefore replaced rather than patched a
-// third time: this version times the segments on the CPU wall clock,
-// with a glFinish at both ends of each segment so the measured span
-// covers the segment's GPU work COMPLETING, not merely its submission.
+// Timing is on the CPU wall clock, with a glFinish at both ends of
+// each segment so the measured span covers the segment's GPU work
+// COMPLETING, not merely its submission. (GL timer queries were
+// tried first and produced no output at all on the owner's Quadro,
+// across two harvest designs, while working under a software
+// renderer - so the technique class was replaced, not patched.)
 // The finishes serialise the pipeline, so the absolute frame cost
-// inflates while profiling runs - but every segment pays the same sync
-// tax, and the split between passes (the question this exists to
-// answer) is preserved. No GL extension is involved, so there is
-// nothing for a driver to withhold. Gated by settings.perftiming
-// exactly as before: at 0 every entry point returns on that single
-// test and no finish, timestamp or file write ever happens.
+// inflates while profiling runs - but every segment pays the same
+// sync tax, and the split between passes (the question this exists
+// to answer) is preserved. No GL extension is involved, so there
+// is nothing for a driver to withhold. Gated by settings.perftiming:
+// at 0 every entry point returns on that single test and no finish,
+// timestamp or file write ever happens.
 #ifdef _WIN32
 static double PTNowMs() {
     static LARGE_INTEGER freq = {0};
@@ -1419,7 +1411,7 @@ static void PTReport() {
         printf("%s", seg);
         if (lf) fputs(seg, lf);
     }
-    if (g_cullTested > 0) { // v1.49: the culling window's own account - tests run once per caster call, so at High each tight item is tested twice per frame (comparison + raw twin)
+    if (g_cullTested > 0) { // the culling window's own account - tests run once per caster call, so at High each tight item is tested twice per frame (comparison + raw twin)
         snprintf(seg, sizeof(seg), "  cull: tested %llu skipped %llu (%.0f%%)\n", g_cullTested, g_cullSkipped, 100.0 * (double)g_cullSkipped / (double)g_cullTested);
         printf("%s", seg);
         if (lf) fputs(seg, lf);
@@ -1427,7 +1419,7 @@ static void PTReport() {
     }
     {
         unsigned long long c0Miss = g_c0MissFirst + g_c0MissBoard + g_c0MissAnim + g_c0MissConfig + g_c0MissOver + g_c0MissRes;
-        if (g_c0Hits > 0 || c0Miss > 0) { // v1.50: the scene-0 cache's own account, with the invalidation reason for every miss - a stale shadow is tracked down by WHY the cache missed, not by hit counts alone
+        if (g_c0Hits > 0 || c0Miss > 0) { // the scene-0 cache's own account, with the invalidation reason for every miss - a stale shadow is tracked down by WHY the cache missed, not by hit counts alone
             char seg2[224];
             snprintf(seg2, sizeof(seg2), "  scene0 cache: hits %llu miss %llu (first %llu board %llu anim %llu config %llu overwritten %llu resource %llu)\n",
                      g_c0Hits, c0Miss, g_c0MissFirst, g_c0MissBoard, g_c0MissAnim, g_c0MissConfig, g_c0MissOver, g_c0MissRes);
@@ -1474,9 +1466,9 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     float lx = liveLightPos[0] * 2.0f, ly = liveLightPos[1] * 2.0f, lz = liveLightPos[2] * 2.0f;
     GLint vp[4];
     glGetIntegerv(GL_VIEWPORT, vp);
-    GLint fboIn = SMIncomingFbo(); // v1.64: restored at the end instead of a hard bind to 0 - a shadow pass inside the HDR world render must return to the world target
-    PerfTimerBegin(primary ? PT_WIDE_CMP : PT_TIGHT_CMP); // v1.48.1: the comparison-map pass (bind + clear + casters)
-    if (!primary && settings.culltight == 1) { // v1.49: arm the tight-cascade cull box with this cascade's own volume - both caster renders inside this call (comparison + raw twin) share the arming, and it is cleared at the end of the call, before any visible drawing
+    GLint fboIn = SMIncomingFbo(); // restored at the end instead of a hard bind to 0 - a shadow pass inside the HDR world render must return to the world target
+    PerfTimerBegin(primary ? PT_WIDE_CMP : PT_TIGHT_CMP); // the comparison-map pass (bind + clear + casters)
+    if (!primary && settings.culltight == 1) { // arm the tight-cascade cull box with this cascade's own volume - both caster renders inside this call (comparison + raw twin) share the arming, and it is cleared at the end of the call, before any visible drawing
         g_cullArmed = true; g_cullHalf = mc.half; g_cullNear = mc.nearP; g_cullFar = mc.farP;
     }
     pBindFramebuffer(GL_FRAMEBUFFER_SM, fbo);
@@ -1492,15 +1484,15 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     float P[16], V[16], PV[16], M[16];
     glGetFloatv(GL_PROJECTION_MATRIX, P);
     glGetFloatv(GL_MODELVIEW_MATRIX, V);
-    {   // v1.40: snap the light's view to the map's texel grid - a swaying
+    {   // snap the light's view to the map's texel grid - a swaying
         // lamp or a circling moon otherwise drags every texel boundary
-        // across the surfaces and the shadows boil; snapped, the map is
-        // stable under small light motion
-        // v1.44: the snap policy is investigable - snapmode forces a mode
-        // (0 off, 1 snap, 2 snap + sub-texel correction); -1 keeps the
-        // config table's policy. Mode 2 records the discarded fraction
-        // (in UV units) so the shader can sample at the true position
-        // while the map's texel content stays stable.
+        // across the surfaces and the shadows boil; snapped, the map
+        // is stable under small light motion. The snap policy is
+        // investigable: snapmode forces a mode (0 off, 1 snap, 2 snap
+        // + sub-texel correction); -1 keeps the config table's
+        // policy. Mode 2 records the discarded fraction (in UV units)
+        // so the shader can sample at the true position while the
+        // map's texel content stays stable.
         int snapEff = settings.snapmode >= 0 ? settings.snapmode : (mc.snap ? 1 : 0);
         if (corrOut) { corrOut[0] = 0.0f; corrOut[1] = 0.0f; }
         if (snapEff >= 1) {
@@ -1538,19 +1530,19 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
     casters();
     g_roomShadowPass = false;
     glPopAttrib();
-    PerfTimerEnd(primary ? PT_WIDE_CMP : PT_TIGHT_CMP); // v1.48.1
-    if (rawFbo != 0) { // v1.44: the raw-depth twin of the comparison map - PCSS reads true blocker depths from it
-        PerfTimerBegin(primary ? PT_WIDE_RAW : PT_TIGHT_RAW); // v1.48.1: the raw-depth twin pass (v1.67: whichever way the twin is produced, the segment still prices it)
+    PerfTimerEnd(primary ? PT_WIDE_CMP : PT_TIGHT_CMP);
+    if (rawFbo != 0) { // the raw-depth twin of the comparison map - PCSS reads true blocker depths from it
+        PerfTimerBegin(primary ? PT_WIDE_RAW : PT_TIGHT_RAW); // the raw-depth twin pass (whichever way the twin is produced, the segment still prices it)
         bool blitted = false;
         if (pBlitFramebuffer && smBlitOK && smBlitCapable) {
-            // v1.67 (backlog item 2): copy the depths instead of rendering
-            // the casters a second time. The comparison pass has just stored
-            // the final depths in fbo - polygon offset already applied at
-            // rasterisation - and the twin's texture shares its format and
-            // size, so a depth blit reproduces the re-render's contents
-            // exactly. Both framebuffer bindings are saved and restored:
-            // the shadow passes run inside the HDR world render and must
-            // hand back the bindings they found (the v1.64 discipline).
+            // copy the depths instead of rendering the casters a
+            // second time. The comparison pass has just stored the
+            // final depths in fbo - polygon offset already applied at
+            // rasterisation - and the twin's texture shares its format
+            // and size, so a depth blit reproduces the re-render's
+            // contents exactly. Both framebuffer bindings are saved
+            // and restored: the shadow passes run inside the HDR world
+            // render and must hand back the bindings they found.
             while (glGetError() != GL_NO_ERROR) {} // drain: the check below must price THIS blit, not an older error
             GLint readIn = 0, drawIn = 0;
             glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_SM, &readIn);
@@ -1566,10 +1558,10 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
             if (!blitted) smBlitOK = false; // unexpected on this driver: never blit again, and fall through to the re-render for THIS frame too
         }
         if (!blitted) {
-            // the original v1.44 twin re-render - the fallback when no blit
-            // entry point exists or a blit has failed: the identical casters
-            // from the identical (possibly snapped) viewpoint, only the
-            // target changes (the matrices are still loaded)
+            // the twin re-render - the fallback when no blit entry
+            // point exists or a blit has failed: the identical casters
+            // from the identical (possibly snapped) viewpoint, only
+            // the target changes (the matrices are still loaded)
             pBindFramebuffer(GL_FRAMEBUFFER_SM, rawFbo);
             glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT);
             glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -1583,22 +1575,22 @@ static void RenderShadowMapEx(void (*casters)(), const ShadowMapConfig& mc, GLui
             g_roomShadowPass = false;
             glPopAttrib();
         }
-        PerfTimerEnd(primary ? PT_WIDE_RAW : PT_TIGHT_RAW); // v1.48.1
+        PerfTimerEnd(primary ? PT_WIDE_RAW : PT_TIGHT_RAW);
     }
     glMatrixMode(GL_MODELVIEW);
     glPopMatrix();
     glMatrixMode(GL_PROJECTION);
     glPopMatrix();
     glMatrixMode(GL_MODELVIEW);
-    pBindFramebuffer(GL_FRAMEBUFFER_SM, (GLuint)fboIn); // v1.64: restore the incoming binding (0 today)
+    pBindFramebuffer(GL_FRAMEBUFFER_SM, (GLuint)fboIn); // restore the incoming binding (0 today)
     glViewport(vp[0], vp[1], vp[2], vp[3]);
-    g_cullArmed = false; // v1.49: disarmed before any visible drawing can happen
+    g_cullArmed = false; // disarmed before any visible drawing can happen
 }
 
-// v1.78: the effective shadow-resource state, for the benchmark's
-// CSV. Mirrors the render path's own conditions exactly: the raw
-// twins exist per texture, their shared build verdict is smRawOK,
-// and PCSS is active precisely when RenderShadowMap's raw gate
+// the effective shadow-resource state, for the benchmark's CSV.
+// Mirrors the render path's own conditions exactly: the raw twins
+// exist per texture, their shared build verdict is smRawOK, and
+// PCSS is active precisely when RenderShadowMap's raw gate
 // (Rich + quality >= 1 + smRawOK) hands the shader a raw texture.
 void ShadowResourceState(int* wideOk, int* tightOk, int* rawWideOk, int* rawTightOk, int* pcssActive) {
     *wideOk = smOK ? 1 : 0;
@@ -1610,25 +1602,26 @@ void ShadowResourceState(int* wideOk, int* tightOk, int* rawWideOk, int* rawTigh
 
 static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg, bool cacheable) {
     float corrW[2] = {0.0f, 0.0f}, corrT[2] = {0.0f, 0.0f};
-    // v1.47 (design 5.9, audit finding A): the Rich tier policy - Low runs
-    // the probe heuristic on the wide map alone (no raw twins rendered),
-    // Medium runs true PCSS on the wide map alone, High adds the tight
-    // cascade. Below High the shader is handed the wide map as its own
-    // second cascade, which makes the cascade blend a no-op.
+    // the Rich tier policy - Low runs the probe heuristic on the
+    // wide map alone (no raw twins rendered), Medium runs true PCSS
+    // on the wide map alone, High adds the tight cascade. Below High
+    // the shader is handed the wide map as its own second cascade,
+    // which makes the cascade blend a no-op.
     bool rich = RichActive();
-    bool useTight = rich && settings.quality == 2 && smTightOK && cfg.tight.half < cfg.wide.half; // v1.48 (S5): scene 0's identical cascades render once - the shader receives the wide map as its own second cascade, as below High
-    bool raw = rich && settings.quality >= 1 && smRawOK; // v1.44: the raw twins render only for Rich (Classic never samples them)
-    // v1.50: the scene-0 cache decision. Only the kind==0 caller passes
-    // cacheable, and only in Rich - Classic scene 0 has no map to cache.
-    // The transient check runs BEFORE the board comparison on purpose:
-    // the board already shows a move's destination while its piece is
+    bool useTight = rich && settings.quality == 2 && smTightOK && cfg.tight.half < cfg.wide.half; // scene 0's identical cascades render once - the shader receives the wide map as its own second cascade, as below High
+    bool raw = rich && settings.quality >= 1 && smRawOK; // the raw twins render only for Rich (Classic never samples them)
+    // the scene-0 cache decision. Only the kind==0 caller passes
+    // cacheable, and only in Rich - Classic scene 0 has no map to
+    // cache. The transient check runs BEFORE the board comparison on
+    // purpose: the board already shows a move's destination while
+    // its piece is
     // still travelling, and capFlight (0.6 s) outlives anim (<= 0.45 s),
     // so the animation flags are the operative invalidation during play.
-    bool cacheOn = cacheable && rich; // v1.55: the scene-0 cache is no longer a setting - it is simply how scene 0 renders (its snapshot/generation checks below still decide every hit)
+    bool cacheOn = cacheable && rich; // the scene-0 cache is not a setting - it is simply how scene 0 renders (its snapshot/generation checks below still decide every hit)
     bool transient = anim.active || capFlight.active;
     if (cacheOn) {
         int miss = -1; // 0 first, 1 board, 2 anim, 3 config, 4 overwritten, 5 resource
-        if (transient) miss = 2; // v1.52 (review): transient outranks "first" - once a flight drops the record, the old order classified every later flight frame as "first", which made the anim count lie about how many frames the flight actually invalidated
+        if (transient) miss = 2; // transient outranks "first" - once a flight drops the record, classifying later flight frames as "first" would make the anim count lie about how many frames the flight actually invalidated
         else if (!g_c0Valid) miss = 0;
         else if (memcmp(g_c0Board, state.b, sizeof(g_c0Board)) != 0) miss = 1;
         else if (g_c0Quality != settings.quality || g_c0Shadows != settings.shadows || g_c0Mapsize != settings.mapsize || g_c0Snapmode != settings.snapmode || g_c0BuiltSize != smBuiltSize
@@ -1636,8 +1629,8 @@ static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg, bool cac
         else if (g_c0WriteGen != g_smWriteGen) miss = 4;
         else if (g_c0ResGen != g_smResGen || smTex == 0 || (raw && smRawTex == 0)) miss = 5;
         if (miss < 0) { // a hit: skip BOTH depth renders, but the shader state is still re-activated from the cached copies - RichBegin zeroed it this frame, and smM may since have been overwritten by another scene
-            if (transient) g_c0FlightHitViolations++; // v1.52 (review): the flight invariant asserted where it is decided - the classification above makes this unreachable today, and that is the point: if a future edit ever lets a hit through mid-flight, this counter fires at the decision, not at a timer sample that can miss the flight's last frame
-            g_c0Hits++; g_c0HitsTotal++; // v1.50.1: the overlay total follows the window counter
+            if (transient) g_c0FlightHitViolations++; // the flight invariant asserted where it is decided - the classification above makes this unreachable today, and that is the point: if a future edit ever lets a hit through mid-flight, this counter fires at the decision, not at a timer sample that can miss the flight's last frame
+            g_c0Hits++; g_c0HitsTotal++; // the overlay total follows the window counter
             RichShadowUpdate(smTex, g_c0Mat, g_c0BuiltSize, cfg.wide.half, smTex, g_c0Mat, cfg.wide.half, raw ? smRawTex : 0, raw ? smRawTex : 0, g_c0Corr[0], g_c0Corr[1], g_c0Corr[0], g_c0Corr[1], g_c0LightDist);
             return;
         }
@@ -1649,16 +1642,16 @@ static void RenderShadowMap(void (*casters)(), const ShadowConfig& cfg, bool cac
             case 4: g_c0MissOver++; break;
             default: g_c0MissRes++; break;
         }
-        g_c0MissTotal++; g_c0LastMiss = miss; g_c0MissWhy[miss]++; // v1.50.1: the overlay's account of the same decision; v1.51: and the per-reason cumulative
+        g_c0MissTotal++; g_c0LastMiss = miss; g_c0MissWhy[miss]++; // the overlay's account of the same decision, and the per-reason cumulative
         if (transient) g_c0Valid = false; // a mid-flight render is never recorded - its moving piece hangs in the air, and no later frame may be served it
     }
-    g_smWriteGen++; g_smWritesTotal++; // v1.50: an actual render into the shared textures follows - every cached map recorded earlier is now stale, this scene's included; v1.51: the total follows for the test driver
+    g_smWriteGen++; g_smWritesTotal++; // an actual render into the shared textures follows - every cached map recorded earlier is now stale, this scene's included; the total follows for the test driver
     RenderShadowMapEx(casters, cfg.wide, smFbo, raw ? smRawFbo : 0, smM, true, corrW);
     if (rich) {
-        if (useTight) RenderShadowMapEx(casters, cfg.tight, smFbo2, raw ? smRawFbo2 : 0, smM2, false, corrT); // v1.39: the tight cascade - a second map hugging the board at the same resolution
-        float lightDist = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]); // v1.44.1: the shadow camera sits at twice the light position, so map depths are offset by exactly this much from the true light
+        if (useTight) RenderShadowMapEx(casters, cfg.tight, smFbo2, raw ? smRawFbo2 : 0, smM2, false, corrT); // the tight cascade - a second map hugging the board at the same resolution
+        float lightDist = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]); // the shadow camera sits at twice the light position, so map depths are offset by exactly this much from the true light
         RichShadowUpdate(smTex, smM, smBuiltSize, cfg.wide.half, useTight ? smTex2 : smTex, useTight ? smM2 : smM, useTight ? cfg.tight.half : cfg.wide.half, raw ? smRawTex : 0, (raw && useTight) ? smRawTex2 : (raw ? smRawTex : 0), corrW[0], corrW[1], useTight ? corrT[0] : corrW[0], useTight ? corrT[1] : corrW[1], lightDist);
-        if (cacheOn && !transient) { // v1.50: record the map just rendered, with everything it is a function of
+        if (cacheOn && !transient) { // record the map just rendered, with everything it is a function of
             memcpy(g_c0Board, state.b, sizeof(g_c0Board));
             g_c0Quality = settings.quality; g_c0Shadows = settings.shadows; g_c0Mapsize = settings.mapsize; g_c0Snapmode = settings.snapmode; g_c0BuiltSize = smBuiltSize;
             g_c0WriteGen = g_smWriteGen; g_c0ResGen = g_smResGen;
@@ -1765,22 +1758,22 @@ void ApplyBoardShadowMap() {
 }
 
 static bool StudyMapActive() {
-    return settings.scene == 1 && settings.sceneshadow == 1 && InitShadowMap(); // v1.33: the map answers to its own switch, not to the piece-shadow and detail tiers; v1.37: Rich renders it too and samples it in the shader
+    return settings.scene == 1 && settings.sceneshadow == 1 && InitShadowMap(); // the map answers to its own switch, not to the piece-shadow and detail tiers; Rich renders it too and samples it in the shader
 }
-// v1.44 (unified shadows, S2): in Rich the Study's furniture shadows
-// return to the map - under the design's receiving policy (flats take
-// the map in full, uprights stay slope-gated, contacts stay on) and
-// with the v1.42.3 stencil pass kept one settings key away
-// (studyshadows=0) until the map passes the owner's motion gate.
-// Classic is unchanged: the map serves it whenever it initialises.
+// in Rich the Study's furniture shadows come from the map - under
+// the receiving policy (flats take the map in full, uprights stay
+// slope-gated, contacts stay on) - with the stencil pass kept one
+// settings key away (studyshadows=0) until the map passes the owner's
+// motion gate. Classic is unchanged: the map serves it whenever it
+// initialises.
 static bool StudyMapServes() {
     return StudyMapActive() && (!RichActive() || settings.studymap == 1);
 }
 
-// v1.45 (unified shadows, S3): the pieces join the Rich shadow maps. The two
-// shadow settings keep their separate meanings (design section 5.3): scene
-// shadows switch the DRESSING casters, the piece setting (Projected) switches
-// the PIECE casters - neither turns the other on. Classic never takes this
+// the pieces join the Rich shadow maps. The two shadow settings
+// keep their separate meanings: scene shadows switch the DRESSING
+// casters, the piece setting (Projected) switches the PIECE
+// casters - neither turns the other on. Classic never takes this
 // path: its piece shadows stay on the stencil pass, permanently.
 bool PiecesCastIntoMap() {
     return RichActive() && settings.shadows == 2 && soloIdx < 0 && InitShadowMap();
@@ -1789,7 +1782,7 @@ static void (*g_dressingCasters)() = nullptr;
 static bool g_dressingOn = false;
 static void CastUnified() {
     if (g_dressingOn && g_dressingCasters) g_dressingCasters();
-    if (PiecesCastIntoMap()) DrawVisiblePieceSet(); // the same placement sequence the visible draw uses (v1.45.1) - the pieces, drawn into the map
+    if (PiecesCastIntoMap()) DrawVisiblePieceSet(); // the same placement sequence the visible draw uses - the pieces, drawn into the map
 }
 static void RenderSceneMap(void (*dressing)(), bool dressingOn, const ShadowConfig& cfg, bool cacheable = false) {
     g_dressingCasters = dressing;
@@ -1800,11 +1793,11 @@ static void RenderSceneMap(void (*dressing)(), bool dressingOn, const ShadowConf
 static void CastStudy() { DrawStudyFurniture(true); }
 static void CastGarden() { DrawGardenModels(); }
 
-// Midnight's dressing (v1.32): an ancient temple courtyard - a ring of
+// Midnight's dressing: an ancient temple courtyard - a ring of
 // stone columns around the board, architrave beams across the back,
-// one broken column and its fallen pieces. Hand-built hard geometry in
-// flat stone tones (the engine's proven strength), one list for the lit
-// pass and the shadow-map caster pass, tier-aware.
+// one broken column and its fallen pieces. Hand-built hard geometry
+// in flat stone tones, one list for the lit pass and the shadow-map
+// caster pass, tier-aware.
 static void DrawTempleColumn(float x, float z, float shaftH, bool broken) {
     const float G = -0.51f;
     SceneBox(x, G + 0.25f, z, 1.7f, 0.5f, 1.7f, 0.46f, 0.45f, 0.50f); // plinth
@@ -1814,7 +1807,7 @@ static void DrawTempleColumn(float x, float z, float shaftH, bool broken) {
         glRotatef(-90.0f, 1, 0, 0);
         gluCylinder(gQuad, 0.86, 0.74, shaftH, 14, 1);
         glTranslatef(0, 0, shaftH);
-        gluDisk(gQuad, 0.0, 0.74, 14, 1); // v1.38: cap the shaft - gluCylinder is open-ended, and the broken column's stub showed a hollow tube
+        gluDisk(gQuad, 0.0, 0.74, 14, 1); // cap the shaft - gluCylinder is open-ended, and the broken column's stub showed a hollow tube
     glPopMatrix();
     if (!broken) {
         glPushMatrix();
@@ -1834,9 +1827,9 @@ static void StoneBeam(float x, float y, float z, float yawDeg) {
     glPopMatrix();
 }
 
-// a brazier's stone (v1.35): plinth, stem and bowl in the temple's
-// grey - pure lit geometry, so it also casts in the moon shadow pass;
-// the fire itself is drawn with the scene's glow effects, never here
+// a brazier's stone: plinth, stem and bowl in the temple's grey -
+// pure lit geometry, so it also casts in the moon shadow pass; the
+// fire itself is drawn with the scene's glow effects, never here
 static void DrawBrazierStone(float x, float z) {
     const float G = -0.51f;
     SceneBox(x, G + 0.25f, z, 1.6f, 0.5f, 1.6f, 0.42f, 0.41f, 0.47f);
@@ -1862,7 +1855,7 @@ static void DrawMidnightTemple() {
         DrawTempleColumn(10.8f * cosf(a), 10.8f * sinf(a), broken ? 2.6f : 5.8f, broken); // the ring sits close: at 13.5 the columns left the default camera's frame and only a floating shaft segment showed
     }
     if (full) {
-        DrawBrazierStone(-8.1f, -3.6f); // two fire bowls flanking the board's far side (v1.35) - the near side sits outside the playing camera's frame
+        DrawBrazierStone(-8.1f, -3.6f); // two fire bowls flanking the board's far side - the near side sits outside the playing camera's frame
         DrawBrazierStone(8.1f, -3.6f);
         StoneBeam(-3.9f, G + 7.8f, -9.8f, 23.0f); // architrave across the back columns
         StoneBeam(3.9f, G + 7.8f, -9.8f, -23.0f);
@@ -1875,7 +1868,7 @@ static void DrawMidnightTemple() {
             glRotatef(35.0f, 0, 1, 0);
             glRotatef(90.0f, 1, 0, 0);
             gluCylinder(gQuad, 0.82, 0.82, 2.4, 14, 1);
-            gluDisk(gQuad, 0.0, 0.82, 14, 1); // v1.38: cap the far end (it read as an open tube from above)
+            gluDisk(gQuad, 0.0, 0.82, 14, 1); // cap the far end (it read as an open tube from above)
             glTranslatef(0, 0, 2.4f);
             gluDisk(gQuad, 0.0, 0.82, 14, 1); // and the near end
         glPopMatrix();
@@ -1889,7 +1882,7 @@ static void DrawMidnightTemple() {
 }
 static void CastMidnight() { DrawMidnightTemple(); }
 
-static void DrawMidnightSoftShadows() { // v1.47 (audit finding B): the Midnight counterpart of the Garden's decal fallback - one slipped ellipse per column, tracking the circling moon through liveLightPos, so the temple keeps ground shadows when the map cannot initialise
+static void DrawMidnightSoftShadows() { // the Midnight counterpart of the Garden's decal fallback - one slipped ellipse per column, tracking the circling moon through liveLightPos, so the temple keeps ground shadows when the map cannot initialise
     int ncol = settings.quality == 0 ? 6 : 8;
     for (int i = 0; i < ncol; i++) {
         float a = i * (6.28318f / ncol);
@@ -1897,17 +1890,23 @@ static void DrawMidnightSoftShadows() { // v1.47 (audit finding B): the Midnight
     }
 }
 
-// v1.42.3: the Study gets its own stencil pass, split per receiving
-// surface. The shared pass above projects once at ground height and
-// paints that single silhouette onto both the floor and the raised
-// rug - and under the default GL_LESS depth test its floor-height
-// marks are rejected by the coplanar floor itself (verified by a
-// paint-the-marks test: the pass marked ~0 pixels in Rich, so the
-// Rich Study has had contact shadows only since v1.40). Here each
-// surface runs its own mark-and-darken cycle at its own height: the
-// marking pass uses GL_LEQUAL, so geometry projected exactly onto
-// the drawn surface passes its depth test, while real occluders
-// still reject whatever they cover; the stencil is cleared between
+// the Study's own stencil pass, split per receiving surface. The
+// furniture casts real projected shadows here - the same stencil
+// technique as the pieces: each mark uses a shadow matrix for
+// its receiving plane, whether the floor or the raised rug, and
+// depth testing is left ON, so a shadow lands only on
+// floor/rug the camera can actually see (never on the furniture
+// itself or through the table), and the marks are cleared
+// afterwards so the piece pass starts clean. The shared pass
+// projects once at ground height and paints that single silhouette
+// onto both the floor and the raised rug - and under the default
+// GL_LESS depth test its floor-height marks are rejected by the
+// coplanar floor itself (verified by a paint-the-marks test: the
+// shared pass marked ~0 pixels in Rich). Here each surface runs
+// its own mark-and-darken cycle at its own height: the marking
+// pass uses GL_LEQUAL, so geometry projected exactly onto the
+// drawn surface passes its depth test, while real occluders still
+// reject whatever they cover; the stencil is cleared between
 // surfaces so neither borrows the other's silhouette.
 static void StudyMark(float planeY, void (*casters)()) {
     float m[16];
@@ -1957,14 +1956,14 @@ static void StudyGroundShadowPass() {
 }
 
 void DrawSceneShadows() {
-    if (soloIdx >= 0) return; // v1.47 (audit finding B): every tier - the High-only gate left Medium with no Study furniture shadows at all when the map could not initialise
-    if (StudyMapServes()) return; // the map serves the Study (Classic always; Rich since v1.44 unless studyshadows=0 selects this stencil pass instead)
-    if (settings.scene == 1) { // the Study: floor plane, rug on top - each with its own projection (v1.42.3)
+    if (soloIdx >= 0) return; // every tier - a High-only gate would leave Medium with no Study furniture shadows at all when the map could not initialise
+    if (StudyMapServes()) return; // the map serves the Study (Classic always; in Rich too, unless studyshadows=0 selects this stencil pass instead)
+    if (settings.scene == 1) { // the Study: floor plane, rug on top - each with its own projection
         StudyGroundShadowPass();
     }
 }
 
-// -------------------- drifting motes (v1.34) --------------------
+// -------------------- drifting motes --------------------
 // One soft-particle system for every scene's air: dust in the Study's
 // lamplight, pollen over the Garden, dust in the Midnight moonlight.
 // Camera-facing triangle fans with a fading rim - no textures, no
@@ -2014,10 +2013,10 @@ static void DrawMotes(int count, float cx, float cy, float cz,
     }
     glEnd();
     glPopAttrib();
-    ShaderLit(); // v1.36.1: the flat flag is a shader uniform, not GL state - glPopAttrib does not restore it, and leaving it set made every later lit draw (the board frame first) render as flat colour in Rich
+    ShaderLit(); // the flat flag is a shader uniform, not GL state - glPopAttrib does not restore it, and leaving it set would make every later lit draw (the board frame first) render as flat colour in Rich
 }
 
-// a camera-facing additive glow fan (v1.35): the moon-halo trick as a
+// a camera-facing additive glow fan: the moon-halo trick as a
 // shared helper - bulb halos, the sun, brazier flames all draw with it
 static void GlowFan(float x, float y, float z, float radius, float r, float g, float b, float alpha) {
     float m[16]; glGetFloatv(GL_MODELVIEW_MATRIX, m);
@@ -2042,7 +2041,7 @@ static void GlowFan(float x, float y, float z, float radius, float r, float g, f
     ShaderLit();
 }
 
-// a soft additive pool of light lying on a horizontal surface (v1.35):
+// a soft additive pool of light lying on a horizontal surface:
 // the bright twin of the soft shadows - one fan, alpha gone at the rim
 static void PoolFan(float cx, float cz, float y, float radius, float r, float g, float b, float alpha) {
     glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT | GL_POLYGON_BIT);
@@ -2068,9 +2067,9 @@ static void PoolFan(float cx, float cz, float y, float radius, float r, float g,
     ShaderLit();
 }
 
-// the Garden's sky (v1.35): a gradient dome - warm at the horizon,
-// deep blue at the zenith - vertex colours only, drawn before the
-// world with depth writing off, so the lawn and hedges overdraw it
+// the Garden's sky: a gradient dome - warm at the horizon, deep
+// blue at the zenith - vertex colours only, drawn before the world
+// with depth writing off, so the lawn and hedges overdraw it
 static void DrawGardenSky() {
     glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
     glDisable(GL_LIGHTING);
@@ -2105,10 +2104,10 @@ static void DrawGardenSky() {
     ShaderLit();
 }
 
-// a Garden tree with a breath of wind in it (v1.35): a sub-half-degree
+// a Garden tree with a breath of wind in it: a sub-half-degree
 // tilt around its own base, phased per tree; the shadow passes call
 // the same placement, so a tree's shadow sways with the tree
-static float g_swayT = 0.0f; // v1.46 (S4): the frame's sway time, captured once in DrawScene - every caster pass and the visible draw share it, so the compare map, the raw map and the second cascade can never hold different tree poses (the S2 review's animated-caster point)
+static float g_swayT = 0.0f; // the frame's sway time, captured once in DrawScene - every caster pass and the visible draw share it, so the compare map, the raw map and the second cascade can never hold different tree poses
 static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, float s, float phase) {
     float t = g_swayT;
     float tx = 0.38f * sinf(t * 0.55f + phase);
@@ -2122,16 +2121,16 @@ static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, fl
 }
 
 void DrawScene() {
-    g_swayT = SceneAnimSeconds(); // v1.46 (S4): one sway time for the whole frame; v1.66: read through the scene-animation clock (frozen at phase 0 in benchmark mode)
+    g_swayT = SceneAnimSeconds(); // one sway time for the whole frame, read through the scene-animation clock (frozen at phase 0 in benchmark mode)
     const SceneDef& sc = SCENES[settings.scene];
-    if (sc.kind == 0) { // v1.45 (S3): no dressing to cast - but Rich piece shadows still need their board-only map (row 0 of the table)
-        if (PiecesCastIntoMap()) RenderSceneMap(nullptr, false, CurrentShadowCfg(), true); // v1.50: the one cacheable caller - scene 0's map is pieces-only under a static light
+    if (sc.kind == 0) { // no dressing to cast - but Rich piece shadows still need their board-only map (row 0 of the table)
+        if (PiecesCastIntoMap()) RenderSceneMap(nullptr, false, CurrentShadowCfg(), true); // the one cacheable caller - scene 0's map is pieces-only under a static light
         return;
     }
-    if (sc.kind == 1) { // The Study (v1.23): a real room dressed from the Kenney stylised kit - flat colours, no textures to smear
+    if (sc.kind == 1) { // The Study: a real room dressed from the Kenney stylised kit - flat colours, no textures to smear
         if (soloIdx >= 0) { DrawSoloStage(); return; }
-        bool useMap = StudyMapServes(); // v1.44: the map serves the Study in both renderers now (in Rich, unless the owner flips studyshadows=0 back to the stencil A/B path)
-        if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastStudy, useMap, CurrentShadowCfg()); // v1.45: the map also renders when only the pieces need it (scene shadows off, Projected on) - dressing casters then stay out
+        bool useMap = StudyMapServes(); // the map serves the Study in both renderers (in Rich, unless the owner flips studyshadows=0 back to the stencil A/B path)
+        if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastStudy, useMap, CurrentShadowCfg()); // the map also renders when only the pieces need it (scene shadows off, Projected on) - dressing casters then stay out
         const float FY = -4.2f;          // the room floor
         const float TT = -0.516f;        // the table top the board rests on
         float lx = liveLightPos[0], ly = liveLightPos[1], lz = liveLightPos[2];
@@ -2139,7 +2138,7 @@ void DrawScene() {
         SceneFloorTex(-50, -50, 50, 50, FY, floorTex, 6.0f, 0.60f, 0.52f, 0.45f);
         // the rug under the table (kit model, flat colours)
         PlaceRoomModelC(rmKRug, 0, FY + 0.02f, 0, 0, 15.0f);
-        // walls pulled in to +-24 (v1.19's +-34 was a cavern) + wainscot
+        // walls at +-24 (at +-34 the room was a cavern) + wainscot
         SceneWallAt(0, -24, 0, 50, 18, FY, 0.16f, 0.11f, 0.07f);
         SceneWallAt(0, 24, 180, 50, 18, FY, 0.13f, 0.09f, 0.06f);
         SceneWallAt(-24, 0, 90, 50, 18, FY, 0.15f, 0.10f, 0.065f);
@@ -2149,7 +2148,7 @@ void DrawScene() {
         TexBox(0, FY + 1.1f, 23.85f, 48, 2.2f, 0.3f, 8, 1);
         TexBox(-23.85f, FY + 1.1f, 0, 0.3f, 2.2f, 48, 8, 1);
         TexBox(23.85f, FY + 1.1f, 0, 0.3f, 2.2f, 48, 8, 1);
-        if (settings.quality >= 1) { // the reading corner's floor lamp is a real second light (v1.35): warm and short-reached - at the chair it is strong, at the board 30 units away it has faded to nothing. Set before the furniture draws so they catch it; main() disables LIGHT1 every frame, so no other scene can inherit it
+        if (settings.quality >= 1) { // the reading corner's floor lamp is a real second light: warm and short-reached - at the chair it is strong, at the board 30 units away it has faded to nothing. Set before the furniture draws so they catch it; main() disables LIGHT1 every frame, so no other scene can inherit it
             float l1p[4] = {-21.5f, FY + 7.6f, 20.8f, 1.0f};
             glLightfv(GL_LIGHT1, GL_POSITION, l1p);
             float l1d[4] = {1.0f, 0.72f, 0.42f, 1.0f};
@@ -2163,7 +2162,7 @@ void DrawScene() {
             glLightf(GL_LIGHT1, GL_QUADRATIC_ATTENUATION, 0.011f);
             glEnable(GL_LIGHT1);
         }
-        g_suppressContacts = useMap && !RichActive(); // v1.44: suppression is the CLASSIC map's job (it replaces the contacts' grounding there); Rich keeps contacts as a permanent layer (design C5) - keying this on useMap alone would silently kill them the moment Rich took the map
+        g_suppressContacts = useMap && !RichActive(); // suppression is the CLASSIC map's job (it replaces the contacts' grounding there); Rich keeps contacts as a permanent layer - keying this on useMap alone would silently kill them the moment Rich took the map
         DrawStudyFurniture(false);
         g_suppressContacts = false;
 
@@ -2181,7 +2180,7 @@ void DrawScene() {
             glTranslatef(lx, ly, lz);
             glutSolidSphere(0.30, 14, 10);
         glPopMatrix();
-        { // the bulb's glow (v1.34): a soft halo at the light's own position, the moon-halo trick at lamp scale, so the light reads as a source
+        { // the bulb's glow: a soft halo at the light's own position, the moon-halo trick at lamp scale, so the light reads as a source
             float m[16]; glGetFloatv(GL_MODELVIEW_MATRIX, m);
             float rx = m[0], ry = m[4], rz = m[8], ux = m[1], uy = m[5], uz = m[9];
             glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE); glDepthMask(GL_FALSE);
@@ -2196,21 +2195,21 @@ void DrawScene() {
             glEnd();
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
-        if (settings.quality >= 1) { // the floor lamp's own glow, and the pool it throws on the floorboards (v1.35): the floor is a single quad, so per-vertex light could never pool on it - the decal is the pool, while the real GL_LIGHT1 above lights the chair, table and lamp themselves
+        if (settings.quality >= 1) { // the floor lamp's own glow, and the pool it throws on the floorboards: the floor is a single quad, so per-vertex light could never pool on it - the decal is the pool, while the real GL_LIGHT1 above lights the chair, table and lamp themselves
             GlowFan(-21.5f, FY + 7.6f, 20.8f, 1.15f, 1.0f, 0.80f, 0.50f, 0.17f);
             PoolFan(-21.5f, 20.8f, FY + 0.03f, 6.8f, 1.0f, 0.72f, 0.40f, 0.10f);
         }
         ShaderLit();
         glEnable(GL_LIGHTING);
-        if (useMap && !RichActive()) { ApplyShadowMap(0.50f, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f); g_boardRecvPending = true; g_boardRecvStrength = 0.50f; } // in Rich the shader does this job (v1.37)
+        if (useMap && !RichActive()) { ApplyShadowMap(0.50f, 24.0f, 24.0f, FY + 0.02f, 11.8f, 6.9f, FY + 0.185f); g_boardRecvPending = true; g_boardRecvStrength = 0.50f; } // in Rich the shader does this job
         DrawMotes(settings.quality == 2 ? 130 : settings.quality == 1 ? 65 : 0,
                   lx, ly - 1.3f, lz, 3.4f, 2.6f, 3.4f,
                   1.0f, 0.90f, 0.70f, 0.16f, 0.055f, SceneAnimSeconds()); // dust hanging in the lamplight, swaying with the lamp
     } else if (sc.kind == 2) { // The Garden: real lawn, a stone slab, hedges, fuller trees, flowers
-        bool useMap = settings.sceneshadow == 1 && InitShadowMap(); // v1.37: Rich included
-        if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastGarden, useMap, CurrentShadowCfg()); // v1.45 (S3): pieces join this map too
-        DrawGardenSky(); // v1.35: a gradient dome instead of the flat clear colour
-        { // the sun's glow, sitting at the sun's own fixed direction (v1.35)
+        bool useMap = settings.sceneshadow == 1 && InitShadowMap(); // Rich included
+        if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastGarden, useMap, CurrentShadowCfg()); // pieces join this map too
+        DrawGardenSky(); // a gradient dome instead of the flat clear colour
+        { // the sun's glow, sitting at the sun's own fixed direction
             float sl = sqrtf(liveLightPos[0] * liveLightPos[0] + liveLightPos[1] * liveLightPos[1] + liveLightPos[2] * liveLightPos[2]);
             float sx = liveLightPos[0] / sl * 58, sy = liveLightPos[1] / sl * 58, sz = liveLightPos[2] / sl * 58;
             GlowFan(sx, sy, sz, 15.0f, 1.0f, 0.92f, 0.72f, 0.28f);
@@ -2226,13 +2225,13 @@ void DrawScene() {
             SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.62f, 0.62f, 0.60f);
         }
         DrawGardenDressing(!useMap && settings.sceneshadow == 1); // the decal fallback serves only when scene shadows are wanted but the map is unavailable
-        if (useMap && !RichActive()) { ApplyShadowMap(0.52f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.52f; } // in Rich the shader does this job (v1.37)
+        if (useMap && !RichActive()) { ApplyShadowMap(0.52f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.52f; } // in Rich the shader does this job
         DrawMotes(settings.quality == 2 ? 160 : settings.quality == 1 ? 80 : 0,
                   0, 1.7f, 0, 11.0f, 1.8f, 11.0f,
                   1.0f, 0.95f, 0.75f, 0.13f, 0.06f, SceneAnimSeconds()); // pollen on the air
-    } else if (sc.kind == 3) { // Midnight (v1.32): an ancient temple courtyard, shadow-mapped from the circling moon
-        bool useMap = settings.sceneshadow == 1 && InitShadowMap(); // v1.37: Rich included
-        if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastMidnight, useMap, CurrentShadowCfg()); // v1.45 (S3): pieces join this map too
+    } else if (sc.kind == 3) { // Midnight: an ancient temple courtyard, shadow-mapped from the circling moon
+        bool useMap = settings.sceneshadow == 1 && InitShadowMap(); // Rich included
+        if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastMidnight, useMap, CurrentShadowCfg()); // pieces join this map too
         SceneFloorTex(-70, -70, 70, 70, -0.51f, grainTex != 0 ? grainTex : grassTex, 7.0f, 0.34f, 0.36f, 0.44f); // the courtyard's stone
         if (grainTex != 0) {
             glEnable(GL_TEXTURE_2D);
@@ -2243,7 +2242,7 @@ void DrawScene() {
             SceneBox(0, -0.61f, 0, 13, 0.24f, 10.5f, 0.10f, 0.11f, 0.14f);
         }
         DrawMidnightTemple();
-        if (!useMap && settings.sceneshadow == 1) DrawMidnightSoftShadows(); // v1.47: the decal fallback serves only when scene shadows are wanted but the map is unavailable
+        if (!useMap && settings.sceneshadow == 1) DrawMidnightSoftShadows(); // the decal fallback serves only when scene shadows are wanted but the map is unavailable
         glDisable(GL_LIGHTING);
         ShaderFlat();
         glColor3f(0.90f, 0.93f, 1.0f);
@@ -2280,12 +2279,12 @@ void DrawScene() {
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
         ShaderLit();
-        if (settings.quality >= 1) { // the braziers' fire (v1.35): a coal heart, two nested glow fans breathing on a shared flicker, a warm pool on the stone, and a few rising embers - all sprite work, so Rich inherits every bit of it
-            float bt = SceneAnimSeconds(); // v1.66: the scene-animation clock (frozen at phase 0 in benchmark mode)
+        if (settings.quality >= 1) { // the braziers' fire: a coal heart, two nested glow fans breathing on a shared flicker, a warm pool on the stone, and a few rising embers - all sprite work, so Rich inherits every bit of it
+            float bt = SceneAnimSeconds(); // the scene-animation clock (frozen at phase 0 in benchmark mode)
             const float bx[2] = {-8.1f, 8.1f};
             for (int i = 0; i < 2; i++) {
                 float ph = i * 2.4f;
-                float fl = 0.82f + 0.28f * sinf(bt * 3.7f + ph) * sinf(bt * 1.9f + ph * 1.7f); // v1.64.3: the flicker rates slowed ~3x at the owner's word (11.0/5.3 read as a distracting strobe, worst through the bloom); depth and base unchanged
+                float fl = 0.82f + 0.28f * sinf(bt * 3.7f + ph) * sinf(bt * 1.9f + ph * 1.7f); // the flicker rates are slowed ~3x (11.0/5.3 read as a distracting strobe, worst through the bloom); depth and base unchanged
                 glDisable(GL_LIGHTING);
                 ShaderFlat();
                 glBegin(GL_TRIANGLE_FAN); // the coal bed: bright heart, dark rim
@@ -2306,7 +2305,7 @@ void DrawScene() {
             }
         }
         glEnable(GL_LIGHTING);
-        if (useMap && !RichActive()) { ApplyShadowMap(0.55f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.55f; } // in Rich the shader does this job (v1.37)
+        if (useMap && !RichActive()) { ApplyShadowMap(0.55f, 70.0f, 70.0f, -0.51f, 6.5f, 5.25f, -0.49f); g_boardRecvPending = true; g_boardRecvStrength = 0.55f; } // in Rich the shader does this job
         DrawMotes(settings.quality == 2 ? 90 : settings.quality == 1 ? 45 : 0,
                   0, 2.3f, 0, 9.0f, 2.4f, 9.0f,
                   0.75f, 0.85f, 1.0f, 0.12f, 0.05f, SceneAnimSeconds()); // dust in the moonlight

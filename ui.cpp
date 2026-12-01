@@ -1,6 +1,6 @@
-// Staunton - ui.cpp (split from the single-file build in v1.23)
+// Staunton - ui.cpp
 #include "Staunton.h"
-#include <cctype> // v1.81: tolower for RecommendTier's renderer-string matching
+#include <cctype> // tolower for RecommendTier's renderer-string matching
 
 // ----------------------------- HUD -----------------------------
 void Text(float x, float y, const string& s, void* font, float r, float g, float b) {
@@ -28,16 +28,13 @@ string ClockText(float seconds) {
     return s;
 }
 
-// (PromoX0 retired in v1.89: ComputePromoLayout is the picker's one geometry source)
-
-
-// ---------------- v1.87 (UI remake Phase 2): the HUD ----------------
+// ---------------- the HUD ----------------
 // Content is gathered by DrawHUD first; ComputeHUDLayout only
 // measures (through UITextWidthAtHeight, at the layout's own
 // height) and computes geometry - no GL, no glutGet, no state.
 // Text sizes are NOMINAL reference sizes; the text module
 // scales them by window height itself. Geometry scales by
-// s = h/700, unclamped, as the Phase 1 shell does.
+// s = h/700, unclamped, as the menu shell does.
 const float kSidePlateRefW = 236.0f; // reference width; the validator below proves the widest content fits it
 
 struct HUDContent {
@@ -102,10 +99,10 @@ static HUDLayout ComputeHUDLayout(int w, int h, const HUDContent& c) {
 
 // Print-only, like the shell validator. It builds worst-case
 // HUDContent and calls the REAL ComputeHUDLayout, then asserts
-// against the returned geometry - so the test proves the
-// layout function itself, not a re-derivation of its formulas.
-// Content widths are measured through UITextWidthAtHeight and
-// compared with the layout's own inner width. Never fatal.
+// against the returned geometry - so the test proves the layout
+// function itself, not a re-derivation of its formulas. Content
+// widths are measured through UITextWidthAtHeight and compared
+// with the layout's own inner width. Never fatal.
 static void ValidateHUDLayout() {
     static bool done = false;
     if (done) return;
@@ -179,15 +176,15 @@ static void ValidateHUDLayout() {
     }
 }
 
-// -------------------- v1.89: pass-local UI opacity --------------------
-// The Phase 4 entrance fades share one opacity per surface,
-// applied to text (through the text module's scoped multiplier,
-// which multiplies the caller's alpha) and to the surfaces' own
+// -------------------- pass-local UI opacity --------------------
+// The entrance fades share one opacity per surface, applied to
+// text (through the text module's scoped multiplier, which
+// multiplies the caller's alpha) and to the surfaces' own
 // geometry via OpA at the fill sites (Veil, ShellPanel,
 // ShellWash, the Look cards, DrawPageRow's wash, DrawMeter).
 // The overlay itself animates - never the scene behind it.
-// FadeScope push/restore is balanced by construction, so a
-// fade cannot leak into ordinary HUD text or the frozen
+// FadeScope push/restore is balanced by construction, so a fade
+// cannot leak into ordinary HUD text or the frozen
 // resolution-confirmation overlay (which never opens a scope).
 static float g_uiOpacity = 1.0f;
 static float OpA(float a) { return a * g_uiOpacity; }
@@ -306,14 +303,13 @@ static void UIRoundWash(float x0, float y0, float x1, float y1, float r, float s
     }
 }
 
-// -------------------- v1.89: game-over panel layout --------------------
-// Content-first, like the earlier phases: GameOverParts yields
-// the title and subtitle, the subtitle wraps against the
-// panel's inner width, and the pure layout takes the wrapped
-// line count (review correction: a layout that grows with
-// content cannot be computed from window dimensions alone).
-// Base 460x128 ref px reserving two subtitle lines; beyond
-// two, the panel grows vertically instead of clipping.
+// -------------------- game-over panel layout --------------------
+// Content-first: GameOverParts yields the title and subtitle,
+// the subtitle wraps against the panel's inner width, and the
+// pure layout takes the wrapped line count (a layout that grows
+// with content cannot be computed from window dimensions
+// alone). Base 460x128 ref px reserving two subtitle lines;
+// beyond two, the panel grows vertically instead of clipping.
 struct GameOverLayout {
     float s = 1;
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -341,10 +337,10 @@ static int WrapSubtitleLines(const string& text, int w, int h, vector<string>& o
     return (int)out.size();
 }
 
-// -------------------- v1.89: promotion picker layout --------------------
+// -------------------- promotion picker layout --------------------
 // One pure layout for the picker: the cells scale with s
-// (cell 64, pitch 72, strip 280, padding 12 - all ref px),
-// and the SAME rounded integer cell rectangles feed the GL
+// (cell 64, pitch 72, strip 280, padding 12 - all ref px), and
+// the SAME rounded integer cell rectangles feed the GL
 // viewports, the scissor rectangles and the mouse hit boxes,
 // so the three can never drift apart by rounding.
 struct PromoLayout {
@@ -407,12 +403,12 @@ void DrawHUD() {
     void* big = GLUT_BITMAP_HELVETICA_18;
     void* small = GLUT_BITMAP_HELVETICA_12;
 
-    // v1.17 HUD arrangement (Chess Ultra): two slim plates in the
-    // top corners carry name + clock; the game record lives in one
+    // HUD arrangement (Chess Ultra): two slim plates in the top
+    // corners carry name + clock; the game record lives in one
     // side plate; a single status line speaks only when there is
-    // news. The board is the interface. v1.87 (Phase 2): Manrope
-    // text, the shell's plate language, the reference scale, and
-    // content gathered before layout.
+    // news. The board is the interface. Manrope text, the shell's
+    // plate language, the reference scale, and content gathered
+    // before layout.
     ValidateHUDLayout();
     HUDContent hc;
     int eval = EvalBoard(state);
@@ -503,16 +499,15 @@ void DrawHUD() {
     clockPlate(HL.bX0, HL.bW, hc.nameB, hc.clockB, false);
 
 
-    if (promoPending) { // v1.89: the picker's backdrop, from the shared layout, in the plate family
+    if (promoPending) { // the picker's backdrop, from the shared layout, in the plate family
         PromoLayout P = ComputePromoLayout(winW, winH);
         UIRoundPlate(P.backX0, P.backY0, P.backX1, P.backY1, 10.0f * P.s, 0.82f, 0.18f, P.s);
     }
     // one status line, bottom centre, only when there is something
-    // to say - a bare "White to move" stays silent (v1.17). The
-    // text was chosen during content gathering above; hint text
-    // stays ivory like every other status message (Phase 2
-    // ruling: the cool hint colour belongs to the in-scene
-    // markers only).
+    // to say - a bare "White to move" stays silent. The text was
+    // chosen during content gathering above; hint text stays
+    // ivory like every other status message (settled ruling: the
+    // cool hint colour belongs to the in-scene markers only).
     if (!hc.status.empty()) {
         float cx = winW / 2.0f;
         hudPlate(cx - HL.statusW / 2, HL.statusBot, cx + HL.statusW / 2, HL.statusBot + 32 * s);
@@ -521,8 +516,8 @@ void DrawHUD() {
 
     // one side plate on the right edge carries the record of the
     // game - eval, material, clock/theme, and the last moves - as
-    // a single designed object (v1.17), restyled in Phase 2. Tab
-    // collapses it to the minimal lines (eval + material) and back.
+    // a single designed object. Tab collapses it to the minimal
+    // lines (eval + material) and back.
     {
         float tx = HL.sideX0 + 14 * s;
         hudPlate(HL.sideX0, HL.sideBot, HL.sideX1, HL.sideTop);
@@ -580,12 +575,12 @@ void DrawHUD() {
 
     if (settings.perf && !reviewing) {
         char pb[192];
-        static const char* renderer = (const char*)glGetString(GL_RENDERER); // v1.42.2: name the GPU the game actually got, so a wrong-card launch is visible at a glance
+        static const char* renderer = (const char*)glGetString(GL_RENDERER); // name the GPU the game actually got, so a wrong-card launch is visible at a glance
         if (aiThinkMs >= 0) snprintf(pb, sizeof(pb), "FPS %.0f - worst frame %d ms - AI think %.2f s - %s", perfFps, perfWorstShown, aiThinkMs / 1000.0f, renderer ? renderer : "?");
         else snprintf(pb, sizeof(pb), "FPS %.0f - worst frame %d ms - %s", perfFps, perfWorstShown, renderer ? renderer : "?");
         int tw = (int)glutBitmapLength(small, (const unsigned char*)pb);
         Text(winW - tw - 12, 46, pb, small, 0.35f, 0.85f, 0.45f);
-        if (settings.scene == 0) { // v1.50.1: the cache readout, live under the FPS line - the play test is watched here, not in a log file; v1.55: the cache is always on in scene 0, so the readout always shows its counters
+        if (settings.scene == 0) { // the cache readout, live under the FPS line - the play test is watched here, not in a log file; the cache is always on in scene 0, so the readout always shows its counters
             char cb[128];
             static const char* why[6] = {"first", "board", "anim", "config", "overwritten", "resource"};
             if (g_c0LastMiss >= 0) snprintf(cb, sizeof(cb), "scene0 cache: hits %llu - miss %llu - last miss: %s", g_c0HitsTotal, g_c0MissTotal, why[g_c0LastMiss]);
@@ -594,10 +589,10 @@ void DrawHUD() {
             Text(winW - tw2 - 12, 28, cb, small, 0.35f, 0.85f, 0.45f);
         }
     }
-    { // v1.89: the game-over panel - plate family, Manrope, its
-      // own visibility edge and opacity scope (the rest of the
-      // HUD never fades with it); returning from review counts
-      // as a new appearance and re-arms the fade + rise
+    { // the game-over panel - plate family, Manrope, its own
+      // visibility edge and opacity scope (the rest of the HUD
+      // never fades with it); returning from review counts as a
+      // new appearance and re-arms the fade + rise
         static bool goWasVisible = false;
         static int goStartMs = 0;
         bool goVis = gameOver && !reviewing;
@@ -606,7 +601,7 @@ void DrawHUD() {
         goWasVisible = goVis;
         if (goVis) {
             float p;
-            if (!settings.uianim) { goStartMs = nowMs - 150; p = 1.0f; } // v1.89.1: completed permanently, as with the surfaces
+            if (!settings.uianim) { goStartMs = nowMs - 150; p = 1.0f; } // completed permanently, as with the surfaces
             else { p = (nowMs - goStartMs) / 150.0f; if (p > 1) p = 1; }
             FadeScope fade(p);
             string title, sub;
@@ -640,16 +635,16 @@ void DrawHUD() {
     glPopMatrix();
 }
 
-// v1.89.1: the ONE promotion mapping - cell order and keys.
+// The ONE promotion mapping - cell order and keys.
 // DrawPromoPicker, the click handler and the key handler all
-// consume these, and the validator asserts them, so the
-// Q/R/B/N order cannot drift between the three.
+// consume these, and the validator asserts them, so the Q/R/B/N
+// order cannot drift between the three.
 static int PromoPieceCode(int i) { const int codes[4] = {QUEEN, ROOK, BISHOP, KNIGHT}; return (i >= 0 && i < 4) ? codes[i] : 0; }
 static int PromoPieceForKey(char k) { return k == 'q' ? QUEEN : k == 'r' ? ROOK : k == 'b' ? BISHOP : k == 'n' ? KNIGHT : 0; } // k is already lowercased by the caller
 
-// v1.89: the picker's hover state - the cell under the
-// pointer and each cell's eased raise amount (the frame tick
-// eases them; animations off snaps them)
+// The picker's hover state - the cell under the pointer and
+// each cell's eased raise amount (the frame tick eases them;
+// animations off snaps them)
 static int promoHover = -1;
 static float promoHoverAmt[4] = {0, 0, 0, 0};
 
@@ -681,8 +676,8 @@ void DrawPromoPicker() {
         glEnable(GL_DEPTH_TEST);
         glEnable(GL_LIGHTING);
         glPushMatrix();
-            if (promoHoverAmt[i] > 0.001f) glTranslatef(0.0f, 0.10f * promoHoverAmt[i], 0.0f); // v1.89: the hover raise
-            glRotatef(settings.uianim ? promoSpin + i * 15.0f : i * 15.0f, 0, 1, 0); // v1.89: animations off = the fixed per-piece angles
+            if (promoHoverAmt[i] > 0.001f) glTranslatef(0.0f, 0.10f * promoHoverAmt[i], 0.0f); // the hover raise
+            glRotatef(settings.uianim ? promoSpin + i * 15.0f : i * 15.0f, 0, 1, 0); // animations off = the fixed per-piece angles
             DrawShapeOnly(state.wt ? PromoPieceCode(i) : -PromoPieceCode(i));
         glPopMatrix();
     }
@@ -697,21 +692,19 @@ void DrawPromoPicker() {
     glDisable(GL_TEXTURE_2D);
 }
 
-// ----------------------------- v1.6: menu, controls, pause -----------------------------
-const int PAUSE_ROWS = 7; // v1.51: + Tests; v1.55: hidden with the main menu's entry
+// ----------------------------- menu, controls, pause -----------------------------
+const int PAUSE_ROWS = 7;
 
-// v1.86 (UI remake Phase 1): the flat 12-row menu is now two
-// pages inside UI_MENU (brief 9.1). Main page stops: 0 = the
+// The menu is two pages inside UI_MENU. Main page stops: 0 = the
 // Look group (the Classic/Rich cards), 1 = New Game, 2 = Load
 // PGN, 3 = Settings, 4 = Graphics, 5 = Controls, 6 = Quit.
-// New Game page stops: 0 = Play vs AI, 1 = Two Players,
-// 2..6 = the five setting rows, 7 = Back. Every function that
-// used to switch on the flat row now dispatches on (page, stop)
-// through these helpers; the actions themselves are unchanged.
+// New Game page stops: 0 = Play vs AI, 1 = Two Players, 2..6 =
+// the five setting rows, 7 = Back. Everything dispatches on
+// (page, stop) through these helpers.
 const int MAIN_STOPS = 7;
 const int NEWGAME_STOPS = 8;
-// v1.91: the Main page's music switcher is a focus stop of its
-// own, below the rows - MAIN_STOPS stays the row count, and the
+// The Main page's music switcher is a focus stop of its own,
+// below the rows - MAIN_STOPS stays the row count, and the
 // keyboard count adds the music stop.
 const int MAIN_MUSIC_STOP = 7;
 static int musPopDir = 0, musPopStartMs = 0; // the switcher's arrow pop (the setting rows have their own)
@@ -747,9 +740,9 @@ string MenuRowLabel(int i) {
 }
 
 // The Look cards' one action. Inert toward Rich when Rich
-// failed to initialise (brief 9.6: keyboard and mouse obey the
-// same rule); RichActive() follows settings.rich on the next
-// frame, so the scene behind the menu changes look at once.
+// failed to initialise (keyboard and mouse obey the same rule);
+// RichActive() follows settings.rich on the next frame, so the
+// scene behind the menu changes look at once.
 void MenuSetLook(bool wantRich) {
     if (wantRich && !RichReady()) return;
     if (settings.rich == wantRich) return;
@@ -758,11 +751,11 @@ void MenuSetLook(bool wantRich) {
     glutPostRedisplay();
 }
 
-// v1.91: step the menu music switcher. A successful switch
-// persists through the checked SaveSettings; a save failure
-// keeps the new track for the session and says so, rather than
-// claiming the choice was saved (the brief's persistence rule).
-// Every other outcome names itself on the status line.
+// Step the menu music switcher. A successful switch persists
+// through the checked SaveSettings; a save failure keeps the new
+// track for the session and says so, rather than claiming the
+// choice was saved. Every other outcome names itself on the
+// status line.
 void MusicStepTrack(int dir) {
     if (dir == 0) return;
     musPopDir = dir; musPopStartMs = glutGet(GLUT_ELAPSED_TIME);
@@ -773,8 +766,8 @@ void MusicStepTrack(int dir) {
     MusSwitchResult r = MusicSwitchTrack(next);
     switch (r) {
         case MusSwitchResult::Switched:
-            // v1.91 review fix: a successful switch + save clears
-            // any stale error an earlier attempt left on the line
+            // a successful switch + save clears any stale error an
+            // earlier attempt left on the line
             if (!SaveSettings()) menuStatus = "music choice could not be saved";
             else menuStatus.clear();
             break;
@@ -791,13 +784,13 @@ void MusicStepTrack(int dir) {
     glutPostRedisplay();
 }
 
-// v1.91: the auto-play toggle (the switcher's caption row, or
-// the A key while the music stop is focused). Persisted like
-// the track choice; the caption itself shows the new state, so
-// the only status text is a save failure.
+// The auto-play toggle (the switcher's caption row, or the A
+// key while the music stop is focused). Persisted like the track
+// choice; the caption itself shows the new state, so the only
+// status text is a save failure.
 void MusicAutoToggle() {
     settings.musicAuto = !settings.musicAuto;
-    MusicAutoRearm(); // the toggle itself restarts the interval - enabling never fires late (review fix)
+    MusicAutoRearm(); // the toggle itself restarts the interval - enabling never fires late
     if (!SaveSettings()) menuStatus = "auto-play choice could not be saved";
     else if (menuStatus == "auto-play choice could not be saved") menuStatus.clear();
     glutPostRedisplay();
@@ -806,7 +799,7 @@ void MusicAutoToggle() {
 void MenuAdjust(int dir) {
     if (menuPage == MenuPage::Main) {
         if (mainMenuSel == 0) MenuSetLook(dir > 0); // the Look group: Left = Classic, Right = Rich
-        else if (mainMenuSel == MAIN_MUSIC_STOP) MusicStepTrack(dir); // v1.91: Left/Right step tracks
+        else if (mainMenuSel == MAIN_MUSIC_STOP) MusicStepTrack(dir); // Left/Right step tracks
         return;
     }
     arrowPopRow = newGameSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
@@ -833,7 +826,7 @@ void StartGame(bool vsAI) {
 void MenuActivate() {
     if (menuPage == MenuPage::Main) {
         switch (mainMenuSel) {
-            case 0: MenuSetLook(!RichActive()); break; // Enter on the Look group toggles it (the setting rows' Enter = adjust precedent, brief 9.6)
+            case 0: MenuSetLook(!RichActive()); break; // Enter on the Look group toggles it (the setting rows' Enter = adjust precedent)
             case 1: menuPage = MenuPage::NewGame; break;
             case 2:
                 aiEnabled = false;
@@ -843,8 +836,8 @@ void MenuActivate() {
             case 3: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; break;
             case 4: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; break;
             case 5: controlsReturn = 0; ui = UI_CONTROLS; break;
-            case 6: ShutdownGame(); exit(0); break; // v1.82: the central shutdown (display restoration + AI) replaces the direct call on every quit path
-            case MAIN_MUSIC_STOP: MusicStepTrack(1); break; // v1.91: Enter advances to the next track, like the setting rows
+            case 6: ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
+            case MAIN_MUSIC_STOP: MusicStepTrack(1); break; // Enter advances to the next track, like the setting rows
         }
     } else {
         switch (newGameSel) {
@@ -858,7 +851,7 @@ void MenuActivate() {
 }
 
 string PauseRowLabel(int i) {
-    const char* L[PAUSE_ROWS] = {"Resume", "Settings", "Graphics", "Controls", "Restart game", "Main menu", "Quit"}; // v1.51: Tests inserted; v1.55: removed again (the suites stay in the code, dormant)
+    const char* L[PAUSE_ROWS] = {"Resume", "Settings", "Graphics", "Controls", "Restart game", "Main menu", "Quit"};
     return L[i];
 }
 
@@ -869,13 +862,13 @@ void PauseActivate() {
         case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; break;
         case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
         case 4: Restart(); paused = false; break;
-        case 5: paused = false; menuPage = MenuPage::Main; ui = UI_MENU; break; // v1.86: the main menu always reopens on its Main page
-        case 6: ShutdownGame(); exit(0); break; // v1.82: the central shutdown (display restoration + AI) replaces the direct call on every quit path
+        case 5: paused = false; menuPage = MenuPage::Main; ui = UI_MENU; break; // the main menu always reopens on its Main page
+        case 6: ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
     }
     glutPostRedisplay();
 }
 
-const int SETTINGS_ROWS = 7; // v1.89: + "UI animations" before Back
+const int SETTINGS_ROWS = 7; // includes "UI animations" before Back
 
 string SettingsRowLabel(int i) {
     char buf[64];
@@ -894,7 +887,7 @@ string SettingsRowLabel(int i) {
 void SettingsAdjust(int dir) {
     arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     switch (settingsSel) {
-        case 0: { // v1.91 review fix: a refused volume reverts the row - displayed and saved stay what the device plays; DrawSettings renders the note, and a later accepted adjustment clears it
+        case 0: { // a refused volume reverts the row - displayed and saved stay what the device plays; DrawSettings renders the note, and a later accepted adjustment clears it
             int prevVol = settings.musicVol;
             settings.musicVol = max(0, min(100, settings.musicVol + dir * 5));
             if (!MusicApplyVolume()) { settings.musicVol = prevVol; menuStatus = "music volume was refused by the device"; }
@@ -904,7 +897,7 @@ void SettingsAdjust(int dir) {
         case 2: settings.camSpeed = (settings.camSpeed + dir + 3) % 3; break;
         case 3: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; break;
         case 4: themeIndex = (themeIndex + dir + 4) % 4; break;
-        case 5: if (dir != 0) settings.uianim = !settings.uianim; break; // v1.89: the Graphics bool-row pattern
+        case 5: if (dir != 0) settings.uianim = !settings.uianim; break; // the Graphics bool-row pattern
     }
     SaveSettings();
     glutPostRedisplay();
@@ -915,37 +908,39 @@ void SettingsBack() {
     glutPostRedisplay();
 }
 
-// ----------------------------- graphics tab (v1.11) -----------------------------
-const int GRAPHICS_ROWS = 19; // v1.82: + the resolution row beside Fullscreen - the pitch floor drops to 20 px so 19 rows still clear the explanation text at the default window height (the 1280x720 capture is the acceptance check) // v1.50.1: the test switches joined the menu; v1.54: + the shadow camera grid (15 rows at 31 px); v1.55: the menu is settled - the timing log returns to settings.txt only, the scene-0 cache is always on and loses its row, the rejected grid row is gone, and tight culling stays as an ordinary option. v1.63: + the frame-rate cap row - 13 rows no longer fit at 34 px above the explanation text, so the page returns to the 31 px pitch (draw and RowAt agree). v1.64: + the post-processing row - 14 rows at 31 px would put Back on top of the explanation text at the default window height, so the pitch tightens to 29 px (draw and RowAt agree). v1.69: + the HDR MSAA row - 15 rows at 29 px would put Back at the explanation line, so the pitch tightens to 27 px, which lands Back within a pixel of where 14 rows at 29 px put it (draw and RowAt agree). v1.69.1: + the FXAA row (the owner's ask - comparing MSAA with and without FXAA must not need an environment variable) - 16 rows at 27 px would crowd the explanation line, so the pitch tightens to 25 px and Back lands at the same height as before (draw and RowAt agree). v1.70: + the aniso filtering row - 17 rows at 25 px would crowd the explanation line, so the pitch tightens to 24 px (Back lands at the same height again; draw and RowAt agree). v1.71: + the board detail row - 18 rows at 24 px would crowd the explanation line, so the pitch tightens to 22 px (draw and RowAt agree)
+// ----------------------------- graphics tab -----------------------------
+const int GRAPHICS_ROWS = 19; // the row pitch is computed by ComputeSettingsLayout so all 19 rows still clear the explanation text at the default window height; draw and hit-testing share that pitch
 
-// The preset architecture (v1.33; v1.81 the end-state): a preset is a named
-// bundle of the NINE graphics options under it - every quality option the
-// page has, the way modern games define a preset. The label is computed
-// live from the REQUESTED values (never hardware-effective ones, so a
-// driver cap cannot make a valid preset read Custom): the moment any
-// bundled option diverges from every bundle, the preset reads Custom.
-// Field order, shared by apply and detect so they cannot drift apart:
-// {shadows, sceneshadow, detail, mapsize index, HDR MSAA, post, fxaa,
-// aniso, board detail}.
-// v1.81 design notes (the settings audit + two measured incidents): the
-// two shadow switches, post and fxaa are ON in every bundle - removing
-// them never read as "lower quality", it changed the scene's grade
-// (v1.74: Blob + scene-shadows-off at Low removed the shadow map's
-// attenuation of the direct light and Rich read bright and shining;
-// v1.80: the board grain gated off below Medium left tiles at white
-// albedo, +43% luminance). Their measured costs are small (post ~4.5%,
-// fxaa ~2.5%, scene shadows ~1-7%). The ladder differentiates on the
-// five real levers in visual-impact order: detail, map size, MSAA,
-// aniso, board detail. Very High is the 4096 map step (the audit's
-// steepest single step, +85/+54/+32% of frame over 2048) on top of
-// High. Blob stays available as a manual Shadows-row choice.
+// The preset architecture: a preset is a named bundle of the
+// NINE graphics options under it - every quality option the page
+// has, the way modern games define a preset. The label is
+// computed live from the REQUESTED values (never
+// hardware-effective ones, so a driver cap cannot make a valid
+// preset read Custom): the moment any bundled option diverges
+// from every bundle, the preset reads Custom. Field order,
+// shared by apply and detect so they cannot drift apart:
+// {shadows, sceneshadow, detail, mapsize index, HDR MSAA, post,
+// fxaa, aniso, board detail}.
+// Design notes (from the settings audit + two measured
+// incidents): the two shadow switches, post and fxaa are ON in
+// every bundle - removing them never read as "lower quality", it
+// changed the scene's grade (Blob + scene-shadows-off at Low
+// removed the shadow map's attenuation of the direct light and
+// Rich read bright and shining; the board grain gated off below
+// Medium left tiles at white albedo, +43% luminance). Their
+// measured costs are small (post ~4.5%, fxaa ~2.5%, scene
+// shadows ~1-7%). The ladder differentiates on the five real
+// levers in visual-impact order: detail, map size, MSAA, aniso,
+// board detail. Very High is the 4096 map step (the steepest
+// single step, +85/+54/+32% of frame over 2048) on top of High.
+// Blob stays available as a manual Shadows-row choice.
 static const int PRESET_VALS[4][9] = {
     {2, 1, 0, 0, 0, 1, 1, 1, 0}, // Low
     {2, 1, 1, 1, 2, 1, 1, 4, 1}, // Medium
     {2, 1, 2, 2, 4, 1, 1, 8, 1}, // High
     {2, 1, 2, 3, 4, 1, 1, 8, 1}  // Very High: High with the 4096 map
 };
-static const int PRESET_MAPSIZE[4] = {512, 1024, 2048, 4096}; // v1.73: the row cycles all four; v1.81: Very High finally claims index 3
+static const int PRESET_MAPSIZE[4] = {512, 1024, 2048, 4096}; // the row cycles all four; Very High claims index 3
 
 static int MapSizeIdx() { return settings.mapsize <= 512 ? 0 : settings.mapsize <= 1024 ? 1 : settings.mapsize <= 2048 ? 2 : 3; }
 
@@ -965,22 +960,23 @@ static int CurrentPreset() { // 0 Low, 1 Medium, 2 High, 3 Very High, -1 Custom
     return -1;
 }
 
-// v1.81: the Recommended state is its own concept, separate from the
-// bundle match - autopreset says the user (or the first run) deferred to
-// the hardware guess, rectier remembers what it resolved to, and the
-// state holds only while the live values still match that bundle.
+// The Recommended state is its own concept, separate from the
+// bundle match - autopreset says the user (or the first run)
+// deferred to the hardware guess, rectier remembers what it
+// resolved to, and the state holds only while the live values
+// still match that bundle.
 static bool IsRecommended() {
     return settings.autopreset && settings.rectier >= 0 && settings.rectier <= 3 && CurrentPreset() == settings.rectier;
 }
 
 static const char* PresetTierName(int p) { return p == 0 ? "Low" : p == 1 ? "Medium" : p == 2 ? "High" : "Very High"; }
 
-void ApplyPreset(int p) { // non-static since v1.81: the first run applies Recommended from LoadSettings
+void ApplyPreset(int p) { // non-static: the first run applies Recommended from LoadSettings
     int oldAniso = settings.aniso;
     settings.shadows = PRESET_VALS[p][0];
     settings.sceneshadow = PRESET_VALS[p][1];
     settings.quality = PRESET_VALS[p][2];
-    settings.mapsize = PRESET_MAPSIZE[PRESET_VALS[p][3]]; MapSizeOverrideClear(); // v1.72: an explicit preset choice ends any session override
+    settings.mapsize = PRESET_MAPSIZE[PRESET_VALS[p][3]]; MapSizeOverrideClear(); // an explicit preset choice ends any session override
     settings.hdrmsaa = PRESET_VALS[p][4];
     settings.post = PRESET_VALS[p][5];
     settings.fxaa = PRESET_VALS[p][6];
@@ -989,15 +985,16 @@ void ApplyPreset(int p) { // non-static since v1.81: the first run applies Recom
     if (settings.aniso != oldAniso) AnisoApplyAll(); // the aniso row's live re-apply, owed by any path that changes the value
 }
 
-// v1.81: the Recommended guess - deliberately simple, deliberately
-// conservative ("rather too low than too high"). Inputs: the renderer
-// string the driver reports, and the display size GLUT reports. NOT the
-// aniso machinery: AnisoEffective() is derived from the requested
-// setting, so it cannot describe the hardware (with aniso Off it
-// reports 1 on a 16x card - the Rev 1 plan's trap, caught in review).
-// Matching is ordered: software renderers first (a software string must
-// win over any family name), then tiers from the top down, and inside
-// the table longer, more specific identifiers before broader ones - an
+// The Recommended guess - deliberately simple, deliberately
+// conservative ("rather too low than too high"). Inputs: the
+// renderer string the driver reports, and the display size GLUT
+// reports. NOT the aniso machinery: AnisoEffective() is derived
+// from the requested setting, so it cannot describe the hardware
+// (with aniso Off it reports 1 on a 16x card). Matching is
+// ordered: software renderers first (a software string must win
+// over any family name), then tiers from the top down, and
+// inside the table longer, more specific identifiers before
+// broader ones - an
 // "RX 560" test would also match an RX 5600, and a generic Intel
 // fallback would swallow an Arc, so the fallback is the last test of
 // all. Unknown hardware lands on Medium, the safe middle.
@@ -1018,10 +1015,9 @@ int RecommendTier() {
     else tier = 1; // unknown: Medium
     // A very large display drops the guess one tier: MSAA and post costs
     // scale with pixels. The dimensions are the ones captured at startup
-    // BEFORE any display-mode change (v1.82's cache) - a resolution the
-    // user picked since can never feed back into this guess. Zero (not
-    // captured) skips the adjustment entirely, as an unreadable GLUT
-    // size did before - never the window size.
+    // BEFORE any display-mode change - a resolution the user picked
+    // since can never feed back into this guess. Zero (not captured)
+    // skips the adjustment entirely - never the window size.
     int sw = gNativeDispW, sh = gNativeDispH;
     if (sw > 0 && sh > 0 && (long long)sw * (long long)sh >= 8294400LL && tier > 0) tier--;
     return tier;
@@ -1037,18 +1033,18 @@ string GraphicsRowLabel(int i) {
         case 5: return string("Piece animation: ") + (settings.anim ? "On" : "Off");
         case 6: return string("Performance overlay: ") + (settings.perf ? "On" : "Off");
         case 7: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
-        case 8: { // v1.83 (plan 2.5): while a transaction is open the row shows the ATTEMPTED size and its stage - the saved preference underneath stays untouched until a commit
+        case 8: { // while a resolution transaction is open the row shows the ATTEMPTED size and its stage - the saved preference underneath stays untouched until a commit
             if (ResConfirmActive()) { int pw, ph; ResConfirmPendingSize(pw, ph); char rb[64];
                 if (pw <= 0) snprintf(rb, sizeof(rb), "Resolution: Native (%s)", ResConfirmPhase() == 1 ? "checking..." : "confirming...");
                 else snprintf(rb, sizeof(rb), "Resolution: %dx%d (%s)", pw, ph, ResConfirmPhase() == 1 ? "checking..." : "confirming...");
                 return string(rb); }
             if (settings.resw <= 0) return string("Resolution: Native"); char rb[40]; snprintf(rb, sizeof(rb), "Resolution: %dx%d", settings.resw, settings.resh); return string(rb); }
         case 9: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
-        case 10: return string("Renderer: ") + (settings.rich ? (RichReady() ? "Rich (Beta)" : "Rich (unavailable - Classic)") : "Classic"); // v1.41: the label follows the renderer actually in use, not just the setting
-        case 11: return string("Tight culling: ") + (settings.culltight ? "On" : "Off"); // v1.55: an ordinary option now - no test label
-        case 12: return string("Frame rate: ") + (settings.fpscap == 0 ? "60" : settings.fpscap == 1 ? "120" : "Unlimited"); // v1.63
-        case 13: return string("Post processing: ") + (settings.post ? (PostReady() ? "On" : "On (unavailable)") : "Off"); // v1.64: the label follows the pipeline actually in use, like the Renderer row - On with failed resources would be a lie
-        case 14: { // v1.69: the label follows the EFFECTIVE state, like the Post row - the bare request would lie after a step-down or a session latch
+        case 10: return string("Renderer: ") + (settings.rich ? (RichReady() ? "Rich (Beta)" : "Rich (unavailable - Classic)") : "Classic"); // the label follows the renderer actually in use, not just the setting
+        case 11: return string("Tight culling: ") + (settings.culltight ? "On" : "Off");
+        case 12: return string("Frame rate: ") + (settings.fpscap == 0 ? "60" : settings.fpscap == 1 ? "120" : "Unlimited");
+        case 13: return string("Post processing: ") + (settings.post ? (PostReady() ? "On" : "On (unavailable)") : "Off"); // the label follows the pipeline actually in use, like the Renderer row - On with failed resources would be a lie
+        case 14: { // the label follows the EFFECTIVE state, like the Post row - the bare request would lie after a step-down or a session latch
             string s = string("HDR MSAA: ") + (settings.hdrmsaa == 0 ? string("Off") : to_string(settings.hdrmsaa) + "x");
             if (settings.hdrmsaa > 0) {
                 if (PostHdrMsaaActive()) { if (PostHdrMsaaEffective() != settings.hdrmsaa) s += " (" + to_string(PostHdrMsaaEffective()) + "x active)"; }
@@ -1057,8 +1053,8 @@ string GraphicsRowLabel(int i) {
             }
             return s;
         }
-        case 15: return string("FXAA: ") + (settings.fxaa ? ((settings.post && RichActive()) ? "On" : "On (inactive)") : "Off"); // v1.69.1: the label follows the effective state, like the rows above it
-        case 16: { // v1.70: the requested value, honestly qualified by the effective state; 1 is displayed as Off, never as a filtering level
+        case 15: return string("FXAA: ") + (settings.fxaa ? ((settings.post && RichActive()) ? "On" : "On (inactive)") : "Off"); // the label follows the effective state, like the rows above it
+        case 16: { // the requested value, honestly qualified by the effective state; 1 is displayed as Off, never as a filtering level
             if (settings.aniso <= 1) return "Aniso filtering: Off";
             char buf[64];
             if (!AnisoSupported()) snprintf(buf, sizeof(buf), "Aniso filtering: %dx (unavailable)", settings.aniso);
@@ -1066,41 +1062,44 @@ string GraphicsRowLabel(int i) {
             else snprintf(buf, sizeof(buf), "Aniso filtering: %dx", settings.aniso);
             return string(buf);
         }
-        case 17: return string("Board detail: ") + (settings.boarddetail ? "On" : "Off"); // v1.71 (Stage 3): the generated wood relief on the board only (Rich only; v1.71.1 limited it to the board - the frame keeps the ARM grain, which this switch does not toggle)
+        case 17: return string("Board detail: ") + (settings.boarddetail ? "On" : "Off"); // the generated wood relief on the board only (Rich only; the frame keeps the ARM grain, which this switch does not toggle)
         case 18: return "Back";
     }
     return "";
 }
 
-// v1.56 (was v1.55's two text lines): every option explains itself the way
-// modern games do - one plain sentence for the value actually selected,
-// plus Visual impact and Performance cost as five-block meters. The levels
-// are relative and machine-independent on purpose (the v1.55 text quoted
-// one GPU's percentages, which say nothing on any other machine): they are
-// grounded in the 27 Nov measurements - frozen-frame pixel diffs for the
-// visual side, pass accounting + clean profiler splits + the owner's
-// Quadro readings for the cost side (experiments/impact/results.md).
-// vis/cost run 0..5 and describe what the CURRENT value delivers and
-// costs; vis = -1 hides the meters (a Custom preset is a mix of the four
-// options below and cannot be rated as one thing). note qualifies a
-// zero or flat cost where a bare "none" would mislead.
-// The calibration, stated once (v1.57, from the v1.56 review): Visual
-// impact = how much the value influences the game's appearance, from 0
-// (no change) to 5 (the whole picture). Performance cost = the estimated
-// relative rendering workload the value adds, from 0 (none) to 5 (the
-// heaviest single option) - an estimate from the pass accounting, not a
-// promised frame time or GPU percentage on any particular machine.
-// v1.57 (review corrections): descriptions follow the EFFECTIVE renderer
-// (RichActive()), not just the requested setting - the tight cascade,
-// the raw map twins and PCSS softness are Rich-only; the cinematic
-// camera is a gameplay camera (lower, closer view; V key), not a menu
-// drift; and tight culling's note no longer promises it can only help -
-// its checks cost CPU and no GPU gain was measured.
+// Every option explains itself the way modern games do - one
+// plain sentence for the value actually selected, plus Visual
+// impact and Performance cost as five-block meters. The levels
+// are relative and machine-independent on purpose (one GPU's
+// percentages would say nothing on any other machine): they are
+// grounded in the 27 Nov measurements - frozen-frame pixel diffs
+// for the visual side, pass accounting + clean profiler splits +
+// the owner's Quadro readings for the cost side
+// (experiments/impact/results.md).
+// vis/cost run 0..5 and describe what the CURRENT value delivers
+// and costs; vis = -1 hides the meters (a Custom preset is a mix
+// of the options below and cannot be rated as one thing). note
+// qualifies a zero or flat cost where a bare "none" would
+// mislead.
+// The calibration: Visual impact = how much the value influences
+// the game's appearance, from 0 (no change) to 5 (the whole
+// picture). Performance cost = the estimated relative rendering
+// workload the value adds, from 0 (none) to 5 (the heaviest
+// single option) - an estimate from the pass accounting, not a
+// promised frame time or GPU percentage on any particular
+// machine.
+// Descriptions follow the EFFECTIVE renderer (RichActive()), not
+// just the requested setting - the tight cascade, the raw map
+// twins and PCSS softness are Rich-only; the cinematic camera is
+// a gameplay camera (lower, closer view; V key), not a menu
+// drift; and tight culling's note does not promise it can only
+// help - its checks cost CPU and no GPU gain was measured.
 static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const char*& note) {
     text = ""; note = ""; vis = -1; cost = 0;
     switch (i) {
-        case 0: { // v1.81: the preset owns all nine graphics options; Recommended is described as what it is, with the RESOLVED tier's meters - it must not fall through to the tier's own text just because the values match it
-            if (IsRecommended()) { int p = settings.rectier; text = "Recommended for your hardware and display size. Change any of the nine quality options and it is yours."; if (p == 3) { vis = 5; cost = 5; } else if (p == 2) { vis = 4; cost = RichActive() ? 5 : 3; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; } break; } // v1.82.1: the wording now matches the behaviour (post-push review) - the guess uses the display size as well as the renderer, and only the nine bundled options hand control back; kept shorter than the line it replaces so it fits the description row
+        case 0: { // the preset owns all nine graphics options; Recommended is described as what it is, with the RESOLVED tier's meters - it must not fall through to the tier's own text just because the values match it
+            if (IsRecommended()) { int p = settings.rectier; text = "Recommended for your hardware and display size. Change any of the nine quality options and it is yours."; if (p == 3) { vis = 5; cost = 5; } else if (p == 2) { vis = 4; cost = RichActive() ? 5 : 3; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; } break; } // the guess uses the display size as well as the renderer, and only the nine bundled options hand control back; kept short so it fits the description row
             int p = CurrentPreset();
             if (p < 0) { text = "Your own mix of the nine options below."; break; }
             text = "Sets all nine graphics options below in one go.";
@@ -1113,8 +1112,8 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             break;
         case 2:
             if (settings.sceneshadow) { text = "The room, furniture and scenery cast shadows too."; vis = 2; cost = RichActive() ? 3 : 2; }
-            else if (settings.shadows == 0) { text = "Nothing casts shadows - neither the room nor the pieces."; vis = 0; cost = 0; note = "None"; } // v1.88 (Phase 3, audit case 2): with piece shadows also Off, nothing casts at all
-            else { text = "Only the pieces cast shadows - the room stays unshadowed."; vis = 0; cost = 0; note = settings.shadows == 2 ? "Piece map remains" : "None"; } // v1.88: while piece shadows are Projected the shared map still runs for them - the note says so instead of claiming None
+            else if (settings.shadows == 0) { text = "Nothing casts shadows - neither the room nor the pieces."; vis = 0; cost = 0; note = "None"; } // with piece shadows also Off, nothing casts at all
+            else { text = "Only the pieces cast shadows - the room stays unshadowed."; vis = 0; cost = 0; note = settings.shadows == 2 ? "Piece map remains" : "None"; } // while piece shadows are Projected the shared map still runs for them - the note says so instead of claiming None
             break;
         case 3:
             if (RichActive()) {
@@ -1145,7 +1144,7 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             if (fullscreenOn) { text = "Plays on the whole screen."; vis = 0; cost = 0; note = "Follows your screen size"; }
             else { text = "Plays in a window."; vis = 0; cost = 0; note = "Follows your screen size"; }
             break;
-        case 8: { // v1.83: the honest states outrank the generic sentence - a live transaction, a stored problem, the windowed cap, an over-ceiling or unoffered size (named, never a surprise), a confirmed size (no countdown), then the generic sentence
+        case 8: { // the honest states outrank the generic sentence - a live transaction, a stored problem, the windowed cap, an over-ceiling or unoffered size (named, never a surprise), a confirmed size (no countdown), then the generic sentence
             static char rbuf[220];
             const char* st = ResStatusText();
             if (ResConfirmActive()) { text = ResConfirmPhase() == 1 ? "Switching the display - the new mode is being checked before you are asked." : "The new mode is on screen. Enter keeps it; Esc or the countdown running out reverts it."; vis = 4; cost = 3; note = "Display"; }
@@ -1164,29 +1163,29 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else { text = "The gameplay camera sits at the standard higher, wider view."; vis = 0; cost = 0; note = "None"; }
             break;
         case 10:
-            if (RichActive()) { text = "Per-pixel lighting and the Rich material-rendering path."; vis = 5; cost = 4; } // v1.88 (Phase 3, audit case 10): a rendering mode, not a quality tier - no "full modern look"
+            if (RichActive()) { text = "Per-pixel lighting and the Rich material-rendering path."; vis = 5; cost = 4; } // a rendering mode, not a quality tier - no "full modern look"
             else if (settings.rich) { text = "Rich could not start on this machine, so the game is using Classic."; vis = 5; cost = 1; }
             else { text = "The original flat look - simple shading, no soft shadows."; vis = 5; cost = 1; }
             break;
-        case 11: // v1.58 (review): culling only arms inside the tight cascade's render, and the tight cascade exists only under Rich + High detail (and never in scene 0, whose cascades are one) - so the row now says whether it is doing anything under the current settings, and an active culling rates Cost 1: its per-object checks are real CPU work even though no GPU gain was measured
+        case 11: // culling only arms inside the tight cascade's render, and the tight cascade exists only under Rich + High detail (and never in scene 0, whose cascades are one) - so the row says whether it is doing anything under the current settings, and an active culling rates Cost 1: its per-object checks are real CPU work even though no GPU gain was measured
             if (settings.culltight) {
-                if (RichActive() && settings.quality == 2) { text = "In Rich + High scenes with a close-up map, skips objects outside it. It trades CPU checks for fewer draws."; vis = 0; cost = 1; note = "No measured GPU gain"; } // v1.59 (review): the qualification is load-bearing - scene 0's two cascades are the same frustum, so it has no close-up map and culling never runs there even at Rich + High. Kept short on purpose: a centred string wider than the window puts its raster position off-screen and GL draws none of it
+                if (RichActive() && settings.quality == 2) { text = "In Rich + High scenes with a close-up map, skips objects outside it. It trades CPU checks for fewer draws."; vis = 0; cost = 1; note = "No measured GPU gain"; } // the qualification is load-bearing - scene 0's two cascades are the same frustum, so it has no close-up map and culling never runs there even at Rich + High. Kept short on purpose: a centred string wider than the window puts its raster position off-screen and GL draws none of it
                 else { text = "Only works with Rich + High detail - no effect under the current settings."; vis = 0; cost = 0; }
             }
             else { text = "Everything is drawn into every shadow map, seen or not."; vis = 0; cost = 0; }
             break;
-        case 12: // v1.63: the cap gates DRAWING only - the game's logic timer still ticks every 16 ms at every value, so animation and clocks never change pace; what changes is how much GPU work a fast mouse (or a high-refresh screen) can demand
+        case 12: // the cap gates DRAWING only - the game's logic timer still ticks every 16 ms at every value, so animation and clocks never change pace; what changes is how much GPU work a fast mouse (or a high-refresh screen) can demand
             if (settings.fpscap == 0) { text = "At most 60 frames a second, however fast you move the camera."; vis = 0; cost = 0; note = "Least GPU work"; }
-            else if (settings.fpscap == 1) { text = "At most 120 frames a second - extra draws during fast input; camera easing still updates on the 16 ms logic timer."; vis = 1; cost = 0; note = "More GPU work"; } // v1.63.1: honest wording - camera easing runs on the 16 ms logic timer at every cap, so 120 adds draws, not camera updates (review); v1.63.2: the timer's nominal rate is 62.5/s, not 60 - the text names the timer instead of a rate (review)
+            else if (settings.fpscap == 1) { text = "At most 120 frames a second - extra draws during fast input; camera easing still updates on the 16 ms logic timer."; vis = 1; cost = 0; note = "More GPU work"; } // camera easing runs on the 16 ms logic timer at every cap, so 120 adds draws, not camera updates; the text names the timer instead of a rate
             else { text = "No cap - frames render as fast as events and the screen allow."; vis = 1; cost = 0; note = "Most GPU work"; }
             break;
-        case 13: // v1.64: Post is Rich-only finishing - under Classic (or with Rich unavailable) it does nothing, and the row says so rather than rating a picture it is not producing (the v1.57 effective-renderer rule)
-            if (!settings.post) { if (RichActive()) { text = "Rich draws directly to the screen without the finishing pass."; } else { text = "Post processing is a Rich-only path - inactive with Classic."; } vis = 0; cost = 0; } // v1.88 (Phase 3, audit case 13): the Off text follows the renderer actually running - under Classic there is no finishing pass to skip
+        case 13: // Post is Rich-only finishing - under Classic (or with Rich unavailable) it does nothing, and the row says so rather than rating a picture it is not producing (the effective-renderer rule)
+            if (!settings.post) { if (RichActive()) { text = "Rich draws directly to the screen without the finishing pass."; } else { text = "Post processing is a Rich-only path - inactive with Classic."; } vis = 0; cost = 0; } // the Off text follows the renderer actually running - under Classic there is no finishing pass to skip
             else if (RichActive()) { text = "Bloom on the brightest highlights, the tone curve and a soft vignette in one finishing pass, then FXAA smoothing."; vis = 2; cost = 2; note = "Rich only"; }
             else { text = "Only works with the Rich renderer - no effect under the current settings."; vis = 0; cost = 0; }
             break;
-        case 14: // v1.69: HDR MSAA smooths the HDR picture's edges before the tone map, inside the Rich + Post path only - under anything else the row says so (the v1.57 effective-renderer rule, the Post row's pattern). The meters rate the count actually in use
-            if (settings.hdrmsaa == 0) { // v1.88 (Phase 3, audit case 14): the Off text is conditional - outside Rich + Post there is no HDR picture to describe
+        case 14: // HDR MSAA smooths the HDR picture's edges before the tone map, inside the Rich + Post path only - under anything else the row says so (the effective-renderer rule, the Post row's pattern). The meters rate the count actually in use
+            if (settings.hdrmsaa == 0) { // the Off text is conditional - outside Rich + Post there is no HDR picture to describe
                 if (!settings.post || !RichActive()) { text = "HDR MSAA is used only with Rich + Post processing - inactive under the current settings."; }
                 else if (settings.fxaa) { text = "Single-sample HDR rendering - FXAA provides the finishing edge smoothing."; }
                 else { text = "Single-sample HDR rendering, with no FXAA finishing pass."; }
@@ -1197,8 +1196,8 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else if (settings.hdrmsaa == 2) { text = "The HDR picture is sampled twice per pixel - steadier edges on pieces, board and furniture."; vis = 2; cost = 1; note = "Rich + Post only"; }
             else { text = "The HDR picture is sampled four times per pixel - the cleanest edges, above all in motion."; vis = 3; cost = 2; note = "Rich + Post only"; }
             break;
-        case 15: // v1.69.1: the FXAA switch the owner asked for - with HDR MSAA on, MSAA does most of the edge work and the row says so; the meters rate the pass as it runs
-            if (!settings.fxaa) { // v1.88 (Phase 3, audit case 15): the tone-map sentence only where a tone map runs (Rich + Post)
+        case 15: // FXAA - with HDR MSAA on, MSAA does most of the edge work and the row says so; the meters rate the pass as it runs
+            if (!settings.fxaa) { // the tone-map sentence only where a tone map runs (Rich + Post)
                 if (settings.post && RichActive()) { text = "The finished picture is shown exactly as the tone map leaves it - no softening pass."; }
                 else { text = "FXAA applies only to Rich + Post processing - inactive under the current settings."; }
                 vis = 0; cost = 0; }
@@ -1206,56 +1205,54 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else if (PostHdrMsaaEffective() > 0) { text = "A final light pass tidies the edges HDR MSAA leaves behind - MSAA does most of this work now."; vis = 1; cost = 1; note = "Rich + Post only"; }
             else { text = "A final light pass softens jagged edges in the finished picture."; vis = 2; cost = 1; note = "Rich + Post only"; }
             break;
-        case 16: // v1.70: anisotropic filtering - the meters rate the EFFECTIVE level (what the hardware actually runs), and the row is the one filtering option that works in both renderers
+        case 16: // anisotropic filtering - the meters rate the EFFECTIVE level (what the hardware actually runs), and the row is the one filtering option that works in both renderers
             if (settings.aniso <= 1) { text = "Textures are sampled plain - distant and angled surfaces shimmer and smear as the camera moves."; vis = 0; cost = 0; }
             else if (!AnisoSupported()) { text = "This graphics hardware cannot do anisotropic filtering - your setting is saved and returns on hardware that can."; vis = 0; cost = 0; }
             else if (AnisoEffective() < settings.aniso) { text = "Sharper sampling along angled surfaces, capped by this hardware at the level shown. Works in Classic and Rich."; vis = AnisoEffective() >= 4 ? 2 : 1; cost = 1; note = "Classic + Rich"; }
             else { text = "Sharper sampling along angled surfaces keeps distant textures clear - the Garden grass and the far side of the board gain most. Works in Classic and Rich."; vis = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : 1; cost = settings.aniso >= 8 ? 2 : 1; note = "Classic + Rich"; }
             break;
-        case 17: // v1.71 (Stage 3): the detail normal experiment - a generated relief from the game's own grain; Rich only, and deliberately losable
+        case 17: // the board detail relief - a generated relief from the game's own grain; Rich only, and deliberately losable
             if (!RichActive()) { text = "A faint wood relief on the board, made from the game's own grain. Rich renderer only."; vis = 0; cost = 0; note = "Rich only"; }
-            else if (settings.boarddetail) { text = "A faint wood relief on the board, made from the game's own grain - it catches the light as the camera moves."; vis = 1; cost = 1; note = "Board only"; } // v1.88 (Phase 3, audit case 17): cost 1 - enabling it binds the board normal texture and enables the Rich surface path; no Stage 3 measurement ever proved zero
+            else if (settings.boarddetail) { text = "A faint wood relief on the board, made from the game's own grain - it catches the light as the camera moves."; vis = 1; cost = 1; note = "Board only"; } // cost 1 - enabling it binds the board normal texture and enables the Rich surface path; no measurement ever proved zero
             else { text = "The board shades from flat normals - no relief."; vis = 0; cost = 0; note = "Rich only"; }
             break;
-        case 18: // v1.57: the Back row carries the meters' legend - the one row with nothing of its own to rate
+        case 18: // the Back row carries the meters' legend - the one row with nothing of its own to rate
             text = "Meters: Visual impact is how much an option changes the picture; Performance cost is the rendering work it adds.";
             break;
     }
 }
 
-// ---------------- v1.88 (UI remake Phase 3): Settings + Graphics ----------------
+// ---------------- Settings + Graphics ----------------
 // One pure layout per page (kind 0 = Settings, 1 = Graphics),
 // computed from the window size alone; draw, hit-testing and the
 // validator all consume it. Rows are split into a left-anchored
 // label and a value in a FIXED right-hand column: the arrow
 // centres come from the layout, never from the value string's
 // width, so cycling a value moves nothing but the value text
-// (the old rows measured their arrows off the whole combined
-// string, and both arrows jumped sideways on every change).
-// Hit bands are pitch tiles: adjacent bands meet exactly and
-// never overlap (the old RowAt bands were ~33 px tall at a
-// ~21 px Graphics pitch, so a click in the overlap selected
-// the wrong row). Text is Manrope via the Phase 0 module at
+// (measuring arrows off the whole combined string made both
+// arrows jump sideways on every change). Hit bands are pitch
+// tiles: adjacent bands meet exactly and never overlap (taller
+// bands at a tighter pitch would make a click in the overlap
+// select the wrong row). Text is Manrope via the text module at
 // nominal sizes; geometry scales by s = h/700, unclamped.
 struct SettingsLayout {
     int kind = 0;
-    int mode = 0; // v1.88.2: Graphics only - 0 = single column, 1 = two columns (w >= 840*s)
+    int mode = 0; // Graphics only - 0 = single column, 1 = two columns (w >= 840*s)
     float s = 1;
     int rows = 0;
     float titleBase = 0, pitch = 0;
-    float textSize = 19; // v1.88.2: 17 in two-column Graphics, 19 elsewhere
+    float textSize = 19; // 17 in two-column Graphics, 19 elsewhere
     float rowBase[19] = { 0 };
-    // v1.88.2: the complete per-row record - baseline, hit band,
-    // hit x-range, label/arrow/value anchors and the explicit
-    // arrow action rects. Draw and hit-testing consume the
-    // record only; neither reconstructs column placement from
-    // the row index.
+    // the complete per-row record - baseline, hit band, hit
+    // x-range, label/arrow/value anchors and the explicit arrow
+    // action rects. Draw and hit-testing consume the record only;
+    // neither reconstructs column placement from the row index.
     float rowHitX0[19] = { 0 }, rowHitX1[19] = { 0 };
     float rowBandBot[19] = { 0 }, rowBandTop[19] = { 0 };
     float rowLabelX[19] = { 0 }, rowArrowL[19] = { 0 }, rowArrowR[19] = { 0 }, rowValueCx[19] = { 0 };
     float rowActL0[19] = { 0 }, rowActL1[19] = { 0 }, rowActR0[19] = { 0 }, rowActR1[19] = { 0 };
     float descBase = 0, descLineH = 0;
-    float regionBottom = 0, bandOff = 0, washH = 0; // v1.88.1: hit bands centre on bandOff (the wash centre), washes clamp to the pitch
+    float regionBottom = 0, bandOff = 0, washH = 0; // hit bands centre on bandOff (the wash centre), washes clamp to the pitch
     float meterLabelBase = 0, meterBlockY = 0, meterBlockW = 0, meterBlockH = 0, meterBlockPitch = 0, meterNoteBase = 0, meterOff = 0;
     float foot1Base = 0, foot2Base = 0;
 };
@@ -1377,18 +1374,17 @@ static int WrapDescLines(const string& text, int w, int h, string out[2]) {
 }
 
 static int PageRowAt(const SettingsLayout& L, float mx, float gy) {
-    // v1.88.2: consumes the per-row record - hit x-range and
-    // band bounds (v1.88.1: bands centre on the visual centre)
+    // consumes the per-row record - hit x-range and band bounds
+    // (bands centre on the visual centre)
     for (int i = 0; i < L.rows; i++)
         if (mx >= L.rowHitX0[i] && mx <= L.rowHitX1[i] && gy >= L.rowBandBot[i] && gy < L.rowBandTop[i]) return i;
     return -1;
 }
 
-// One settings/graphics row on the new backend: the label at the
-// layout's left anchor, the value centred between the layout's
-// fixed arrow centres, the arrows at those centres with the
-// existing nudge/pop (Phase 4 owns any motion change). Back is
-// a non-adjustable centred item.
+// One settings/graphics row: the label at the layout's left
+// anchor, the value centred between the layout's fixed arrow
+// centres, the arrows at those centres with the nudge/pop.
+// Back is a non-adjustable centred item.
 static void DrawPageRow(const SettingsLayout& L, const string& label, const string& value, bool adjustable, bool selected, int rowIdx) {
     float y = L.rowBase[rowIdx];
     float hx0 = L.rowHitX0[rowIdx], hx1 = L.rowHitX1[rowIdx];
@@ -1396,7 +1392,7 @@ static void DrawPageRow(const SettingsLayout& L, const string& label, const stri
     float ts = L.textSize;
     int now = glutGet(GLUT_ELAPSED_TIME);
     float nudge = 0, popL = 0, popR = 0;
-    if (selected && settings.uianim) { // v1.89: the nudge/pop are UI motion - gated; the wash below is a state, not motion, and stays a snap
+    if (selected && settings.uianim) { // the nudge/pop are UI motion - gated; the wash below is a state, not motion, and stays a snap
         nudge = sinf(now * 0.006f) * 1.6f;
         if (rowIdx == arrowPopRow && now - arrowPopStartMs < 220) {
             float k = 1.0f - (now - arrowPopStartMs) / 220.0f;
@@ -1405,7 +1401,7 @@ static void DrawPageRow(const SettingsLayout& L, const string& label, const stri
         }
     }
     if (selected) {
-        float wc = y + L.bandOff, wh = L.washH / 2; // v1.88.1: centred on the band centre, height clamped to the pitch
+        float wc = y + L.bandOff, wh = L.washH / 2; // centred on the band centre, height clamped to the pitch
         UIRoundWash(hx0, wc - wh, hx1, wc + wh, 6.0f * L.s, L.s);
     }
     float tr = selected ? 1.0f : 0.80f, tg = selected ? 0.98f : 0.80f, tb = selected ? 0.92f : 0.74f;
@@ -1421,13 +1417,13 @@ static void DrawPageRow(const SettingsLayout& L, const string& label, const stri
     UITextDraw(L.rowArrowR[rowIdx] - wArrow / 2 + nudge + popR, y, ts, 0, ar, ag, ab, 1.0f, ">");
 }
 
-// Print-only, in the Phase 1/2 style: exercises the REAL layout
-// functions and the REAL GraphicsRowDesc under controlled
-// settings fixtures - every conditional branch of the ruled
-// descriptions (not just the startup state), the longest labels
-// and values against the fixed columns, non-overlapping hit
-// bands, and every description wrapped into the detail area.
-// Never fatal; the fixtures restore the player's settings.
+// Print-only: exercises the REAL layout functions and the REAL
+// GraphicsRowDesc under controlled settings fixtures - every
+// conditional branch of the ruled descriptions (not just the
+// startup state), the longest labels and values against the
+// fixed columns, non-overlapping hit bands, and every
+// description wrapped into the detail area. Never fatal; the
+// fixtures restore the player's settings.
 static void ValidateSettingsLayout() {
     static bool done = false;
     if (done) return;
@@ -1442,7 +1438,7 @@ static void ValidateSettingsLayout() {
         if (strcmp(t, wantText) != 0 || v != wantVis || c != wantCost || strcmp(n, wantNote) != 0)
             snprintf(why, sizeof(why), "row %d branch: got '%s' %d/%d '%s', want '%s' %d/%d '%s'", row, t, v, c, n, wantText, wantVis, wantCost, wantNote);
     };
-    // --- the ruled conditional branches (brief 3.5) ---
+    // --- the ruled conditional branches ---
     settings.sceneshadow = 0;
     settings.shadows = 0; expectDesc(2, "Nothing casts shadows - neither the room nor the pieces.", 0, 0, "None");
     settings.shadows = 1; expectDesc(2, "Only the pieces cast shadows - the room stays unshadowed.", 0, 0, "None");
@@ -1471,13 +1467,13 @@ static void ValidateSettingsLayout() {
     }
     settings.rich = 0; settings.boarddetail = 1;
     expectDesc(17, "A faint wood relief on the board, made from the game's own grain. Rich renderer only.", 0, 0, "Rich only");
-    // --- v1.89.3 (push-review addition): hit-test round-trips.
-    // The centre of every row's hit band must map back to that
-    // row through PageRowAt - the same function the mouse
-    // handlers call - for Settings (rows 0-6) and Graphics
-    // (rows 0-18, Back included) in both modes; the sizes
-    // below produce single-column AND two-column Graphics, so
-    // the coverage does not depend on the geometry loop.
+    // --- hit-test round-trips. The centre of every row's hit
+    // band must map back to that row through PageRowAt - the
+    // same function the mouse handlers call - for Settings
+    // (rows 0-6) and Graphics (rows 0-18, Back included) in both
+    // modes; the sizes below produce single-column AND
+    // two-column Graphics, so the coverage does not depend on
+    // the geometry loop.
     if (!why[0]) {
         const int hw[3] = {700, 1280, 1536};
         const int hh[3] = {700, 720, 864};
@@ -1563,8 +1559,8 @@ static void ValidateSettingsLayout() {
     sort(notes.begin(), notes.end());
     notes.erase(unique(notes.begin(), notes.end()), notes.end());
 
-    // v1.88.2: the exact responsive breakpoint (review
-    // amendment) - 839 single, 840 two-column, 841 two-column
+    // the exact responsive breakpoint - 839 single, 840
+    // two-column, 841 two-column
     if (!why[0]) {
         const int probes[5] = {830, 839, 840, 841, 850};
         const int wantMode[5] = {0, 0, 1, 1, 1};
@@ -1582,8 +1578,8 @@ static void ValidateSettingsLayout() {
         if (why[0]) snprintf(fail, sizeof(fail), "%s", why);
         for (int kind = 0; kind < 2 && !fail[0]; kind++) {
             SettingsLayout L = ComputeSettingsLayout(w, h, kind);
-            // v1.88.2: mode expectations - Settings is never
-            // two-column; Graphics is at the owner's sizes
+            // mode expectations - Settings is never two-column;
+            // Graphics is at the owner's sizes
             int wantMode = (kind == 1 && w >= 840 * s) ? 1 : 0;
             if (L.mode != wantMode) snprintf(fail, sizeof(fail), "kind %d mode %d, expected %d at %dx%d", kind, L.mode, wantMode, w, h);
             if (!fail[0]) {
@@ -1692,8 +1688,8 @@ static void ValidateSettingsLayout() {
                 if (UITextWidthAtHeight(worstLabels[i], ts, 0, h) > labelColW)
                     snprintf(fail, sizeof(fail), "worst-case label '%s' wider than its column", worstLabels[i]);
         }
-        // the action-rect property (review amendment): no action
-        // rect overlaps the worst-case value bounds, in either mode
+        // the action-rect property: no action rect overlaps the
+        // worst-case value bounds, in either mode
         if (!fail[0]) {
             float hw = worstValW / 2;
             for (int i = 0; i < L.rows - 1 && !fail[0]; i++) {
@@ -1706,19 +1702,19 @@ static void ValidateSettingsLayout() {
             string lines[2];
             int n = WrapDescLines(descs[i], w, h, lines);
             if (n > 2) snprintf(fail, sizeof(fail), "description wraps to %d lines: '%s'", n, descs[i].c_str());
-            // review correction: prove the wrapped lines themselves
-            // fit - a single word wider than the line bypasses the
-            // wrap condition when the current line is empty
+            // prove the wrapped lines themselves fit - a single
+            // word wider than the line bypasses the wrap condition
+            // when the current line is empty
             float maxW = w - 64.0f * s;
             for (int li = 0; li < n && li < 2 && !fail[0]; li++)
                 if (UITextWidthAtHeight(lines[li].c_str(), 14, 0, h) > maxW + 0.6f)
                     snprintf(fail, sizeof(fail), "description line wider than the detail area: '%s'", lines[li].c_str());
         }
         if (!fail[0]) {
-            // review correction: BOTH meter labels, and every
-            // distinct note the fixtures actually produced - each
-            // note must start after the cost meter's final block
-            // and end inside the window
+            // BOTH meter labels, and every distinct note the
+            // fixtures actually produced - each note must start
+            // after the cost meter's final block and end inside
+            // the window
             if (UITextWidthAtHeight("VISUAL IMPACT", 11, 0, h) > 170 * s ||
                 UITextWidthAtHeight("PERFORMANCE COST", 11, 0, h) > 170 * s)
                 snprintf(fail, sizeof(fail), "a meter label is wider than its span");
@@ -1739,9 +1735,9 @@ static void ValidateSettingsLayout() {
     themeIndex = savedTheme;
 }
 
-// -------------------- v1.89: Controls page + Phase 4 validator --------------------
-// The 22 bindings, unchanged from the GLUT page - file-scope
-// so the validator measures the REAL pairs the page draws.
+// -------------------- Controls page + layout validator --------------------
+// The 22 bindings - file-scope so the validator measures the
+// REAL pairs the page draws.
 struct ControlsRow { const char* key; const char* act; };
 static const ControlsRow CONTROLS_LEFT[10] = {
     {"Click", "Select a piece / move it"}, {"Drag", "Orbit the camera"},
@@ -1770,12 +1766,12 @@ static ControlsLayout ComputeControlsLayout(int w, int h) {
     float s = h / 700.0f;
     L.s = s;
     float cx = w / 2.0f;
-    L.titleBase = h - 140 * s; // the old page's title sat at 0.80h
-    L.rowY0 = h - 210 * s;     // its first row at 0.70h
-    L.pitch = 27 * s;          // its row pitch, now scaled with the window
+    L.titleBase = h - 140 * s; // title at 0.80h
+    L.rowY0 = h - 210 * s;     // first row at 0.70h
+    L.pitch = 27 * s;          // row pitch, scaled with the window
     L.keyX[0] = cx - 320 * s; L.actX[0] = L.keyX[0] + 105 * s;
     L.keyX[1] = cx + 15 * s;  L.actX[1] = L.keyX[1] + 105 * s;
-    L.footBase = 70 * s;       // the old footer sat at 0.10h
+    L.footBase = 70 * s;       // footer at 0.10h
     return L;
 }
 
@@ -1809,13 +1805,13 @@ static void ValidateUianimPersistence() {
     const char* fail = NULL;
     char cwd[1024];
     if (!P4_GETCWD(cwd, sizeof(cwd))) { printf("[phase4-persist] uianim persistence FAIL: could not read the working directory\n"); fflush(stdout); return; }
-    // v1.89.1 (review fix): a UNIQUE directory, created
-    // exclusively for this run - never a fixed or shared
-    // path, and never entered if it already existed, so the
-    // check cannot overwrite or delete files it did not
-    // create. Setup failures are test failures, not skips.
+    // a UNIQUE directory, created exclusively for this run -
+    // never a fixed or shared path, and never entered if it
+    // already existed, so the check cannot overwrite or delete
+    // files it did not create. Setup failures are test
+    // failures, not skips.
     char dir[1200] = "";
-    bool dirCreated = false; // v1.89.2 (review fix): cleanup may only ever touch a directory THIS run created
+    bool dirCreated = false; // cleanup may only ever touch a directory THIS run created
 #ifdef _WIN32
     char root[MAX_PATH];
     DWORD tn = GetTempPathA(MAX_PATH, root);
@@ -1860,21 +1856,21 @@ static void ValidateUianimPersistence() {
     bool backOk = (P4_CHDIR(cwd) == 0);
     if (backOk) { char now[1024]; backOk = P4_GETCWD(now, sizeof(now)) && strcmp(now, cwd) == 0; }
     if (!backOk && !fail) fail = "the working directory was not restored";
-    // v1.89.2: removal only for a directory this run created,
-    // and only once we are verifiably back outside it - if the
-    // restore failed we may still be inside, so the directory
-    // is preserved and the failure above stands
+    // removal only for a directory this run created, and only
+    // once we are verifiably back outside it - if the restore
+    // failed we may still be inside, so the directory is
+    // preserved and the failure above stands
     if (dirCreated && backOk && P4_RMDIR(dir) != 0 && !fail) fail = "could not remove the temp directory";
     settings = savedSettings;
     printf("[phase4-persist] uianim persistence %s%s\n", fail ? "FAIL: " : "OK", fail ? fail : "");
     fflush(stdout);
 }
 
-// Print-only, in the established style: the three Phase 4
-// layouts at the three sizes, the REAL GameOverParts under
-// status fixtures (statusText saved and restored - the live
-// game is untouched), the promotion rect identity, and all
-// 22 Controls pairs measured for real.
+// Print-only: the three animated-surface layouts at the three
+// sizes, the REAL GameOverParts under status fixtures
+// (statusText saved and restored - the live game is untouched),
+// the promotion rect identity, and all 22 Controls pairs
+// measured for real.
 static void ValidatePhase4() {
     static bool done = false;
     if (done) return;
@@ -1910,13 +1906,13 @@ static void ValidatePhase4() {
         {"Draw - insufficient material", "Draw", "insufficient material"},
         {"Loaded 23 moves from PGN - Checkmate - Black wins!", "Black wins", "by checkmate"},
         {"Loaded 9 moves from PGN - White wins", "White wins", "final result imported from PGN"},
-        {"Draw - by mutual agreement after a very long and hard-fought endgame struggle with no progress", "Draw", "by mutual agreement after a very long and hard-fought endgame struggle with no progress"}, // v1.89.1: the two-line subtitle case
+        {"Draw - by mutual agreement after a very long and hard-fought endgame struggle with no progress", "Draw", "by mutual agreement after a very long and hard-fought endgame struggle with no progress"}, // the two-line subtitle case
     };
-    // v1.89.1 (review fix): the fallback fixture is a long
-    // IMPORTED status that genuinely reaches GameOverParts'
-    // fallback branch (no mate/stalemate/time prefix, no
-    // "resigned", no " wins", no "Draw") - the subtitle must
-    // come back as the complete original status
+    // the fallback fixture is a long IMPORTED status that
+    // genuinely reaches GameOverParts' fallback branch (no
+    // mate/stalemate/time prefix, no "resigned", no " wins", no
+    // "Draw") - the subtitle must come back as the complete
+    // original status
     const char* fallbackStatus = "Loaded 31 moves from PGN - The game ended in unusual circumstances after a long and complicated struggle across the whole board and neither side could find a way to break the balance despite many attempts";
     char gfail[200] = "";
     for (int i = 0; i < 11 && !gfail[0]; i++) {
@@ -1958,11 +1954,11 @@ static void ValidatePhase4() {
                     for (int li = 0; li < n && !fail[0]; li++)
                         if (UITextWidthAtHeight(lines[li].c_str(), 14, 0, h) > G.innerW + 0.6f)
                             snprintf(fail, sizeof(fail), "fixture %d wrapped line wider than the inner width", i);
-                    // v1.89.1 (review fix): the clearance is the
-                    // layout's own arithmetic, measured - 36*s
-                    // with one subtitle line, 19*s with two or
-                    // more (growth adds exactly one pitch per
-                    // extra line while the hint stays anchored).
+                    // the clearance is the layout's own
+                    // arithmetic, measured - 36*s with one
+                    // subtitle line, 19*s with two or more
+                    // (growth adds exactly one pitch per extra
+                    // line while the hint stays anchored).
                     // Against the text bounds (the 14px
                     // subtitle's descent ~3*s plus the 12px
                     // hint's ascent ~9*s, rounded up to 12*s)
@@ -2033,7 +2029,7 @@ static void ValidatePhase4() {
                 float lastRow = C.rowY0 - 11 * C.pitch; // the right column's 12th row
                 if (lastRow < C.footBase + 24 * s) snprintf(fail, sizeof(fail), "controls last row crowds the footer");
             }
-            if (!fail[0]) { // v1.89.1 (review fix): the footer's own edges - width and bottom text bounds
+            if (!fail[0]) { // the footer's own edges - width and bottom text bounds
                 if (UITextWidthAtHeight("Esc or click to go back", 12, 0, h) > w - 16 * s) snprintf(fail, sizeof(fail), "controls footer is wider than the window");
                 else if (C.footBase - 4 * s < 0) snprintf(fail, sizeof(fail), "controls footer text escapes the bottom"); // the 12px descent is ~3*s, rounded up
             }
@@ -2045,9 +2041,10 @@ static void ValidatePhase4() {
     }
 }
 
-// v1.56: one impact meter - a label over five blocks, filled per level,
-// in the menu's gold. note (when given) sits beside the blocks.
-// v1.88: the text is UIText and all geometry comes from the layout.
+// One impact meter - a label over five blocks, filled per
+// level, in the menu's gold. note (when given) sits beside the
+// blocks. The text is UIText and all geometry comes from the
+// layout.
 static void DrawMeter(const SettingsLayout& L, float cx, const char* label, int level, const char* note, bool isCost = false) {
     float s = L.s;
     static const char* lvlText[6] = {"None", "Minimal", "Low", "Medium", "High", "Heavy"};
@@ -2088,9 +2085,9 @@ void GraphicsBack() {
 
 void GraphicsAdjust(int dir) {
     arrowPopRow = graphicsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
-    int presetBefore[9]; PresetFields(presetBefore); // v1.81: for the Recommended clear below - compared after the switch
+    int presetBefore[9]; PresetFields(presetBefore); // for the Recommended clear below - compared after the switch
     switch (graphicsSel) {
-        case 0: { // v1.81: five states - the four tiers plus Recommended (state 4); from Custom, Right enters at Low and Left at Recommended
+        case 0: { // five states - the four tiers plus Recommended (state 4); from Custom, Right enters at Low and Left at Recommended
             int s = IsRecommended() ? 4 : CurrentPreset();
             int ns = (s < 0) ? (dir > 0 ? 0 : 4) : (s + dir + 5) % 5;
             if (ns == 4) { settings.autopreset = 1; settings.rectier = RecommendTier(); ApplyPreset(settings.rectier); }
@@ -2099,11 +2096,11 @@ void GraphicsAdjust(int dir) {
         case 1: settings.shadows = (settings.shadows + dir + 3) % 3; break;
         case 2: if (dir != 0) settings.sceneshadow = settings.sceneshadow ? 0 : 1; break;
         case 3: settings.quality = (settings.quality + dir + 3) % 3; break;
-        case 4: settings.mapsize = PRESET_MAPSIZE[(MapSizeIdx() + dir + 4) % 4]; MapSizeOverrideClear(); break; // v1.73: the cycle covers all four sizes; v1.72: an explicit row change ends any session override
+        case 4: settings.mapsize = PRESET_MAPSIZE[(MapSizeIdx() + dir + 4) % 4]; MapSizeOverrideClear(); break; // the cycle covers all four sizes; an explicit row change ends any session override
         case 5: if (dir != 0) settings.anim = !settings.anim; break;
         case 6: if (dir != 0) settings.perf = !settings.perf; break;
         case 7: if (dir != 0) ToggleFullscreen(); break;
-        case 8: { // v1.82: cycle the ladder (Native first, then ascending); main.cpp's ResApplyChoice owns what applying means per mode - this row never saves a pending value itself (see the save guard at the end of this function)
+        case 8: { // cycle the ladder (Native first, then ascending); main.cpp's ResApplyChoice owns what applying means per mode - this row never saves a pending value itself (see the save guard at the end of this function)
             int idx = 0;
             for (int i = 1; i < 7; i++) if (RES_LADDER[i][0] == settings.resw && RES_LADDER[i][1] == settings.resh) idx = i;
             int ni = (idx + dir + 7) % 7;
@@ -2112,29 +2109,31 @@ void GraphicsAdjust(int dir) {
         case 9: if (dir != 0) { settings.cine = !settings.cine; ApplyCinematic(); } break;
         case 10: if (dir != 0) settings.rich = !settings.rich; break;
         case 11: if (dir != 0) settings.culltight = settings.culltight ? 0 : 1; break;
-        case 12: settings.fpscap = (settings.fpscap + dir + 3) % 3; break; // v1.63
-        case 13: if (dir != 0) settings.post = settings.post ? 0 : 1; break; // v1.64
-        case 14: { static const int mv[3] = {0, 2, 4}; int mi = settings.hdrmsaa >= 4 ? 2 : settings.hdrmsaa == 2 ? 1 : 0; settings.hdrmsaa = mv[(mi + dir + 3) % 3]; break; } // v1.69
-        case 15: if (dir != 0) settings.fxaa = settings.fxaa ? 0 : 1; break; // v1.69.1
-        case 16: { static const int av[4] = {1, 2, 4, 8}; int ai = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : settings.aniso >= 2 ? 1 : 0; if (dir != 0) { settings.aniso = av[(ai + dir + 4) % 4]; AnisoApplyAll(); } break; } // v1.70: re-applies live through the texture registry
-        case 17: if (dir != 0) settings.boarddetail = settings.boarddetail ? 0 : 1; break; // v1.71: read live by the board block every frame - no apply step needed
+        case 12: settings.fpscap = (settings.fpscap + dir + 3) % 3; break;
+        case 13: if (dir != 0) settings.post = settings.post ? 0 : 1; break;
+        case 14: { static const int mv[3] = {0, 2, 4}; int mi = settings.hdrmsaa >= 4 ? 2 : settings.hdrmsaa == 2 ? 1 : 0; settings.hdrmsaa = mv[(mi + dir + 3) % 3]; break; }
+        case 15: if (dir != 0) settings.fxaa = settings.fxaa ? 0 : 1; break;
+        case 16: { static const int av[4] = {1, 2, 4, 8}; int ai = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : settings.aniso >= 2 ? 1 : 0; if (dir != 0) { settings.aniso = av[(ai + dir + 4) % 4]; AnisoApplyAll(); } break; } // re-applies live through the texture registry
+        case 17: if (dir != 0) settings.boarddetail = settings.boarddetail ? 0 : 1; break; // read live by the board block every frame - no apply step needed
     }
-    // v1.81: leaving Recommended is a consequence of CHANGING a bundled
-    // value, not of touching its row - a no-op adjust (a toggle pressed
-    // with dir 0, a cycle that lands where it started) leaves the state
-    // alone. The preset row manages autopreset itself and is excluded;
-    // non-bundled rows (renderer, culltight, frame cap, the display and
-    // gameplay rows) never reach this check because their fields are not
-    // in the bundle signature.
+    // Leaving Recommended is a consequence of CHANGING a bundled
+    // value, not of touching its row - a no-op adjust (a toggle
+    // pressed with dir 0, a cycle that lands where it started)
+    // leaves the state alone. The preset row manages autopreset
+    // itself and is excluded; non-bundled rows (renderer,
+    // culltight, frame cap, the display and gameplay rows) never
+    // reach this check because their fields are not in the bundle
+    // signature.
     if (graphicsSel != 0 && settings.autopreset) {
         int presetAfter[9]; PresetFields(presetAfter);
         for (int k = 0; k < 9; k++) if (presetAfter[k] != presetBefore[k]) { settings.autopreset = 0; break; }
     }
-    // v1.82 (plan 5.3): while a fullscreen resolution confirmation is
-    // pending, this function's unconditional save must not run for the
-    // Resolution row - the transaction commits through its own checked
-    // save on Enter, and only then. (The pending values never enter
-    // settings early, so any OTHER row's save remains safe.)
+    // While a fullscreen resolution confirmation is pending, this
+    // function's unconditional save must not run for the
+    // Resolution row - the transaction commits through its own
+    // checked save on Enter, and only then. (The pending values
+    // never enter settings early, so any OTHER row's save remains
+    // safe.)
     if (!(graphicsSel == 8 && (ResConfirmActive() || settings.fullscreen == 0))) SaveSettings();
     EnsureTiersForSettings();
     glutPostRedisplay();
@@ -2150,11 +2149,10 @@ void SettingsActivate() {
     else SettingsAdjust(1);
 }
 
-// v1.88: SettingsTopY / GraphicsTopY / GraphicsPitch / RowAt are
-// retired - ComputeSettingsLayout (Phase 3 block above) owns the
-// two pages' geometry now, including the pitch (bounded 20-30
-// reference px for Graphics, capped 34 for Settings) and the
-// non-overlapping hit bands PageRowAt tests.
+// Settings/Graphics geometry comes from ComputeSettingsLayout
+// above - including the pitch (bounded 20-30 reference px for
+// Graphics, capped 34 for Settings) and the non-overlapping hit
+// bands PageRowAt tests.
 
 void BeginOverlay() {
     glMatrixMode(GL_PROJECTION);
@@ -2205,18 +2203,14 @@ void StrokeTextCentered(float cx, float y, const char* s, float scale, float r, 
     glLineWidth(1);
 }
 
-// v1.88: SettingArrowCentres / DrawSettingRow are retired - the
-// Phase 3 block's DrawPageRow draws the split label/value rows
-// with the layout's fixed arrow centres.
+// Split label/value rows are drawn by DrawPageRow above, with
+// the layout's fixed arrow centres.
 
-// ---------------- v1.85 (UI remake Phase 0): the menu on the new text backend ----------------
-// The menu converts alone in Phase 0: it gets its OWN row renderer
-// and arrow metrics on the UIText API (Settings and Graphics kept
-// the shared GLUT row helpers until Phase 3 converted them too).
-// Draw and hit-testing must agree, so the mouse handler's menu
-// branch uses MenuArrowCentres too.
-// v1.86 (Phase 1): the size rises to 19 (brief 9.4) - this one
-// constant feeds the draw path AND the hit-test metrics.
+// ---------------- the menu on the UIText backend ----------------
+// The menu has its OWN row renderer and arrow metrics on the
+// UIText API. Draw and hit-testing must agree, so the mouse
+// handler's menu branch uses MenuArrowCentres too.
+// This one constant feeds the draw path AND the hit-test metrics.
 static const float MENU_TEXT_SIZE = 19.0f;
 
 static void MenuArrowCentres(float cx, const string& label, float& leftCx, float& rightCx) {
@@ -2228,14 +2222,13 @@ static void MenuArrowCentres(float cx, const string& label, float& leftCx, float
     rightCx = x0 + wL + gap + wLabel + gap + wR / 2;
 }
 
-// ---------------- v1.86 (UI remake Phase 1): the menu shell ----------------
+// ---------------- the menu shell ----------------
 // One panel, one layout. ComputeShellLayout is a pure function
 // of (winW, winH, kind); the draw code and every hit-test
-// consume only its rects, so the two cannot drift (the Phase 0
-// rule, generalised - brief 9.2/9.5). All geometry is specified
-// at the 700 px reference height and scaled by s = winH/700,
-// exactly like the text module. Kinds: 0 = menu Main page,
-// 1 = menu New Game page, 2 = pause.
+// consume only its rects, so the two cannot drift. All geometry
+// is specified at the 700 px reference height and scaled by
+// s = winH/700, exactly like the text module. Kinds: 0 = menu
+// Main page, 1 = menu New Game page, 2 = pause.
 struct ShellLayout {
     int kind = 0;
     float s = 1;
@@ -2245,7 +2238,7 @@ struct ShellLayout {
     float rowBase[8] = { 0 };
     int stops = 0;
     float hintBase = 0, verBase = 0;
-    // v1.91 (kind 0): the music control at the screen's bottom-left
+    // (kind 0): the music control at the screen's bottom-left
     float musX0 = 0, musX1 = 0, musCapBase = 0, musNameBase = 0;
     float musLeftCx = 0, musRightCx = 0, musTop = 0, musBot = 0;
     float musNameL = 0, musNameR = 0; // the longest track name's drawn span (validator + draw share it)
@@ -2271,19 +2264,19 @@ static ShellLayout ComputeShellLayout(int w, int h, int kind) {
     if (kind == 0) {
         L.stops = MAIN_STOPS;
         for (int stop = 1; stop < MAIN_STOPS; stop++) L.rowBase[stop] = L.top - (240 + (stop - 1) * 36) * s;
-        // v1.91: the music control lives at the screen's
-        // bottom-left, BELOW the panel - the panel's own footer
-        // band is fully occupied (Quit tile, hint/status, version,
-        // all measured in ValidateShellLayout), so the control
-        // takes the empty strip under the panel, in the rhythm of
-        // the footer's own baselines. Its width is set by the
-        // LONGEST stepper line ("< name >"), measured with the
-        // live text backend for every track name; the caption
-        // line ("MUSIC (MUTED) - n / 5") is measured against
-        // that width in the validator.
+        // the music control lives at the screen's bottom-left,
+        // BELOW the panel - the panel's own footer band is fully
+        // occupied (Quit tile, hint/status, version, all measured
+        // in ValidateShellLayout), so the control takes the empty
+        // strip under the panel, in the rhythm of the footer's
+        // own baselines. Its width is set by the LONGEST stepper
+        // line ("< name >"), measured with the live text backend
+        // for every track name; the caption line
+        // ("MUSIC (MUTED) - n / 5") is measured against that
+        // width in the validator.
         L.musX0 = 28 * s;
         L.musCapBase = 24 * s;
-        L.musNameBase = 56 * s; // raised 10s (owner, 1 Dec): the card grows upward so the arrow buttons clear the AUTO pill on the caption row
+        L.musNameBase = 56 * s; // raised 10s: the card grows upward so the arrow buttons clear the AUTO pill on the caption row
         L.musBot = L.musCapBase - 10 * s;
         L.musTop = L.musNameBase + 19 * s;
         float wArrow = UITextWidth("<", 13, 0);
@@ -2297,9 +2290,9 @@ static ShellLayout ComputeShellLayout(int w, int h, int kind) {
         // validator) sit inside the control, never on its edge;
         // the name sits 16s clear of each arrow glyph, which
         // keeps the 14s hit zones off the name's characters
-        // (v1.91 review fix: at a 10s gap the zones reached
-        // ~6s into the name). The position indicator rides the
-        // caption line, not the stepper line.
+        // (at a 10s gap the zones reached ~6s into the name).
+        // The position indicator rides the caption line, not the
+        // stepper line.
         L.musLeftCx = L.musX0 + 26 * s;
         L.musNameL = L.musLeftCx + wArrow / 2 + 16 * s;
         L.musNameR = L.musNameL + wName;
@@ -2341,18 +2334,18 @@ static int ShellCardAt(const ShellLayout& L, float mx, float gy) {
     return -1;
 }
 
-// The layout probe, in shipped form (brief 9.5): runs once per
-// (kind, window size) from the draw path and reports on stdout
-// like the [ui-text] boot lines. Asserts the brief's geometry
-// contract - everything on-panel, row tiles non-overlapping,
-// arrow click zones inside their row and mutually exclusive,
-// and every card string within the cards' 172 px usable width,
-// measured with the live text backend.
-// v1.91: the music arrows' hit-zone half-width, shared by the
-// hit test and the layout validator so the two can never drift
-// apart. 14s against the layout's 16s name gap (plus half the
-// arrow glyph) keeps a click on the name's first or last
-// character from stepping the track (v1.91 review fix).
+// The layout probe: runs once per (kind, window size) from the
+// draw path and reports on stdout like the [ui-text] boot
+// lines. Asserts the geometry contract - everything on-panel,
+// row tiles non-overlapping, arrow click zones inside their row
+// and mutually exclusive, and every card string within the
+// cards' 172 px usable width, measured with the live text
+// backend.
+// The music arrows' hit-zone half-width, shared by the hit test
+// and the layout validator so the two can never drift apart.
+// 14s against the layout's 16s name gap (plus half the arrow
+// glyph) keeps a click on the name's first or last character
+// from stepping the track.
 static float MusHitTol(float s) { return 14 * s; }
 
 static void ValidateShellLayout(int kind, const ShellLayout& L) {
@@ -2387,8 +2380,8 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
         }
     }
     if (!fail && kind == 0) {
-        // v1.91: the music control, measured like everything else
-        // here - inside the window; clear of the panel (whose
+        // the music control, measured like everything else here
+        // - inside the window; clear of the panel (whose
         // lowest occupants, the hint/status and version lines,
         // sit at py0 + 44s and py0 + 24s, so a control top at
         // least 12s below py0 clears them, the cards and every
@@ -2418,7 +2411,7 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
         }
     }
     if (!fail && kind == 1) {
-        float tol = 26 * s; // v1.86 review fix: the historical 52-ref-px-wide arrow target, scaled with the layout (was a fixed 26 screen px)
+        float tol = 26 * s; // the historical 52-ref-px-wide arrow target, scaled with the layout (not a fixed 26 screen px)
         for (int stop = 2; stop <= 6 && !fail; stop++) {
             float lc, rc;
             MenuArrowCentres(winW / 2.0f, MenuRowLabel(stop), lc, rc);
@@ -2447,14 +2440,15 @@ static void ShellPanel(const ShellLayout& L) {
 }
 
 // RowBar's colours and vertical shape at the panel's inner
-// width (brief 9.4: the shared RowBar stays untouched for
-// Settings and Graphics; the shell has its own wash).
+// width (the shared RowBar stays for Settings and Graphics;
+// the shell has its own wash).
 static void ShellWash(const ShellLayout& L, float baseline) {
     UIRoundWash(L.px0 + 28 * L.s, baseline - 8.5f * L.s, L.px1 - 28 * L.s, baseline + 20.5f * L.s, 6.0f * L.s, L.s);
 }
 
-// The old DrawSettingRow's twin for the menu: same colours, same arrow
-// breathing/pop - only the text calls and the wash differ.
+// The menu's setting row: same colours, same arrow
+// breathing/pop as the settings rows - only the text calls and
+// the wash differ.
 static void DrawMenuSettingRow(const ShellLayout& L, float y, const string& label, bool selected, int rowIdx) {
     float cx = winW / 2.0f;
     float leftCx, rightCx;
@@ -2462,7 +2456,7 @@ static void DrawMenuSettingRow(const ShellLayout& L, float y, const string& labe
     float wL = UITextWidth("<", MENU_TEXT_SIZE, 0);
     int now = glutGet(GLUT_ELAPSED_TIME);
     float nudge = 0, popL = 0, popR = 0;
-    if (selected && settings.uianim) { // v1.89: motion gated, wash not
+    if (selected && settings.uianim) { // motion gated, wash not
         nudge = sinf(now * 0.006f) * 1.6f;
         if (rowIdx == arrowPopRow && now - arrowPopStartMs < 220) {
             float k = 1.0f - (now - arrowPopStartMs) / 220.0f;
@@ -2478,10 +2472,10 @@ static void DrawMenuSettingRow(const ShellLayout& L, float y, const string& labe
     UITextDraw(rightCx - wL / 2 + nudge + popR, y, MENU_TEXT_SIZE, 0, ar, ag, ab, 1.0f, ">");
 }
 
-// The Look cards (brief 5 + 9.3/9.6): two radio cards. The gold
-// border and the Active marker follow RichActive() - the
-// renderer actually running; the group wash follows keyboard /
-// mouse focus. They are related, not the same thing.
+// The Look cards: two radio cards. The gold border and the
+// Active marker follow RichActive() - the renderer actually
+// running; the group wash follows keyboard / mouse focus.
+// They are related, not the same thing.
 static void DrawLookCards(const ShellLayout& L, bool focused) {
     float s = L.s;
     bool avail = RichReady(), richOn = RichActive();
@@ -2532,8 +2526,8 @@ static void DrawLookCards(const ShellLayout& L, bool focused) {
     }
 }
 
-// The surface-identity tracker (Phase 4, ruled): the complete
-// visible surface - UI state, menu subpage, pause flag. A
+// The surface-identity tracker: the complete visible
+// surface - UI state, menu subpage, pause flag. A
 // change starts that surface's 150 ms entrance fade; the
 // frame tick also notes the identity (below in OnTimer), so
 // leaving to the bare game resets it and re-entry restarts.
@@ -2553,21 +2547,22 @@ static int CurrentSurfaceId() {
 static float FadeOpacityFor(int id) {
     int now = glutGet(GLUT_ELAPSED_TIME);
     if (id != g_fadeSurface) { g_fadeSurface = id; g_fadeStartMs = now; }
-    if (!settings.uianim) { g_fadeStartMs = now - 150; return 1.0f; } // v1.89.1 (review fix): the entrance is COMPLETED, not masked - re-enabling must not resume a half-finished fade
+    if (!settings.uianim) { g_fadeStartMs = now - 150; return 1.0f; } // the entrance is COMPLETED, not masked - re-enabling must not resume a half-finished fade
     float p = (now - g_fadeStartMs) / 150.0f;
     return p < 0 ? 0 : p > 1 ? 1 : p;
 }
 
-// v1.91: the music switcher control (Main page only). Drawn from
-// the same ShellLayout rects the hit tests consume. Colours and
-// motion follow DrawMenuSettingRow: warm gold arrows, a breathing
-// nudge and a click pop while focused, the name in warm white.
+// The music switcher control (Main page only). Drawn from the
+// same ShellLayout rects the hit tests consume. Colours and
+// motion follow DrawMenuSettingRow: warm gold arrows, a
+// breathing nudge and a click pop while focused, the name in
+// warm white.
 static void DrawMusicControl(const ShellLayout& L) {
     float s = L.s;
     bool focused = mainMenuSel == MAIN_MUSIC_STOP;
     int now = glutGet(GLUT_ELAPSED_TIME);
     float nudge = 0, popL = 0, popR = 0;
-    if (focused && settings.uianim) { // v1.89 pattern: motion gated, wash not
+    if (focused && settings.uianim) { // motion gated, wash not
         nudge = sinf(now * 0.006f) * 1.6f;
         if (now - musPopStartMs < 220) {
             float k = 1.0f - (now - musPopStartMs) / 220.0f;
@@ -2606,7 +2601,7 @@ static void DrawMusicControl(const ShellLayout& L) {
     };
     drawBtn(L.musLeftCx, -nudge + popL, "<");
     const char* trackName = MusicTrackName(MusicActiveTrack());
-    float nameCx = (L.musNameL + L.musNameR) * 0.5f; // the name sits in the middle of the stepper, not against the left arrow (owner, 1 Dec)
+    float nameCx = (L.musNameL + L.musNameR) * 0.5f; // the name sits in the middle of the stepper, not against the left arrow
     UITextDraw(nameCx - UITextWidth(trackName, 13, 1) * 0.5f, L.musNameBase, 13, 1, tr, tg, tb, 1.0f, trackName);
     drawBtn(L.musRightCx, nudge + popR, ">");
 
@@ -2644,11 +2639,11 @@ static void DrawMusicControl(const ShellLayout& L) {
 // 2 = anywhere else in the NAME row (a click advances, like
 // Enter), 3 = the caption row (the auto-play toggle), -1 =
 // outside. Tested BEFORE the cards and rows. The arrow zones
-// live only in the name row's band (v1.91 review fix): the
-// first version classified by X across the whole control, so a
-// click on the caption's left end - which starts at musX0,
-// inside the left arrow's X span - stepped to the previous
-// track instead of doing what the caption row is for.
+// live only in the name row's band: classifying by X across the
+// whole control would make a click on the caption's left end -
+// which starts at musX0, inside the left arrow's X span - step
+// to the previous track instead of doing what the caption row
+// is for.
 static int MusicControlAt(const ShellLayout& L, float mx, float gy) {
     if (mx < L.musX0 || mx > L.musX1 || gy < L.musBot || gy > L.musTop) return -1;
     if (gy < L.musNameBase - 10 * L.s) return 3; // the caption row, clear of the name band
@@ -2697,14 +2692,14 @@ void DrawMenu() {
             }
         }
     }
-    // the fixed footer slot (brief 9.2): the status line replaces
-    // the hint in the same slot; the panel never resizes
+    // the fixed footer slot: the status line replaces the hint
+    // in the same slot; the panel never resizes
     if (!menuStatus.empty())
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
     UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton " STAUNTON_VERSION);
-    if (menuPage == MenuPage::Main) DrawMusicControl(L); // v1.91: Main page only (brief decision (c))
+    if (menuPage == MenuPage::Main) DrawMusicControl(L); // Main page only
     EndOverlay();
 }
 
@@ -2729,7 +2724,7 @@ void DrawControls() {
         }
     }
     UITextDrawCentered(winW / 2.0f, L.footBase, 12, 0, 0.60f, 0.62f, 0.58f, 1.0f, "Esc or click to go back");
-    if (!menuStatus.empty()) // v1.91 review fix: the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
+    if (!menuStatus.empty()) // the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
         UITextDrawCentered(winW / 2.0f, L.footBase - 24 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     EndOverlay();
 }
@@ -2748,7 +2743,7 @@ void DrawSettings() {
         SplitRowLabel(SettingsRowLabel(i), label, value);
         DrawPageRow(L, label, value, i < SETTINGS_ROWS - 1, i == settingsSel, i);
     }
-    if (!menuStatus.empty()) // v1.91 review fix: the page carries its own feedback (a refused music volume) - DrawMenu's status line is not on this screen
+    if (!menuStatus.empty()) // the page carries its own feedback (a refused music volume) - DrawMenu's status line is not on this screen
         UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Left / Right to change a setting - saved automatically");
     UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Esc to go back");
@@ -2794,7 +2789,7 @@ static bool ResNoticeOkHit(float mx, float gy, int lineCount) {
 }
 
 void DrawResConfirmOverlay() {
-    // v1.82: the modal fullscreen-resolution confirmation, drawn over
+    // the modal fullscreen-resolution confirmation, drawn over
     // everything (DisplayAll calls it last, right before the swap; the
     // countdown starts only once a frame carrying this has been swapped).
     int phase = ResConfirmPhase();
@@ -2941,22 +2936,20 @@ void DrawGraphics() {
             DrawMeter(L, winW / 2.0f + L.meterOff, "PERFORMANCE COST", dcost, dnote, true);
         }
     }
-    if (!menuStatus.empty()) // v1.91 review fix: the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
+    if (!menuStatus.empty()) // the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
         UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
     UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Left / Right to change a setting - saved automatically");
     UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Esc to go back");
     EndOverlay();
 }
 
-// ----------------------------- v1.51: Tests screen + self-test driver -----------------------------
-// The manual protocol this replaces: edit settings.txt with the game
-// closed, play a scripted sequence by hand, dig counters out of
-// perftiming.log and paste them back. Here the game tests itself: the
-// driver plays real moves through the engine's own DoMove/Undo in a
-// scratch game (the owner's game is snapshotted first and restored at
-// the end), watches the shadow cache's cumulative counters, and puts a
-// PASS/FAIL per check on this screen. Future systems add their checks
-// to the same script instead of inventing a new ritual.
+// ----------------------------- Tests screen + self-test driver -----------------------------
+// The game tests itself: the driver plays real moves through
+// the engine's own DoMove/Undo in a scratch game (the owner's
+// game is snapshotted first and restored at the end), watches
+// the shadow cache's cumulative counters, and puts a PASS/FAIL
+// per check on this screen. Future systems add their checks to
+// the same script instead of inventing a new ritual.
 
 struct TestResult { string name; int verdict; string detail; }; // verdict: 1 pass, 2 fail, 3 skip
 static vector<TestResult> g_testResults;
@@ -2988,16 +2981,16 @@ static void TestRecord(const string& name, int verdict, const string& detail) {
 enum TdPhase { TD_NONE, TD_WAIT_SETTLE, TD_AWAY, TD_CAMERA, TD_DONE };
 static TdPhase g_tdPhase = TD_NONE;
 static int g_tdStep = -1;
-static int g_tdSuite = 0; // 0 = the shadow-cache core, 1 = integration (v1.52)
+static int g_tdSuite = 0; // 0 = the shadow-cache core, 1 = integration
 static float g_tdT = 0;
 static int g_tdFrames = 0;
 static int g_tdSettleQuota = 8; // rendered decisions to wait for after settling - verdict steps want 8, silent setup moves 2
 static bool g_settleSeen = false;
 static unsigned long long g_baseHits = 0, g_baseMiss = 0, g_baseViol = 0, g_settleHits = 0, g_settleDecisions = 0, g_baseWhy[6] = {0, 0, 0, 0, 0, 0};
-static int g_savedScene = 0, g_savedShadows = 2, g_savedSceneShadow = 1; // v1.55: no g_savedCache - the scene-0 cache is always on, there is nothing to save or force
+static int g_savedScene = 0, g_savedShadows = 2, g_savedSceneShadow = 1; // no saved cache flag - the scene-0 cache is always on, there is nothing to save or force
 static bool g_savedAnim = true, g_savedAi = false, g_savedPaused = false;
-static float g_savedCam[6] = {0, 0, 0, 0, 0, 0}; // v1.53 (review): theta/phi/dist, current + target - the integration suite's camera step moves the view, and the owner's angle must come back exactly
-static string g_testFileName = "test-results.txt"; // v1.53: per-suite since the integration suite arrived - the two runs no longer overwrite each other
+static float g_savedCam[6] = {0, 0, 0, 0, 0, 0}; // theta/phi/dist, current + target - the integration suite's camera step moves the view, and the owner's angle must come back exactly
+static string g_testFileName = "test-results.txt"; // per-suite - the two runs never overwrite each other
 static unsigned long long g_baseWrites = 0;
 static bool g_pgnOk = false, g_reviewBoardOk = false;
 
@@ -3012,9 +3005,9 @@ static bool TestPlayMove(int from, int to, int promo = 0) {
 
 // The shared evidence for any move that flies a piece: the flight
 // invalidated the cache (anim), no hit was served at the decision point
-// while it flew (the scenes.cpp counter, v1.52 - it replaced a
-// timer-sampled check that could miss a flight's last frame), and hits
-// resumed once the piece landed.
+// while it flew (the scenes.cpp counter - a timer-sampled check
+// could miss a flight's last frame), and hits resumed once the
+// piece landed.
 static void TestVerdictFlight(const string& name) {
     if (g_c0FlightHitViolations != g_baseViol) TestRecord(name, 2, "a hit was served mid-flight (decision-point counter)");
     else if (g_c0MissWhy[2] <= g_baseWhy[2]) TestRecord(name, 2, "no anim invalidation during the move");
@@ -3031,7 +3024,7 @@ static void TestFinish() { // the single exit for every run - completion, timeou
     camTheta = g_savedCam[0]; camPhi = g_savedCam[1]; camDist = g_savedCam[2];
     camThetaT = g_savedCam[3]; camPhiT = g_savedCam[4]; camDistT = g_savedCam[5];
     g_testFileName = (g_tdSuite == 1) ? "test-results-integration.txt" : "test-results.txt";
-    FILE* f = fopen(g_testFileName.c_str(), "w"); // the file to paste back if a check ever fails - one per suite since v1.53
+    FILE* f = fopen(g_testFileName.c_str(), "w"); // the file to paste back if a check ever fails - one per suite
     g_testFileOk = (f != NULL);
     if (f) {
         int passed = 0;
@@ -3050,12 +3043,12 @@ static void TestFinish() { // the single exit for every run - completion, timeou
 
 static void TestBeginStep(int step);
 
-// --- v1.52: the integration suite ---
-// The core script proves the cache's basic paths. This suite covers the
-// rest of the original v1.50 acceptance list by runtime, not by
-// reasoning: a composed line containing an en-passant capture, a castle
-// and a promotion, then Restart, a PGN load, review navigation, and a
-// camera swing (which must NOT invalidate - the negative check).
+// --- the integration suite ---
+// The core script proves the cache's basic paths. This suite
+// covers the rest by runtime, not by reasoning: a composed line
+// containing an en-passant capture, a castle and a promotion,
+// then Restart, a PGN load, review navigation, and a camera
+// swing (which must NOT invalidate - the negative check).
 struct TdLineMove { int from, to, promo, kind; }; // kind: 0 silent, 1 en passant, 2 castling, 3 promotion
 static const TdLineMove TD_LINE[15] = {
     {52, 36, 0, 0},      // 1. e4
@@ -3213,7 +3206,7 @@ static void TestDriverStart(int suite) {
     g_savedCam[0] = camTheta; g_savedCam[1] = camPhi; g_savedCam[2] = camDist;
     g_savedCam[3] = camThetaT; g_savedCam[4] = camPhiT; g_savedCam[5] = camDistT;
     GameSnapshotSave();
-    settings.scene = 0; settings.shadows = 2; settings.anim = true; settings.sceneshadow = 1; // sceneshadow on so the Study really renders its map during the scene-switch step (the scene-0 cache needs no arming since v1.55 - it is always on)
+    settings.scene = 0; settings.shadows = 2; settings.anim = true; settings.sceneshadow = 1; // sceneshadow on so the Study really renders its map during the scene-switch step (the scene-0 cache needs no arming - it is always on)
     StartGame(false); // a fresh two-player scratch game - sets ui = UI_GAME...
     ui = UI_TESTS;    // ...but the sequence is watched from this screen
     g_testRunning = true;
@@ -3223,9 +3216,10 @@ static void TestDriverStart(int suite) {
 
 static void TestDriverTick(float dt) {
     if (!g_testRunning) return;
-    // v1.52: the flight invariant is no longer sampled here - it is
-    // counted at the cache decision itself (g_c0FlightHitViolations in
-    // scenes.cpp), because a tick sample can miss a flight's last frame.
+    // the flight invariant is not sampled here - it is counted
+    // at the cache decision itself (g_c0FlightHitViolations in
+    // scenes.cpp), because a tick sample can miss a flight's
+    // last frame.
     g_tdT += dt; g_tdFrames++;
     if (g_tdT > 25.0f) { // no step may hang the screen: fail it and hand the game back
         TestRecord(g_testNow, 2, "timed out");
@@ -3290,7 +3284,7 @@ void DrawTests() {
     char buf[224];
     static const char* why[6] = {"first", "board", "anim", "config", "overwritten", "resource"};
     snprintf(buf, sizeof(buf), "Scene-0 cache: on - hits %llu - misses %llu%s%s", g_c0HitsTotal, g_c0MissTotal,
-             g_c0LastMiss >= 0 ? " - last miss: " : "", g_c0LastMiss >= 0 ? why[g_c0LastMiss] : ""); // v1.55: always on - no switch exists anymore
+             g_c0LastMiss >= 0 ? " - last miss: " : "", g_c0LastMiss >= 0 ? why[g_c0LastMiss] : ""); // always on - no switch exists
     TextCentered(winW / 2.0f, runY - 82, buf, small, 0.62f, 0.66f, 0.60f);
     if (settings.culltight == 1)
         snprintf(buf, sizeof(buf), "Tight culling: on - tested %llu - skipped %llu (%d%%)", g_cullTestedTotal, g_cullSkippedTotal,
@@ -3318,17 +3312,16 @@ void DrawTests() {
     if (!g_testRunning && testsSel == 2) { RowBar(winW / 2.0f, backY); TextCentered(winW / 2.0f, backY, "Back", big, 1.0f, 0.98f, 0.92f); }
     else TextCentered(winW / 2.0f, backY, "Back", big, 0.72f, 0.74f, 0.70f);
     if (!menuStatus.empty())
-        TextCentered(winW / 2.0f, 58, menuStatus, small, 0.95f, 0.55f, 0.45f); // v1.91 round 6: the auto-save report shows here too (the poll runs behind this page); 58 sits between the footer (28) and the Back row
+        TextCentered(winW / 2.0f, 58, menuStatus, small, 0.95f, 0.55f, 0.45f); // the auto-save report shows here too (the poll runs behind this page); 58 sits between the footer (28) and the Back row
     TextCentered(winW / 2.0f, 28, g_testRunning ? "The game is playing itself behind this panel - please wait" : "Enter to choose - Esc to go back", small, 0.55f, 0.57f, 0.53f);
     EndOverlay();
 }
 
 void DrawPause() {
     FadeScope fade(FadeOpacityFor(3));
-    // v1.86: pause joins the shell - same panel, same layout
-    // discipline; the veil keeps its own 0.45 and the private
-    // panel quad is retired. Heading and rows move from stroke /
-    // GLUT text to the text backend.
+    // pause uses the shell - same panel, same layout discipline;
+    // the veil keeps its own 0.45. Heading and rows use the text
+    // backend.
     BeginOverlay();
     Veil(0.45f);
     ShellLayout L = ComputeShellLayout(winW, winH, 2);
@@ -3447,12 +3440,12 @@ void OnMouse(int button, int state_, int x, int y) {
     } else if (state_ == GLUT_UP) {
         if (leftDown && !dragging) {
             if (ui == UI_MENU) {
-                // v1.86: hit-testing consumes the shell layout -
-                // the same rects DrawMenu draws from
+                // hit-testing consumes the shell layout - the
+                // same rects DrawMenu draws from
                 float gy = (float)(winH - y);
                 ShellLayout L = ComputeShellLayout(winW, winH, menuPage == MenuPage::Main ? 0 : 1);
                 if (menuPage == MenuPage::Main) {
-                    // v1.91: the music control is hit-tested before the cards and rows
+                    // the music control is hit-tested before the cards and rows
                     int mz = MusicControlAt(L, (float)x, gy);
                     if (mz >= 0) {
                         mainMenuSel = MAIN_MUSIC_STOP;
@@ -3471,7 +3464,7 @@ void OnMouse(int button, int state_, int x, int y) {
                     if (MenuRowIsSetting(stop)) {
                         float lc, rc;
                         MenuArrowCentres(winW / 2.0f, MenuRowLabel(stop), lc, rc); // the menu's arrows are hit-tested on the menu text metrics, matching DrawMenuSettingRow
-                        float tol = 26.0f * (winH / 700.0f); // v1.86 review fix: the historical 52-ref-px-wide target, scaled with the layout
+                        float tol = 26.0f * (winH / 700.0f); // the historical 52-ref-px-wide target, scaled with the layout
                         if (fabsf((float)x - lc) <= tol) MenuAdjust(-1);
                         else if (fabsf((float)x - rc) <= tol) MenuAdjust(1);
                     } else MenuActivate();
@@ -3492,7 +3485,7 @@ void OnMouse(int button, int state_, int x, int y) {
                     settingsSel = r;
                     if (r == SETTINGS_ROWS - 1) SettingsBack();
                     else {
-                        // v1.88.2: the layout's explicit arrow action rects
+                        // the layout's explicit arrow action rects
                         if ((float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
                         else if ((float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) SettingsAdjust(1);
                     }
@@ -3507,7 +3500,7 @@ void OnMouse(int button, int state_, int x, int y) {
                     graphicsSel = r;
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
                     else {
-                        // v1.88.2: the layout's explicit arrow action rects
+                        // the layout's explicit arrow action rects
                         if ((float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) GraphicsAdjust(-1);
                         else if ((float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) GraphicsAdjust(1);
                     }
@@ -3515,7 +3508,7 @@ void OnMouse(int button, int state_, int x, int y) {
                 leftDown = false; dragging = false;
                 return;
             }
-            if (ui == UI_TESTS) { // v1.51
+            if (ui == UI_TESTS) {
                 int r = TestsRowAt(x, y);
                 if (r >= 0) { testsSel = r; TestsActivate(); }
                 leftDown = false; dragging = false;
@@ -3573,7 +3566,7 @@ void OnPassiveMotion(int x, int y) {
         float gy = (float)(winH - y);
         ShellLayout L = ComputeShellLayout(winW, winH, menuPage == MenuPage::Main ? 0 : 1);
         int target = -1;
-        if (menuPage == MenuPage::Main && MusicControlAt(L, (float)x, gy) >= 0) target = MAIN_MUSIC_STOP; // v1.91: hover focuses the switcher
+        if (menuPage == MenuPage::Main && MusicControlAt(L, (float)x, gy) >= 0) target = MAIN_MUSIC_STOP; // hover focuses the switcher
         else if (menuPage == MenuPage::Main && ShellCardAt(L, (float)x, gy) != -1) target = 0;
         else { int st = ShellStopAt(L, (float)x, gy); if (st >= 0) target = st; }
         if (target >= 0 && target != MenuSelRef()) { MenuSelRef() = target; glutPostRedisplay(); }
@@ -3589,12 +3582,12 @@ void OnPassiveMotion(int x, int y) {
         SettingsLayout L = ComputeSettingsLayout(winW, winH, 1);
         int r = PageRowAt(L, (float)x, (float)(winH - y));
         if (r >= 0 && r != graphicsSel) { graphicsSel = r; glutPostRedisplay(); }
-    } else if (ui == UI_TESTS) { // v1.51
+    } else if (ui == UI_TESTS) {
         int r = TestsRowAt(x, y);
         if (r >= 0 && r != testsSel) { testsSel = r; glutPostRedisplay(); }
     }
     if (ui == UI_GAME && !paused) {
-        if (promoPending) { // v1.89: the picker owns the pointer - the board's hover square must not move under it; picker hover clears when the pointer leaves
+        if (promoPending) { // the picker owns the pointer - the board's hover square must not move under it; picker hover clears when the pointer leaves
             PromoLayout P = ComputePromoLayout(winW, winH);
             int hov = -1;
             for (int i = 0; i < 4; i++) { int bx = P.CellX(i); if (x >= bx && x < bx + P.cell && y >= P.topY && y < P.topY + P.cell) hov = i; }
@@ -3614,7 +3607,7 @@ void OnMotion(int x, int y) {
         camThetaT -= (x - lastX) * 0.4f * CamFactor();
         camPhiT -= (y - lastY) * 0.4f * CamFactor();
         if (camPhiT < 10.0f) camPhiT = 10.0f;
-        float phiMax = settings.cine ? 40.0f : 85.0f; // cinematic stays low (v1.18)
+        float phiMax = settings.cine ? 40.0f : 85.0f; // cinematic stays low
         if (camPhiT > phiMax) camPhiT = phiMax;
         glutPostRedisplay();
     }
@@ -3622,7 +3615,7 @@ void OnMotion(int x, int y) {
 }
 
 void OnKeyboard(unsigned char key, int, int) {
-    if (ResConfirmActive()) { // v1.82: the confirmation is modal from the moment the transaction opens (verification included) - only Enter and Esc exist until it resolves
+    if (ResConfirmActive()) { // the confirmation is modal from the moment the transaction opens (verification included) - only Enter and Esc exist until it resolves
         if (key == 13 || key == '\r') ResConfirmAnswer(true);
         else if (key == 27) ResConfirmAnswer(false);
         return;
@@ -3638,10 +3631,10 @@ void OnKeyboard(unsigned char key, int, int) {
         return;
     }
     if (ui == UI_MENU) {
-        if (key == 27 && menuPage == MenuPage::NewGame) { menuPage = MenuPage::Main; glutPostRedisplay(); } // v1.86: this handler returns before the generic Escape handling, so the New Game page's Esc-to-main lives here explicitly (brief 9.1)
+        if (key == 27 && menuPage == MenuPage::NewGame) { menuPage = MenuPage::Main; glutPostRedisplay(); } // this handler returns before the generic Escape handling, so the New Game page's Esc-to-main lives here explicitly
         else if (key == 13 || key == ' ') MenuActivate();
         else if (tolower(key) == 'm') { if (!MusicToggle()) menuStatus = "music output did not respond"; else if (menuStatus == "music output did not respond") menuStatus.clear(); }
-        else if (tolower(key) == 'a' && menuPage == MenuPage::Main && mainMenuSel == MAIN_MUSIC_STOP) MusicAutoToggle(); // v1.91: A toggles auto-play while the switcher is focused
+        else if (tolower(key) == 'a' && menuPage == MenuPage::Main && mainMenuSel == MAIN_MUSIC_STOP) MusicAutoToggle(); // A toggles auto-play while the switcher is focused
         return;
     }
     if (ui == UI_SETTINGS) {
@@ -3654,7 +3647,7 @@ void OnKeyboard(unsigned char key, int, int) {
         else if (key == 13 || key == ' ') GraphicsActivate();
         return;
     }
-    if (ui == UI_TESTS) { // v1.51
+    if (ui == UI_TESTS) {
         if (key == 27) TestsBack();
         else if (key == 13 || key == ' ') TestsActivate();
         return;
@@ -3668,7 +3661,7 @@ void OnKeyboard(unsigned char key, int, int) {
         if (key == 13 || key == ' ') PauseActivate();
         return;
     }
-    if (tolower(key) == 'm') { if (!MusicToggle()) statusText = "Music output did not respond"; return; } // v1.91 review fix: statusText is the HUD's line - menuStatus is never drawn in game
+    if (tolower(key) == 'm') { if (!MusicToggle()) statusText = "Music output did not respond"; return; } // statusText is the HUD's line - menuStatus is never drawn in game
     if (key == '\t') { settings.panel = !settings.panel; SaveSettings(); glutPostRedisplay(); return; }
     if (tolower(key) == 'v') { settings.cine = !settings.cine; ApplyCinematic(); SaveSettings(); glutPostRedisplay(); return; }
     if (promoPending) {
@@ -3689,7 +3682,7 @@ void OnKeyboard(unsigned char key, int, int) {
     if (reviewing) {
         if (k == 'u') Undo();
         else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
-    else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); } // v1.41: a duplicated identical branch removed (review finding)
+    else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); }
         else if (k == 'f') { camThetaT += 180.0f; glutPostRedisplay(); }
         else if (k == 'n' && gameOver) Restart();
         return;
@@ -3731,7 +3724,7 @@ void OnKeyboard(unsigned char key, int, int) {
 }
 
 void OnSpecial(int key, int, int) {
-    if (ResConfirmActive() || ResNoticeActive()) return; // v1.82: modal - no special key (F11 included) acts during a confirmation/notice
+    if (ResConfirmActive() || ResNoticeActive()) return; // modal - no special key (F11 included) acts during a confirmation/notice
     KickTimer();
     if (key == GLUT_KEY_F11) { ToggleFullscreen(); return; }
     if (ui == UI_MENU) {
@@ -3769,7 +3762,7 @@ void OnSpecial(int key, int, int) {
         glutPostRedisplay();
         return;
     }
-    if (ui == UI_TESTS) { // v1.51: the selectable rows - arrows cycle them (three since v1.52)
+    if (ui == UI_TESTS) { // the selectable rows - arrows cycle them (three)
         if (key == GLUT_KEY_UP) testsSel = (testsSel + 2) % 3;
         else if (key == GLUT_KEY_DOWN) testsSel = (testsSel + 1) % 3;
         glutPostRedisplay();
@@ -3809,16 +3802,16 @@ void OnIdle() {
     // Watchdog: if the timer chain ever stalls (the Alt-Tab freeze),
     // restart it. A healthy chain ticks every ~16 ms and never trips this.
     KickTimer();
-    // v1.80: above the 60 cap, the 16 ms timer chain cannot post
-    // draws fast enough for DisplayAll's frame gate to admit them -
-    // the gate can only skip draws, never create them, so 120 and
-    // Unlimited used to sit at the chain's ~62 posts/s until input
-    // events posted extras (the owner's report: the rate only moved
-    // while the camera moved). Idle posts supply the missing draws:
-    // the gate still thins them to the 120 cap, and Unlimited draws
-    // continuously - the same pattern the benchmark's idle uses.
-    // Solo mode steps its frames deliberately and is left alone;
-    // bench mode never registers this callback at all.
+    // Above the 60 cap, the 16 ms timer chain cannot post draws
+    // fast enough for DisplayAll's frame gate to admit them - the
+    // gate can only skip draws, never create them, so 120 and
+    // Unlimited would sit at the chain's ~62 posts/s until input
+    // events posted extras (the rate only moved while the camera
+    // moved). Idle posts supply the missing draws: the gate still
+    // thins them to the 120 cap, and Unlimited draws continuously
+    // - the same pattern the benchmark's idle uses. Solo mode
+    // steps its frames deliberately and is left alone; bench mode
+    // never registers this callback at all.
     if (settings.fpscap != 0 && soloIdx < 0) glutPostRedisplay();
 }
 
@@ -3829,15 +3822,16 @@ void OnTimer(int gen) {
     float realDt = (lastTickMs == 0) ? 0.016f : (now - lastTickMs) / 1000.0f;
     float dt = realDt;
     if (dt > 0.1f) dt = 0.1f; // animation and camera keep the capped step
-    // v1.42: the chess clocks are charged the REAL elapsed time. The old
-    // code charged them the capped dt, so a 1.5 s AI think (which froze
-    // the timer chain) cost the AI only ~0.1 s of clock. A gap over ten
-    // seconds means the process was suspended, not play - it is not charged.
+    // The chess clocks are charged the REAL elapsed time.
+    // Charging them the capped dt instead would let a 1.5 s AI
+    // think (which froze the timer chain) cost the AI only
+    // ~0.1 s of clock. A gap over ten seconds means the process
+    // was suspended, not play - it is not charged.
     float clockDt = realDt > 10.0f ? 0.0f : realDt;
     lastTickMs = now;
-    MusicAutoPoll(now); // v1.91: the music auto-play rotation (a no-op while muted, off, or not yet due)
+    MusicAutoPoll(now); // the music auto-play rotation (a no-op while muted, off, or not yet due)
 
-    {   // camera easing: glide to the target (v1.11.2)
+    {   // camera easing: glide to the target
         float k = 1.0f - expf(-dt * 16.0f);
         camTheta += (camThetaT - camTheta) * k;
         camPhi += (camPhiT - camPhi) * k;
@@ -3851,20 +3845,20 @@ void OnTimer(int gen) {
         }
     }
     // With piece animation off, anim.active never runs - hand over
-    // to the AI directly, or it would wait forever (v1.7.1 fix).
+    // to the AI directly, or it would wait forever.
     if (!anim.active && aiAfterAnim) { aiAfterAnim = false; aiPending = true; aiWait = 0.0f; }
-    { int sid = CurrentSurfaceId(); if (sid != g_fadeSurface) { g_fadeSurface = sid; g_fadeStartMs = glutGet(GLUT_ELAPSED_TIME); } } // v1.89: the fade tracker notes the visible surface every tick
-    if (ui == UI_MENU && settings.uianim) camThetaT += dt * 5.0f; // v1.89: the menu's ambient drift is UI motion - frozen when animations are off
+    { int sid = CurrentSurfaceId(); if (sid != g_fadeSurface) { g_fadeSurface = sid; g_fadeStartMs = glutGet(GLUT_ELAPSED_TIME); } } // the fade tracker notes the visible surface every tick
+    if (ui == UI_MENU && settings.uianim) camThetaT += dt * 5.0f; // the menu's ambient drift is UI motion - frozen when animations are off
     if (capFlight.active) {
         capFlight.t += dt / capFlight.dur;
         if (capFlight.t >= 1.0f) capFlight.active = false;
         glutPostRedisplay();
     }
-    TestDriverTick(dt); // v1.51: the self-test driver observes the animation state this tick just settled
-    { static bool prevUiAnim = true; if (prevUiAnim && !settings.uianim) promoSpin = 0.0f; prevUiAnim = settings.uianim; } // v1.89.1 (review fix): switching off zeroes the spin phase, so the fixed per-piece angles ARE the phase - re-enabling resumes from them with no jump
-    if (settings.uianim) { promoSpin += dt * 50.0f; if (promoSpin > 360.0f) promoSpin -= 360.0f; } // v1.89: spin is UI motion - frozen (not advanced) when off
-    if (!promoPending) { promoHover = -1; promoHoverAmt[0] = promoHoverAmt[1] = promoHoverAmt[2] = promoHoverAmt[3] = 0; } // v1.89: picker state never outlives the picker
-    else for (int i = 0; i < 4; i++) { // v1.89: the hover raise eases toward its target (snaps when animations are off)
+    TestDriverTick(dt); // the self-test driver observes the animation state this tick just settled
+    { static bool prevUiAnim = true; if (prevUiAnim && !settings.uianim) promoSpin = 0.0f; prevUiAnim = settings.uianim; } // switching off zeroes the spin phase, so the fixed per-piece angles ARE the phase - re-enabling resumes from them with no jump
+    if (settings.uianim) { promoSpin += dt * 50.0f; if (promoSpin > 360.0f) promoSpin -= 360.0f; } // spin is UI motion - frozen (not advanced) when off
+    if (!promoPending) { promoHover = -1; promoHoverAmt[0] = promoHoverAmt[1] = promoHoverAmt[2] = promoHoverAmt[3] = 0; } // picker state never outlives the picker
+    else for (int i = 0; i < 4; i++) { // the hover raise eases toward its target (snaps when animations are off)
         float target = (i == promoHover) ? 1.0f : 0.0f;
         if (!settings.uianim) promoHoverAmt[i] = target;
         else { float d = target - promoHoverAmt[i], step = dt * 6.0f; promoHoverAmt[i] += d < -step ? -step : d > step ? step : d; }
@@ -3875,14 +3869,14 @@ void OnTimer(int gen) {
         if (state.wc <= 0.0f) { gameOver = true; gameResult = "0-1"; HintInvalidate(); statusText = "Time - Black wins on time"; Snd(2); }
         if (state.bc <= 0.0f) { gameOver = true; gameResult = "1-0"; HintInvalidate(); statusText = "Time - White wins on time"; Snd(2); }
     }
-    // v1.42: the AI thinks on its worker thread (engine.cpp). Thinking
-    // starts the moment the turn is owed - overlapping the move animation
-    // and the customary half-second pause - and the finished move is
-    // applied here, on the main thread, once both are done. The frame
-    // loop never blocks on the search.
+    // The AI thinks on its worker thread (engine.cpp). Thinking
+    // starts the moment the turn is owed - overlapping the move
+    // animation and the customary half-second pause - and the
+    // finished move is applied here, on the main thread, once
+    // both are done. The frame loop never blocks on the search.
     AIThinkService();
-    HintService(); // v1.84 (E3): a finished hint lands here, on the main thread, beside the AI's service
-    // v1.42.1: the think starts when the turn is OWED (aiAfterAnim counts),
+    HintService(); // a finished hint lands here, on the main thread, beside the AI's service
+    // The think starts when the turn is OWED (aiAfterAnim counts),
     // so the search genuinely overlaps the opponent's move animation; only
     // the APPLICATION of the move waits for the animation and the pause
     if (!reviewing && ui == UI_GAME && !paused && aiEnabled && !gameOver && state.wt == aiPlaysWhite
@@ -3906,8 +3900,8 @@ void OnTimer(int gen) {
 }
 
 void OnReshape(int w, int h) {
-    // v1.61 (audit): a minimised window can report a zero height on some
-    // window systems - never let a zero reach the projection's aspect
+    // a minimised window can report a zero height on some window
+    // systems - never let a zero reach the projection's aspect
     // division (SetTransformations also guards, defence in depth)
     UpdateUiScale(false);
     winW = w < 1 ? 1 : w;
