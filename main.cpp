@@ -394,8 +394,13 @@ static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton " STAUNTON_VERSION;
 // Windows-only; elsewhere a fullscreen resolution behaves as Native.
 
 static string gResStatus; // the last resolution problem, shown on the Resolution row until another choice succeeds
+static string gResNotice; // section 6: prominent dismissible overlay notice on refusal/revert
 static void ResSetStatus(const string& s) { gResStatus = s; glutPostRedisplay(); }
+static void ResSetFailure(const string& s) { gResStatus = s; gResNotice = s; glutPostRedisplay(); }
 const char* ResStatusText() { return gResStatus.c_str(); }
+bool ResNoticeActive() { return !gResNotice.empty() && !ResConfirmActive(); }
+const char* ResNoticeText() { return gResNotice.c_str(); }
+void ResNoticeDismiss() { if (!gResNotice.empty()) { gResNotice.clear(); glutPostRedisplay(); } }
 void RestoreAllDisplayModes(); // defined below; the atexit registration inside the Win32 block needs it early
 
 static void ResWindowedSizeFor(int& w, int& h); // below, after the monitor helpers
@@ -712,7 +717,7 @@ static void ResEnterRecovery(const string& dev, const ModeBuf& target) {
     gRecovery.target = target;
     gRecovery.nextTry = chrono::steady_clock::now() + chrono::seconds(1);
     gRecovery.refitOwed = true; // every current entry path is a fullscreen context (a row change, a fullscreen entry, a rollback, a Native restore) - the tick re-verifies the window is actually fullscreen before arming anything
-    ResSetStatus(RES_RECOVERY_STATUS);
+    ResSetFailure(RES_RECOVERY_STATUS);
 }
 static void ResRecoveryTick() {
     if (!gRecovery.active) return;
@@ -767,7 +772,7 @@ struct ResTx {
     int oldResw = 0, oldResh = 0;         // the preference as it was when the transaction opened
     int oldConfW = 0, oldConfH = 0, oldConfBpp = 0, oldConfRate = 0; string oldConfMon; // the record as it was, for the failed-save rollback
     int refitStage = 0; bool refitCalled = false; // 0 LEAVE, 1 RESIZE, 2 ENTER - each issues its call once and completes on observed state
-    chrono::steady_clock::time_point refitDeadline, verifyDeadline, deadline;
+    chrono::steady_clock::time_point refitDeadline, refitStageStart, verifyDeadline, deadline;
     string pendingStatus; // TK_FINISH: the failure wording to show once the window has caught up ("" = stay silent, e.g. an Esc rollback)
 #ifdef _WIN32
     ModeBuf prevMode; bool prevValid = false; // the mode active immediately before this transaction (captured before the changing call - mandatory, plan 2.7)
@@ -823,7 +828,7 @@ static void ResFinishComplete() {
     gFsModeApplied = gTx.prevValid; // borrowed at arming
     string st = gTx.pendingStatus;
     gTx.state = RTX_NONE;
-    if (!st.empty()) ResSetStatus(st); else gResStatus.clear();
+    if (!st.empty()) ResSetFailure(st); else { gResStatus.clear(); gResNotice.clear(); }
     glutPostRedisplay();
 }
 
@@ -855,7 +860,7 @@ static void ResFinishFail(const string& failKind) {
     gFsDevice = gTx.device;
     gFsModeApplied = gTx.prevValid; // borrowed at arming
     gTx.state = RTX_NONE;
-    ResSetStatus(buf);
+    ResSetFailure(buf);
     glutPostRedisplay();
 }
 
@@ -983,8 +988,27 @@ void ResConfirmFramePresented() {
 // the design assumes no synchronous behaviour from any FreeGLUT build.
 // At a cold start the window is windowed, so LEAVE is satisfied
 // immediately and no exit event is ever waited for.
+static void ResLogFitFail(const char* where, int stage) {
+    HWND hwnd = GameHwnd();
+    RECT cr{0,0,0,0}; POINT tl{0,0}, br{0,0};
+    MONITORINFOEXA mi; mi.cbSize = sizeof(mi); memset(&mi.rcMonitor, 0, sizeof(mi.rcMonitor)); mi.szDevice[0] = 0;
+    if (hwnd) {
+        GetClientRect(hwnd, &cr); tl = {cr.left, cr.top}; br = {cr.right, cr.bottom};
+        ClientToScreen(hwnd, &tl); ClientToScreen(hwnd, &br);
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if (mon) GetMonitorInfoA(mon, &mi);
+    }
+    int gw = glutGet(GLUT_WINDOW_WIDTH), gh = glutGet(GLUT_WINDOW_HEIGHT), fs = glutGet(GLUT_FULL_SCREEN);
+    fprintf(stderr, "[res-fit-fail] %s stage=%d target=%dx%d win=%dx%d glut=%dx%d fs=%d client=(%ld,%ld,%ld,%ld) mon=(%ld,%ld,%ld,%ld) dev=%s/%s\n",
+            where, stage, gTx.w, gTx.h, winW, winH, gw, gh, fs,
+            tl.x, tl.y, br.x, br.y, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom,
+            gTx.szDevice.c_str(), mi.szDevice);
+    fflush(stderr);
+}
+
 static void ResRefitTick() {
     if (chrono::steady_clock::now() > gTx.refitDeadline) {
+        ResLogFitFail("refit_timeout", gTx.refitStage);
         if (gTx.kind == TK_FINISH) { ResFinishFail("fit"); return; } // the mode is already correct; only the window failed to catch up
         ResTxFail("fit");
         return;
@@ -993,8 +1017,17 @@ static void ResRefitTick() {
         if (glutGet(GLUT_FULL_SCREEN) == 0) { gTx.refitStage = 1; gTx.refitCalled = false; }
         else if (!gTx.refitCalled) { glutLeaveFullScreen(); gTx.refitCalled = true; }
     } else if (gTx.refitStage == 1) { // RESIZE
-        if (!gTx.refitCalled) { glutReshapeWindow(gTx.w, gTx.h); gTx.refitCalled = true; }
-        else if (winW == gTx.w && winH == gTx.h) { gTx.refitStage = 2; gTx.refitCalled = false; }
+        if (!gTx.refitCalled) {
+            glutReshapeWindow(gTx.w, gTx.h);
+            gTx.refitCalled = true;
+            gTx.refitStageStart = chrono::steady_clock::now();
+        } else if ((winW == gTx.w && winH == gTx.h) ||
+                   chrono::steady_clock::now() - gTx.refitStageStart > chrono::milliseconds(150)) {
+            // FreeGLUT's bordered glutReshapeWindow can land off by a few non-client DPI pixels
+            // (e.g. 1602x908 at 1600x900) when a mode switch changes scaling; advance to ENTER
+            // so glutFullScreen strips borders and ResVerifyNow proves the exact fullscreen size.
+            gTx.refitStage = 2; gTx.refitCalled = false;
+        }
     } else { // ENTER
         if (glutGet(GLUT_FULL_SCREEN) == 1) {
             // v1.84.1 (review finding 4): EVERY kind, FINISH included,
@@ -1049,6 +1082,7 @@ void ResConfirmTick() {
             else gTx.state = RTX_ARMED; // the prompt may arm; the countdown starts at its presentation
         }
         else if (chrono::steady_clock::now() > gTx.verifyDeadline) {
+            if (failKind == "fit") ResLogFitFail("verify_timeout", -1);
             if (gTx.kind == TK_FINISH) { ResFinishFail(failKind); return; }
             ResTxFail(failKind);
         }
@@ -1099,36 +1133,37 @@ enum ResTxOpen { TXO_REFUSED, TXO_STARTED, TXO_RECOVERY };
 // the previous mode intact - otherwise the recovery state opens with
 // the pending-previous retained (guardrail A).
 static ResTxOpen ResOpenModeTx(ResTxKind kind, int w, int h) {
-    if (gRecovery.active) { ResSetStatus(RES_RECOVERY_STATUS); return TXO_REFUSED; }
+    gResNotice.clear();
+    if (gRecovery.active) { ResSetFailure(RES_RECOVERY_STATUS); return TXO_REFUSED; }
     if (gTx.state != RTX_NONE) return TXO_REFUSED; // defensive - the modal input gate already prevents a second open
     string dev; ResMonitorInfo info;
-    if (!ResResolveDevice(dev, info)) { ResSetStatus("Could not identify the display - resolution unchanged."); return TXO_REFUSED; }
+    if (!ResResolveDevice(dev, info)) { ResSetFailure("Could not identify the display - resolution unchanged."); return TXO_REFUSED; }
     int cw = 0, ch = 0;
     if (ResCeilingDims(dev, info, cw, ch) && (w > cw || h > ch)) {
         char buf[160]; snprintf(buf, sizeof(buf), "%dx%d is larger than your display's %dx%d - not available.", w, h, cw, ch);
-        ResSetStatus(buf);
+        ResSetFailure(buf);
         return TXO_REFUSED;
     }
     ModeBuf cand; int bpp = 0, rateId = 0;
     if (!ResFindCandidate(dev, w, h, cand, bpp, rateId)) {
         char buf[128]; snprintf(buf, sizeof(buf), "%dx%d is not offered by your display.", w, h);
-        ResSetStatus(buf);
+        ResSetFailure(buf);
         return TXO_REFUSED;
     }
     bool confirmed = ResRecordMatches(info.monId, w, h, bpp, rateId);
     ModeBuf prev; // the mandatory captures, BEFORE the changing call (plan 2.7)
-    if (!ResCaptureOriginal(dev) || !ResCaptureCurrent(dev, prev)) { ResSetStatus("Could not record your current resolution - unchanged."); return TXO_REFUSED; }
+    if (!ResCaptureOriginal(dev) || !ResCaptureCurrent(dev, prev)) { ResSetFailure("Could not record your current resolution - unchanged."); return TXO_REFUSED; }
     ResRegisterAtexit(); // v1.84.1 (review finding 3): the safeguard arms as soon as the session-original exists - BEFORE any call that might change the display, so even an uncertain failed apply carries the same ultimate restoration protection as a successful one
     ModeBuf apply = cand;
     if (!ResTestMode(dev, apply)) {
         char buf[128]; snprintf(buf, sizeof(buf), "Your display refused %dx%d.", w, h);
-        ResSetStatus(buf);
+        ResSetFailure(buf);
         return TXO_REFUSED;
     }
     if (!ResApplyModeRaw(dev, apply)) {
         if (ResReadbackMatches(prev, ResReadCurrent(dev))) {
             char buf[128]; snprintf(buf, sizeof(buf), "Your display refused %dx%d.", w, h);
-            ResSetStatus(buf);
+            ResSetFailure(buf);
             return TXO_REFUSED;
         }
         ResEnterRecovery(dev, prev);
@@ -1151,21 +1186,22 @@ static ResTxOpen ResOpenModeTx(ResTxKind kind, int w, int h) {
 // - only the countdown is skipped. The (0,0) save happens last, at
 // commit; its failure rolls back to the pending-previous.
 static void ResBeginNativeTx() {
+    gResNotice.clear();
     if (!gFsModeApplied) { // the desktop already runs its original mode - preference bookkeeping only
         int ow = settings.resw, oh = settings.resh;
         settings.resw = 0; settings.resh = 0;
-        if (!SaveSettings()) { settings.resw = ow; settings.resh = oh; ResSetStatus("Could not save - resolution unchanged."); return; }
+        if (!SaveSettings()) { settings.resw = ow; settings.resh = oh; ResSetFailure("Could not save - resolution unchanged."); return; }
         gResStatus.clear();
         return;
     }
-    if (gRecovery.active) { ResSetStatus(RES_RECOVERY_STATUS); return; }
+    if (gRecovery.active) { ResSetFailure(RES_RECOVERY_STATUS); return; }
     if (gTx.state != RTX_NONE) return;
     string dev = gFsDevice;
     auto it = gOrigModes.find(dev);
-    if (it == gOrigModes.end()) { ResSetStatus("Could not restore your display's original resolution."); return; } // unreachable under mandatory capture - and never permission to proceed as if nothing were owed
+    if (it == gOrigModes.end()) { ResSetFailure("Could not restore your display's original resolution."); return; } // unreachable under mandatory capture - and never permission to proceed as if nothing were owed
     ModeBuf orig = it->second;
     ModeBuf prev;
-    if (!ResCaptureCurrent(dev, prev)) { ResSetStatus("Could not record your current resolution - unchanged."); return; }
+    if (!ResCaptureCurrent(dev, prev)) { ResSetFailure("Could not record your current resolution - unchanged."); return; }
     ResRegisterAtexit(); // v1.84.1 (review finding 3): armed before the restore attempt, not only after it succeeds
     if (!ResTryRestoreChecked(dev, orig)) { ResEnterRecovery(dev, orig); return; } // the restoration itself failed: the recovery target IS the session-original (A2)
     gTx = ResTx();
@@ -1205,7 +1241,7 @@ void ResApplyChoice(int w, int h) {
     if (!SaveSettings()) {
         settings.resw = ow; settings.resh = oh;
         ResWindowedSizeFor(cw, ch); glutReshapeWindow(cw, ch);
-        ResSetStatus("Could not save the resolution - reverted.");
+        ResSetFailure("Could not save the resolution - reverted.");
     } else gResStatus.clear();
 }
 
@@ -1235,15 +1271,15 @@ static bool ResLeaveFullscreenMode() {
     if (!gFsModeApplied) {
         if (gRecovery.active) {
             ResRecoveryTick();
-            if (gRecovery.active) { ResSetStatus("Could not restore your display resolution - still fullscreen. Try again."); return false; }
+            if (gRecovery.active) { ResSetFailure("Could not restore your display resolution - still fullscreen. Try again."); return false; }
         }
         return true;
     }
     auto it = gOrigModes.find(gFsDevice);
-    if (it == gOrigModes.end()) { ResSetStatus("Could not restore your display resolution - still fullscreen. Try again."); return false; }
+    if (it == gOrigModes.end()) { ResSetFailure("Could not restore your display resolution - still fullscreen. Try again."); return false; }
     if (gRecovery.active && gRecovery.device == gFsDevice) ResRecoveryTick(); // one immediate retry of an outstanding recovery target before the leave's own restore
     ModeBuf orig = it->second;
-    if (!ResTryRestoreChecked(gFsDevice, orig)) { ResSetStatus("Could not restore your display resolution - still fullscreen. Try again."); return false; }
+    if (!ResTryRestoreChecked(gFsDevice, orig)) { ResSetFailure("Could not restore your display resolution - still fullscreen. Try again."); return false; }
     gFsModeApplied = false;
     if (gRecovery.active && gRecovery.device == gFsDevice) gRecovery.active = false; // the desktop is home at its session-original - the recovery's purpose is fulfilled
 #endif
@@ -1276,17 +1312,86 @@ static void ResCappedSize(int wantW, int wantH, int& outW, int& outH, bool start
     if (outW < 200) outW = 200;
     if (outH < 200) outH = 200;
 }
+static float g_uiScale = 1.0f;
+
+static float QueryMonitorUiScale(bool startup) {
+#ifdef _WIN32
+    UINT dpi = 96;
+    HWND hwnd = startup ? NULL : GameHwnd();
+    if (hwnd) {
+        HMODULE user32 = GetModuleHandleA("user32.dll");
+        if (user32) {
+            typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
+            PFN_GetDpiForWindow pGetDpi = (PFN_GetDpiForWindow)GetProcAddress(user32, "GetDpiForWindow");
+            if (pGetDpi) {
+                UINT d = pGetDpi(hwnd);
+                if (d > 0) dpi = d;
+            }
+        }
+    }
+    if (dpi == 96) {
+        POINT pt; pt.x = 100; pt.y = 100;
+        HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                            : MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        bool gotMonDpi = false;
+        if (mon) {
+            HMODULE shcore = GetModuleHandleA("shcore.dll");
+            bool loaded = false;
+            if (!shcore) { shcore = LoadLibraryA("shcore.dll"); loaded = (shcore != NULL); }
+            if (shcore) {
+                typedef HRESULT (WINAPI *PFN_GetDpiForMonitor)(HMONITOR, int, UINT*, UINT*);
+                PFN_GetDpiForMonitor pMonDpi = (PFN_GetDpiForMonitor)GetProcAddress(shcore, "GetDpiForMonitor");
+                UINT dx = 0, dy = 0;
+                if (pMonDpi && SUCCEEDED(pMonDpi(mon, 0, &dx, &dy)) && dx > 0) {
+                    dpi = dx;
+                    gotMonDpi = true;
+                }
+                if (loaded) FreeLibrary(shcore);
+            }
+        }
+        if (!gotMonDpi) {
+            HMODULE gdi32 = GetModuleHandleA("gdi32.dll");
+            bool loadedGdi = false;
+            if (!gdi32) { gdi32 = LoadLibraryA("gdi32.dll"); loadedGdi = (gdi32 != NULL); }
+            if (gdi32) {
+                typedef int (WINAPI *PFN_GetDeviceCaps)(HDC, int);
+                PFN_GetDeviceCaps pCaps = (PFN_GetDeviceCaps)GetProcAddress(gdi32, "GetDeviceCaps");
+                HDC dc = pCaps ? GetDC(NULL) : NULL;
+                if (dc) {
+                    int lx = pCaps(dc, LOGPIXELSX);
+                    if (lx > 0) dpi = (UINT)lx;
+                    ReleaseDC(NULL, dc);
+                }
+                if (loadedGdi) FreeLibrary(gdi32);
+            }
+        }
+    }
+    if (dpi < 96) dpi = 96;
+    if (dpi > 480) dpi = 480;
+    return (float)dpi / 96.0f;
+#else
+    (void)startup;
+    return 1.0f;
+#endif
+}
+
+float UiScale() { return g_uiScale; }
+void UpdateUiScale(bool startup) { g_uiScale = QueryMonitorUiScale(startup); }
+
 static void ResWindowedSizeFor(int& w, int& h) {
-    int wantW = settings.resw > 0 ? settings.resw : 700, wantH = settings.resh > 0 ? settings.resh : 700;
+    int defSz = (int)lroundf(700.0f * QueryMonitorUiScale(false));
+    int wantW = settings.resw > 0 ? settings.resw : defSz, wantH = settings.resh > 0 ? settings.resh : defSz;
     ResCappedSize(wantW, wantH, w, h, false);
 }
 static void ResInitialWindowSize(int& w, int& h) {
-    int wantW = settings.resw > 0 ? settings.resw : 700, wantH = settings.resh > 0 ? settings.resh : 700;
+    int defSz = (int)lroundf(700.0f * QueryMonitorUiScale(true));
+    int wantW = settings.resw > 0 ? settings.resw : defSz, wantH = settings.resh > 0 ? settings.resh : defSz;
     ResCappedSize(wantW, wantH, w, h, true);
 }
 bool ResWindowedCapped() {
     if (fullscreenOn) return false;
-    int wantW = settings.resw > 0 ? settings.resw : 700, wantH = settings.resh > 0 ? settings.resh : 700;
+    int defSz = (int)lroundf(700.0f * QueryMonitorUiScale(false));
+    int wantW = settings.resw > 0 ? settings.resw : defSz, wantH = settings.resh > 0 ? settings.resh : defSz;
     int w, h; ResCappedSize(wantW, wantH, w, h, false);
     return w != wantW || h != wantH;
 }
@@ -2282,7 +2387,7 @@ void DisplayAll() {
         if (paused) DrawPause();
     }
     bool resOverlayDrawn = ResConfirmPhase() == 2; // v1.83: the prompt draws only once the mode is verified (phases: 1 = refit/checking - the row label carries that stage - 2 = awaiting the answer)
-    if (resOverlayDrawn) DrawResConfirmOverlay();
+    if (resOverlayDrawn || ResNoticeActive()) DrawResConfirmOverlay();
     glutSwapBuffers();
     if (resOverlayDrawn) ResConfirmFramePresented(); // the countdown starts at presentation (post-swap), never at the draw call
 }
@@ -2299,11 +2404,13 @@ void InitGraphics(int argc, char** argv) {
     glutInit(&argc, argv);
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     LoadSettings(); // v1.82 phase 1: parse only, GL-independent - the saved windowed size and the bench request must be known BEFORE the window exists (the two-phase split; phase 2 runs below where this call used to sit)
+    UpdateUiScale(true);
     int initW = 700, initH = 700;
-    if (!settings.bench) ResInitialWindowSize(initW, initH); // the loaded preference, work-area capped; Native keeps 700x700, and a bench run always starts 700x700 (plan section 6)
+    if (!settings.bench) ResInitialWindowSize(initW, initH); // the loaded preference, work-area capped; Native scales by UiScale(), and a bench run always starts 700x700 (plan section 6)
     glutInitWindowSize(initW, initH);
     glutInitWindowPosition(100, 100);
     glutCreateWindow(STAUNTON_WINDOW_TITLE);
+    UpdateUiScale(false);
     glutCloseFunc(ShutdownGame); // v1.42.1's AI shutdown, extended by v1.82: the window X also restores any display mode Staunton changed
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
@@ -2672,7 +2779,33 @@ void InitGraphics(int argc, char** argv) {
     glutMainLoop();
 }
 
+#ifdef _WIN32
+static void EnableDpiAwareness() {
+    HMODULE user32 = GetModuleHandleA("user32.dll");
+    if (user32) {
+        typedef BOOL (WINAPI *PFN_SetDpiCtx)(HANDLE);
+        PFN_SetDpiCtx pSetCtx = (PFN_SetDpiCtx)GetProcAddress(user32, "SetProcessDpiAwarenessContext");
+        if (pSetCtx && pSetCtx((HANDLE)(LONG_PTR)-4)) return; // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    }
+    HMODULE shcore = LoadLibraryA("shcore.dll");
+    if (shcore) {
+        typedef HRESULT (WINAPI *PFN_SetDpiAware)(int);
+        PFN_SetDpiAware pSetAware = (PFN_SetDpiAware)GetProcAddress(shcore, "SetProcessDpiAwareness");
+        if (pSetAware && SUCCEEDED(pSetAware(2))) { FreeLibrary(shcore); return; } // PROCESS_PER_MONITOR_DPI_AWARE
+        FreeLibrary(shcore);
+    }
+    if (user32) {
+        typedef BOOL (WINAPI *PFN_SetAwareOld)(void);
+        PFN_SetAwareOld pOld = (PFN_SetAwareOld)GetProcAddress(user32, "SetProcessDPIAware");
+        if (pOld) pOld();
+    }
+}
+#endif
+
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    EnableDpiAwareness();
+#endif
     srand((unsigned)time(0));
     InitGraphics(argc, argv);
     return 0;

@@ -364,10 +364,15 @@ int ResConfirmSecondsLeft();
 void ResConfirmFramePresented(); // DisplayAll reports the swap of a frame that drew the overlay - the countdown starts at presentation, not at the draw call
 void ResConfirmTick(); // DisplayAll drives the verification deadline and the countdown timeout here
 const char* ResStatusText(); // the last resolution problem, for the row's description ("" when none)
+bool ResNoticeActive();
+const char* ResNoticeText();
+void ResNoticeDismiss();
 bool ResIsConfirmed(int w, int h); // v1.83: the stored confirmation record matches this size on the current monitor (the one rule, shared by the row text and the apply paths)
 bool ResModeOffered(int w, int h); // v1.83: the current display enumerates a usable mode at this size
 bool ResAboveCeiling(int w, int h, int& ceilW, int& ceilH); // v1.83: the size exceeds the monitor's preferred physical mode (or its fallback ceiling) - refused in fullscreen, by name
 bool ResWindowedCapped(); // the stored windowed size does not fit the current monitor's work area
+float UiScale();
+void UpdateUiScale(bool startup = false);
 void ShutdownGame(); // display restoration, then AIThinkShutdown - every exit path and the window close go through it
 void DrawResConfirmOverlay(); // ui.cpp: the modal confirmation prompt, drawn over everything
 void MapSizeOverrideClear(); // v1.72: an explicit mapsize change (Graphics row / preset) ends the STAUNTON_MAPSIZE session override

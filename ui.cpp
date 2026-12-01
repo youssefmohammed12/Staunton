@@ -1278,7 +1278,7 @@ static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
     else { firstRow = h - 148 * s; regionBottom = 156 * s; }
     L.regionBottom = regionBottom;
     L.mode = (kind == 1 && w >= 840 * s) ? 1 : 0;
-    L.meterOff = (L.mode == 1) ? 155 * s : 120 * s;
+    L.meterOff = (L.mode == 1) ? 185 * s : 135 * s;
     if (L.mode == 1) {
         L.textSize = 17;
         L.bandOff = 0.32f * L.textSize * s;
@@ -1536,9 +1536,19 @@ static void ValidateSettingsLayout() {
         settings.shadows = sh; settings.sceneshadow = ss; settings.boarddetail = bd; settings.aniso = anv[an];
         settings.quality = qv[iter % 3]; settings.mapsize = szv[iter % 4]; settings.fpscap = iter % 3;
         settings.anim = iter % 2; settings.perf = (iter / 2) % 2; settings.cine = (iter / 4) % 2;
-        settings.resw = iter % 3 == 0 ? 0 : iter % 3 == 1 ? 1280 : 1536; settings.resh = iter % 3 == 0 ? 0 : iter % 3 == 1 ? 720 : 864;
-        for (int i = 0; i < GRAPHICS_ROWS; i++) { addParts(GraphicsRowLabel(i)); addDesc(i); }
+        for (int i = 0; i < GRAPHICS_ROWS; i++) {
+            if (i == 8) continue; // Resolution depends only on (resw, resh), tested once per size below
+            addParts(GraphicsRowLabel(i)); addDesc(i);
+        }
     }
+    for (int ri = 0; ri < 3; ri++) {
+        settings.resw = ri == 0 ? 0 : ri == 1 ? 1280 : 1536;
+        settings.resh = ri == 0 ? 0 : ri == 1 ? 720 : 864;
+        addParts(GraphicsRowLabel(8));
+        addDesc(8);
+    }
+    sort(parts.begin(), parts.end());
+    parts.erase(unique(parts.begin(), parts.end()), parts.end());
     // the resolution transaction's descriptions cannot be fixtured
     // (they need a live mode switch) - their texts are measured as
     // literals, in the sizes the ladder can produce
@@ -2040,19 +2050,22 @@ static void ValidatePhase4() {
 // v1.88: the text is UIText and all geometry comes from the layout.
 static void DrawMeter(const SettingsLayout& L, float cx, const char* label, int level, const char* note, bool isCost = false) {
     float s = L.s;
-    float x0 = cx - 60 * s;
-    float totalW = 4 * L.meterBlockPitch + L.meterBlockW;
     static const char* lvlText[6] = {"None", "Minimal", "Low", "Medium", "High", "Heavy"};
     int li = level < 0 ? 0 : level > 5 ? 5 : level;
+    float labelW = UITextWidth(label, 11, 1);
+    float lw = UITextWidth(lvlText[li], 11, 1);
+    float blocksW = 4 * L.meterBlockPitch + L.meterBlockW;
+    float rowW = labelW + 14 * s + lw;
+    if (blocksW > rowW) rowW = blocksW;
+    float x0 = cx - rowW * 0.5f;
     UITextDraw(x0, L.meterLabelBase, 11, 1, 0.68f, 0.70f, 0.64f, 1.0f, label);
-    float lw = UITextWidth(lvlText[li], 11, 0);
     float tr = 0.88f, tg = 0.72f, tb = 0.38f;
     if (isCost) {
         if (li <= 1) { tr = 0.42f; tg = 0.82f; tb = 0.54f; }
         else if (li <= 3) { tr = 0.92f; tg = 0.70f; tb = 0.32f; }
         else { tr = 0.92f; tg = 0.40f; tb = 0.34f; }
     }
-    UITextDraw(x0 + totalW - lw, L.meterLabelBase, 11, 1, tr, tg, tb, 1.0f, lvlText[li]);
+    UITextDraw(x0 + rowW - lw, L.meterLabelBase, 11, 1, tr, tg, tb, 1.0f, lvlText[li]);
     for (int b = 0; b < 5; b++) {
         float bx = x0 + b * L.meterBlockPitch;
         if (b < level) UIRoundRectFill(bx, L.meterBlockY, bx + L.meterBlockW, L.meterBlockY + L.meterBlockH, 3.0f * s, tr, tg, tb, 0.95f);
@@ -2060,7 +2073,7 @@ static void DrawMeter(const SettingsLayout& L, float cx, const char* label, int 
     }
     if (note && note[0]) {
         float nw = UITextWidth(note, 11, 0);
-        float px0 = x0 + totalW + 10 * s, px1 = px0 + nw + 12 * s;
+        float px0 = x0 + blocksW + 10 * s, px1 = px0 + nw + 12 * s;
         float py0 = L.meterBlockY - 3 * s, py1 = L.meterBlockY + L.meterBlockH + 3 * s;
         UIRoundRectFill(px0, py0, px1, py1, 4.0f * s, 0.16f, 0.17f, 0.16f, 0.85f);
         UIRoundRectBorder(px0, py0, px1, py1, 4.0f * s, 0.90f, 0.86f, 0.75f, 0.16f);
@@ -2770,12 +2783,51 @@ static int ResConfirmHit(const ResConfirmLayout& L, float mx, float gy) {
 
 static int resConfirmHover = -1;
 
+static bool ResNoticeOkHit(float mx, float gy, int lineCount) {
+    float cx = winW / 2.0f, cy = winH / 2.0f, s = winH / 700.0f;
+    float ph = 156.0f * s + (lineCount > 1 ? (float)(lineCount - 1) * 18.0f * s : 0.0f);
+    float y0 = cy - ph / 2, btnW = 166.0f * s, btnH = 36.0f * s;
+    float bx0 = cx - btnW / 2, bx1 = cx + btnW / 2, by0 = y0 + 22.0f * s, by1 = by0 + btnH;
+    return mx >= bx0 && mx <= bx1 && gy >= by0 && gy <= by1;
+}
+
 void DrawResConfirmOverlay() {
     // v1.82: the modal fullscreen-resolution confirmation, drawn over
     // everything (DisplayAll calls it last, right before the swap; the
     // countdown starts only once a frame carrying this has been swapped).
     int phase = ResConfirmPhase();
-    if (!phase) { resConfirmHover = -1; return; }
+    if (!phase) {
+        if (!ResNoticeActive()) { resConfirmHover = -1; return; }
+        BeginOverlay();
+        Veil(0.72f);
+        float cx = winW / 2.0f, cy = winH / 2.0f, s = winH / 700.0f;
+        vector<string> lines;
+        WrapSubtitleLines(ResNoticeText(), winW, winH, lines);
+        if (lines.empty()) lines.push_back(ResNoticeText());
+        float pw = 460.0f * s, ph = 156.0f * s + (lines.size() > 1 ? (float)(lines.size() - 1) * 18.0f * s : 0.0f);
+        float x0 = cx - pw / 2, x1 = cx + pw / 2, y0 = cy - ph / 2, y1 = cy + ph / 2;
+        UIRoundPlate(x0, y0, x1, y1, 12.0f * s, 0.90f, 0.24f, s);
+        UITextDrawCentered(cx, y1 - 38.0f * s, 22, 1, 0.98f, 0.95f, 0.85f, 1.0f, "Resolution Notice");
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.85f, 0.68f, 0.35f, 0.22f);
+        glBegin(GL_LINES);
+            glVertex2f(x0 + 28 * s, y1 - 52 * s); glVertex2f(x1 - 28 * s, y1 - 52 * s);
+        glEnd();
+        glDisable(GL_BLEND);
+        for (size_t i = 0; i < lines.size(); i++)
+            UITextDrawCentered(cx, y1 - 78.0f * s - (float)i * 18.0f * s, 14, 0, 0.90f, 0.88f, 0.82f, 1.0f, lines[i].c_str());
+        float btnW = 166.0f * s, btnH = 36.0f * s;
+        float bx0 = cx - btnW / 2, bx1 = cx + btnW / 2, by0 = y0 + 22.0f * s, by1 = by0 + btnH;
+        bool hov = (resConfirmHover == 0);
+        UIRoundRectGradV(bx0, by0, bx1, by1, 7.0f * s,
+                         hov ? 0.86f : 0.74f, hov ? 0.68f : 0.56f, hov ? 0.34f : 0.26f, hov ? 0.55f : 0.40f,
+                         hov ? 0.72f : 0.60f, hov ? 0.54f : 0.44f, hov ? 0.24f : 0.18f, hov ? 0.48f : 0.32f);
+        UIRoundRectBorder(bx0, by0, bx1, by1, 7.0f * s, 0.95f, 0.78f, 0.40f, hov ? 0.95f : 0.65f);
+        UITextDrawCentered(cx, by0 + 12.0f * s, 15, 1, 0.98f, 0.96f, 0.90f, 1.0f, "OK (Enter)");
+        EndOverlay();
+        return;
+    }
     BeginOverlay();
     Veil(0.72f);
     float cx = winW / 2.0f, cy = winH / 2.0f, s = winH / 700.0f;
@@ -3365,6 +3417,18 @@ void OnMouse(int button, int state_, int x, int y) {
         }
         return;
     }
+    if (ResNoticeActive()) {
+        leftDown = false; dragging = false;
+        if (button == GLUT_LEFT_BUTTON && state_ == GLUT_UP) {
+            vector<string> lines;
+            WrapSubtitleLines(ResNoticeText(), winW, winH, lines);
+            if (ResNoticeOkHit((float)x, (float)(winH - y), (int)lines.size())) {
+                resConfirmHover = -1;
+                ResNoticeDismiss();
+            }
+        }
+        return;
+    }
     KickTimer();
     if (button == 3 && state_ == GLUT_DOWN) {
         camDistT -= 1.0f * CamFactor(); if (camDistT < 6.0f) camDistT = 6.0f;
@@ -3495,6 +3559,13 @@ void OnPassiveMotion(int x, int y) {
         }
         return;
     }
+    if (ResNoticeActive()) {
+        vector<string> lines;
+        WrapSubtitleLines(ResNoticeText(), winW, winH, lines);
+        int hov = ResNoticeOkHit((float)x, (float)(winH - y), (int)lines.size()) ? 0 : -1;
+        if (hov != resConfirmHover) { resConfirmHover = hov; glutPostRedisplay(); }
+        return;
+    }
     int r;
     if (ui == UI_MENU) {
         float gy = (float)(winH - y);
@@ -3552,6 +3623,10 @@ void OnKeyboard(unsigned char key, int, int) {
     if (ResConfirmActive()) { // v1.82: the confirmation is modal from the moment the transaction opens (verification included) - only Enter and Esc exist until it resolves
         if (key == 13 || key == '\r') ResConfirmAnswer(true);
         else if (key == 27) ResConfirmAnswer(false);
+        return;
+    }
+    if (ResNoticeActive()) {
+        if (key == 13 || key == '\r' || key == 27 || key == ' ') { resConfirmHover = -1; ResNoticeDismiss(); }
         return;
     }
     KickTimer();
@@ -3654,7 +3729,7 @@ void OnKeyboard(unsigned char key, int, int) {
 }
 
 void OnSpecial(int key, int, int) {
-    if (ResConfirmActive()) return; // v1.82: modal - no special key (F11 included) acts during a confirmation
+    if (ResConfirmActive() || ResNoticeActive()) return; // v1.82: modal - no special key (F11 included) acts during a confirmation/notice
     KickTimer();
     if (key == GLUT_KEY_F11) { ToggleFullscreen(); return; }
     if (ui == UI_MENU) {
@@ -3832,6 +3907,7 @@ void OnReshape(int w, int h) {
     // v1.61 (audit): a minimised window can report a zero height on some
     // window systems - never let a zero reach the projection's aspect
     // division (SetTransformations also guards, defence in depth)
+    UpdateUiScale(false);
     winW = w < 1 ? 1 : w;
     winH = h < 1 ? 1 : h;
     glViewport(0, 0, winW, winH);
