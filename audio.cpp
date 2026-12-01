@@ -618,8 +618,10 @@ static void MusSaveAfterSwitch() {
 // not: a deferred switch is a committed player request, not a
 // rotation. Its save is persisted like a rotation's; a deferred
 // MANUAL switch that fails on execution is reported with the
-// manual path's own strings, on the menu status line (the
-// request came from the menu, and every menu page renders it).
+// manual path's own strings, on the status line of the screen
+// active when it lands - the request came from the menu, but
+// the player may have entered a game since, and the game HUD
+// never draws menuStatus (v1.91.1 review fix).
 static void MusServicePending(int nowMs) {
 #ifdef _WIN32
     if (g_MusPendingTrack < 0) return;
@@ -630,12 +632,18 @@ static void MusServicePending(int nowMs) {
     MusSwitchResult r = MusSwitchInternal(target, manual, true); // force: the age judgement was made just above, on this poll's clock
     if (r == MusSwitchResult::Switched) { MusSaveAfterSwitch(); return; }
     if (manual) {
+        const char* menuMsg = nullptr;
+        const char* gameMsg = nullptr;
         switch (r) {
-            case MusSwitchResult::AbortedParse: menuStatus = "that track could not be read"; break;
-            case MusSwitchResult::AbortedBlocked: menuStatus = "music output is stuck - restart the game"; break;
-            case MusSwitchResult::FailedRestored: menuStatus = "switch failed - previous track restored"; break;
-            case MusSwitchResult::FailedSilent: menuStatus = "switch failed - music stopped"; break;
+            case MusSwitchResult::AbortedParse: menuMsg = "that track could not be read"; gameMsg = "That track could not be read"; break;
+            case MusSwitchResult::AbortedBlocked: menuMsg = "music output is stuck - restart the game"; gameMsg = "Music output is stuck - restart the game"; break;
+            case MusSwitchResult::FailedRestored: menuMsg = "switch failed - previous track restored"; gameMsg = "Switch failed - previous track restored"; break;
+            case MusSwitchResult::FailedSilent: menuMsg = "switch failed - music stopped"; gameMsg = "Switch failed - music stopped"; break;
             default: break;
+        }
+        if (menuMsg) {
+            if (ui == UI_GAME) statusText = gameMsg;
+            else menuStatus = menuMsg;
         }
     }
 #else

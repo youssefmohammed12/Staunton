@@ -492,6 +492,23 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     MusicAutoPoll(t1 + 1100);
     Check(MusicActiveTrack() == 3 && menuStatus == "that track could not be read", "guard: a deferred switch's failure is reported on execution");
     rename("sounds/music5.away", "sounds/music5.wav");
+    // the same deferred failure, but the player has entered a
+    // game before the poll services it: the message must land
+    // on the HUD line - the game never draws menuStatus
+    // (v1.91.1 regression test for the post-push review's P2)
+    AdvanceClock(1000);
+    Sleep(600); // real settle before an executed switch
+    Check(MusicSwitchTrack(2) == MusSwitchResult::Switched, "guard: game-case setup switch lands");
+    int t3 = FakeNow(); // track 2's commit moment
+    rename("sounds/music5.wav", "sounds/music5.away");
+    Check(MusicSwitchTrack(4) == MusSwitchResult::Deferred, "guard: the game-case failing switch defers first");
+    ui = UI_GAME; // the player enters a game before the poll runs
+    AdvanceClock(1100);
+    menuStatus.clear(); statusText.clear();
+    MusicAutoPoll(t3 + 1100);
+    Check(MusicActiveTrack() == 2 && statusText == "That track could not be read" && menuStatus.empty(), "guard: a deferred failure in game is reported on the HUD, not the menu line");
+    ui = UI_MENU;
+    rename("sounds/music5.away", "sounds/music5.wav");
     // the burst pattern from the isolation probe: switch, switch
     // again at once, shut down immediately. Reaching the checks
     // below at all is the assertion - the shutdown waits out the
