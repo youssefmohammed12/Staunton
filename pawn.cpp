@@ -84,7 +84,14 @@ static const PawnLineDef kPawnLines[] = {
     { "tut_mute_accident_on", MOOD_WOUNDED, "Who turned that on? ...It was me. I pressed M. In my defence, the silence was showing off. Press M again and mute it back. Quickly, before I start enjoying it." },
     { "tut_remute",      MOOD_SMUG,    "And... quiet. Perfect. You fixed my mistake, I take the credit. That is management." },
     { "tut_scene_key",   MOOD_FLAT,    "Press B and the whole room changes. I have lived in four rooms and I still get lost in all of them." },
+    { "tut_scene_done",  MOOD_SMUG,    "A new room! Fresh walls, same pawn. I redecorate by standing still while the world changes. Efficient." },
     { "tut_hint",        MOOD_SMUG,    "Stuck? Press H and I'll whisper a suggestion. Well - the game will. I will take the credit." },
+    { "tut_hint_done",   MOOD_SMUG,    "See? The game just said its best idea out loud. I knew it too. I was being polite." },
+    { "tut_nudge_move",  MOOD_FLAT,    "No no, I am not the button for that. Move a piece. Any legal move. That is the whole assignment." },
+    { "tut_nudge_unmute", MOOD_WOUNDED, "M. The letter M. It brings the music back. I am pointing at it. I have no fingers, but imagine." },
+    { "tut_nudge_mute",  MOOD_WOUNDED, "M. The letter M. It brings the quiet back. Press it before I start enjoying this song." },
+    { "tut_nudge_scene", MOOD_FLAT,    "B. The letter B. New room, remember? Press it and watch the walls change." },
+    { "tut_nudge_hint",  MOOD_SMUG,    "H. The letter H. The game thinks for you, once, for free. Press it." },
     { "tut_promotion",   MOOD_SMUG,    "Your pawn reached the end! That's me, by the way. That's my whole dream. You can turn it into a queen. I would. Queens get to move anywhere. Show-offs." },
     { "tut_check",       MOOD_WOUNDED, "Check! That means the king is in danger. Not my king, obviously. I would never let that happen. I was... elsewhere." },
     { "tut_done",        MOOD_SMUG,    "And that's the tour. From now on, I stay quiet during your games - a professional, see? - but I'll be in the menus if you miss me. You will." },
@@ -600,12 +607,14 @@ static bool g_PrevGameOverTour = false; // the tick's gameOver edge tracking
 static bool g_TourWasInGamePage = false; // the tick's game-page edge tracking (leaving the page ends his on-screen game context)
 static bool (*g_TourToggleHook)() = nullptr; // test seam: when set, the accident performs its toggle through this instead of MusicToggle() (a refusing device)
 
-enum { TSHOW_NONE = 0, TSHOW_BEAT, TSHOW_FLOAT, TSHOW_DONE, TSHOW_RESUME, TSHOW_WANDERED, TSHOW_COMPLETION };
+enum { TSHOW_NONE = 0, TSHOW_BEAT, TSHOW_FLOAT, TSHOW_DONE, TSHOW_RESUME, TSHOW_WANDERED, TSHOW_COMPLETION, TSHOW_NUDGE };
 static int g_TourShow = TSHOW_NONE;         // what the tour currently has on screen
 static const char* g_TourShowId = nullptr;  // its line id - a dismissal is matched against the live dialogue
 static bool g_TourShowSeen = false;         // the shown line was observed active; its disappearance is a dismissal
+static int g_TourShowBeat = -1;             // the beat a TSHOW_BEAT line was offered for (the cursor at offer time)
+static const char* g_TourNudgeId = nullptr; // a nudge owed by a poke at a still-owed instruction (the click path sets it, the service speaks it)
 
-static void PawnTourClearShow() { g_TourShow = TSHOW_NONE; g_TourShowId = nullptr; g_TourShowSeen = false; }
+static void PawnTourClearShow() { g_TourShow = TSHOW_NONE; g_TourShowId = nullptr; g_TourShowSeen = false; g_TourShowBeat = -1; g_TourNudgeId = nullptr; }
 
 static void PawnTourRuntimeReset() {
     g_TourInGame = false; g_TourGameEnded = false;
@@ -649,7 +658,22 @@ static bool PawnTourAdvance() {
 }
 
 static void PawnTourShowLine(int kind, const char* id, int nowMs) {
-    if (PawnSpeak(id, PRIO_TOUR, nowMs)) { g_TourShow = kind; g_TourShowId = id; g_TourShowSeen = true; }
+    if (PawnSpeak(id, PRIO_TOUR, nowMs)) { g_TourShow = kind; g_TourShowId = id; g_TourShowSeen = true; if (kind == TSHOW_BEAT) g_TourShowBeat = PawnBeatCursor(); }
+}
+
+// the nudge a poke earns while a beat's instruction is still
+// owed: he comments, and repeats the key (or the move) the
+// player actually has to make. Beat 2's text follows the
+// accident's direction - the key is M either way, but what
+// it restores differs
+static const char* PawnTourNudgeFor(int beat) {
+    switch (beat) {
+        case 1: return "tut_nudge_move";
+        case 2: return g_AccidentMuted ? "tut_nudge_unmute" : "tut_nudge_mute";
+        case 3: return "tut_nudge_scene";
+        case 4: return "tut_nudge_hint";
+    }
+    return nullptr;
 }
 
 // the completion transaction's final step: tut_done has been
@@ -671,9 +695,21 @@ static void PawnTourFinishDone() {
 // runtime slot is only this session's mirror - after a restart
 // the packed record alone reconstitutes what is owed, and in
 // which direction
+// line ids compare by VALUE, never by address: the standard
+// does not guarantee that two identical string literals share
+// storage, and the slot's ownership checks (below) must hold
+// on any compiler - a pooled-literal coincidence is not a
+// mechanism
+static bool PawnSameLineId(const char* a, const char* b) { return a && b && strcmp(a, b) == 0; }
+
 static const char* PawnTourPayoffOwed() {
-    if (g_TourPayoffLine) return g_TourPayoffLine;
+    // the persisted music payoff outranks any session comment:
+    // the record is checked FIRST, so a comment parked in the
+    // slot (say, by a B press in the first frame after a
+    // restart) can never shadow it, be presented through its
+    // marker path, or settle its obligation by mistake
     if (PawnBeatFlag(PAWN_BEAT_FLAG_PAYOFF)) return PawnBeatFlag(PAWN_BEAT_FLAG_PAYOFF_REMUTE) ? "tut_remute" : "tut_unmute";
+    if (g_TourPayoffLine) return g_TourPayoffLine;
     return nullptr;
 }
 
@@ -684,7 +720,12 @@ static const char* PawnTourPayoffOwed() {
 static void PawnTourFinishPayoff() {
     int prev = g_Pawn.beat;
     g_Pawn.beat &= ~(PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN);
-    g_TourPayoffLine = nullptr;
+    // the slot is deliberately NOT cleared here: every
+    // presentation path already consumed the slot when the
+    // dismissed line went on stage, so whatever the slot holds
+    // now is a NEWER comment, owed after this one - clearing
+    // it would erase a line the player has not seen yet
+    if (g_Pawn.beat == prev) return; // a session-only payoff (the scene and hint comments): nothing was persisted, so nothing needs settling
     if (!SaveSettings()) g_Pawn.beat = prev;
 }
 
@@ -746,6 +787,7 @@ static void PawnTourService(int nowMs, bool onMain) {
         if (g_Dlg.active) return; // a different line holds the stage (a question outranks the tour): wait
         int kind = g_TourShow;
         bool seen = g_TourShowSeen;
+        const char* nudge = g_TourNudgeId; // copied before the clear drops it: a poke at an owed instruction spends it here
         PawnTourClearShow();
         if (seen && kind == TSHOW_DONE) {
             PawnTourFinishDone();
@@ -754,6 +796,18 @@ static void PawnTourService(int nowMs, bool onMain) {
             // re-presented below as a finished bubble
         }
         if (seen && kind == TSHOW_COMPLETION) PawnTourFinishPayoff();
+        if (kind == TSHOW_BEAT && nudge && !onMain) {
+            // poked instead of pressing the key: the nudge
+            // speaks now, and its own dismissal (handled just
+            // below, on a later tick) re-offers the instruction
+            PawnTourShowLine(TSHOW_NUDGE, nudge, nowMs);
+            if (g_TourShow == TSHOW_NUDGE) return;
+            g_TourOfferCtx = -1; g_TourOfferBeat = -1; // it could not speak: re-offer the instruction instead of losing it
+        } else if (kind == TSHOW_NUDGE) {
+            // the nudge is done: the instruction it guarded
+            // re-offers, if its beat is still the pending one
+            g_TourOfferCtx = -1; g_TourOfferBeat = -1;
+        }
         // a failed payoff clear falls through likewise: the
         // record still owes it as presented, so it is restored
         // below as a finished bubble and its next dismissal
@@ -763,6 +817,18 @@ static void PawnTourService(int nowMs, bool onMain) {
     if (g_Flow != FLOW_NONE) return;
     int cursor = PawnBeatCursor();
     if (cursor >= 5) {
+        // his comment on the hint is spoken BEFORE the
+        // farewell: it rides the session slot the completion
+        // transaction left behind. A record payoff cannot be
+        // owed here - that transaction clears those bits
+        // itself, so the slot is the only source at cursor 5
+        if (g_TourPayoffLine) {
+            if (onMain ? !PawnPresent() : !PawnTourGate()) return;
+            const char* id = g_TourPayoffLine;
+            g_TourPayoffLine = nullptr;
+            PawnTourShowLine(TSHOW_COMPLETION, id, nowMs);
+            return;
+        }
         // the completion transaction, step 3: tut_done is owed
         // in whichever presence context comes first - the game
         // the tour finished in, or the menus after it
@@ -808,11 +874,20 @@ static void PawnTourService(int nowMs, bool onMain) {
         // delivering the payoff twice - and a process that
         // died before it finds the payoff still owed here
         if (const char* payoff = PawnTourPayoffOwed()) {
+            if (!PawnBeatFlag(PAWN_BEAT_FLAG_PAYOFF)) {
+                // a session-only payoff (the scene and hint
+                // comments): no record stands behind it, so no
+                // presentation marker - it is spoken from its
+                // slot and spent
+                g_TourPayoffLine = nullptr;
+                PawnTourShowLine(TSHOW_COMPLETION, payoff, nowMs);
+                return;
+            }
             if (!PawnBeatFlag(PAWN_BEAT_FLAG_PAYOFF_SEEN)) {
                 int prev = g_Pawn.beat;
                 g_Pawn.beat |= PAWN_BEAT_FLAG_PAYOFF_SEEN;
                 if (!SaveSettings()) { g_Pawn.beat = prev; return; }
-                g_TourPayoffLine = nullptr; // the record governs from here
+                if (PawnSameLineId(g_TourPayoffLine, payoff)) g_TourPayoffLine = nullptr; // the record governs from here - only its own session mirror is retired; a session comment parked in the slot belongs to a later beat and is not the record's to clear
                 PawnTourShowLine(TSHOW_COMPLETION, payoff, nowMs);
             } else {
                 if (PawnReshowCompleted(payoff, PRIO_TOUR, nowMs)) { g_TourShow = TSHOW_COMPLETION; g_TourShowId = payoff; g_TourShowSeen = true; }
@@ -903,10 +978,14 @@ void PawnNoteMusicToggled(int source) {
 }
 
 void PawnNoteSceneChanged() {
-    if (!PawnTourStateOn()) return;
-    if (ui != UI_GAME) return; // the note's only caller is the in-game B handler; review-mode B never reaches it
+    if (!PawnTourGate()) return; // the full strict gate (review finding, v1.93.1): the B handler still reaches this note on the game-over screen - a finished, paused or reviewed game must never advance the beat. Review-mode B never reaches the note at all
     if (PawnBeatCursor() != 3) return;
-    PawnTourAdvance();
+    // his comment on the new room is owed next (owner's
+    // playtest ruling, 2 Dec: he comments after EVERY key,
+    // not only M) - session-only: if the slot is somehow
+    // occupied (the music payoff mid-flight), the comment is
+    // dropped rather than displacing a required line
+    if (PawnTourAdvance() && !g_TourPayoffLine) g_TourPayoffLine = "tut_scene_done";
 }
 
 void PawnNoteHintDisplayed() {
@@ -920,9 +999,18 @@ void PawnNoteHintDisplayed() {
     // tut_done; record Completed at its dismissal) run in the
     // tour service above
     int prev = g_Pawn.beat;
+    const char* accidentMirror = PawnBeatFlag(PAWN_BEAT_FLAG_PAYOFF) ? (PawnBeatFlag(PAWN_BEAT_FLAG_PAYOFF_REMUTE) ? "tut_remute" : "tut_unmute") : nullptr;
     g_Pawn.beat = (prev & ~(PAWN_BEAT_CURSOR_MASK | PAWN_BEAT_FLAG_DONE | PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN)) | 5 | PAWN_BEAT_FLAG_PROMO | PAWN_BEAT_FLAG_CHECK;
     if (!SaveSettings()) { g_Pawn.beat = prev; return; }
-    g_TourPayoffLine = nullptr; // an accident payoff somehow still owed retires with the floating beats - tut_done is the tour's last word
+    // the slot, after the transaction: a stale accident mirror
+    // (its record is cleared by this very transaction) is
+    // retired and replaced; a free slot is taken for his hint
+    // comment (the owner's every-key ruling - spoken before
+    // the farewell, which stays the tour's last word); a
+    // session comment already pending there is owed FIRST and
+    // is never overwritten - first-owed, first-shown, and the
+    // hint comment simply yields (a comment, not a state)
+    if (!g_TourPayoffLine || PawnSameLineId(g_TourPayoffLine, accidentMirror)) g_TourPayoffLine = "tut_hint_done";
     g_TutDonePresented = false;
     g_TutDoneHandled = false;
 }
@@ -1783,6 +1871,17 @@ bool PawnClickAt(float mx, float gy) {
         if (!onBubble && !onPawn) return false;
         if (g_Dlg.active) {
             if (!g_Dlg.complete) PawnCompleteLine(now);
+            else if (g_TourShow == TSHOW_BEAT && g_TourShowId && g_Dlg.line && strcmp(g_Dlg.line->id, g_TourShowId) == 0
+                     && PawnBeatCursor() == g_TourShowBeat && PawnTourNudgeFor(g_TourShowBeat)) {
+                // an instruction whose action is still owed is
+                // never click-dismissed (owner's playtest
+                // ruling, 2 Dec - a click before acting used to
+                // lose the instruction for good): the poke earns
+                // the nudge instead - he comments, repeats the
+                // key, and the instruction returns after it
+                g_TourNudgeId = PawnTourNudgeFor(g_TourShowBeat);
+                PawnDismissLine(now);
+            }
             else PawnDismissLine(now);
         }
         return true; // his region: consumed either way, so a click on him never falls through to the board

@@ -1185,11 +1185,11 @@ int main(int argc, char** argv) {
         Check(PawnBeatCursor() == 1, "beat 0: the StartGame note completes it");
         Tick(1100);
         Check(strcmp(DlgId(), "tut_first_move") == 0, "beat 1: its line is offered in the tour game");
-        DismissViaClicks();
         PawnNoteMove(PAWN_SRC_SYSTEM, false, false);
         Check(PawnBeatCursor() == 1, "beat 1: an AI (system) move never completes it");
         PawnNoteMove(PAWN_SRC_PLAYER, false, false);
         Check(PawnBeatCursor() == 2 && FileContains("pawnbeat=2"), "beat 1: the player's first live move completes it, persisted");
+        DismissViaClicks(); // the completed beat's line dismisses normally - only an OWED instruction refuses dismissal (the nudge chapters below)
         // beat 2: the accident (music playing -> he mutes it)
         g_TourToggleHook = TestTourToggle; musicOn = true; g_ToggleCalls = 0;
         Tick(1200);
@@ -1210,17 +1210,20 @@ int main(int argc, char** argv) {
         // beat 3: the scene key
         Tick(1400);
         Check(strcmp(DlgId(), "tut_scene_key") == 0, "beat 3: its line is offered");
-        DismissViaClicks();
         ui = UI_MENU;
         PawnNoteSceneChanged();
         Check(PawnBeatCursor() == 3, "beat 3: a scene note outside the game page does not count (review-mode B never reaches the note)");
         ui = UI_GAME;
         PawnNoteSceneChanged();
         Check(PawnBeatCursor() == 4, "beat 3: the in-game scene change completes it");
-        // beat 4: only a DISPLAYED hint completes it
-        Tick(1500);
-        Check(strcmp(DlgId(), "tut_hint") == 0, "beat 4: its line is offered");
         DismissViaClicks();
+        // his comment on the new room comes before the next lesson
+        Tick(1500);
+        Check(strcmp(DlgId(), "tut_scene_done") == 0, "beat 3: his comment on the new room follows the keypress (the every-key ruling)");
+        DismissViaClicks();
+        // beat 4: only a DISPLAYED hint completes it
+        Tick(1550);
+        Check(strcmp(DlgId(), "tut_hint") == 0, "beat 4: its line is offered");
         TickRange(1600, 3000, 100);
         Check(PawnBeatCursor() == 4, "beat 4: time and keypresses alone never complete it - only the displayed-hint note does");
         gameOver = true;
@@ -1230,7 +1233,11 @@ int main(int argc, char** argv) {
         PawnNoteHintDisplayed();
         Check(PawnBeatCursor() == 5 && g_Pawn.beat == 773 && FileContains("pawnbeat=773") && FileContains("pawntour=1"),
               "completion: the hint note runs steps 1-2 as one saved transaction (cursor 5, floating beats retired, tour still In progress)");
+        DismissViaClicks(); // the hint instruction, its beat complete, dismisses normally
         Tick(3100);
+        Check(strcmp(DlgId(), "tut_hint_done") == 0, "completion: his comment on the hint is spoken before the farewell (the every-key ruling)");
+        DismissViaClicks();
+        Tick(3150);
         Check(strcmp(DlgId(), "tut_done") == 0 && FileContains("pawntour=1"),
               "completion: tut_done is delivered (step 3) and the tour is STILL not Completed before its dismissal");
         DismissViaClicks(); Tick(3200);
@@ -1314,8 +1321,18 @@ int main(int argc, char** argv) {
         Check(strcmp(DlgId(), "tut_scene_key") == 0, "floating: the core line is up");
         PawnNoteMove(PAWN_SRC_PLAYER, false, true); // check given WHILE the core line delivers
         Check(PawnBeatFlag(PAWN_BEAT_FLAG_CHECK), "floating: the check event is consumed (flag set) even during a core line");
-        DismissViaClicks(); TickRange(1100, 2000, 100);
-        Check(!g_Dlg.active, "floating: the consumed check line is never queued or replayed");
+        PawnNoteSceneChanged(); // finish the core beat its instruction asked for (an owed instruction cannot be clicked away)
+        DismissViaClicks(); // the completed instruction dismisses; his room comment follows
+        Tick(1100);
+        Check(strcmp(DlgId(), "tut_scene_done") == 0, "floating: the room comment follows the completed beat");
+        DismissViaClicks();
+        Tick(1200);
+        Check(strcmp(DlgId(), "tut_hint") == 0, "floating: what follows is the next lesson - the consumed check line is never queued or replayed");
+        // a promotion on a free stage: a tour game whose core
+        // has not started (a loaded game) offers nothing in-game,
+        // so the stage is his alone
+        TourFixture(0);
+        ui = UI_GAME;
         PawnNoteMove(PAWN_SRC_PLAYER, true, false);
         Tick(2100);
         Check(strcmp(DlgId(), "tut_promotion") == 0, "floating: a promotion on a free stage fires its line");
@@ -1341,16 +1358,23 @@ int main(int argc, char** argv) {
         PawnNoteGameStarted();
         g_TourToggleHook = TestTourToggle; musicOn = true;
         Tick(1000); // the accident is performed, its line is up
-        DismissViaClicks();
-        PawnNoteMove(PAWN_SRC_PLAYER, true, false); // a promotion lands: its line takes the floating slot
+        // free the stage without completing the beat: poke him -
+        // the nudge speaks, and between its dismissal and the
+        // accident line's return the stage is empty
+        ClickPawnGame(); // complete the reveal
+        ClickPawnGame(); // the poke: the nudge is owed
+        Tick(1100);
+        Check(strcmp(DlgId(), "tut_nudge_unmute") == 0, "payoff: setup - the poke earns the nudge first");
+        DismissViaClicks(); // the nudge dismisses; the stage is free until the next tick
+        PawnNoteMove(PAWN_SRC_PLAYER, true, false); // a promotion lands in that window: its line takes the floating slot
         Check(g_TourPendingLine && strcmp(g_TourPendingLine, "tut_promotion") == 0,
               "payoff: setup - the promotion line holds the floating slot");
         PawnNoteMusicToggled(PAWN_SRC_PLAYER);
         Check(PawnBeatCursor() == 3 && g_TourPayoffLine && strcmp(g_TourPayoffLine, "tut_unmute") == 0,
               "payoff: the beat completes and its payoff is recorded in its own slot, not dropped behind the floating line");
-        Tick(1100);
+        Tick(1200);
         Check(strcmp(DlgId(), "tut_unmute") == 0, "payoff: the payoff presents before the pending floating line");
-        DismissViaClicks(); Tick(1200);
+        DismissViaClicks(); Tick(1300);
         Check(strcmp(DlgId(), "tut_promotion") == 0, "payoff: the floating line still gets its moment afterwards");
         DismissViaClicks();
         // (b) the player leaves the game before the payoff is
@@ -1381,7 +1405,6 @@ int main(int argc, char** argv) {
         PawnNoteGameStarted();
         g_TourToggleHook = TestTourToggle; musicOn = true;
         Tick(1000);
-        DismissViaClicks();
         std::error_code ec;
         fs::create_directory("settings.txt.tmp", ec);
         PawnNoteMusicToggled(PAWN_SRC_PLAYER);
@@ -1424,7 +1447,6 @@ int main(int argc, char** argv) {
         PawnNoteGameStarted();
         g_TourToggleHook = TestTourToggle; musicOn = true;
         Tick(1000);
-        DismissViaClicks();
         PawnNoteMusicToggled(PAWN_SRC_PLAYER); // a payoff is now owed, and persisted
         Check(PawnBeatFlag(PAWN_BEAT_FLAG_PAYOFF) && FileContains("pawnbeat=4099"),
               "off persist: setup - a payoff is owed and on disk");
@@ -1460,6 +1482,260 @@ int main(int argc, char** argv) {
         fs::remove_all("settings.txt.tmp", ec);
         PawnNoteSceneChanged(); // the next state-changing note saves the record as it stands
         Check(FileContains("pawnbeat=4"), "refusal+savefail: the next successful save persists the record, skipped-to cursor included");
+    }
+
+    // ---------- poking an owed instruction: the nudge, never a dismissal ----------
+    {
+        // (owner's playtest ruling, 2 Dec) a beat line whose
+        // action is still owed cannot be clicked away: the
+        // poke completes a typing line, then earns the nudge -
+        // he comments, repeats the key, and the instruction
+        // returns when the nudge is dismissed
+        TourFixture(3);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        Tick(1000);
+        Check(strcmp(DlgId(), "tut_scene_key") == 0, "nudge: beat 3's instruction is up");
+        ClickPawnGame(); // still typing: the click completes the reveal, the line stays
+        Check(g_Dlg.active && g_Dlg.complete && strcmp(DlgId(), "tut_scene_key") == 0,
+              "nudge: a click on a typing instruction completes it, never dismisses it");
+        ClickPawnGame(); // the poke itself
+        Check(!g_Dlg.active, "nudge: the poke takes the instruction down - for the nudge, not for good");
+        Tick(1300);
+        Check(strcmp(DlgId(), "tut_nudge_scene") == 0, "nudge: he comments and repeats the key (B)");
+        DismissViaClicks();
+        Tick(1400);
+        Check(strcmp(DlgId(), "tut_scene_key") == 0, "nudge: dismissing the nudge brings the instruction back");
+        // acting while the nudge is up still lands: poke again,
+        // then press the key behind his comment
+        ClickPawnGame(); // the re-offered line is typing again: the click completes it
+        ClickPawnGame(); // the poke: the nudge returns
+        Tick(1700);
+        Check(strcmp(DlgId(), "tut_nudge_scene") == 0, "nudge: a second poke earns the nudge again");
+        PawnNoteSceneChanged();
+        Check(PawnBeatCursor() == 4, "nudge: the keypress lands even while he is mid-comment");
+        DismissViaClicks(); // the nudge dismisses normally
+        Tick(1800);
+        Check(strcmp(DlgId(), "tut_scene_done") == 0, "nudge: after the nudge, his room comment - not the old instruction - is what follows");
+        DismissViaClicks();
+        Tick(1900);
+        Check(strcmp(DlgId(), "tut_hint") == 0, "nudge: and then the tour carries on to the next key");
+    }
+
+    // ---------- the move beat nudges too ----------
+    {
+        TourFixture(1);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        Tick(1000);
+        Check(strcmp(DlgId(), "tut_first_move") == 0, "nudge: beat 1's instruction is up");
+        ClickPawnGame();
+        ClickPawnGame();
+        Tick(1300);
+        Check(strcmp(DlgId(), "tut_nudge_move") == 0, "nudge: poking him at the move beat repeats the assignment, not a key");
+        DismissViaClicks();
+        Tick(1400);
+        Check(strcmp(DlgId(), "tut_first_move") == 0, "nudge: the move instruction returns after its nudge");
+    }
+
+    // ---------- the nudge follows the accident's direction ----------
+    {
+        TourFixture(2);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        g_TourToggleHook = TestTourToggle; musicOn = true; g_ToggleCalls = 0;
+        Tick(1000); // the accident: he mutes, his line is up
+        Check(strcmp(DlgId(), "tut_mute_accident") == 0, "nudge: the accident line is up (he muted)");
+        ClickPawnGame(); // complete the reveal
+        ClickPawnGame(); // the poke
+        Tick(1300);
+        Check(strcmp(DlgId(), "tut_nudge_unmute") == 0, "nudge: he muted it, so the nudge repeats M as the way back to music");
+        DismissViaClicks();
+        Tick(1400);
+        Check(strcmp(DlgId(), "tut_mute_accident") == 0, "nudge: the accident line itself returns after the nudge");
+        Check(g_ToggleCalls == 1, "nudge: the re-offer never re-performs the accident");
+        // the inverted accident nudges the other way
+        TourFixture(2);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        musicOn = false;
+        Tick(2000);
+        Check(strcmp(DlgId(), "tut_mute_accident_on") == 0, "nudge: the inverted accident line is up (he unmuted)");
+        ClickPawnGame();
+        ClickPawnGame();
+        Tick(2300);
+        Check(strcmp(DlgId(), "tut_nudge_mute") == 0, "nudge: he unmuted it, so the nudge repeats M as the way back to quiet");
+    }
+
+    // ---------- completion-slot collisions: comments that overlap in one session ----------
+    {
+        // (review regressions, v1.93.1) the payoff slot holds
+        // ONE pending comment; a comment on stage has already
+        // consumed it. Dismissing the staged line must never
+        // erase a comment that arrived while it was showing,
+        // and the persisted music payoff outranks the slot
+        // (a) H lands while the scene comment is showing
+        TourFixture(3);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        Tick(1000); // tut_scene_key
+        PawnNoteSceneChanged(); // beat 3 completes; the comment is owed
+        DismissViaClicks(); // the completed instruction dismisses
+        Tick(1100);
+        Check(strcmp(DlgId(), "tut_scene_done") == 0, "collide: the scene comment is on stage");
+        PawnNoteHintDisplayed(); // H lands behind his comment: beat 4 completes, the hint comment is owed
+        Check(PawnBeatCursor() == 5 && g_TourPayoffLine && strcmp(g_TourPayoffLine, "tut_hint_done") == 0,
+              "collide: the hint comment waits in the slot while the scene comment shows");
+        DismissViaClicks(); // dismiss the SCENE comment
+        Tick(1200);
+        Check(strcmp(DlgId(), "tut_hint_done") == 0, "collide: dismissing the older comment does not erase the newer one");
+        DismissViaClicks();
+        Tick(1300);
+        Check(strcmp(DlgId(), "tut_done") == 0, "collide: the farewell follows both comments, in order");
+        DismissViaClicks(); Tick(1400);
+        Check(g_Pawn.tour == 2, "collide: the tour completes after the full sequence");
+        // (b) B lands while the music payoff is showing
+        TourFixture(2);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        g_TourToggleHook = TestTourToggle; musicOn = true; g_ToggleCalls = 0;
+        Tick(2000); // the accident
+        PawnNoteMusicToggled(PAWN_SRC_PLAYER); // the payoff is owed
+        DismissViaClicks(); // the completed accident line dismisses
+        Tick(2100);
+        Check(strcmp(DlgId(), "tut_unmute") == 0, "collide: the music payoff is on stage");
+        PawnNoteSceneChanged(); // B lands behind it: beat 3 completes, the scene comment is owed
+        Check(PawnBeatCursor() == 4 && g_TourPayoffLine && strcmp(g_TourPayoffLine, "tut_scene_done") == 0,
+              "collide: the scene comment waits in the slot while the payoff shows");
+        DismissViaClicks(); // dismiss the music payoff - its record settles on the next tick
+        Tick(2200);
+        Check(!PawnBeatFlag(PAWN_BEAT_FLAG_PAYOFF) && strcmp(DlgId(), "tut_scene_done") == 0,
+              "collide: settling the payoff leaves the waiting scene comment untouched - it presents next");
+        DismissViaClicks();
+        Tick(2300);
+        Check(strcmp(DlgId(), "tut_hint") == 0, "collide: and the tour carries on");
+        // (c) a restart owes the music payoff with an empty
+        // runtime slot; B lands before the service presents it
+        TourFixture(2);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        g_TourToggleHook = TestTourToggle; musicOn = true; g_ToggleCalls = 0;
+        Tick(3000);
+        PawnNoteMusicToggled(PAWN_SRC_PLAYER); // pawnbeat=4099 on disk
+        Check(FileContains("pawnbeat=4099"), "collide: setup - the owed payoff is persisted");
+        ResetPawnWorld();
+        LoadSettings(); // the fresh runtime: the record owes, the slot is empty
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        PawnNoteSceneChanged(); // B in the first frame: the scene comment parks in the slot
+        Check(PawnBeatCursor() == 4 && g_TourPayoffLine && strcmp(g_TourPayoffLine, "tut_scene_done") == 0,
+              "collide: the scene comment is parked, the record still owes the music payoff");
+        Tick(3100);
+        Check(strcmp(DlgId(), "tut_unmute") == 0 && FileContains("pawnbeat=20484"),
+              "collide: the persisted payoff wins - presented as itself, its marker saved over the advanced cursor (4100 + 16384, not shadowed by the slot)");
+        DismissViaClicks();
+        Tick(3200);
+        Check(strcmp(DlgId(), "tut_scene_done") == 0, "collide: the parked scene comment follows it");
+        // (d) H completes while a music payoff shows AND a
+        // scene comment is pending: first-owed, first-shown -
+        // the hint comment yields rather than overwriting
+        TourFixture(2);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        g_TourToggleHook = TestTourToggle; musicOn = true; g_ToggleCalls = 0;
+        Tick(4000);
+        PawnNoteMusicToggled(PAWN_SRC_PLAYER);
+        DismissViaClicks();
+        Tick(4100);
+        Check(strcmp(DlgId(), "tut_unmute") == 0, "collide: the music payoff is on stage again");
+        PawnNoteSceneChanged(); // the scene comment takes the slot
+        PawnNoteHintDisplayed(); // H completes the core behind both
+        Check(PawnBeatCursor() == 5 && g_TourPayoffLine && strcmp(g_TourPayoffLine, "tut_scene_done") == 0,
+              "collide: the pending scene comment is NOT overwritten by the hint comment (first-owed, first-shown)");
+        DismissViaClicks(); // the payoff settles
+        Tick(4200);
+        Check(strcmp(DlgId(), "tut_scene_done") == 0, "collide: the scene comment still gets its moment");
+        DismissViaClicks();
+        Tick(4300);
+        Check(strcmp(DlgId(), "tut_done") == 0, "collide: then the farewell - the yielded hint comment is gone by policy, not by accident");
+    }
+
+    // ---------- the scene beat's gate: a finished game cannot advance it ----------
+    {
+        TourFixture(3);
+        ui = UI_GAME;
+        gameOver = true;
+        PawnNoteSceneChanged();
+        Check(PawnBeatCursor() == 3, "gate B: a scene change on the game-over screen never completes the beat");
+        gameOver = false; paused = true;
+        PawnNoteSceneChanged();
+        Check(PawnBeatCursor() == 3, "gate B: nor while paused");
+        paused = false; reviewing = true;
+        PawnNoteSceneChanged();
+        Check(PawnBeatCursor() == 3, "gate B: nor while reviewing");
+        reviewing = false;
+        PawnNoteSceneChanged();
+        Check(PawnBeatCursor() == 4, "gate B: the live game's scene change still completes it");
+    }
+
+    // ---------- slot ownership: line ids compare by value, never by address ----------
+    {
+        // (review regression, v1.93.1 round 2) two equal ids in
+        // different buffers must be the same line to the
+        // ownership checks - string-literal pooling is the
+        // compiler's choice, not a guarantee, so the mirror is
+        // deliberately carried in a buffer no pooling can share
+        static char mirrorBuf[16];
+        TourFixture(2);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        g_TourToggleHook = TestTourToggle; musicOn = true; g_ToggleCalls = 0;
+        Tick(1000); // the accident
+        PawnNoteMusicToggled(PAWN_SRC_PLAYER); // the payoff is owed (record + slot mirror)
+        DismissViaClicks();
+        strcpy(mirrorBuf, "tut_unmute");
+        g_TourPayoffLine = mirrorBuf; // the same id, from a foreign buffer
+        Tick(1100);
+        Check(strcmp(DlgId(), "tut_unmute") == 0, "value ids: the owed payoff presents");
+        Check(g_TourPayoffLine == nullptr, "value ids: presenting the record retires its mirror even from a foreign buffer");
+        DismissViaClicks();
+        Tick(1200);
+        Check(strcmp(DlgId(), "tut_scene_key") == 0, "value ids: the settled payoff never replays as a session comment - the tour carries on");
+        // and the completion transaction recognises a
+        // foreign-buffer mirror the same way
+        TourFixture(4);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        g_Pawn.beat |= PAWN_BEAT_FLAG_PAYOFF; // a music payoff somehow still owed at the last beat; its runtime mirror is the foreign buffer
+        strcpy(mirrorBuf, "tut_unmute");
+        g_TourPayoffLine = mirrorBuf;
+        PawnNoteHintDisplayed();
+        Check(g_TourPayoffLine && strcmp(g_TourPayoffLine, "tut_hint_done") == 0,
+              "value ids: the completion retires a foreign-buffer mirror and takes the slot for the hint comment");
+    }
+
+    // ---------- the hint beat nudges too ----------
+    {
+        // (the review's one non-blocking gap: beats 1-3 and
+        // both accident directions had nudge chapters; beat 4
+        // was the untested fifth)
+        TourFixture(4);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        Tick(1000);
+        Check(strcmp(DlgId(), "tut_hint") == 0, "nudge: beat 4's instruction is up");
+        ClickPawnGame(); // complete the reveal
+        ClickPawnGame(); // the poke
+        Tick(1100);
+        Check(strcmp(DlgId(), "tut_nudge_hint") == 0, "nudge: poking him at the hint beat repeats the key (H)");
+        PawnNoteHintDisplayed(); // the hint lands while he is mid-comment
+        Check(PawnBeatCursor() == 5, "nudge: the displayed hint completes the core behind the nudge");
+        DismissViaClicks(); // the nudge dismisses normally
+        Tick(1200);
+        Check(strcmp(DlgId(), "tut_hint_done") == 0, "nudge: what follows is his hint comment - the old instruction does not return");
+        DismissViaClicks();
+        Tick(1300);
+        Check(strcmp(DlgId(), "tut_done") == 0, "nudge: then the farewell");
     }
 
     // ---------- wandering off, and the resume ----------
