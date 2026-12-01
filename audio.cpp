@@ -18,7 +18,7 @@ static const char* const MUSIC_FILES[5] = {
     "sounds/music4.wav", "sounds/music5.wav"
 };
 static const char* const MUSIC_NAMES[5] = {
-    "Staunton Theme", "Reverie", "Nightfall", "Moonlight", "First Light"
+    "Staunton Theme", "SchoolDay", "Morning Sky", "ThroughSea", "A New Town"
 };
 static int g_MusicTrack = 0; // the active track index; on a failed switch it keeps the old value
 

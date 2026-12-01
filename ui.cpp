@@ -2283,13 +2283,13 @@ static ShellLayout ComputeShellLayout(int w, int h, int kind) {
         // that width in the validator.
         L.musX0 = 28 * s;
         L.musCapBase = 24 * s;
-        L.musNameBase = 46 * s;
+        L.musNameBase = 56 * s; // raised 10s (owner, 1 Dec): the card grows upward so the arrow buttons clear the AUTO pill on the caption row
         L.musBot = L.musCapBase - 10 * s;
         L.musTop = L.musNameBase + 19 * s;
         float wArrow = UITextWidth("<", 13, 0);
         float wName = 0;
         for (int i = 0; i < MusicTrackCount(); i++) {
-            float wn = UITextWidth(MusicTrackName(i), 13, 0);
+            float wn = UITextWidth(MusicTrackName(i), 13, 1); // measured as drawn (bold) so the reserved span is the drawn span
             if (wn > wName) wName = wn;
         }
         // the rect carries a 26s margin inside each end, so the
@@ -2605,7 +2605,9 @@ static void DrawMusicControl(const ShellLayout& L) {
         UITextDraw(cx - wArrow / 2 + dx, L.musNameBase, 13, 0, ar, ag, ab, 1.0f, glyph);
     };
     drawBtn(L.musLeftCx, -nudge + popL, "<");
-    UITextDraw(L.musNameL, L.musNameBase, 13, 1, tr, tg, tb, 1.0f, MusicTrackName(MusicActiveTrack()));
+    const char* trackName = MusicTrackName(MusicActiveTrack());
+    float nameCx = (L.musNameL + L.musNameR) * 0.5f; // the name sits in the middle of the stepper, not against the left arrow (owner, 1 Dec)
+    UITextDraw(nameCx - UITextWidth(trackName, 13, 1) * 0.5f, L.musNameBase, 13, 1, tr, tg, tb, 1.0f, trackName);
     drawBtn(L.musRightCx, nudge + popR, ">");
 
     // bottom caption row: equalizer bars + status + track dots + AUTO pill

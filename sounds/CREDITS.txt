@@ -3,7 +3,7 @@ Staunton — music credits and licences
 
 All music files are 22050 Hz, mono, 16-bit PCM WAV, prepared as
 seamless loops for the in-game music switcher (v1.91). Tracks 2-5
-are excerpts: each is the opening of the work, with the last
+are excerpts: each is the opening of the piece, with the last
 seconds crossfaded into the head so the loop point is inaudible
 (crossfade length and loudness figures are in the conversion
 report kept with the project). Loudness was matched to track 1 by
@@ -13,47 +13,47 @@ Track 1 — "Staunton Theme" (music.wav)
   The game's original bundled music track, shipped with Staunton
   since its earliest builds.
 
-Track 2 — "Reverie" (music2.wav)
-  Work: Erik Satie — Gymnopédie No. 1 (1888)
-  Performer: Robin Alciatore (piano), via Musopen
-  Recording licence: public domain — released into the public
-    domain by the performer (PD-author), via Wikimedia Commons.
-  Source page: https://commons.wikimedia.org/wiki/File:Erik_Satie_-_gymnopedies_-_la_1_ere._lent_et_douloureux.ogg
-  Conversion: opening 78 s, 9.5 s loop crossfade, RMS matched to
-    track 1 (delta 0.0 dB), peak -1.4 dBFS.
+Track 2 — "SchoolDay" (music2.wav)
+  Artist: KiluaBoy
+  Recording licence: CC0 1.0 Universal Public Domain Dedication,
+    as stated on the track's source page.
+  Source page: https://nullrights.com/track/zo3kl0smwl
+    (originally published on OpenGameArt)
+  Conversion: opening 76 s, 9 s loop crossfade, RMS matched to
+    track 1 (delta 0.0 dB), peak -2.7 dBFS.
 
-Track 3 — "Nightfall" (music3.wav)
-  Work: Frédéric Chopin — Nocturne in E-flat major, Op. 9 No. 2
-  Performer: Frank Levy (piano), Musopen "Set Chopin Free"
-  Recording licence: public domain — released into the public
-    domain by Musopen. This applies worldwide.
-  Source page: https://commons.wikimedia.org/wiki/File:Chopin_-_Nocturne_No._2_in_E-flat_major,_Op._9_No._2_(Frank_Levy).flac
-  Conversion: opening 75 s, 7.5 s loop crossfade, RMS matched to
-    track 1 (delta -0.2 dB), peak -1.0 dBFS.
+Track 3 — "Morning Sky" (music3.wav)
+  Artist: Centurion_of_war (piano version of "Morning Sky")
+  Recording licence: CC0 1.0 Universal Public Domain Dedication,
+    as stated on the track's source page.
+  Source page: https://opengameart.org/content/morning-sky
+  Conversion: opening 118 s, 7.5 s loop crossfade, RMS matched to
+    track 1 (delta 0.0 dB), peak -4.2 dBFS.
 
-Track 4 — "Moonlight" (music4.wav)
-  Work: Ludwig van Beethoven — Piano Sonata No. 14 in C-sharp
-    minor, Op. 27 No. 2 ("Moonlight"), I. Adagio sostenuto
-  Performer: Paul Pitman (piano), for Musopen
-  Recording licence: public domain — released into the public
-    domain by Musopen (musopen.com). This applies worldwide.
-  Source page: https://commons.wikimedia.org/wiki/File:Ludwig_van_Beethoven_-_sonata_no._14_in_c_sharp_minor_'moonlight',_op._27_no._2_-_i._adagio_sostenuto.ogg
-  Conversion: opening 85 s, 8 s loop crossfade, RMS matched to
-    track 1 (delta 0.0 dB), peak -2.5 dBFS.
+Track 4 — "ThroughSea" (music4.wav)
+  Artist: KiluaBoy
+  Recording licence: CC0 1.0 Universal Public Domain Dedication,
+    as stated on the track's source page.
+  Source page: https://nullrights.com/track/hux1m3julk
+    (originally published on OpenGameArt)
+  Conversion: opening 30 s, 5.75 s loop crossfade, RMS matched to
+    track 1 (delta 0.0 dB), peak -7.8 dBFS.
 
-Track 5 — "First Light" (music5.wav)
-  Work: Johann Sebastian Bach — Prelude No. 1 in C major, BWV 846
-    (The Well-Tempered Clavier, Book 1)
-  Performer: Kimiko Ishizaka (piano), Open Well-Tempered Clavier
-  Recording licence: CC0 1.0 Universal Public Domain Dedication.
-  Source page: https://commons.wikimedia.org/wiki/File:Kimiko_Ishizaka_-_Bach_-_Well-Tempered_Clavier,_Book_1_-_01_Prelude_No._1_in_C_major,_BWV_846.ogg
-  Conversion: opening 78 s, 12.75 s loop crossfade, RMS matched
-    to track 1 (delta 0.0 dB), peak -4.2 dBFS.
+Track 5 — "A New Town" (music5.wav)
+  Artist: The Cynic Project (cynicmusic)
+  Recording licence: CC0 1.0 Universal Public Domain Dedication,
+    as stated on the track's source page.
+  Source page: https://opengameart.org/content/a-new-town-rpg-theme
+  Conversion: opening 42 s, 12.75 s loop crossfade, RMS matched to
+    track 1 (delta 0.0 dB), peak -5.9 dBFS.
 
 Note on licences: a public-domain composition does not by itself
 make a recording public domain. For every track above, the
-*recording itself* is CC0 or was released into the public domain
-by its performer or by Musopen, as stated on its source page.
-Musopen asks, as a courtesy (not a licence condition), that
-derived works credit Musopen — this file is that credit, with
-thanks to Musopen, Wikimedia Commons, and the performers.
+*recording itself* is CC0, as stated on its source page.
+
+History: tracks 2-5 in v1.91 (Satie, Chopin, Beethoven and Bach
+recordings via Musopen/Wikimedia Commons) were replaced by the
+set above at the owner's direction — the classical recordings
+read as meme-adjacent to him, and the current set is one family
+of gentle-keys CC0 pieces chosen by ear over five audition
+rounds.
