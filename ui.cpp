@@ -820,6 +820,7 @@ void StartGame(bool vsAI) {
     menuStatus.clear();
     Restart();
     ui = UI_GAME;
+    PawnNoteGameStarted(); // the Guider's tutorial seam: a fresh game through here is the tour's "start a game" event - the Load-PGN path (MenuActivate) deliberately never calls this
     glutPostRedisplay();
 }
 
@@ -888,12 +889,17 @@ string SettingsRowLabel(int i) {
 void SettingsAdjust(int dir) {
     // the Guider rows are not left/right values: the toggle is
     // consent-gated, Reset is a momentary action (Enter/click
-    // only), the tour row is inert - none of them pass through
-    // the value path below
+    // only), the tour row's arrows only flip its presented
+    // Resume/End choice - none of them pass through the value
+    // path below
     if (settingsSel >= 6 && settingsSel <= 8) {
         if (settingsSel == 6 && PawnSettingsRowAdjustable(6)) {
             arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
             PawnSettingsRowAdjust(6, dir);
+        }
+        if (settingsSel == 8 && PawnSettingsRowAdjustable(8)) {
+            arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
+            PawnSettingsRowAdjust(8, dir);
         }
         glutPostRedisplay();
         return;
@@ -2169,7 +2175,7 @@ void SettingsActivate() {
     if (settingsSel == SETTINGS_ROWS - 1) SettingsBack();
     else if (settingsSel == 7) PawnSettingsRowActivate(7); // Reset: the momentary action (quick confirmation inside)
     else if (settingsSel == 6) { if (PawnSettingsRowAdjustable(6)) PawnSettingsRowAdjust(6, 1); glutPostRedisplay(); }
-    else if (settingsSel == 8) { /* the tour row is inert in Phase 1 ("Coming soon") */ }
+    else if (settingsSel == 8) PawnSettingsRowActivate(8); // the tour row: Start / Resume / End tour / Replay (each state-gated inside pawn.cpp)
     else SettingsAdjust(1);
 }
 
@@ -3429,7 +3435,7 @@ void PickSquare(int x, int y) {
         }
         if (has) {
             if (isPromo) { promoPending = true; promoFrom = selectedFrom; promoTo = sq; }
-            else DoMove(found);
+            else DoMove(found, false, PAWN_SRC_PLAYER); // the live input path: the player's own move (the Guider's notes tag it so)
         } else if (state.b[sq] != 0 && (state.b[sq] > 0) == state.wt) {
             for (size_t i = 0; i < currentLegal.size(); i++)
                 if (currentLegal[i].from == sq) { selectedFrom = sq; break; }
@@ -3524,6 +3530,12 @@ void OnMouse(int button, int state_, int x, int y) {
                     settingsSel = r;
                     if (r == SETTINGS_ROWS - 1) SettingsBack();
                     else if (r == 7) PawnSettingsRowActivate(7); // the Reset row is a button: a click anywhere on it invokes the action
+                    else if (r == 8) {
+                        // the tour row is a button too (Start / Resume / End tour / Replay), with one twist: while a tour is in progress its arrows flip the presented Resume/End choice instead of running it
+                        if (PawnSettingsRowAdjustable(8) && (float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
+                        else if (PawnSettingsRowAdjustable(8) && (float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) SettingsAdjust(1);
+                        else PawnSettingsRowActivate(8);
+                    }
                     else {
                         // the layout's explicit arrow action rects
                         if ((float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
@@ -3554,6 +3566,7 @@ void OnMouse(int button, int state_, int x, int y) {
                 leftDown = false; dragging = false;
                 return;
             }
+            if (PawnClickAt((float)x, (float)(winH - y))) { leftDown = false; dragging = false; return; } // the Guider's own regions on the game page during the tour (his bubble, his corner): consumed ahead of the pause menu and the board; his gate inside pawn.cpp keeps every other game click untouched
             if (paused) {
                 ShellLayout L = ComputeShellLayout(winW, winH, 2);
                 int stop = ShellStopAt(L, (float)x, (float)(winH - y));
@@ -3569,7 +3582,7 @@ void OnMouse(int button, int state_, int x, int y) {
                         for (size_t j = 0; j < currentLegal.size(); j++) {
                             if (currentLegal[j].from == promoFrom && currentLegal[j].to == promoTo
                                 && currentLegal[j].promo == PromoPieceCode(i)) {
-                                DoMove(currentLegal[j]);
+                                DoMove(currentLegal[j], false, PAWN_SRC_PLAYER); // the player's own move, promotion picker included
                                 break;
                             }
                         }
@@ -3676,7 +3689,7 @@ void OnKeyboard(unsigned char key, int, int) {
     if (ui == UI_MENU) {
         if (key == 27 && menuPage == MenuPage::NewGame) { menuPage = MenuPage::Main; glutPostRedisplay(); } // this handler returns before the generic Escape handling, so the New Game page's Esc-to-main lives here explicitly
         else if (key == 13 || key == ' ') MenuActivate();
-        else if (tolower(key) == 'm') { if (!MusicToggle()) menuStatus = "music output did not respond"; else if (menuStatus == "music output did not respond") menuStatus.clear(); }
+        else if (tolower(key) == 'm') { if (!MusicToggle()) menuStatus = "music output did not respond"; else { if (menuStatus == "music output did not respond") menuStatus.clear(); PawnNoteMusicToggled(PAWN_SRC_PLAYER); } } // the note is reported here too, for one uniform seam - pawn.cpp itself decides that a menu toggle never completes the tour's music beat (that one is the in-game toggle only)
         else if (tolower(key) == 'a' && menuPage == MenuPage::Main && mainMenuSel == MAIN_MUSIC_STOP) MusicAutoToggle(); // A toggles auto-play while the switcher is focused
         return;
     }
@@ -3704,7 +3717,7 @@ void OnKeyboard(unsigned char key, int, int) {
         if (key == 13 || key == ' ') PauseActivate();
         return;
     }
-    if (tolower(key) == 'm') { if (!MusicToggle()) statusText = "Music output did not respond"; return; } // statusText is the HUD's line - menuStatus is never drawn in game
+    if (tolower(key) == 'm') { if (!MusicToggle()) statusText = "Music output did not respond"; else PawnNoteMusicToggled(PAWN_SRC_PLAYER); return; } // statusText is the HUD's line - menuStatus is never drawn in game; the Guider's note fires only on a toggle that actually happened
     if (key == '\t') { settings.panel = !settings.panel; SaveSettings(); glutPostRedisplay(); return; }
     if (tolower(key) == 'v') { settings.cine = !settings.cine; ApplyCinematic(); SaveSettings(); glutPostRedisplay(); return; }
     if (promoPending) {
@@ -3713,7 +3726,7 @@ void OnKeyboard(unsigned char key, int, int) {
             for (size_t i = 0; i < currentLegal.size(); i++) {
                 if (currentLegal[i].from == promoFrom && currentLegal[i].to == promoTo
                     && currentLegal[i].promo == promo) {
-                    DoMove(currentLegal[i]);
+                    DoMove(currentLegal[i], false, PAWN_SRC_PLAYER); // the player's own move, promotion key included
                     break;
                 }
             }
@@ -3748,7 +3761,7 @@ void OnKeyboard(unsigned char key, int, int) {
         glutPostRedisplay();
     }
     else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
-    else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); }
+    else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); PawnNoteSceneChanged(); glutPostRedisplay(); } // the Guider's scene beat counts the in-game room change itself (review-mode B above never reaches this line)
     else if (k == 'k') {
         tcIndex = (tcIndex + 1) % 6;
         if (!started || gameOver) {
@@ -3937,7 +3950,7 @@ void OnTimer(int gen) {
             AIPendingConsume();
             aiPending = false;
             aiThinkMs = pendingMs;
-            DoMove(pendingMove);
+            DoMove(pendingMove, false, PAWN_SRC_SYSTEM); // the engine's move, never the player's - the Guider's notes must not credit it to the player
         }
     }
     glutPostRedisplay();

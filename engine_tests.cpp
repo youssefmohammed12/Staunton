@@ -31,6 +31,8 @@
 // inert versions and stay truly windowless.
 Settings settings;
 void Snd(int) {}
+void PawnNoteMove(int, bool, bool) {} // the Guider's tutorial notes (pawn.cpp) are inert here - the pawn suite covers them against the real pawn.cpp
+void PawnNoteHintDisplayed() {}
 void glutPostRedisplay() {}
 static int g_testElapsedMs = 0; // GLUT_ELAPSED_TIME double for hintUntilMs/resignArmUntilMs; NowMs() uses TestClockSet/TestClockClear.
 int glutGet(int) { return g_testElapsedMs; }

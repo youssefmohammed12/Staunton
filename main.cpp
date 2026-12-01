@@ -2178,7 +2178,7 @@ void DisplayAll() {
         DrawPromoPicker();
         if (paused) DrawPause();
     }
-    if (ui == UI_MENU && menuPage == MenuPage::Main) PawnDrawPass(); //the Pawn's own pass, after the menu - Main page only, never in the board-scene path
+    if ((ui == UI_MENU && menuPage == MenuPage::Main) || ui == UI_GAME) PawnDrawPass(); //the Pawn's own pass, after the page - the Main menu page, plus the game page where his own strict tour gate decides (never in the board-scene path)
     bool resOverlayDrawn = ResConfirmPhase() == 2; //the prompt draws only once the mode is verified (phases: 1 = refit/checking - the row label carries that stage - 2 = awaiting the answer)
     if (resOverlayDrawn || ResNoticeActive()) DrawResConfirmOverlay();
     glutSwapBuffers();

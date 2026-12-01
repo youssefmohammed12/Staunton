@@ -4,10 +4,14 @@
 // serialises through, the line table, the dialogue/typewriter
 // runtime with its blip voice and music ducking, the first-launch
 // consent flow, the presence pass, and the one-shot reset.
-// Everything here is menu-only: nothing draws or speaks during
-// active play and no new duck begins there - an already-active
-// duck may only complete its short release (see PawnTick). Every
-// activity gate checks consent AND enablement together.
+// Phase 2 adds the tour: the defer question after the opt-in,
+// the gated beat sequence, and the ONE presence exception -
+// during the tour, and only while its strict gate holds, he
+// stands in the corner of the game page. Outside the tour
+// nothing here draws or speaks during active play and no new
+// duck begins there - an already-active duck may only complete
+// its short release (see PawnTick). Every activity gate checks
+// consent AND enablement together.
 #include "Staunton.h"
 #include <cstdio>
 #include <cstring>
@@ -68,7 +72,22 @@ static const PawnLineDef kPawnLines[] = {
     { "optin_ask",       MOOD_FLAT,    "So - want me to show you around? I promise I'll be funny. Mostly." },
     { "optin_yes",       MOOD_SMUG,    "Excellent choice. Best decision you've made all day, and the day only just started." },
     { "optin_no",        MOOD_WOUNDED, "Fair enough. I'll be over here. Standing still. It's my entire profession, remember?" },
-    { "tour_coming",     MOOD_SMUG,    "The grand tour is still being built - even a Guider needs something to guide you through. When it opens, I will show you everything. Personally." },
+    { "defer_ask",       MOOD_FLAT,    "I can show you around right now, or whenever you feel like it. The tour waits. I am very good at waiting." },
+    { "defer_now",       MOOD_SMUG,    "Excellent. Follow me. Metaphorically. I will be in the corner, pointing at things." },
+    { "defer_later",     MOOD_FLAT,    "No rush. When you want the tour, it lives in Settings. I will be here. Standing. Professionally." },
+    { "tut_start_game",  MOOD_FLAT,    "Step one: start a game. Press the big obvious button. I would do it myself, but I have no arms. Pawn problems." },
+    { "tut_wandered_off", MOOD_FLAT,   "Oh, wandering off? Fine. I'll just wait here. I am excellent at waiting. It is, again, my whole job." },
+    { "tut_resume",      MOOD_SMUG,    "Ah, there you are. We were at 'start a game'. You just did it. See? I am a wonderful teacher." },
+    { "tut_first_move",  MOOD_FLAT,    "Your move. Pick a piece, pick a square. If it's a bad move, I will pretend I didn't see it. I am very loyal like that." },
+    { "tut_mute_accident", MOOD_WOUNDED, "Oops. I pressed something and the music stopped. That was... M, by the way. M for mute. Press it again. Please. The silence is unsettling." },
+    { "tut_unmute",      MOOD_SMUG,    "Music's back. See? You fixed my mistake faster than I made it. You're hired as my assistant." },
+    { "tut_mute_accident_on", MOOD_WOUNDED, "Who turned that on? ...It was me. I pressed M. In my defence, the silence was showing off. Press M again and mute it back. Quickly, before I start enjoying it." },
+    { "tut_remute",      MOOD_SMUG,    "And... quiet. Perfect. You fixed my mistake, I take the credit. That is management." },
+    { "tut_scene_key",   MOOD_FLAT,    "Press B and the whole room changes. I have lived in four rooms and I still get lost in all of them." },
+    { "tut_hint",        MOOD_SMUG,    "Stuck? Press H and I'll whisper a suggestion. Well - the game will. I will take the credit." },
+    { "tut_promotion",   MOOD_SMUG,    "Your pawn reached the end! That's me, by the way. That's my whole dream. You can turn it into a queen. I would. Queens get to move anywhere. Show-offs." },
+    { "tut_check",       MOOD_WOUNDED, "Check! That means the king is in danger. Not my king, obviously. I would never let that happen. I was... elsewhere." },
+    { "tut_done",        MOOD_SMUG,    "And that's the tour. From now on, I stay quiet during your games - a professional, see? - but I'll be in the menus if you miss me. You will." },
     { "poke_1",          MOOD_WOUNDED, "Hey. Careful. I am fragile. I am also the guide. Show some respect." },
     { "poke_2",          MOOD_FLAT,    "Again? I am not a button. I am a personality." },
     { "poke_3",          MOOD_SMUG,    "Okay, that's three. I am telling the king about this." },
@@ -158,7 +177,7 @@ static void PawnDuckNoteBlip(int nowMs, int audibleMs); // ducking section, belo
 // delivering or completed and lingering - ONLY at strictly
 // greater priority. An equal- or lower-priority arrival is
 // discarded, never queued (the reaction budget's coalesce rule).
-enum { PRIO_IDLE = 10, PRIO_POKE = 30, PRIO_OFFBACK = 50, PRIO_ONBOARD = 100 };
+enum { PRIO_IDLE = 10, PRIO_POKE = 30, PRIO_OFFBACK = 50, PRIO_TOUR = 80, PRIO_ONBOARD = 100 }; // the tour sits above every ambient line and below onboarding: it never interrupts a question, and no poke or idle line interrupts it
 struct PawnDialogue {
     bool active = false;
     const PawnLineDef* line = nullptr;
@@ -356,7 +375,8 @@ static void PawnDuckService(int nowMs) {
 // the player and the system. One line at a time: a reaction that
 // cannot speak now is dropped, not queued.
 enum PawnTrigger { TRIG_POKE = 1, TRIG_OFF_BACK = 2, TRIG_IDLE_LONG = 3 };
-enum { PAWN_SRC_PLAYER = 0, PAWN_SRC_TUTORIAL = 1, PAWN_SRC_SYSTEM = 2 };
+// the event sources (PAWN_SRC_*) are declared in Staunton.h -
+// ui.cpp and engine.cpp tag their events with them too
 struct PawnReactionDef { int trigger; const char* lineId; int priority; int cooldownMs; bool oncePerVisit; };
 static const PawnReactionDef kReactions[] = {
     { TRIG_OFF_BACK,  "off_back",       PRIO_OFFBACK, 0,                    false },
@@ -381,15 +401,18 @@ static bool PawnPostReaction(int trigger, int source, int nowMs, int visit) {
 }
 
 // ----------------------------- the first-launch flow -----------------------------
-// greeting -> language -> opt-in, at the first safe Main-menu
-// visit while consent is Unasked. The flow step is the source of
+// greeting -> language -> opt-in -> the tour defer question, at
+// the first safe Main-menu visit while consent is Unasked (the
+// defer step also opens on its own for players who accepted
+// before the question existed). The flow step is the source of
 // truth; the dialogue is just its current line. Dismissing a
-// step's line advances the narration steps; the language and
-// opt-in steps advance only on an explicit chip answer -
-// dismissing optin_ask's bubble is not an answer.
+// step's line advances the narration steps; the language,
+// opt-in and defer steps advance only on an explicit chip
+// answer - dismissing a question's bubble is not an answer.
 enum PawnFlowStep {
     FLOW_NONE = 0, FLOW_GREET, FLOW_LANGUAGE, FLOW_AFTER_PICK,
-    FLOW_NAME_JOKE, FLOW_OPTIN, FLOW_YES, FLOW_NO, FLOW_TOUR
+    FLOW_NAME_JOKE, FLOW_OPTIN, FLOW_YES, FLOW_NO,
+    FLOW_DEFER, FLOW_DEFER_NOW, FLOW_DEFER_LATER // Phase 2: the tour defer question and its two answer narrations
 };
 static int g_Flow = FLOW_NONE;
 static bool g_FlowLineUp = false;     // the step's line is (or was) on screen; its dismissal advances
@@ -408,7 +431,9 @@ static const char* PawnFlowLineId(int step) {
         case FLOW_OPTIN: return "optin_ask";
         case FLOW_YES: return "optin_yes";
         case FLOW_NO: return "optin_no";
-        case FLOW_TOUR: return "tour_coming";
+        case FLOW_DEFER: return "defer_ask";
+        case FLOW_DEFER_NOW: return "defer_now";
+        case FLOW_DEFER_LATER: return "defer_later";
     }
     return nullptr;
 }
@@ -433,10 +458,11 @@ static void PawnFlowService(int nowMs) {
             case FLOW_GREET: PawnFlowSetStep(FLOW_LANGUAGE); break;
             case FLOW_AFTER_PICK: PawnFlowSetStep(FLOW_NAME_JOKE); break;
             case FLOW_NAME_JOKE: PawnFlowSetStep(FLOW_OPTIN); break;
-            case FLOW_YES: PawnFlowSetStep(FLOW_TOUR); break;
+            case FLOW_YES: PawnFlowSetStep(FLOW_DEFER); break; // Phase 2: the tour question follows the welcome
             case FLOW_NO: PawnFlowSetStep(FLOW_NONE); break; // optin_no was the final word; presence ends with it
-            case FLOW_TOUR: PawnFlowSetStep(FLOW_NONE); break;
-            default: break; // FLOW_LANGUAGE / FLOW_OPTIN: no advance without an answer
+            case FLOW_DEFER_NOW: PawnFlowSetStep(FLOW_NONE); break; // the tour itself starts from here - its first beat is offered by the tour service once this line is gone
+            case FLOW_DEFER_LATER: PawnFlowSetStep(FLOW_NONE); break;
+            default: break; // FLOW_LANGUAGE / FLOW_OPTIN / FLOW_DEFER: no advance without an answer
         }
         return;
     }
@@ -460,6 +486,8 @@ static void PawnFlowService(int nowMs) {
         }
     }
 }
+
+static void PawnTourRuntimeReset(); // the tour's session runtime (defined with the tour below) - a fresh tour start clears it
 
 // The chip answers. Both are checked state transitions through
 // the save path: if the save fails, the in-memory change is
@@ -485,6 +513,419 @@ static void PawnAnswerOptIn(bool yes, int nowMs) {
     PawnDismissLine(nowMs);
     PawnFlowSetStep(yes ? FLOW_YES : FLOW_NO);
 }
+// The defer answers, same checked discipline - with the tour's
+// crash-safety contract on Now: the FULL start record
+// (defer answered, tour In progress, beat record at its start)
+// is saved BEFORE defer_now is dismissed, so a close at any
+// later moment - even mid-line - resumes at the tour's first
+// beat rather than at a half-started tour. If the save fails,
+// all three fields roll back and the question stays up.
+static void PawnAnswerDefer(bool now, int nowMs) {
+    if (g_Flow != FLOW_DEFER) return;
+    if (now) {
+        int prevDefer = g_Pawn.defer, prevTour = g_Pawn.tour, prevBeat = g_Pawn.beat;
+        g_Pawn.defer = 1; g_Pawn.tour = 1; g_Pawn.beat = 0;
+        if (!SaveSettings()) { g_Pawn.defer = prevDefer; g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; return; }
+        PawnTourRuntimeReset();
+        PawnDismissLine(nowMs);
+        PawnFlowSetStep(FLOW_DEFER_NOW);
+    } else {
+        int prevDefer = g_Pawn.defer;
+        g_Pawn.defer = 1;
+        if (!SaveSettings()) { g_Pawn.defer = prevDefer; return; }
+        PawnDismissLine(nowMs);
+        PawnFlowSetStep(FLOW_DEFER_LATER);
+    }
+}
+
+// ----------------------------- the tour (Phase 2) -----------------------------
+// The guided tutorial. The persisted model: pawndefer records
+// that the Now/Later question was answered; pawntour is Not
+// started / In progress / Completed; pawnbeat packs the beat
+// record - its low byte is the NEXT pending core beat (0 first
+// game, 1 first move, 2 music toggle, 3 scene, 4 hint, 5 core
+// complete) and its high bits are the one-shot flags below. The
+// helpers here are the only readers/writers of the packed value.
+//
+// Beats complete on EVENTS, not on their lines: a beat's line is
+// an offer the tour service makes in the right context, and it
+// is re-offered in each new context until the event lands. The
+// game reports events through the PawnNote* seam (Staunton.h)
+// and stays ignorant of beats; everything tour-shaped is
+// decided here. Save discipline follows one rule: anything the
+// player can do again (start a game, move, toggle back, press
+// B, display a hint) completes behind the checked save with a
+// full rollback on failure, so a failed save never silently
+// advances the record; one-way consumptions (a floating line
+// firing, the resume debt) are recorded in memory at the same
+// moment their save is attempted, so they can never double-fire
+// within the session even if that save fails.
+static const int PAWN_BEAT_CURSOR_MASK = 0xFF;
+static const int PAWN_BEAT_FLAG_PROMO = 1 << 8;   // the promotion line has fired (or retired)
+static const int PAWN_BEAT_FLAG_CHECK = 1 << 9;   // the check line has fired (or retired)
+static const int PAWN_BEAT_FLAG_RESUME = 1 << 10; // a wandered-off departure owes its tut_resume
+static const int PAWN_BEAT_FLAG_DONE = 1 << 11;   // tut_done's presentation has begun - recorded before delivery, so a process that dies during it restores a finished bubble instead of delivering it twice
+static const int PAWN_BEAT_FLAG_PAYOFF = 1 << 12;       // the accident's payoff line is owed - written in the same checked save as the beat's completion, so a restart cannot lose it
+static const int PAWN_BEAT_FLAG_PAYOFF_REMUTE = 1 << 13; // the owed payoff is tut_remute (the accident unmuted the music); clear = tut_unmute (it muted)
+static const int PAWN_BEAT_FLAG_PAYOFF_SEEN = 1 << 14;   // the payoff's presentation has begun - recorded before delivery, so a process that dies during it restores a finished bubble
+
+static int PawnBeatCursor() { return g_Pawn.beat & PAWN_BEAT_CURSOR_MASK; }
+static bool PawnBeatFlag(int f) { return (g_Pawn.beat & f) != 0; }
+static const char* PawnBeatLineId(int cursor) {
+    switch (cursor) {
+        case 0: return "tut_start_game";
+        case 1: return "tut_first_move";
+        case 3: return "tut_scene_key";
+        case 4: return "tut_hint";
+    }
+    return nullptr; // beat 2's line depends on the accident's direction; cursor 5 is tut_done, owned by the completion path
+}
+
+// session runtime - never persisted directly; the persisted
+// facts (defer/tour/beat) are saved at the transitions
+static bool g_TourInGame = false;      // a game begun through StartGame is the tour's live context
+static bool g_TourGameEnded = false;   // gameOver rose inside that game; the departure is processed at the next Main arrival
+static int g_TourContextId = 0;        // bumps at each context entry (Main arrival, fresh tour game, in-place restart)
+static int g_TourOfferCtx = -1;        // the context the pending beat's line was last offered in
+static int g_TourOfferBeat = -1;
+static bool g_TourWanderedOwed = false; // tut_wandered_off is owed in this Main visit
+static bool g_AccidentOut = false;     // the music accident has been performed and awaits the player's toggle back
+static bool g_AccidentMuted = false;   // the accident muted the music (false: it unmuted it)
+static const char* g_TourPendingLine = nullptr; // an OPTIONAL one-shot owed delivery in the game context (a floating line) - disposable by design
+static const char* g_TourPayoffLine = nullptr;  // a REQUIRED beat-completion line owed delivery (tut_unmute / tut_remute) - its own slot: a floating line can never displace it, and a departure never drops it
+static bool g_TutDonePresented = false; // tut_done has been presented since the core completed (later presentations are static restorations)
+static bool g_TutDoneHandled = false;  // the completion transaction's final step has run (or the tour moved on without it)
+static bool g_TourRowEndArmed = false; // the Settings tour row currently presents End tour instead of Resume
+static bool g_PrevGameOverTour = false; // the tick's gameOver edge tracking
+static bool g_TourWasInGamePage = false; // the tick's game-page edge tracking (leaving the page ends his on-screen game context)
+static bool (*g_TourToggleHook)() = nullptr; // test seam: when set, the accident performs its toggle through this instead of MusicToggle() (a refusing device)
+
+enum { TSHOW_NONE = 0, TSHOW_BEAT, TSHOW_FLOAT, TSHOW_DONE, TSHOW_RESUME, TSHOW_WANDERED, TSHOW_COMPLETION };
+static int g_TourShow = TSHOW_NONE;         // what the tour currently has on screen
+static const char* g_TourShowId = nullptr;  // its line id - a dismissal is matched against the live dialogue
+static bool g_TourShowSeen = false;         // the shown line was observed active; its disappearance is a dismissal
+
+static void PawnTourClearShow() { g_TourShow = TSHOW_NONE; g_TourShowId = nullptr; g_TourShowSeen = false; }
+
+static void PawnTourRuntimeReset() {
+    g_TourInGame = false; g_TourGameEnded = false;
+    g_TourOfferCtx = -1; g_TourOfferBeat = -1;
+    g_TourWanderedOwed = false;
+    g_AccidentOut = false; g_AccidentMuted = false;
+    g_TourPendingLine = nullptr;
+    g_TourPayoffLine = nullptr;
+    g_TutDonePresented = false; g_TutDoneHandled = false;
+    g_TourRowEndArmed = false;
+    PawnTourClearShow();
+}
+
+static bool PawnTourStateOn() { return g_Pawn.consent == 1 && g_Pawn.enabled != 0 && g_Pawn.tour == 1; }
+static bool PawnTourGate() { // the strict in-game gate: all seven conditions, or he is not there
+    return PawnTourStateOn() && ui == UI_GAME && !paused && !gameOver && !reviewing;
+}
+
+static void PawnTourOnSilence() {
+    // switched off mid-tour (the Settings toggle): his screen
+    // state clears with everything else - total, immediate
+    // silence. An outstanding accident is abandoned as a beat
+    // device; the music itself is left exactly as it stands (it
+    // is the player's control, not his prop), and the beat
+    // performs a fresh accident against the then-current state
+    // when he is back
+    PawnTourClearShow();
+    g_TourPendingLine = nullptr;
+    g_TourPayoffLine = nullptr;
+    g_Pawn.beat &= ~(PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN); // an owed payoff is abandoned with everything else on his stage - in memory here; the Settings-off transaction clears the same bits before its own save, so the abandonment is persisted there
+    g_AccidentOut = false;
+}
+
+// advance the beat cursor behind the checked save; on failure
+// the record rolls back and the beat stays pending
+static bool PawnTourAdvance() {
+    int prev = g_Pawn.beat;
+    g_Pawn.beat = (prev & ~PAWN_BEAT_CURSOR_MASK) | ((PawnBeatCursor() + 1) & PAWN_BEAT_CURSOR_MASK);
+    if (!SaveSettings()) { g_Pawn.beat = prev; return false; }
+    return true;
+}
+
+static void PawnTourShowLine(int kind, const char* id, int nowMs) {
+    if (PawnSpeak(id, PRIO_TOUR, nowMs)) { g_TourShow = kind; g_TourShowId = id; g_TourShowSeen = true; }
+}
+
+// the completion transaction's final step: tut_done has been
+// delivered AND dismissed - only now does the tour record
+// Completed, behind its own checked save. A failed save leaves
+// the tour In progress with the core complete; the service
+// re-presents tut_done as a finished bubble (the Phase 1
+// no-repeat machinery) and its next dismissal retries the save,
+// so the tour never completes silently on a failed write.
+static void PawnTourFinishDone() {
+    int prevTour = g_Pawn.tour;
+    g_Pawn.tour = 2;
+    if (!SaveSettings()) { g_Pawn.tour = prevTour; return; }
+    g_TutDoneHandled = true;
+    g_TourRowEndArmed = false;
+}
+
+// the accident's payoff, as the record remembers it: the
+// runtime slot is only this session's mirror - after a restart
+// the packed record alone reconstitutes what is owed, and in
+// which direction
+static const char* PawnTourPayoffOwed() {
+    if (g_TourPayoffLine) return g_TourPayoffLine;
+    if (PawnBeatFlag(PAWN_BEAT_FLAG_PAYOFF)) return PawnBeatFlag(PAWN_BEAT_FLAG_PAYOFF_REMUTE) ? "tut_remute" : "tut_unmute";
+    return nullptr;
+}
+
+// the payoff's dismissal settles its record: the owed flags
+// clear behind their own checked save. A failed save leaves
+// the record as it stands - the service restores the payoff
+// as a finished bubble and its next dismissal retries
+static void PawnTourFinishPayoff() {
+    int prev = g_Pawn.beat;
+    g_Pawn.beat &= ~(PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN);
+    g_TourPayoffLine = nullptr;
+    if (!SaveSettings()) g_Pawn.beat = prev;
+}
+
+// beat 2's offer performs the accident FIRST, through the
+// game's own toggle (its provenance is the Tutorial - the
+// toggle is his, and the note seam never sees it), so the line
+// that follows describes the state the player is actually in.
+// A device refusal skips the beat entirely: there is no state
+// to fix and no accident line that would be true.
+static void PawnTourOfferAccident(int nowMs) {
+    if (!g_AccidentOut) {
+        bool wasMuted = !musicOn;
+        bool ok = g_TourToggleHook ? g_TourToggleHook() : MusicToggle();
+        if (!ok) {
+            // the skip advances in memory even if its save
+            // fails: the player has no event that could retry
+            // this beat, so a strict rollback would wedge the
+            // tour on a dead device. The next successful save
+            // persists the record as it stands
+            g_Pawn.beat = (g_Pawn.beat & ~PAWN_BEAT_CURSOR_MASK) | 3;
+            SaveSettings();
+            return;
+        }
+        g_LastEventSource = PAWN_SRC_TUTORIAL;
+        g_AccidentOut = true;
+        g_AccidentMuted = !wasMuted; // he flipped it: was playing -> he muted it; was muted -> he unmuted it
+    }
+    g_TourOfferCtx = g_TourContextId; g_TourOfferBeat = 2;
+    PawnTourShowLine(TSHOW_BEAT, g_AccidentMuted ? "tut_mute_accident" : "tut_mute_accident_on", nowMs);
+}
+
+// arriving at the Main menu ends the tour-game context: a game
+// that finished, or one the player walked away from, both count
+// as wandering off (a pause trip to Settings and back never
+// reaches the Main page, so it never lands here)
+static void PawnTourDeparture() {
+    if (!g_TourInGame && !g_TourGameEnded) return;
+    g_TourInGame = false; g_TourGameEnded = false;
+    g_TourPendingLine = nullptr; // an undelivered FLOATING one-shot belonged to the game that just ended - the accident's payoff is not cleared here: it is owed to the player, and the next tour game presents it
+    int cursor = PawnBeatCursor();
+    if (PawnTourStateOn() && cursor >= 1 && cursor <= 4) {
+        if (!PawnBeatFlag(PAWN_BEAT_FLAG_RESUME)) {
+            g_Pawn.beat |= PAWN_BEAT_FLAG_RESUME;
+            SaveSettings(); // the debt is recorded in memory at the same moment; a failed save only risks losing the acknowledgement across a restart
+        }
+        g_TourWanderedOwed = true;
+    }
+}
+
+// The tour service: runs from the tick on the Main page and on
+// the game page. It watches the line it has up for dismissal,
+// then offers whatever the state calls for in this context -
+// and only ever into a free stage: the tour never interrupts a
+// line, never queues behind one, and onboarding outranks it.
+static void PawnTourService(int nowMs, bool onMain) {
+    if (!PawnTourStateOn()) { PawnTourClearShow(); return; }
+    if (g_TourShow != TSHOW_NONE) {
+        if (g_Dlg.active && g_Dlg.line && g_TourShowId && strcmp(g_Dlg.line->id, g_TourShowId) == 0) { g_TourShowSeen = true; return; }
+        if (g_Dlg.active) return; // a different line holds the stage (a question outranks the tour): wait
+        int kind = g_TourShow;
+        bool seen = g_TourShowSeen;
+        PawnTourClearShow();
+        if (seen && kind == TSHOW_DONE) {
+            PawnTourFinishDone();
+            if (g_Pawn.tour == 2) return; // completed: nothing more to offer
+            // a failed final save falls through: tut_done is
+            // re-presented below as a finished bubble
+        }
+        if (seen && kind == TSHOW_COMPLETION) PawnTourFinishPayoff();
+        // a failed payoff clear falls through likewise: the
+        // record still owes it as presented, so it is restored
+        // below as a finished bubble and its next dismissal
+        // retries the clear
+    }
+    if (g_Dlg.active) return;
+    if (g_Flow != FLOW_NONE) return;
+    int cursor = PawnBeatCursor();
+    if (cursor >= 5) {
+        // the completion transaction, step 3: tut_done is owed
+        // in whichever presence context comes first - the game
+        // the tour finished in, or the menus after it
+        if (g_TutDoneHandled) return;
+        if (onMain ? !PawnPresent() : !PawnTourGate()) return;
+        if (!g_TutDonePresented && !PawnBeatFlag(PAWN_BEAT_FLAG_DONE)) {
+            // the presentation marker is a CHECKED prerequisite
+            // of delivery: the flag is saved first, and only a
+            // successful save lets the line begin - if the
+            // process dies during it, the next launch finds the
+            // flag and restores a finished bubble instead of
+            // delivering tut_done a second time. A failed save
+            // rolls the flag back and delivers nothing; the
+            // next service tick retries the save
+            int prev = g_Pawn.beat;
+            g_Pawn.beat |= PAWN_BEAT_FLAG_DONE;
+            if (!SaveSettings()) { g_Pawn.beat = prev; return; }
+            if (PawnSpeak("tut_done", PRIO_TOUR, nowMs)) { g_TourShow = TSHOW_DONE; g_TourShowId = "tut_done"; g_TourShowSeen = true; g_TutDonePresented = true; }
+        } else {
+            // presented once already (the app closed during it,
+            // or its final save failed): restore it as a
+            // finished bubble, never a second delivery
+            if (PawnReshowCompleted("tut_done", PRIO_TOUR, nowMs)) { g_TourShow = TSHOW_DONE; g_TourShowId = "tut_done"; g_TourShowSeen = true; }
+        }
+        return;
+    }
+    if (!onMain) {
+        if (!PawnTourGate()) return;
+        // a wandered-off return is acknowledged before the beat
+        if (PawnBeatFlag(PAWN_BEAT_FLAG_RESUME)) {
+            g_Pawn.beat &= ~PAWN_BEAT_FLAG_RESUME;
+            SaveSettings(); // cleared in memory as it is spoken; a failed save only risks a replay after a restart
+            PawnTourShowLine(TSHOW_RESUME, "tut_resume", nowMs);
+            return;
+        }
+        // a REQUIRED payoff owed from the accident delivers
+        // before anything optional, and before the next beat's
+        // offer - it is part of the lesson, not a reaction.
+        // Its presentation marker is a checked prerequisite,
+        // exactly like tut_done's: the SEEN flag saves first
+        // and only then does the line begin, so a process that
+        // dies during it restores a finished bubble instead of
+        // delivering the payoff twice - and a process that
+        // died before it finds the payoff still owed here
+        if (const char* payoff = PawnTourPayoffOwed()) {
+            if (!PawnBeatFlag(PAWN_BEAT_FLAG_PAYOFF_SEEN)) {
+                int prev = g_Pawn.beat;
+                g_Pawn.beat |= PAWN_BEAT_FLAG_PAYOFF_SEEN;
+                if (!SaveSettings()) { g_Pawn.beat = prev; return; }
+                g_TourPayoffLine = nullptr; // the record governs from here
+                PawnTourShowLine(TSHOW_COMPLETION, payoff, nowMs);
+            } else {
+                if (PawnReshowCompleted(payoff, PRIO_TOUR, nowMs)) { g_TourShow = TSHOW_COMPLETION; g_TourShowId = payoff; g_TourShowSeen = true; }
+            }
+            return;
+        }
+        // an optional floating one-shot delivers before the
+        // next beat's offer
+        if (g_TourPendingLine) {
+            const char* id = g_TourPendingLine;
+            g_TourPendingLine = nullptr;
+            PawnTourShowLine(TSHOW_FLOAT, id, nowMs);
+            return;
+        }
+        // the pending beat's own offer, once per context
+        if (cursor >= 1 && cursor <= 4 && !(g_TourOfferCtx == g_TourContextId && g_TourOfferBeat == cursor)) {
+            if (cursor == 2) { PawnTourOfferAccident(nowMs); return; }
+            const char* id = PawnBeatLineId(cursor);
+            if (id) { g_TourOfferCtx = g_TourContextId; g_TourOfferBeat = cursor; PawnTourShowLine(TSHOW_BEAT, id, nowMs); }
+        }
+        return;
+    }
+    // the Main-menu context: the wandered-off line for the game
+    // just left, then the first beat for a tour not yet in a game
+    if (!PawnPresent()) return;
+    if (g_TourWanderedOwed) {
+        g_TourWanderedOwed = false;
+        PawnTourShowLine(TSHOW_WANDERED, "tut_wandered_off", nowMs);
+        return;
+    }
+    if (cursor == 0 && !(g_TourOfferCtx == g_TourContextId && g_TourOfferBeat == 0)) {
+        g_TourOfferCtx = g_TourContextId; g_TourOfferBeat = 0;
+        PawnTourShowLine(TSHOW_BEAT, "tut_start_game", nowMs);
+    }
+}
+
+// ----------------------------- the tour's event seam -----------------------------
+// The notes the rest of the game reports through. Each checks
+// the tour state first, so a note outside the tour is free.
+void PawnNoteGameStarted() {
+    if (!PawnTourStateOn()) return;
+    g_TourInGame = true;
+    g_TourGameEnded = false;
+    g_TourWanderedOwed = false;
+    g_TourContextId++;
+    if (PawnBeatCursor() == 0) PawnTourAdvance(); // beat 0 completes on this seam only (StartGame) - the Load-PGN path never calls here; a failed save leaves it pending for the next fresh game
+}
+
+void PawnNoteMove(int source, bool promotion, bool givesCheck) {
+    if (!PawnTourStateOn()) return;
+    int cursor = PawnBeatCursor();
+    if (cursor >= 5) return; // the core is complete: the floating beats retired with it
+    if (source != PAWN_SRC_PLAYER) return; // the AI's moves - and every other system move - never advance the tour or fire its lines
+    if (cursor == 1) PawnTourAdvance(); // the first-move beat; a failed save leaves it pending for the next player move
+    if (gameOver) return; // a move that ended the game leaves no open tour context: his floating lines do not speak over the result
+    if (promotion && !PawnBeatFlag(PAWN_BEAT_FLAG_PROMO)) {
+        g_Pawn.beat |= PAWN_BEAT_FLAG_PROMO;
+        SaveSettings(); // the flag is set in memory first, so the line can never fire twice this session; a failed save only risks a replay after a restart
+        if (!g_Dlg.active && !g_TourPendingLine) g_TourPendingLine = "tut_promotion";
+        // a line already delivering, or a one-shot already owed: consumed silently, never queued (the Phase 1 no-queue rule)
+    }
+    if (givesCheck && !PawnBeatFlag(PAWN_BEAT_FLAG_CHECK)) {
+        g_Pawn.beat |= PAWN_BEAT_FLAG_CHECK;
+        SaveSettings();
+        if (!g_Dlg.active && !g_TourPendingLine) g_TourPendingLine = "tut_check";
+    }
+}
+
+void PawnNoteMusicToggled(int source) {
+    if (source != PAWN_SRC_PLAYER) return; // the accident's own toggle never passes through here - it calls MusicToggle directly, tagged Tutorial at its site
+    if (!PawnTourStateOn()) return;
+    if (PawnBeatCursor() != 2 || !g_AccidentOut) return;
+    if (ui != UI_GAME || paused || gameOver || reviewing) return; // the toggle back counts only inside the live tour game - a menu toggle never completes the beat
+    bool accidentMuted = g_AccidentMuted;
+    // the completion is ONE checked transaction: the cursor
+    // advance and the owed payoff (with its direction) are
+    // written together, so a restart between the toggle and
+    // the payoff's presentation can neither lose the line nor
+    // resurrect the beat. A failed save rolls the whole record
+    // back - the accident stays outstanding and the next
+    // in-game toggle retries the completion
+    int prev = g_Pawn.beat;
+    g_Pawn.beat = (prev & ~PAWN_BEAT_CURSOR_MASK) | ((PawnBeatCursor() + 1) & PAWN_BEAT_CURSOR_MASK)
+                | PAWN_BEAT_FLAG_PAYOFF | (accidentMuted ? 0 : PAWN_BEAT_FLAG_PAYOFF_REMUTE);
+    if (!SaveSettings()) { g_Pawn.beat = prev; return; }
+    g_AccidentOut = false;
+    g_TourPayoffLine = accidentMuted ? "tut_unmute" : "tut_remute"; // this session's mirror of the record written above
+}
+
+void PawnNoteSceneChanged() {
+    if (!PawnTourStateOn()) return;
+    if (ui != UI_GAME) return; // the note's only caller is the in-game B handler; review-mode B never reaches it
+    if (PawnBeatCursor() != 3) return;
+    PawnTourAdvance();
+}
+
+void PawnNoteHintDisplayed() {
+    if (!PawnTourStateOn()) return;
+    if (PawnBeatCursor() != 4) return;
+    if (ui != UI_GAME || gameOver) return; // the hint landed in the live game (HintService itself never lands one on a finished game)
+    // the completion transaction, steps 1-2: the cursor moves
+    // to core-complete and both floating beats retire, behind
+    // ONE checked save; a failure rolls the whole record back
+    // and the next displayed hint retries. Steps 3-4 (deliver
+    // tut_done; record Completed at its dismissal) run in the
+    // tour service above
+    int prev = g_Pawn.beat;
+    g_Pawn.beat = (prev & ~(PAWN_BEAT_CURSOR_MASK | PAWN_BEAT_FLAG_DONE | PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN)) | 5 | PAWN_BEAT_FLAG_PROMO | PAWN_BEAT_FLAG_CHECK;
+    if (!SaveSettings()) { g_Pawn.beat = prev; return; }
+    g_TourPayoffLine = nullptr; // an accident payoff somehow still owed retires with the floating beats - tut_done is the tour's last word
+    g_TutDonePresented = false;
+    g_TutDoneHandled = false;
+}
 
 // ----------------------------- presence + the frame tick -----------------------------
 static bool g_WasOnMain = false;
@@ -508,41 +949,66 @@ void PawnNoteInput(int nowMs) { g_LastInputMs = nowMs; }
 // the caller's business (the state gate already covers it).
 static void PawnSilence(int nowMs) {
     PawnDialogueStop();
+    PawnTourOnSilence();
     PawnDuckForceRelease(nowMs);
 }
 
 void PawnTick(int nowMs) {
     g_LastTickMs = nowMs;
+    if (ui != UI_GAME && g_TourWasInGamePage) {
+        // leaving the game page (the pause menu's exits, above
+        // all) ends the tour's on-screen game context: a
+        // game-context line dies with its page - it is re-offered
+        // in the next context, never carried into the menus.
+        // tut_done is the exception: context-free, it stays for
+        // its dismissal wherever presence resumes
+        if (g_TourShow != TSHOW_NONE && g_TourShow != TSHOW_DONE && g_Dlg.active && g_Dlg.line && g_TourShowId && strcmp(g_Dlg.line->id, g_TourShowId) == 0) {
+            PawnDialogueStop();
+            PawnTourClearShow();
+        }
+    }
+    if (ui == UI_GAME && !g_TourWasInGamePage && g_TourInGame) g_TourContextId++; // returning to the tour game (a pause trip and back) is a fresh context: the pending beat is offered again
+    g_TourWasInGamePage = (ui == UI_GAME);
     bool onMain = (ui == UI_MENU && menuPage == MenuPage::Main);
     if (onMain && !g_WasOnMain) {
         g_Visit++;
         g_MainSinceMs = nowMs;
         g_LastInputMs = nowMs;
+        g_TourContextId++; // a new Main visit is a new tour context (offers refresh)
+        PawnTourDeparture(); // arriving at Main ends the tour-game context, if there was one
     }
     if (!onMain && g_WasOnMain) {
         // leaving the Main page ends any delivery where it stands
-        if (g_Dlg.active) {
-            bool wasComplete = g_Dlg.complete;
-            PawnDialogueStop();
-            if (g_Flow != FLOW_NONE) {
-                // the no-repeat rule: only a line cut MID-delivery
-                // counts as interrupted and may be spoken again on
-                // return. A line that had completed delivery is
-                // restored as a finished bubble instead
-                // (PawnFlowService), never re-delivered.
-                g_StepInterrupted = !wasComplete;
-                g_StepWasComplete = wasComplete;
-                g_FlowLineUp = false;
+        // - with one exception: tut_done, the tour's one
+        // context-free line, is left standing when it is up, so
+        // its dismissal (and the completion record that rides on
+        // it) survives the page change in either direction
+        bool tourDoneUp = (g_TourShow == TSHOW_DONE && g_Dlg.active && g_Dlg.line && g_TourShowId && strcmp(g_Dlg.line->id, g_TourShowId) == 0);
+        if (!tourDoneUp) {
+            if (g_Dlg.active) {
+                bool wasComplete = g_Dlg.complete;
+                PawnDialogueStop();
+                if (g_Flow != FLOW_NONE) {
+                    // the no-repeat rule: only a line cut MID-delivery
+                    // counts as interrupted and may be spoken again on
+                    // return. A line that had completed delivery is
+                    // restored as a finished bubble instead
+                    // (PawnFlowService), never re-delivered.
+                    g_StepInterrupted = !wasComplete;
+                    g_StepWasComplete = wasComplete;
+                    g_FlowLineUp = false;
+                }
+                if (g_TourShow != TSHOW_NONE) PawnTourClearShow(); // a tour line is context-bound: it is re-offered in the next context, never carried over
             }
+            // The active-play boundary, stated narrowly: no new Pawn
+            // delivery or duck may begin during active play. An
+            // already-active duck may only complete its short
+            // restoration to the player's normal music volume after
+            // leaving the Main menu - which is what this force
+            // release starts, and why PawnDuckService (below) keeps
+            // running off-Main until the gain is back at 1.
+            PawnDuckForceRelease(nowMs);
         }
-        // The active-play boundary, stated narrowly: no new Pawn
-        // delivery or duck may begin during active play. An
-        // already-active duck may only complete its short
-        // restoration to the player's normal music volume after
-        // leaving the Main menu - which is what this force
-        // release starts, and why PawnDuckService (below) keeps
-        // running off-Main until the gain is back at 1.
-        PawnDuckForceRelease(nowMs);
     }
     g_WasOnMain = onMain;
 
@@ -553,7 +1019,17 @@ void PawnTick(int nowMs) {
             // the question, never a replayed greeting
             PawnFlowSetStep(g_Pawn.lang == 0 ? FLOW_OPTIN : FLOW_GREET);
         }
+        if (g_Pawn.consent == 1 && g_Pawn.defer == 0 && g_Pawn.enabled && g_Flow == FLOW_NONE) {
+            // the defer question, for a player who accepted
+            // before it existed (or who closed the app with it
+            // unanswered): it opens at the next safe Main visit
+            // and resumes here until it is answered - dismissal
+            // is not an answer. While he is switched off the
+            // question waits with the rest of him
+            PawnFlowSetStep(FLOW_DEFER);
+        }
         PawnFlowService(nowMs);
+        PawnTourService(nowMs, true);
         if (g_OffBackPending && g_Flow == FLOW_NONE && !g_Dlg.active && PawnPresent()) {
             if (PawnPostReaction(TRIG_OFF_BACK, PAWN_SRC_SYSTEM, nowMs, g_Visit)) g_OffBackPending = false;
         }
@@ -566,6 +1042,32 @@ void PawnTick(int nowMs) {
             if (nowMs - idleSince >= PAWN_IDLE_SPEAK_MS)
                 PawnPostReaction(TRIG_IDLE_LONG, PAWN_SRC_SYSTEM, nowMs, g_Visit);
         }
+    }
+
+    if (ui == UI_GAME) {
+        // the tour's game-over edges. Presence itself cuts the
+        // moment the game ends (the gate reads gameOver
+        // directly); these edges handle the bookkeeping: an
+        // undelivered one-shot belonged to the game that just
+        // ended, a game-context line dies with its game, and a
+        // fresh game begun in place renews the context so the
+        // pending beat is offered again. tut_done is the one
+        // exception - context-free, it is left for its dismissal
+        // wherever presence resumes
+        if (gameOver && !g_PrevGameOverTour) {
+            if (g_TourInGame) g_TourGameEnded = true;
+            g_TourPendingLine = nullptr;
+            if (g_TourShow != TSHOW_NONE && g_TourShow != TSHOW_DONE && g_Dlg.active && g_Dlg.line && g_TourShowId && strcmp(g_Dlg.line->id, g_TourShowId) == 0) {
+                PawnDialogueStop();
+                PawnTourClearShow();
+            }
+        }
+        if (!gameOver && g_PrevGameOverTour && g_TourInGame) {
+            g_TourGameEnded = false;
+            g_TourContextId++;
+        }
+        g_PrevGameOverTour = gameOver;
+        PawnTourService(nowMs, false);
     }
 
     // the typewriter: elapsed time, advancing by decoded
@@ -616,6 +1118,9 @@ static void PawnRuntimeClear() {
     g_PokeIdx = 0;
     g_LastPokeMs = -100000;
     for (int i = 0; i < 4; i++) { g_LastReactionMs[i] = -100000; g_ReactionVisit[i] = -1; }
+    PawnTourRuntimeReset(); // the tour's session runtime clears with the rest of him
+    g_PrevGameOverTour = false;
+    g_TourWasInGamePage = false;
 }
 
 // Verify the saved file holds the complete reset state: every
@@ -702,7 +1207,9 @@ void PawnResetConsumeAtStartup() {
 // Rows 6..8 of the ten-row page. They are NOT left/right values
 // through SettingsAdjust: the Guider row is a consent-gated
 // toggle, Reset is a momentary action with a quick confirmation,
-// and the tour row is an honest non-interactive "Coming soon".
+// and the tour row is the tour's home - Start / Resume / End
+// tour / Replay by state, each behind its checked save, and
+// subordinate to the consent/toggle row like everything of his.
 static int g_ResetConfirmUntilMs = 0;
 
 string PawnSettingsRowLabel(int i) {
@@ -715,30 +1222,59 @@ string PawnSettingsRowLabel(int i) {
         if (g_LastTickMs < g_ResetConfirmUntilMs) return "Reset the Guider - press again to confirm";
         return "Reset the Guider";
     }
-    if (i == 8) return "Guider's tour - Coming soon";
+    if (i == 8) {
+        if (g_Pawn.consent == 0) return "Guider's tour - not set up yet";
+        if (g_Pawn.consent == 2) return "Guider's tour - declined";
+        if (!g_Pawn.enabled) return "Guider's tour - he is switched off";
+        if (g_Pawn.defer == 0) return "Guider's tour - answer him at the Main menu";
+        if (g_Pawn.tour == 0) return "Guider's tour - Start";
+        if (g_Pawn.tour == 1) return g_TourRowEndArmed ? "Guider's tour - End tour" : "Guider's tour - Resume";
+        return "Guider's tour - Completed - Replay";
+    }
     return "";
 }
 
 const char* PawnSettingsRowDesc(int i) {
     if (i == 6) return "The Guider. When off, he disappears completely - no comments, no tutorial, no appearances - until you turn him back on. His progress and memory are kept.";
+    if (i == 8) return "His guided tour of the game: starting a game, your first move, and the keys that matter - M for the music, B for the room, H for a hint. It goes at your pace and resumes where you left it.";
     return "";
 }
 
 bool PawnSettingsRowAdjustable(int i) {
     if (i == 6) return g_Pawn.consent == 1; // subordinate to consent: Unasked non-interactive, Declined locked
-    return false; // Reset is an action row, the tour row is inert - neither draws as a value
+    if (i == 8) return g_Pawn.consent == 1 && g_Pawn.enabled != 0 && g_Pawn.defer == 1 && g_Pawn.tour == 1; // in progress only: the arrows flip the presented Resume/End choice
+    return false; // Reset is an action row - it never draws as a value
 }
 
 void PawnSettingsRowAdjust(int i, int dir) {
+    if (i == 8) {
+        // the tour row's arrows flip which action it presents -
+        // Resume or End tour - a presentation choice only: no
+        // state changes, nothing is saved, until Activate runs it
+        if (dir != 0 && PawnSettingsRowAdjustable(8)) g_TourRowEndArmed = !g_TourRowEndArmed;
+        return;
+    }
     if (i != 6 || dir == 0) return;
     if (g_Pawn.consent != 1) return; // an enable attempt after Declined (or before asking) changes nothing
     bool was = g_Pawn.enabled != 0;
+    int prevBeat = g_Pawn.beat;
     g_Pawn.enabled = was ? 0 : 1;
+    if (was) {
+        // switching OFF abandons an owed payoff, and the
+        // abandonment belongs to this checked transaction: the
+        // bits clear BEFORE the save, so the record on disk
+        // matches the silence that follows - a payoff abandoned
+        // only in memory would survive on disk and reappear
+        // when he is switched back on
+        g_Pawn.beat &= ~(PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN);
+    }
     if (!SaveSettings()) {
         // the music-volume row's rule: a failed save reverts the
         // value - what the player sees stays what is in effect -
-        // and the status line says so
+        // and the status line says so. The beat record reverts
+        // with it: a failed switch-off keeps its payoff owed
         g_Pawn.enabled = was ? 1 : 0;
+        g_Pawn.beat = prevBeat;
         menuStatus = "the Guider choice could not be saved";
         return;
     }
@@ -751,6 +1287,50 @@ void PawnSettingsRowAdjust(int i, int dir) {
 }
 
 void PawnSettingsRowActivate(int i) {
+    if (i == 8) {
+        // the tour row's actions, each state-gated and each
+        // behind the checked save with a full rollback - the
+        // row is subordinate to consent and the toggle, and the
+        // defer question comes first: there is no Settings
+        // bypass around it
+        if (g_Pawn.consent != 1 || !g_Pawn.enabled) return; // Unasked / Declined / off: inert
+        if (g_Pawn.defer == 0) { menuStatus = "he is waiting with a question at the Main menu"; return; }
+        if (g_Pawn.tour == 0) { // Start: the tour begins at the next Main-menu visit
+            int prevTour = g_Pawn.tour, prevBeat = g_Pawn.beat;
+            g_Pawn.tour = 1; g_Pawn.beat = 0;
+            if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; menuStatus = "the tour choice could not be saved"; return; }
+            PawnTourRuntimeReset();
+            if (menuStatus == "the tour choice could not be saved") menuStatus.clear();
+            menuStatus = "the tour will begin at the Main menu";
+            return;
+        }
+        if (g_Pawn.tour == 1) {
+            if (!g_TourRowEndArmed) { SettingsBack(); return; } // Resume: back to wherever Settings was opened from - the tour continues from the persisted beat
+            // End tour: a quiet completion - no tut_done, no
+            // ceremony - and presence ends at once, even under a
+            // game paused behind this page
+            int prevTour = g_Pawn.tour;
+            g_Pawn.tour = 2;
+            if (!SaveSettings()) { g_Pawn.tour = prevTour; menuStatus = "the tour choice could not be saved"; return; }
+            if (g_Dlg.active && g_Dlg.line && strncmp(g_Dlg.line->id, "tut_", 4) == 0) PawnDialogueStop();
+            PawnTourClearShow();
+            g_AccidentOut = false; g_TourPendingLine = nullptr; g_TourPayoffLine = nullptr; g_TourRowEndArmed = false;
+            g_Pawn.beat &= ~(PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN); // the tour is over: its owed payoff dies with it (the record is moot at tour=2, and Replay zeroes it)
+            if (menuStatus == "the tour choice could not be saved") menuStatus.clear();
+            menuStatus = "the tour has ended";
+            return;
+        }
+        // Completed: Replay - an immediate restart of the whole
+        // tour. Consent, language and the defer answer are
+        // preserved; the beat record returns to its start
+        int prevTour = g_Pawn.tour, prevBeat = g_Pawn.beat;
+        g_Pawn.tour = 1; g_Pawn.beat = 0;
+        if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; menuStatus = "the tour choice could not be saved"; return; }
+        PawnTourRuntimeReset();
+        if (menuStatus == "the tour choice could not be saved") menuStatus.clear();
+        menuStatus = "the tour will begin again at the Main menu";
+        return;
+    }
     if (i != 7) return;
     int now = g_LastTickMs;
     if (now < g_ResetConfirmUntilMs) {
@@ -788,6 +1368,27 @@ void PawnSettingsRowActivate(int i) {
 // He lives in the strip below the menu panel: the pawn at the
 // bottom-right, the bubble to his left, the music switcher at the
 // bottom-left - three tenants, no shared walls.
+// The game-page layout: the same corner geometry, raised by a
+// fixed offset. The game HUD's status plate sits bottom-centre
+// at y 26s..58s (ComputeHUDLayout), and at the reference sizes
+// its span reaches into the menu bubble's strip - a mid-length
+// status ("White to move - Check!") would slide under his
+// bubble exactly when a tour line is up. Raising the whole
+// layout by 54s puts the bubble's maximum rect (bottom 62s)
+// clear of the plate's top (58s) with the pawn's cell directly
+// above it; everything else the HUD draws at the bottom (the
+// side plate, the clock plates, the promotion picker) sits far
+// above the raised strip. pawn_tests asserts the clearance
+// against the real HUD layouts, worst-case contents included.
+static const float PAWN_GAME_RAISE_S = 54.0f;
+PawnLayout ComputePawnLayoutGame(int w, int h) {
+    PawnLayout L = ComputePawnLayout(w, h);
+    float off = PAWN_GAME_RAISE_S * L.s;
+    L.cellY0 += off; L.cellY1 += off;
+    L.bubY0 += off; L.bubY1 += off;
+    return L;
+}
+
 PawnLayout ComputePawnLayout(int w, int h) {
     PawnLayout L;
     float s = h / 700.0f;
@@ -909,7 +1510,7 @@ struct PawnChipRect { float x0 = 0, y0 = 0, x1 = 0, y1 = 0; int id = -1; bool en
 static PawnChipRect g_Chips[4];
 static int g_ChipCount = 0;
 
-bool PawnChipsVisible() { return g_Flow == FLOW_LANGUAGE || g_Flow == FLOW_OPTIN; }
+bool PawnChipsVisible() { return g_Flow == FLOW_LANGUAGE || g_Flow == FLOW_OPTIN || g_Flow == FLOW_DEFER; }
 
 // A chip label's baseline, chosen so the label's INK box - not
 // its line box - sits centred in the 24s pill. Manrope's cap
@@ -1004,6 +1605,9 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
         if (g_Flow == FLOW_LANGUAGE) {
             defs[n++] = { "English", 0, true };
             defs[n++] = { "Arabic - coming soon", 1, false };
+        } else if (g_Flow == FLOW_DEFER) {
+            defs[n++] = { "Now", 4, true };
+            defs[n++] = { "Later", 5, true };
         } else {
             defs[n++] = { "Yes", 2, true };
             defs[n++] = { "No", 3, true };
@@ -1126,6 +1730,19 @@ static void PawnDrawFigure(const PawnLayout& L) {
 }
 
 void PawnDrawPass() {
+    if (ui == UI_GAME) {
+        // the tour's in-game presence: the game's one exception
+        // to menus-only, drawn in the raised corner layout under
+        // the strict gate - the moment any of its conditions
+        // drops (pause, game over, review, the tour ending) he
+        // is simply not there
+        if (!PawnTourGate()) { g_BubShownValid = false; g_ChipCount = 0; return; }
+        PawnLayout L = ComputePawnLayoutGame(winW, winH);
+        PawnDrawFigure(L);
+        if (g_Dlg.active) PawnDrawBubble(L, false); // no chips in game - the questions live in the menus
+        else { g_BubShownValid = false; g_ChipCount = 0; }
+        return;
+    }
     if (ui != UI_MENU || menuPage != MenuPage::Main) return;
     PawnLayout L = ComputePawnLayout(winW, winH);
     {   // print-only measured geometry, once per window size (the
@@ -1151,6 +1768,25 @@ void PawnDrawPass() {
 // the layout keeps the regions disjoint, so testing him first
 // cannot shadow a menu control.
 bool PawnClickAt(float mx, float gy) {
+    if (ui == UI_GAME) {
+        // his game-page regions during the tour: the bubble and
+        // the pawn's cell, in the raised layout the draw pass
+        // used (the hit test consumes exactly what was drawn).
+        // The two-click rule works here; pokes do not - in game
+        // he is working, not performing
+        if (!PawnTourGate()) return false;
+        int now = glutGet(GLUT_ELAPSED_TIME);
+        PawnNoteInput(now);
+        PawnLayout L = ComputePawnLayoutGame(winW, winH);
+        bool onBubble = g_BubShownValid && mx >= g_BubShown[0] && mx <= g_BubShown[2] && gy >= g_BubShown[1] && gy <= g_BubShown[3];
+        bool onPawn = mx >= L.cellX0 && mx <= L.cellX1 && gy >= L.cellY0 && gy <= L.cellY1;
+        if (!onBubble && !onPawn) return false;
+        if (g_Dlg.active) {
+            if (!g_Dlg.complete) PawnCompleteLine(now);
+            else PawnDismissLine(now);
+        }
+        return true; // his region: consumed either way, so a click on him never falls through to the board
+    }
     if (ui != UI_MENU || menuPage != MenuPage::Main) return false;
     if (!PawnPresent()) return false;
     int now = glutGet(GLUT_ELAPSED_TIME);
@@ -1161,6 +1797,8 @@ bool PawnClickAt(float mx, float gy) {
                 if (g_Chips[i].id == 0) PawnAnswerLanguage(now);
                 else if (g_Chips[i].id == 2) PawnAnswerOptIn(true, now);
                 else if (g_Chips[i].id == 3) PawnAnswerOptIn(false, now);
+                else if (g_Chips[i].id == 4) PawnAnswerDefer(true, now);
+                else if (g_Chips[i].id == 5) PawnAnswerDefer(false, now);
             }
             return true; // even the greyed chip is his region - the click is his, it just does nothing
         }

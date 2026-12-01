@@ -441,7 +441,7 @@ void EvaluateEnd() {
     }
 }
 
-void DoMove(const Move& m, bool instant ) {
+void DoMove(const Move& m, bool instant, int moveSource) {
     AIInvalidate(); // the position is about to change - any AI think in flight is stale
     bool moverWhite = state.wt;
     resignArmed = false;
@@ -521,6 +521,14 @@ void DoMove(const Move& m, bool instant ) {
     moveLog.push_back(note);
     if (!instant) Snd(gameOver ? 2 : InCheck(state, state.wt) ? 3 : capture ? 1 : 0);
     if (!instant && aiEnabled && !gameOver && state.wt == aiPlaysWhite) aiAfterAnim = true;
+    // the Guider's tutorial seam, last so every game fact is
+    // settled (EvaluateEnd above has run): the mover is
+    // moverWhite, captured before Apply; the move gives check
+    // when the mover attacks the opponent's king in the
+    // resulting position. Apply() itself stays uninstrumented -
+    // search and simulation call it constantly and must never
+    // reach the notes.
+    if (!instant) PawnNoteMove(moveSource, m.promo != 0, InCheck(state, !moverWhite));
     glutPostRedisplay();
 }
 
@@ -1665,6 +1673,7 @@ void HintService() {
     hintTo = hintFoundTo;
     hintText = hintFoundText;
     hintUntilMs = glutGet(GLUT_ELAPSED_TIME) + 4000;
+    PawnNoteHintDisplayed(); // the Guider's tutorial seam: a hint actually landed - the H keypress (ShowHint) can return early or still be thinking, and never reaches this point
     glutPostRedisplay();
 }
 
