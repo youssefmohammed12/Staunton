@@ -197,6 +197,115 @@ struct FadeScope {
     ~FadeScope() { g_uiOpacity = prevOp; UITextSetAlphaMul(prevOp); }
 };
 
+static void UIRoundRectPath(float x0, float y0, float x1, float y1, float r, int segs = 6) {
+    float w = x1 - x0, h = y1 - y0;
+    if (w <= 0 || h <= 0) return;
+    if (r < 0.0f) r = 0.0f;
+    float maxR = (w < h ? w : h) * 0.5f;
+    if (r > maxR) r = maxR;
+    if (r < 0.5f) {
+        glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
+        return;
+    }
+    const float kPi2 = 1.5707963f;
+    const float cx[4] = { x1 - r, x1 - r, x0 + r, x0 + r };
+    const float cy[4] = { y0 + r, y1 - r, y1 - r, y0 + r };
+    const float a0[4] = { -kPi2, 0.0f, kPi2, 2.0f * kPi2 };
+    for (int c = 0; c < 4; c++) {
+        for (int i = 0; i <= segs; i++) {
+            float a = a0[c] + kPi2 * ((float)i / segs);
+            glVertex2f(cx[c] + cosf(a) * r, cy[c] + sinf(a) * r);
+        }
+    }
+}
+
+static void UIRoundRectFill(float x0, float y0, float x1, float y1, float r, float cr, float cg, float cb, float ca) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(cr, cg, cb, OpA(ca));
+    glBegin(GL_POLYGON);
+        UIRoundRectPath(x0, y0, x1, y1, r);
+    glEnd();
+    glDisable(GL_BLEND);
+}
+
+static void UIRoundRectGradV(float x0, float y0, float x1, float y1, float r,
+                             float tr, float tg, float tb, float ta,
+                             float br, float bg, float bb, float ba) {
+    float w = x1 - x0, h = y1 - y0;
+    if (w <= 0 || h <= 0) return;
+    if (r < 0.0f) r = 0.0f;
+    float maxR = (w < h ? w : h) * 0.5f;
+    if (r > maxR) r = maxR;
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    auto emitGrad = [&](float vx, float vy) {
+        float t = (vy - y0) / h;
+        if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
+        glColor4f(br + (tr - br) * t, bg + (tg - bg) * t, bb + (tb - bb) * t, OpA(ba + (ta - ba) * t));
+        glVertex2f(vx, vy);
+    };
+    glBegin(GL_POLYGON);
+    if (r < 0.5f) {
+        emitGrad(x0, y0); emitGrad(x1, y0); emitGrad(x1, y1); emitGrad(x0, y1);
+    } else {
+        const float kPi2 = 1.5707963f;
+        const float cx[4] = { x1 - r, x1 - r, x0 + r, x0 + r };
+        const float cy[4] = { y0 + r, y1 - r, y1 - r, y0 + r };
+        const float a0[4] = { -kPi2, 0.0f, kPi2, 2.0f * kPi2 };
+        for (int c = 0; c < 4; c++) {
+            for (int i = 0; i <= 6; i++) {
+                float a = a0[c] + kPi2 * ((float)i / 6);
+                emitGrad(cx[c] + cosf(a) * r, cy[c] + sinf(a) * r);
+            }
+        }
+    }
+    glEnd();
+    glDisable(GL_BLEND);
+}
+
+static void UIRoundRectBorder(float x0, float y0, float x1, float y1, float r, float cr, float cg, float cb, float ca) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(cr, cg, cb, OpA(ca));
+    glBegin(GL_LINE_LOOP);
+        UIRoundRectPath(x0, y0, x1, y1, r);
+    glEnd();
+    glDisable(GL_BLEND);
+}
+
+static void UIRoundPlate(float x0, float y0, float x1, float y1, float r, float fillA = 0.80f, float borderA = 0.16f, float s = 1.0f) {
+    UIRoundRectFill(x0 - 3 * s, y0 - 6 * s, x1 + 3 * s, y1 + 1 * s, r + 3 * s, 0.0f, 0.0f, 0.0f, 0.12f);
+    UIRoundRectFill(x0 - 1 * s, y0 - 2.5f * s, x1 + 1 * s, y1 + 0.5f * s, r + 1 * s, 0.0f, 0.0f, 0.0f, 0.22f);
+    float botA = fillA + 0.06f;
+    if (botA > 0.94f) botA = 0.94f;
+    UIRoundRectGradV(x0, y0, x1, y1, r,
+                     0.068f, 0.074f, 0.068f, fillA,
+                     0.032f, 0.036f, 0.033f, botA);
+    if (x1 - x0 > 2 * r + 4 * s) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(1.0f, 0.98f, 0.92f, OpA(0.08f));
+        glBegin(GL_LINES);
+            glVertex2f(x0 + r, y1 - 1.0f);
+            glVertex2f(x1 - r, y1 - 1.0f);
+        glEnd();
+        glDisable(GL_BLEND);
+    }
+    UIRoundRectBorder(x0, y0, x1, y1, r, 0.90f, 0.86f, 0.75f, borderA);
+}
+
+static void UIRoundWash(float x0, float y0, float x1, float y1, float r, float s = 1.0f) {
+    UIRoundRectGradV(x0, y0, x1, y1, r,
+                     0.76f, 0.59f, 0.27f, 0.32f,
+                     0.64f, 0.48f, 0.20f, 0.22f);
+    UIRoundRectBorder(x0, y0, x1, y1, r, 0.92f, 0.74f, 0.40f, 0.26f);
+    float pad = 3.0f * s;
+    if (y1 - y0 > pad * 2 + 2.0f) {
+        UIRoundRectFill(x0 + 3 * s, y0 + pad, x0 + 6.5f * s, y1 - pad, 1.5f * s, 0.96f, 0.78f, 0.36f, 0.92f);
+    }
+}
+
 // -------------------- v1.89: game-over panel layout --------------------
 // Content-first, like the earlier phases: GameOverParts yields
 // the title and subtitle, the subtitle wraps against the
@@ -357,37 +466,35 @@ void DrawHUD() {
     HUDLayout HL = ComputeHUDLayout(winW, winH, hc);
     float s = HL.s;
     auto hudPlate = [&](float x0, float y0, float x1, float y1) {
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.039f, 0.043f, 0.039f, 0.72f);
-        glBegin(GL_QUADS);
-            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
-        glEnd();
-        glColor4f(0.90f, 0.86f, 0.75f, 0.14f);
-        glBegin(GL_LINE_LOOP);
-            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
-        glEnd();
-        glDisable(GL_BLEND);
+        UIRoundPlate(x0, y0, x1, y1, 8.0f * s, 0.76f, 0.16f, s);
     };
     auto clockPlate = [&](float x0, float pw, const string& name, const string& clk, bool whiteSide) {
         float y1 = HL.plateTop, y0 = y1 - HL.plateH;
         hudPlate(x0, y0, x0 + pw, y1);
-        bool active = (state.wt == whiteSide) && !gameOver;
-        if (active) { // the gold bar, 3 ref px on the inner board-facing edge (Phase 2 ruling 5.3)
-            float bx0 = whiteSide ? x0 + pw - 3 * s : x0;
-            glEnable(GL_BLEND);
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-            glColor4f(1.0f, 0.78f, 0.30f, 0.95f);
-            glBegin(GL_QUADS);
-                glVertex2f(bx0, y0); glVertex2f(bx0 + 3 * s, y0); glVertex2f(bx0 + 3 * s, y1); glVertex2f(bx0, y1);
-            glEnd();
-            glDisable(GL_BLEND);
-        }
         double secs = whiteSide ? state.wc : state.bc;
         bool low = clocksOn && secs < 30.0 && !gameOver;
-        float r = low ? 0.88f : (active ? 0.98f : 0.72f);
-        float g = low ? 0.30f : (active ? 0.95f : 0.72f);
-        float b = low ? 0.24f : (active ? 0.88f : 0.72f);
+        bool active = (state.wt == whiteSide) && !gameOver;
+        if (low) {
+            float pulse = settings.uianim ? (0.14f + 0.08f * sinf(glutGet(GLUT_ELAPSED_TIME) * 0.008f)) : 0.18f;
+            UIRoundRectFill(x0 + 1.5f * s, y0 + 1.5f * s, x0 + pw - 1.5f * s, y1 - 1.5f * s, 7.0f * s, 0.75f, 0.14f, 0.12f, pulse);
+        }
+        if (active) { // the gold bar, inset rounded on the inner board-facing edge
+            float bx0 = whiteSide ? x0 + pw - 5.0f * s : x0 + 2.0f * s;
+            UIRoundRectFill(bx0, y0 + 5.0f * s, bx0 + 3.0f * s, y1 - 5.0f * s, 1.5f * s, 1.0f, 0.78f, 0.30f, 0.95f);
+        }
+        { // subtle piece-colour pip to the left of the player name
+            float py0 = (y0 + y1) * 0.5f - 6.0f * s, py1 = (y0 + y1) * 0.5f + 6.0f * s;
+            float px0 = x0 + 7.5f * s, px1 = px0 + 3.0f * s;
+            if (whiteSide) {
+                UIRoundRectFill(px0, py0, px1, py1, 1.5f * s, 0.96f, 0.94f, 0.88f, 0.92f);
+            } else {
+                UIRoundRectFill(px0, py0, px1, py1, 1.5f * s, 0.14f, 0.15f, 0.14f, 0.95f);
+                UIRoundRectBorder(px0, py0, px1, py1, 1.5f * s, 0.72f, 0.70f, 0.64f, 0.50f);
+            }
+        }
+        float r = low ? 0.95f : (active ? 0.98f : 0.72f);
+        float g = low ? 0.34f : (active ? 0.95f : 0.72f);
+        float b = low ? 0.28f : (active ? 0.88f : 0.72f);
         UITextDraw(x0 + 14 * s, HL.nameBase, 13, 0, 0.82f, 0.82f, 0.78f, 1.0f, name.c_str());
         float cw = UITextWidth(clk.c_str(), 21, 1);
         UITextDraw(x0 + pw - 14 * s - cw, HL.clockBase, 21, 1, r, g, b, 1.0f, clk.c_str());
@@ -398,17 +505,7 @@ void DrawHUD() {
 
     if (promoPending) { // v1.89: the picker's backdrop, from the shared layout, in the plate family
         PromoLayout P = ComputePromoLayout(winW, winH);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.039f, 0.043f, 0.039f, 0.78f);
-        glBegin(GL_QUADS);
-            glVertex2f(P.backX0, P.backY0); glVertex2f(P.backX1, P.backY0); glVertex2f(P.backX1, P.backY1); glVertex2f(P.backX0, P.backY1);
-        glEnd();
-        glColor4f(0.90f, 0.86f, 0.75f, 0.14f);
-        glBegin(GL_LINE_LOOP);
-            glVertex2f(P.backX0, P.backY0); glVertex2f(P.backX1, P.backY0); glVertex2f(P.backX1, P.backY1); glVertex2f(P.backX0, P.backY1);
-        glEnd();
-        glDisable(GL_BLEND);
+        UIRoundPlate(P.backX0, P.backY0, P.backX1, P.backY1, 10.0f * P.s, 0.82f, 0.18f, P.s);
     }
     // one status line, bottom centre, only when there is something
     // to say - a bare "White to move" stays silent (v1.17). The
@@ -448,12 +545,34 @@ void DrawHUD() {
             float ty = HL.firstRowBase;
             for (size_t i = 0; i < rows.size(); i++) {
                 const Row& row = rows[i];
-                if (row.kind == 0) UITextDraw(tx, ty, 14, 1, 0.92f, 0.92f, 0.88f, 1.0f, row.text.c_str());
+                if (row.kind == 0) {
+                    UITextDraw(tx, ty, 14, 1, 0.92f, 0.92f, 0.88f, 1.0f, row.text.c_str());
+                    float barX0 = HL.sideX1 - 14 * s - 82 * s, barX1 = HL.sideX1 - 14 * s;
+                    float barY0 = ty + 2 * s, barY1 = ty + 7 * s;
+                    float wFrac = 0.5f + 0.5f * tanhf(eval / 400.0f);
+                    UIRoundRectFill(barX0, barY0, barX1, barY1, 2.0f * s, 0.16f, 0.17f, 0.16f, 0.95f);
+                    if (wFrac > 0.02f) {
+                        float fillX1 = barX0 + (barX1 - barX0) * wFrac;
+                        UIRoundRectFill(barX0, barY0, fillX1, barY1, 2.0f * s, 0.92f, 0.89f, 0.80f, 0.92f);
+                    }
+                    UIRoundRectBorder(barX0, barY0, barX1, barY1, 2.0f * s, 0.90f, 0.86f, 0.75f, 0.18f);
+                }
                 else if (row.kind == 1) UITextDraw(tx, ty, 14, 0, 0.78f, 0.78f, 0.74f, 1.0f, row.text.c_str());
                 else if (row.kind == 3) UITextDraw(tx, ty, 14, 0, 0.95f, 0.93f, 0.88f, 1.0f, row.text.c_str());
                 else UITextDraw(tx, ty, 14, 0, 0.66f, 0.65f, 0.60f, 1.0f, row.text.c_str());
                 ty -= HL.rowPitch;
-                if (row.text.rfind("Clock", 0) == 0) ty -= 8 * s; // gap before the moves
+                if (row.text.rfind("Clock", 0) == 0) {
+                    if (!hc.moveRows.empty()) {
+                        glEnable(GL_BLEND);
+                        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                        glColor4f(0.90f, 0.86f, 0.75f, 0.10f);
+                        glBegin(GL_LINES);
+                            glVertex2f(tx, ty + 11 * s); glVertex2f(HL.sideX1 - 14 * s, ty + 11 * s);
+                        glEnd();
+                        glDisable(GL_BLEND);
+                    }
+                    ty -= 8 * s; // gap before the moves
+                }
             }
             UITextDraw(tx, HL.sideBot + 8 * s, 12, 0, 0.55f, 0.57f, 0.52f, 1.0f, "Tab - collapse");
         }
@@ -496,15 +615,13 @@ void DrawHUD() {
             WrapSubtitleLines(sub, winW, winH, subLines);
             GameOverLayout G = ComputeGameOverLayout(winW, winH, (int)subLines.size());
             float rise = (1.0f - p) * -12.0f * G.s; // starts a touch low, rises into place
+            UIRoundPlate(G.x0, G.y0 + rise, G.x1, G.y1 + rise, 10.0f * G.s, 0.84f, 0.20f, G.s);
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-            glColor4f(0.039f, 0.043f, 0.039f, OpA(0.78f)); // the shell plate fill
-            glBegin(GL_QUADS);
-                glVertex2f(G.x0, G.y0 + rise); glVertex2f(G.x1, G.y0 + rise); glVertex2f(G.x1, G.y1 + rise); glVertex2f(G.x0, G.y1 + rise);
-            glEnd();
-            glColor4f(0.90f, 0.86f, 0.75f, OpA(0.14f)); // the shell hairline
-            glBegin(GL_LINE_LOOP);
-                glVertex2f(G.x0, G.y0 + rise); glVertex2f(G.x1, G.y0 + rise); glVertex2f(G.x1, G.y1 + rise); glVertex2f(G.x0, G.y1 + rise);
+            glColor4f(0.85f, 0.68f, 0.35f, OpA(0.28f));
+            glBegin(GL_LINES);
+                glVertex2f(G.x0 + 28 * G.s, G.titleBase - 10 * G.s + rise);
+                glVertex2f(G.x1 - 28 * G.s, G.titleBase - 10 * G.s + rise);
             glEnd();
             glDisable(GL_BLEND);
             float cx = winW / 2.0f;
@@ -1150,67 +1267,71 @@ static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
     L.s = s;
     float cx = w / 2.0f;
     L.rows = kind == 0 ? SETTINGS_ROWS : GRAPHICS_ROWS;
-    L.titleBase = h - 168 * s; // the old stroke titles sat at winH x 0.76
-    L.descBase = 84 * s; L.descLineH = 16 * s; // v1.88.1: the detail block sits lower, returning height to the Graphics rows
-    L.meterLabelBase = 44 * s; L.meterBlockY = 22 * s;
-    L.meterBlockW = 16 * s; L.meterBlockH = 9 * s; L.meterBlockPitch = 21 * s;
-    L.meterNoteBase = 23 * s; L.meterOff = 118 * s;
-    L.foot1Base = 24 * s; L.foot2Base = 9 * s;
-    L.bandOff = 7.5f * s; // the historical wash centre above the baseline - bands and washes both centre here (v1.88.1)
+    L.titleBase = kind == 0 ? (h - 168 * s) : (h - 104 * s);
+    L.descBase = 114 * s; L.descLineH = 16 * s;
+    L.meterLabelBase = 76 * s; L.meterBlockY = 54 * s;
+    L.meterBlockW = 18 * s; L.meterBlockH = 9 * s; L.meterBlockPitch = 22 * s;
+    L.meterNoteBase = 54 * s;
+    L.foot1Base = 22 * s; L.foot2Base = 8 * s;
     float firstRow, regionBottom;
     if (kind == 0) { firstRow = h - 266 * s; regionBottom = 44 * s; }
-    else { firstRow = h - 196 * s; regionBottom = 96 * s; } // v1.88.1: rows start higher, detail reserve 96 (desc top ~94)
+    else { firstRow = h - 148 * s; regionBottom = 156 * s; }
     L.regionBottom = regionBottom;
     L.mode = (kind == 1 && w >= 840 * s) ? 1 : 0;
+    L.meterOff = (L.mode == 1) ? 155 * s : 120 * s;
     if (L.mode == 1) {
-        // v1.88.2 two-column Graphics (owner-directed): rows
-        // 0-8 left, 9-17 right, Back centred below both.
-        // Pitch 36 (the shell rhythm), row text 17, columns
-        // 384 wide with a 28 gap - span 796, centred.
         L.textSize = 17;
+        L.bandOff = 0.32f * L.textSize * s;
         L.pitch = 36 * s;
-        L.washH = 31 * s; // min(31, pitch - 4) at pitch 36
+        L.washH = 30 * s;
         float colW = 384 * s;
         float colX0[2] = { cx - 14 * s - colW, cx + 14 * s };
+        float gridTop = firstRow - 50 * s;
+        auto setColRow = [&](int i, int col, float y) {
+            float x0 = colX0[col];
+            L.rowBase[i] = y;
+            L.rowHitX0[i] = x0; L.rowHitX1[i] = x0 + colW;
+            L.rowLabelX[i] = x0 + 14 * s;
+            L.rowArrowL[i] = x0 + 172 * s; L.rowArrowR[i] = x0 + 356 * s;
+            L.rowValueCx[i] = x0 + 264 * s;
+            L.rowActL0[i] = x0 + 146 * s; L.rowActL1[i] = x0 + 181 * s;
+            L.rowActR0[i] = x0 + 347 * s; L.rowActR1[i] = x0 + 382 * s;
+        };
+        // Top featured header: Renderer (left) and Preset (right) above all other settings
+        setColRow(10, 0, firstRow);
+        setColRow(0, 1, firstRow);
+        // Left column: 8 rows (1..8)
+        for (int r = 0; r < 8; r++) setColRow(1 + r, 0, gridTop - r * L.pitch);
+        // Right column: 8 rows (9, 11..17)
+        const int rightIds[8] = {9, 11, 12, 13, 14, 15, 16, 17};
+        for (int r = 0; r < 8; r++) setColRow(rightIds[r], 1, gridTop - r * L.pitch);
+        // Back: full-span centred target below both columns
+        int back = L.rows - 1;
+        L.rowBase[back] = gridTop - 8 * L.pitch - 12 * s;
+        L.rowHitX0[back] = colX0[0]; L.rowHitX1[back] = colX0[1] + colW;
+        L.rowLabelX[back] = cx; L.rowArrowL[back] = cx; L.rowArrowR[back] = cx; L.rowValueCx[back] = cx;
+        L.rowActL0[back] = L.rowActL1[back] = L.rowActR0[back] = L.rowActR1[back] = cx;
         for (int i = 0; i < L.rows; i++) {
-            if (i == L.rows - 1) { // Back: full-span centred target below the columns
-                L.rowBase[i] = firstRow - 9 * L.pitch - 12 * s;
-                L.rowHitX0[i] = colX0[0]; L.rowHitX1[i] = colX0[1] + colW;
-                L.rowLabelX[i] = cx; L.rowArrowL[i] = cx; L.rowArrowR[i] = cx; L.rowValueCx[i] = cx;
-                L.rowActL0[i] = L.rowActL1[i] = L.rowActR0[i] = L.rowActR1[i] = cx; // inert - Back is not adjustable
-            } else {
-                int col = i < 9 ? 0 : 1, r = i < 9 ? i : i - 9;
-                float x0 = colX0[col];
-                L.rowBase[i] = firstRow - r * L.pitch;
-                L.rowHitX0[i] = x0; L.rowHitX1[i] = x0 + colW;
-                L.rowLabelX[i] = x0 + 14 * s;
-                L.rowArrowL[i] = x0 + 172 * s; L.rowArrowR[i] = x0 + 356 * s; // fixed by the layout - never measured from a value
-                L.rowValueCx[i] = x0 + 264 * s;
-                // explicit action rects: they contain the arrow
-                // centres and keep 6 ref px clear of the worst
-                // value bounds (a centre +/- 26 zone would
-                // overlap the longest value by 11)
-                L.rowActL0[i] = x0 + 146 * s; L.rowActL1[i] = x0 + 181 * s;
-                L.rowActR0[i] = x0 + 347 * s; L.rowActR1[i] = x0 + 382 * s;
-            }
             float c = L.rowBase[i] + L.bandOff;
             L.rowBandBot[i] = c - L.pitch / 2; L.rowBandTop[i] = c + L.pitch / 2;
         }
         return L;
     }
-    // single column: Settings always; Graphics below the
-    // breakpoint - the v1.88.1 geometry, filled per row
+    // single column: Settings always; Graphics below the breakpoint
     L.textSize = 19;
+    L.bandOff = 0.32f * L.textSize * s;
     float maxPitch = kind == 0 ? 34 * s : 30 * s;
-    float p = (firstRow - regionBottom) / (L.rows - 0.5f); // the last row's band must clear the reserved region below
+    float p = (firstRow - regionBottom) / (L.rows - 0.5f);
     float minPitch = 20 * s;
     L.pitch = p < minPitch ? minPitch : p > maxPitch ? maxPitch : p;
-    L.washH = 31 * s < L.pitch - 4 * s ? 31 * s : L.pitch - 4 * s; // a wash never reaches the neighbouring rows'' tiles
+    L.washH = 30 * s < L.pitch - 4 * s ? 30 * s : L.pitch - 4 * s;
     float hx0 = cx - 310 * s, hx1 = cx + 310 * s;
     float lx = cx - 296 * s, al = cx - 40 * s, ar = cx + 276 * s, vcx = (al + ar) / 2;
-    float tol = 26 * s; // the historical arrow target, as explicit rects
-    for (int i = 0; i < L.rows; i++) {
-        L.rowBase[i] = firstRow - i * L.pitch;
+    float tol = 26 * s;
+    static const int gfxOrder[19] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18};
+    for (int slot = 0; slot < L.rows; slot++) {
+        int i = (kind == 1) ? gfxOrder[slot] : slot;
+        L.rowBase[i] = firstRow - slot * L.pitch;
         L.rowHitX0[i] = hx0; L.rowHitX1[i] = hx1;
         L.rowLabelX[i] = lx; L.rowArrowL[i] = al; L.rowArrowR[i] = ar; L.rowValueCx[i] = vcx;
         L.rowActL0[i] = al - tol; L.rowActL1[i] = al + tol;
@@ -1284,15 +1405,8 @@ static void DrawPageRow(const SettingsLayout& L, const string& label, const stri
         }
     }
     if (selected) {
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.72f, 0.55f, 0.25f, OpA(0.38f));
         float wc = y + L.bandOff, wh = L.washH / 2; // v1.88.1: centred on the band centre, height clamped to the pitch
-        glBegin(GL_QUADS);
-            glVertex2f(hx0, wc - wh); glVertex2f(hx1, wc - wh);
-            glVertex2f(hx1, wc + wh); glVertex2f(hx0, wc + wh);
-        glEnd();
-        glDisable(GL_BLEND);
+        UIRoundWash(hx0, wc - wh, hx1, wc + wh, 6.0f * L.s, L.s);
     }
     float tr = selected ? 1.0f : 0.80f, tg = selected ? 0.98f : 0.80f, tb = selected ? 0.92f : 0.74f;
     if (!adjustable) {
@@ -1475,35 +1589,44 @@ static void ValidateSettingsLayout() {
             // consecutive rows within one stack share an edge
             if (!fail[0]) {
                 if (L.mode == 1) {
-                    for (int i = 1; i < L.rows - 1 && !fail[0]; i++) {
-                        if (i == 9) continue; // the right column restarts at the top
+                    for (int i = 2; i <= 8 && !fail[0]; i++)
                         if (fabsf(L.rowBandBot[i - 1] - L.rowBandTop[i]) > 0.6f) snprintf(fail, sizeof(fail), "kind %d bands do not tile at row %d", kind, i);
-                    }
-                    if (!fail[0]) { // Back's band clears both columns' last bands by the 12 ref px gap
+                    const int rIds[8] = {9, 11, 12, 13, 14, 15, 16, 17};
+                    for (int k = 1; k < 8 && !fail[0]; k++)
+                        if (fabsf(L.rowBandBot[rIds[k - 1]] - L.rowBandTop[rIds[k]]) > 0.6f) snprintf(fail, sizeof(fail), "kind %d bands do not tile at row %d", kind, rIds[k]);
+                    if (!fail[0]) {
                         float gapL = L.rowBandBot[8] - L.rowBandTop[L.rows - 1], gapR = L.rowBandBot[17] - L.rowBandTop[L.rows - 1];
                         if (gapL < 12 * s - 0.6f || gapR < 12 * s - 0.6f) snprintf(fail, sizeof(fail), "Back band crowds a column (gaps %.1f/%.1f)", gapL, gapR);
                     }
-                } else {
+                } else if (kind == 0) {
                     for (int i = 1; i < L.rows && !fail[0]; i++)
                         if (fabsf(L.rowBandBot[i - 1] - L.rowBandTop[i]) > 0.6f) snprintf(fail, sizeof(fail), "kind %d hit bands do not tile exactly at row %d", kind, i);
+                } else {
+                    static const int gfxOrder[19] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18};
+                    for (int k = 1; k < L.rows && !fail[0]; k++)
+                        if (fabsf(L.rowBandBot[gfxOrder[k - 1]] - L.rowBandTop[gfxOrder[k]]) > 0.6f) snprintf(fail, sizeof(fail), "kind %d hit bands do not tile exactly at slot %d", kind, k);
                 }
             }
-            // v1.88.2 exact two-column geometry (review addition):
-            // the stored records must BE the ruled layout, not
-            // merely fit inside the window
             if (!fail[0] && kind == 1 && L.mode == 1) {
                 float cx = w / 2.0f;
                 for (int i = 0; i < L.rows - 1 && !fail[0]; i++) {
-                    float wantX0 = i < 9 ? cx - 398 * s : cx + 14 * s;
+                    bool isLeft = (i == 10) || (i >= 1 && i <= 8);
+                    float wantX0 = isLeft ? cx - 398 * s : cx + 14 * s;
+                    float wantY;
+                    if (i == 10 || i == 0) wantY = h - 148 * s;
+                    else {
+                        int slot = (i <= 8) ? (i - 1) : (i == 9 ? 0 : i - 10);
+                        wantY = h - 198 * s - slot * L.pitch;
+                    }
                     if (fabsf(L.rowHitX0[i] - wantX0) > 0.6f || fabsf(L.rowHitX1[i] - (wantX0 + 384 * s)) > 0.6f)
                         snprintf(fail, sizeof(fail), "row %d column [%.1f, %.1f], expected [%.1f, %.1f]", i, L.rowHitX0[i], L.rowHitX1[i], wantX0, wantX0 + 384 * s);
-                    else if (fabsf(L.rowBase[i] - (h - 196 * s - (i < 9 ? i : i - 9) * L.pitch)) > 0.6f)
-                        snprintf(fail, sizeof(fail), "row %d baseline %.1f off the column stack", i, L.rowBase[i]);
+                    else if (fabsf(L.rowBase[i] - wantY) > 0.6f)
+                        snprintf(fail, sizeof(fail), "row %d baseline %.1f off the column stack (expected %.1f)", i, L.rowBase[i], wantY);
                 }
                 if (!fail[0] && (fabsf(L.rowHitX0[L.rows - 1] - (cx - 398 * s)) > 0.6f || fabsf(L.rowHitX1[L.rows - 1] - (cx + 398 * s)) > 0.6f))
                     snprintf(fail, sizeof(fail), "Back hit range is not the full two-column span");
-                else if (!fail[0] && fabsf(L.rowBase[L.rows - 1] - (h - 532 * s)) > 0.6f)
-                    snprintf(fail, sizeof(fail), "Back baseline %.1f, expected %.1f", L.rowBase[L.rows - 1], h - 532 * s);
+                else if (!fail[0] && fabsf(L.rowBase[L.rows - 1] - (h - 498 * s)) > 0.6f)
+                    snprintf(fail, sizeof(fail), "Back baseline %.1f, expected %.1f", L.rowBase[L.rows - 1], h - 498 * s);
             }
             // the explicit action rects: inside the hit range,
             // arrow centres inside them, mutually disjoint
@@ -1915,22 +2038,34 @@ static void ValidatePhase4() {
 // v1.56: one impact meter - a label over five blocks, filled per level,
 // in the menu's gold. note (when given) sits beside the blocks.
 // v1.88: the text is UIText and all geometry comes from the layout.
-static void DrawMeter(const SettingsLayout& L, float cx, const char* label, int level, const char* note) {
-    UITextDrawCentered(cx, L.meterLabelBase, 11, 0, 0.55f, 0.57f, 0.53f, 1.0f, label);
-    float x0 = cx - 50 * L.s;
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glBegin(GL_QUADS);
+static void DrawMeter(const SettingsLayout& L, float cx, const char* label, int level, const char* note, bool isCost = false) {
+    float s = L.s;
+    float x0 = cx - 60 * s;
+    float totalW = 4 * L.meterBlockPitch + L.meterBlockW;
+    static const char* lvlText[6] = {"None", "Minimal", "Low", "Medium", "High", "Heavy"};
+    int li = level < 0 ? 0 : level > 5 ? 5 : level;
+    UITextDraw(x0, L.meterLabelBase, 11, 1, 0.68f, 0.70f, 0.64f, 1.0f, label);
+    float lw = UITextWidth(lvlText[li], 11, 0);
+    float tr = 0.88f, tg = 0.72f, tb = 0.38f;
+    if (isCost) {
+        if (li <= 1) { tr = 0.42f; tg = 0.82f; tb = 0.54f; }
+        else if (li <= 3) { tr = 0.92f; tg = 0.70f; tb = 0.32f; }
+        else { tr = 0.92f; tg = 0.40f; tb = 0.34f; }
+    }
+    UITextDraw(x0 + totalW - lw, L.meterLabelBase, 11, 1, tr, tg, tb, 1.0f, lvlText[li]);
     for (int b = 0; b < 5; b++) {
         float bx = x0 + b * L.meterBlockPitch;
-        if (b < level) glColor4f(0.85f, 0.66f, 0.30f, OpA(0.95f));
-        else glColor4f(0.42f, 0.44f, 0.40f, OpA(0.35f));
-        glVertex2f(bx, L.meterBlockY); glVertex2f(bx + L.meterBlockW, L.meterBlockY);
-        glVertex2f(bx + L.meterBlockW, L.meterBlockY + L.meterBlockH); glVertex2f(bx, L.meterBlockY + L.meterBlockH);
+        if (b < level) UIRoundRectFill(bx, L.meterBlockY, bx + L.meterBlockW, L.meterBlockY + L.meterBlockH, 3.0f * s, tr, tg, tb, 0.95f);
+        else UIRoundRectFill(bx, L.meterBlockY, bx + L.meterBlockW, L.meterBlockY + L.meterBlockH, 3.0f * s, 0.28f, 0.30f, 0.28f, 0.55f);
     }
-    glEnd();
-    glDisable(GL_BLEND);
-    if (note && note[0]) UITextDraw(cx + 60 * L.s, L.meterNoteBase, 12, 0, 0.60f, 0.63f, 0.57f, 1.0f, note);
+    if (note && note[0]) {
+        float nw = UITextWidth(note, 11, 0);
+        float px0 = x0 + totalW + 10 * s, px1 = px0 + nw + 12 * s;
+        float py0 = L.meterBlockY - 3 * s, py1 = L.meterBlockY + L.meterBlockH + 3 * s;
+        UIRoundRectFill(px0, py0, px1, py1, 4.0f * s, 0.16f, 0.17f, 0.16f, 0.85f);
+        UIRoundRectBorder(px0, py0, px1, py1, 4.0f * s, 0.90f, 0.86f, 0.75f, 0.16f);
+        UITextDraw(px0 + 6 * s, L.meterBlockY - 0.5f * s, 11, 0, 0.74f, 0.76f, 0.70f, 1.0f, note);
+    }
 }
 
 void GraphicsBack() {
@@ -2040,14 +2175,7 @@ void Veil(float a) {
 }
 
 void RowBar(float cx, float baselineY) {
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glColor4f(0.72f, 0.55f, 0.25f, 0.38f);
-    glBegin(GL_QUADS);
-        glVertex2f(cx - 185, baselineY - 8); glVertex2f(cx + 185, baselineY - 8);
-        glVertex2f(cx + 185, baselineY + 23); glVertex2f(cx - 185, baselineY + 23);
-    glEnd();
-    glDisable(GL_BLEND);
+    UIRoundWash(cx - 185, baselineY - 8.5f, cx + 185, baselineY + 20.5f, 6.0f, 1.0f);
 }
 
 void StrokeTextCentered(float cx, float y, const char* s, float scale, float r, float g, float b, float width) {
@@ -2184,7 +2312,7 @@ static int ShellStopAt(const ShellLayout& L, float mx, float gy) {
     if (mx < L.px0 + 28 * L.s || mx > L.px1 - 28 * L.s) return -1;
     for (int stop = 0; stop < L.stops; stop++) {
         if (L.kind == 0 && stop == 0) continue;
-        float c = L.rowBase[stop] + 7.5f * L.s; // v1.88.1: tile centres on the wash centre (was [-13, +23] around the baseline)
+        float c = L.rowBase[stop] + 6.0f * L.s; // centred on the visual text midpoint
         if (gy >= c - 18 * L.s && gy < c + 18 * L.s) return stop;
     }
     return -1;
@@ -2292,31 +2420,24 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
 }
 
 static void ShellPanel(const ShellLayout& L) {
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glColor4f(0.039f, 0.043f, 0.039f, OpA(0.78f));
-    glBegin(GL_QUADS);
-        glVertex2f(L.px0, L.py0); glVertex2f(L.px1, L.py0); glVertex2f(L.px1, L.py1); glVertex2f(L.px0, L.py1);
-    glEnd();
-    glColor4f(0.90f, 0.86f, 0.75f, OpA(0.14f));
-    glBegin(GL_LINE_LOOP);
-        glVertex2f(L.px0, L.py0); glVertex2f(L.px1, L.py0); glVertex2f(L.px1, L.py1); glVertex2f(L.px0, L.py1);
-    glEnd();
-    glDisable(GL_BLEND);
+    UIRoundPlate(L.px0, L.py0, L.px1, L.py1, 12.0f * L.s, 0.82f, 0.18f, L.s);
+    if (L.subBase > 0) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.90f, 0.86f, 0.75f, OpA(0.10f));
+        glBegin(GL_LINES);
+            glVertex2f(L.px0 + 36 * L.s, L.subBase - 12 * L.s);
+            glVertex2f(L.px1 - 36 * L.s, L.subBase - 12 * L.s);
+        glEnd();
+        glDisable(GL_BLEND);
+    }
 }
 
 // RowBar's colours and vertical shape at the panel's inner
 // width (brief 9.4: the shared RowBar stays untouched for
 // Settings and Graphics; the shell has its own wash).
 static void ShellWash(const ShellLayout& L, float baseline) {
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glColor4f(0.72f, 0.55f, 0.25f, OpA(0.38f));
-    glBegin(GL_QUADS);
-        glVertex2f(L.px0 + 28 * L.s, baseline - 8 * L.s); glVertex2f(L.px1 - 28 * L.s, baseline - 8 * L.s);
-        glVertex2f(L.px1 - 28 * L.s, baseline + 23 * L.s); glVertex2f(L.px0 + 28 * L.s, baseline + 23 * L.s);
-    glEnd();
-    glDisable(GL_BLEND);
+    UIRoundWash(L.px0 + 28 * L.s, baseline - 8.5f * L.s, L.px1 - 28 * L.s, baseline + 20.5f * L.s, 6.0f * L.s, L.s);
 }
 
 // The old DrawSettingRow's twin for the menu: same colours, same arrow
@@ -2351,30 +2472,26 @@ static void DrawMenuSettingRow(const ShellLayout& L, float y, const string& labe
 static void DrawLookCards(const ShellLayout& L, bool focused) {
     float s = L.s;
     bool avail = RichReady(), richOn = RichActive();
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     if (focused) {
-        glColor4f(0.72f, 0.55f, 0.25f, OpA(0.16f));
-        glBegin(GL_QUADS);
-            glVertex2f(L.cardX[0] - 6 * s, L.cardBot - 6 * s); glVertex2f(L.cardX[1] + 196 * s + 6 * s, L.cardBot - 6 * s);
-            glVertex2f(L.cardX[1] + 196 * s + 6 * s, L.cardTop + 6 * s); glVertex2f(L.cardX[0] - 6 * s, L.cardTop + 6 * s);
-        glEnd();
+        UIRoundRectFill(L.cardX[0] - 6 * s, L.cardBot - 6 * s, L.cardX[1] + 196 * s + 6 * s, L.cardTop + 6 * s, 11.0f * s, 0.72f, 0.55f, 0.25f, 0.16f);
+        UIRoundRectBorder(L.cardX[0] - 6 * s, L.cardBot - 6 * s, L.cardX[1] + 196 * s + 6 * s, L.cardTop + 6 * s, 11.0f * s, 0.85f, 0.68f, 0.35f, 0.22f);
     }
     for (int i = 0; i < 2; i++) {
         float x0 = L.cardX[i], x1 = x0 + 196 * s;
         bool isRich = i == 1;
         bool active = isRich ? richOn : !richOn;
-        glColor4f(0.07f, 0.075f, 0.07f, OpA(0.92f));
-        glBegin(GL_QUADS);
-            glVertex2f(x0, L.cardBot); glVertex2f(x1, L.cardBot); glVertex2f(x1, L.cardTop); glVertex2f(x0, L.cardTop);
-        glEnd();
-        if (active) glColor4f(0.85f, 0.68f, 0.35f, OpA(0.95f));
-        else glColor4f(0.90f, 0.86f, 0.75f, OpA(0.14f));
-        glBegin(GL_LINE_LOOP);
-            glVertex2f(x0, L.cardBot); glVertex2f(x1, L.cardBot); glVertex2f(x1, L.cardTop); glVertex2f(x0, L.cardTop);
-        glEnd();
+        if (active) {
+            UIRoundRectGradV(x0, L.cardBot, x1, L.cardTop, 8.0f * s,
+                             0.105f, 0.102f, 0.082f, 0.94f,
+                             0.055f, 0.058f, 0.052f, 0.94f);
+            UIRoundRectBorder(x0, L.cardBot, x1, L.cardTop, 8.0f * s, 0.85f, 0.68f, 0.35f, 0.95f);
+        } else {
+            UIRoundRectGradV(x0, L.cardBot, x1, L.cardTop, 8.0f * s,
+                             0.075f, 0.080f, 0.075f, 0.90f,
+                             0.045f, 0.048f, 0.045f, 0.90f);
+            UIRoundRectBorder(x0, L.cardBot, x1, L.cardTop, 8.0f * s, 0.90f, 0.86f, 0.75f, 0.16f);
+        }
     }
-    glDisable(GL_BLEND);
     for (int i = 0; i < 2; i++) {
         float x0 = L.cardX[i], x1 = x0 + 196 * s;
         bool isRich = i == 1;
@@ -2383,7 +2500,11 @@ static void DrawLookCards(const ShellLayout& L, bool focused) {
         UITextDraw(x0 + 12 * s, L.cardTop - 26 * s, 20, 1, 0.96f, 0.94f, 0.88f, 1.0f, isRich ? "RICH" : "CLASSIC");
         if (active) {
             float aw = UITextWidth("Active", 12, 0);
-            UITextDraw(x1 - 12 * s - aw, L.cardTop - 26 * s, 12, 0, 0.85f, 0.68f, 0.35f, 1.0f, "Active");
+            float bx1 = x1 - 10 * s, bx0 = bx1 - aw - 12 * s;
+            float by0 = L.cardTop - 30 * s, by1 = L.cardTop - 13 * s;
+            UIRoundRectFill(bx0, by0, bx1, by1, 4.0f * s, 0.85f, 0.68f, 0.35f, 0.20f);
+            UIRoundRectBorder(bx0, by0, bx1, by1, 4.0f * s, 0.85f, 0.68f, 0.35f, 0.55f);
+            UITextDraw(bx0 + 6 * s, L.cardTop - 25 * s, 12, 0, 0.92f, 0.76f, 0.42f, 1.0f, "Active");
         }
         if (unavail) {
             UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.62f, 0.60f, 0.55f, 1.0f, "Not available on this PC");
@@ -2441,28 +2562,67 @@ static void DrawMusicControl(const ShellLayout& L) {
             else if (musPopDir > 0) popR = 5.0f * k;
         }
     }
+    float padX = 8.0f * s, cardX0 = L.musX0 - padX, cardX1 = L.musX1 + padX;
+    float cardY0 = L.musBot - 2.0f * s, cardY1 = L.musTop + 4.0f * s;
+    UIRoundPlate(cardX0, cardY0, cardX1, cardY1, 10.0f * s, focused ? 0.86f : 0.76f, focused ? 0.48f : 0.16f, s);
     if (focused) {
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glColor4f(0.72f, 0.55f, 0.25f, OpA(0.16f));
-        glBegin(GL_QUADS);
-            glVertex2f(L.musX0, L.musBot); glVertex2f(L.musX1, L.musBot);
-            glVertex2f(L.musX1, L.musTop); glVertex2f(L.musX0, L.musTop);
-        glEnd();
-        glDisable(GL_BLEND);
+        UIRoundRectFill(cardX0 + 1 * s, cardY0 + 1 * s, cardX1 - 1 * s, cardY1 - 1 * s, 9.0f * s, 0.72f, 0.55f, 0.25f, 0.10f);
+        UIRoundRectBorder(cardX0, cardY0, cardX1, cardY1, 10.0f * s, 0.85f, 0.68f, 0.35f, 0.65f);
     }
-    float ar = focused ? 0.92f : 0.72f, ag = 0.74f, ab = focused ? 0.42f : 0.70f;
-    float tr = focused ? 1.0f : 0.80f, tg = focused ? 0.98f : 0.80f, tb = focused ? 0.92f : 0.74f;
-    float cr = focused ? 0.78f : 0.55f, cg = focused ? 0.80f : 0.57f, cb = focused ? 0.74f : 0.53f;
+    // subtle divider between the transport row and the caption row
+    float divY = L.musNameBase - 10.0f * s;
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(0.90f, 0.86f, 0.75f, OpA(0.08f));
+    glBegin(GL_LINES);
+        glVertex2f(cardX0 + 10 * s, divY); glVertex2f(cardX1 - 10 * s, divY);
+    glEnd();
+    glDisable(GL_BLEND);
+
+    float ar = focused ? 0.96f : 0.78f, ag = focused ? 0.80f : 0.78f, ab = focused ? 0.45f : 0.72f;
+    float tr = focused ? 1.0f : 0.86f, tg = focused ? 0.98f : 0.85f, tb = focused ? 0.92f : 0.80f;
     float wArrow = UITextWidth("<", 13, 0);
-    UITextDraw(L.musLeftCx - wArrow / 2 - nudge + popL, L.musNameBase, 13, 0, ar, ag, ab, 1.0f, "<");
-    UITextDraw(L.musNameL, L.musNameBase, 13, 0, tr, tg, tb, 1.0f, MusicTrackName(MusicActiveTrack()));
-    UITextDraw(L.musRightCx - wArrow / 2 + nudge + popR, L.musNameBase, 13, 0, ar, ag, ab, 1.0f, ">");
-    char cap[48];
-    snprintf(cap, sizeof(cap), musicOn ? (settings.musicAuto ? "MUSIC AUTO - %d / %d" : "MUSIC - %d / %d")
-                                       : (settings.musicAuto ? "MUSIC (MUTED) AUTO - %d / %d" : "MUSIC (MUTED) - %d / %d"),
-             MusicActiveTrack() + 1, MusicTrackCount());
-    UITextDraw(L.musX0, L.musCapBase, 11, 0, cr, cg, cb, 1.0f, cap);
+    // circular/pill transport buttons around < and >
+    float btnR = 11.0f * s, btnCy = L.musNameBase + 4.5f * s;
+    auto drawBtn = [&](float cx, float dx, const char* glyph) {
+        UIRoundRectFill(cx - btnR + dx, btnCy - btnR, cx + btnR + dx, btnCy + btnR, 6.0f * s,
+                        focused ? 0.72f : 0.18f, focused ? 0.55f : 0.19f, focused ? 0.25f : 0.18f, focused ? 0.24f : 0.55f);
+        UIRoundRectBorder(cx - btnR + dx, btnCy - btnR, cx + btnR + dx, btnCy + btnR, 6.0f * s,
+                          focused ? 0.85f : 0.90f, focused ? 0.68f : 0.86f, focused ? 0.35f : 0.75f, focused ? 0.45f : 0.14f);
+        UITextDraw(cx - wArrow / 2 + dx, L.musNameBase, 13, 0, ar, ag, ab, 1.0f, glyph);
+    };
+    drawBtn(L.musLeftCx, -nudge + popL, "<");
+    UITextDraw(L.musNameL, L.musNameBase, 13, 1, tr, tg, tb, 1.0f, MusicTrackName(MusicActiveTrack()));
+    drawBtn(L.musRightCx, nudge + popR, ">");
+
+    // bottom caption row: equalizer bars + status + track dots + AUTO pill
+    float eqX = L.musX0;
+    for (int b = 0; b < 3; b++) {
+        float hFrac = musicOn ? (settings.uianim ? (0.45f + 0.45f * fabsf(sinf(now * 0.0055f + b * 1.3f))) : 0.75f) : 0.25f;
+        float bh = (3.0f + 7.0f * hFrac) * s;
+        float bx = eqX + b * 3.8f * s;
+        if (musicOn) UIRoundRectFill(bx, L.musCapBase, bx + 2.4f * s, L.musCapBase + bh, 1.0f * s, 0.88f, 0.70f, 0.36f, 0.90f);
+        else UIRoundRectFill(bx, L.musCapBase, bx + 2.4f * s, L.musCapBase + bh, 1.0f * s, 0.45f, 0.46f, 0.43f, 0.55f);
+    }
+    char cap[32];
+    snprintf(cap, sizeof(cap), musicOn ? "TRACK %d/%d" : "MUTED %d/%d", MusicActiveTrack() + 1, MusicTrackCount());
+    float cr = focused ? 0.82f : 0.62f, cg = focused ? 0.82f : 0.63f, cb = focused ? 0.76f : 0.58f;
+    UITextDraw(eqX + 15.0f * s, L.musCapBase, 11, 0, cr, cg, cb, 1.0f, cap);
+
+    // AUTO pill badge on the right side of the caption row
+    const char* autoLbl = settings.musicAuto ? "AUTO ON" : "AUTO OFF";
+    float aw = UITextWidth(autoLbl, 10, 0);
+    float px1 = L.musX1, px0 = px1 - aw - 12.0f * s;
+    float py0 = L.musCapBase - 3.0f * s, py1 = L.musCapBase + 11.5f * s;
+    if (settings.musicAuto) {
+        UIRoundRectFill(px0, py0, px1, py1, 4.0f * s, 0.85f, 0.68f, 0.35f, 0.20f);
+        UIRoundRectBorder(px0, py0, px1, py1, 4.0f * s, 0.85f, 0.68f, 0.35f, 0.50f);
+        UITextDraw(px0 + 6.0f * s, L.musCapBase, 10, 0, 0.94f, 0.78f, 0.44f, 1.0f, autoLbl);
+    } else {
+        UIRoundRectFill(px0, py0, px1, py1, 4.0f * s, 0.20f, 0.21f, 0.20f, 0.50f);
+        UIRoundRectBorder(px0, py0, px1, py1, 4.0f * s, 0.75f, 0.74f, 0.68f, 0.16f);
+        UITextDraw(px0 + 6.0f * s, L.musCapBase, 10, 0, 0.58f, 0.60f, 0.55f, 1.0f, autoLbl);
+    }
 }
 
 // The switcher's hit zones: 0 = left arrow, 1 = right arrow,
@@ -2539,13 +2699,17 @@ void DrawControls() {
     Veil(0.72f);
     ControlsLayout L = ComputeControlsLayout(winW, winH);
     ValidatePhase4();
-    UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "CONTROLS");
+    float cx = winW / 2.0f;
+    UIRoundPlate(cx - 348 * L.s, L.footBase - (!menuStatus.empty() ? 36 : 20) * L.s, cx + 348 * L.s, L.titleBase + 48 * L.s, 12.0f * L.s, 0.80f, 0.18f, L.s);
+    UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "CONTROLS");
     for (int c = 0; c < 2; c++) {
         const ControlsRow* rows = (c == 0) ? CONTROLS_LEFT : CONTROLS_RIGHT;
         int n = (c == 0) ? 10 : 12;
         for (int i = 0; i < n; i++) {
             float y = L.rowY0 - i * L.pitch;
-            UITextDraw(L.keyX[c], y, 13, 1, 0.88f, 0.72f, 0.42f, 1.0f, rows[i].key);
+            UIRoundRectFill(L.keyX[c] - 6 * L.s, y - 5 * L.s, L.keyX[c] + 92 * L.s, y + 15 * L.s, 4.0f * L.s, 0.14f, 0.15f, 0.14f, 0.85f);
+            UIRoundRectBorder(L.keyX[c] - 6 * L.s, y - 5 * L.s, L.keyX[c] + 92 * L.s, y + 15 * L.s, 4.0f * L.s, 0.85f, 0.68f, 0.35f, 0.22f);
+            UITextDraw(L.keyX[c], y, 13, 1, 0.92f, 0.76f, 0.44f, 1.0f, rows[i].key);
             UITextDraw(L.actX[c], y, 13, 0, 0.92f, 0.92f, 0.88f, 1.0f, rows[i].act);
         }
     }
@@ -2562,6 +2726,7 @@ void DrawSettings() {
     SettingsLayout L = ComputeSettingsLayout(winW, winH, 0);
     ValidateSettingsLayout();
     ValidatePhase4();
+    UIRoundPlate(L.rowHitX0[0] - 24 * L.s, L.rowBase[SETTINGS_ROWS - 1] - 22 * L.s, L.rowHitX1[0] + 24 * L.s, L.titleBase + 46 * L.s, 12.0f * L.s, 0.78f, 0.16f, L.s);
     UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "SETTINGS");
     for (int i = 0; i < SETTINGS_ROWS; i++) {
         string label, value;
@@ -2575,28 +2740,100 @@ void DrawSettings() {
     EndOverlay();
 }
 
+struct ResConfirmLayout {
+    float s = 1;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    float btnX0[2] = {0, 0}, btnX1[2] = {0, 0}, btnY0 = 0, btnY1 = 0;
+};
+
+static ResConfirmLayout ComputeResConfirmLayout(int w, int h) {
+    ResConfirmLayout L;
+    L.s = h / 700.0f;
+    float s = L.s, cx = w / 2.0f, cy = h / 2.0f;
+    float pw = 460.0f * s, ph = 216.0f * s;
+    L.x0 = cx - pw / 2; L.x1 = cx + pw / 2;
+    L.y0 = cy - ph / 2; L.y1 = cy + ph / 2;
+    float btnW = 166.0f * s, btnH = 38.0f * s, gap = 18.0f * s;
+    L.btnY0 = L.y0 + 24.0f * s;
+    L.btnY1 = L.btnY0 + btnH;
+    L.btnX0[0] = cx - gap / 2 - btnW; L.btnX1[0] = cx - gap / 2;
+    L.btnX0[1] = cx + gap / 2;        L.btnX1[1] = cx + gap / 2 + btnW;
+    return L;
+}
+
+static int ResConfirmHit(const ResConfirmLayout& L, float mx, float gy) {
+    if (gy < L.btnY0 || gy > L.btnY1) return -1;
+    if (mx >= L.btnX0[0] && mx <= L.btnX1[0]) return 0;
+    if (mx >= L.btnX0[1] && mx <= L.btnX1[1]) return 1;
+    return -1;
+}
+
+static int resConfirmHover = -1;
+
 void DrawResConfirmOverlay() {
     // v1.82: the modal fullscreen-resolution confirmation, drawn over
     // everything (DisplayAll calls it last, right before the swap; the
     // countdown starts only once a frame carrying this has been swapped).
     int phase = ResConfirmPhase();
-    if (!phase) return;
+    if (!phase) { resConfirmHover = -1; return; }
     BeginOverlay();
-    void* big = GLUT_BITMAP_HELVETICA_18;
-    void* small = GLUT_BITMAP_HELVETICA_12;
     Veil(0.72f);
+    float cx = winW / 2.0f, cy = winH / 2.0f, s = winH / 700.0f;
     if (phase == 1) {
-        TextCentered(winW / 2.0f, winH * 0.52f, "Applying display mode...", big, 1.0f, 0.98f, 0.92f);
+        float pw = 360.0f * s, ph = 96.0f * s;
+        UIRoundPlate(cx - pw / 2, cy - ph / 2, cx + pw / 2, cy + ph / 2, 12.0f * s, 0.88f, 0.22f, s);
+        UITextDrawCentered(cx, cy - 6.0f * s, 18, 1, 0.98f, 0.95f, 0.85f, 1.0f, "Applying Display Mode...");
         EndOverlay();
         return;
     }
+    ResConfirmLayout L = ComputeResConfirmLayout(winW, winH);
+    UIRoundPlate(L.x0, L.y0, L.x1, L.y1, 12.0f * s, 0.90f, 0.24f, s);
+    UITextDrawCentered(cx, L.y1 - 42.0f * s, 24, 1, 0.98f, 0.95f, 0.85f, 1.0f, "Keep This Resolution?");
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(0.85f, 0.68f, 0.35f, 0.22f);
+    glBegin(GL_LINES);
+        glVertex2f(L.x0 + 28 * s, L.y1 - 56 * s); glVertex2f(L.x1 - 28 * s, L.y1 - 56 * s);
+    glEnd();
+    glDisable(GL_BLEND);
+
     int w, h; ResConfirmPendingSize(w, h);
     char buf[96];
-    snprintf(buf, sizeof(buf), "Display resolution: %d x %d", w, h);
-    StrokeTextCentered(winW / 2.0f, winH * 0.60f, buf, 0.34f, 0.98f, 0.95f, 0.85f, 2.0f);
-    TextCentered(winW / 2.0f, winH * 0.52f, "Enter - keep this resolution      Esc - revert", big, 1.0f, 0.98f, 0.92f);
-    snprintf(buf, sizeof(buf), "Reverting in %d s", ResConfirmSecondsLeft());
-    TextCentered(winW / 2.0f, winH * 0.45f, buf, small, 0.85f, 0.86f, 0.80f);
+    snprintf(buf, sizeof(buf), "%d x %d", w, h);
+    float rw = UITextWidth(buf, 19, 1);
+    float pillW = rw + 28.0f * s;
+    UIRoundRectFill(cx - pillW / 2, L.y1 - 96.0f * s, cx + pillW / 2, L.y1 - 68.0f * s, 6.0f * s, 0.14f, 0.15f, 0.14f, 0.90f);
+    UIRoundRectBorder(cx - pillW / 2, L.y1 - 96.0f * s, cx + pillW / 2, L.y1 - 68.0f * s, 6.0f * s, 0.85f, 0.68f, 0.35f, 0.35f);
+    UITextDrawCentered(cx, L.y1 - 88.0f * s, 19, 1, 0.95f, 0.78f, 0.42f, 1.0f, buf);
+
+    int secs = ResConfirmSecondsLeft();
+    snprintf(buf, sizeof(buf), "Reverting automatically in %d s", secs);
+    UITextDrawCentered(cx, L.y1 - 118.0f * s, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, buf);
+
+    float barX0 = cx - 140.0f * s, barX1 = cx + 140.0f * s;
+    float barY0 = L.y1 - 135.0f * s, barY1 = L.y1 - 130.0f * s;
+    float frac = secs / 15.0f;
+    if (frac < 0.0f) frac = 0.0f; else if (frac > 1.0f) frac = 1.0f;
+    UIRoundRectFill(barX0, barY0, barX1, barY1, 2.5f * s, 0.18f, 0.19f, 0.18f, 0.90f);
+    if (frac > 0.01f) {
+        UIRoundRectFill(barX0, barY0, barX0 + (barX1 - barX0) * frac, barY1, 2.5f * s, 0.88f, 0.70f, 0.34f, 0.92f);
+    }
+
+    // Apply (primary gold) & Revert (secondary slate) mouse buttons
+    bool hov0 = (resConfirmHover == 0);
+    UIRoundRectGradV(L.btnX0[0], L.btnY0, L.btnX1[0], L.btnY1, 7.0f * s,
+                     hov0 ? 0.86f : 0.74f, hov0 ? 0.68f : 0.56f, hov0 ? 0.34f : 0.26f, hov0 ? 0.55f : 0.40f,
+                     hov0 ? 0.72f : 0.60f, hov0 ? 0.54f : 0.44f, hov0 ? 0.24f : 0.18f, hov0 ? 0.48f : 0.32f);
+    UIRoundRectBorder(L.btnX0[0], L.btnY0, L.btnX1[0], L.btnY1, 7.0f * s, 0.95f, 0.78f, 0.40f, hov0 ? 0.95f : 0.65f);
+    UITextDrawCentered((L.btnX0[0] + L.btnX1[0]) / 2, L.btnY0 + 13.0f * s, 15, 1, 0.98f, 0.96f, 0.90f, 1.0f, "Apply (Enter)");
+
+    bool hov1 = (resConfirmHover == 1);
+    UIRoundRectGradV(L.btnX0[1], L.btnY0, L.btnX1[1], L.btnY1, 7.0f * s,
+                     hov1 ? 0.24f : 0.14f, hov1 ? 0.25f : 0.15f, hov1 ? 0.24f : 0.14f, 0.88f,
+                     hov1 ? 0.16f : 0.09f, hov1 ? 0.17f : 0.10f, hov1 ? 0.16f : 0.09f, 0.92f);
+    UIRoundRectBorder(L.btnX0[1], L.btnY0, L.btnX1[1], L.btnY1, 7.0f * s, 0.90f, 0.86f, 0.75f, hov1 ? 0.55f : 0.24f);
+    UITextDrawCentered((L.btnX0[1] + L.btnX1[1]) / 2, L.btnY0 + 13.0f * s, 15, 0, hov1 ? 0.98f : 0.84f, hov1 ? 0.96f : 0.84f, hov1 ? 0.90f : 0.78f, 1.0f, "Revert (Esc)");
+
     EndOverlay();
 }
 
@@ -2606,25 +2843,48 @@ void DrawGraphics() {
     Veil(0.62f);
     SettingsLayout L = ComputeSettingsLayout(winW, winH, 1);
     ValidateSettingsLayout();
+    float px0 = L.rowHitX0[GRAPHICS_ROWS - 1] - 24 * L.s, px1 = L.rowHitX1[GRAPHICS_ROWS - 1] + 24 * L.s;
+    UIRoundPlate(px0, L.rowBase[GRAPHICS_ROWS - 1] - 20 * L.s, px1, L.titleBase + 42 * L.s, 12.0f * L.s, 0.78f, 0.16f, L.s);
     UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "GRAPHICS");
+    if (L.mode == 1) {
+        float fy0 = L.rowBase[10] - 11 * L.s, fy1 = L.rowBase[10] + 22 * L.s;
+        UIRoundRectFill(L.rowHitX0[10] - 6 * L.s, fy0, L.rowHitX1[0] + 6 * L.s, fy1, 8.0f * L.s, 0.11f, 0.12f, 0.11f, 0.65f);
+        UIRoundRectBorder(L.rowHitX0[10] - 6 * L.s, fy0, L.rowHitX1[0] + 6 * L.s, fy1, 8.0f * L.s, 0.85f, 0.68f, 0.35f, 0.20f);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.90f, 0.86f, 0.75f, OpA(0.10f));
+        glBegin(GL_LINES);
+            glVertex2f(px0 + 24 * L.s, fy0 - 8 * L.s); glVertex2f(px1 - 24 * L.s, fy0 - 8 * L.s);
+        glEnd();
+        glDisable(GL_BLEND);
+    }
     for (int i = 0; i < GRAPHICS_ROWS; i++) {
         string label, value;
         SplitRowLabel(GraphicsRowLabel(i), label, value);
         DrawPageRow(L, label, value, i < GRAPHICS_ROWS - 1, i == graphicsSel, i);
     }
-    { // v1.56: the selected option explains itself under the list - one plain sentence (wrapped to two lines by the layout when it needs them, v1.88), then the two impact meters
+    { // Inspector card: selected option description + visual/cost meters
         const char *dt, *dnote;
         int dvis, dcost;
         GraphicsRowDesc(graphicsSel, dt, dvis, dcost, dnote);
+        UIRoundPlate(px0, 40 * L.s, px1, 146 * L.s, 10.0f * L.s, 0.80f, 0.16f, L.s);
         if (dt[0]) {
             string lines[2];
             int n = WrapDescLines(dt, winW, winH, lines);
+            float base = dvis >= 0 ? (n == 1 ? 114 * L.s : 122 * L.s) : (n == 1 ? 88 * L.s : 98 * L.s);
             for (int i = 0; i < n && i < 2; i++)
-                UITextDrawCentered(winW / 2.0f, L.descBase - i * L.descLineH, 14, 0, 0.78f, 0.80f, 0.74f, 1.0f, lines[i].c_str());
+                UITextDrawCentered(winW / 2.0f, base - i * L.descLineH, 14, 0, 0.86f, 0.86f, 0.80f, 1.0f, lines[i].c_str());
         }
         if (dvis >= 0) {
-            DrawMeter(L, winW / 2.0f - L.meterOff, "VISUAL IMPACT", dvis, "");
-            DrawMeter(L, winW / 2.0f + L.meterOff, "PERFORMANCE COST", dcost, dnote);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glColor4f(0.90f, 0.86f, 0.75f, OpA(0.08f));
+            glBegin(GL_LINES);
+                glVertex2f(px0 + 24 * L.s, 92 * L.s); glVertex2f(px1 - 24 * L.s, 92 * L.s);
+            glEnd();
+            glDisable(GL_BLEND);
+            DrawMeter(L, winW / 2.0f - L.meterOff, "VISUAL IMPACT", dvis, "", false);
+            DrawMeter(L, winW / 2.0f + L.meterOff, "PERFORMANCE COST", dcost, dnote, true);
         }
     }
     if (!menuStatus.empty()) // v1.91 review fix: the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
@@ -3095,7 +3355,16 @@ void PickSquare(int x, int y) {
 }
 
 void OnMouse(int button, int state_, int x, int y) {
-    if (ResConfirmActive()) { leftDown = false; dragging = false; return; } // v1.82: modal - clicks do nothing during a confirmation (clear drag state so GLUT_UP isn't dropped)
+    if (ResConfirmActive()) {
+        leftDown = false; dragging = false;
+        if (ResConfirmPhase() == 2 && button == GLUT_LEFT_BUTTON && state_ == GLUT_UP) {
+            ResConfirmLayout L = ComputeResConfirmLayout(winW, winH);
+            int hit = ResConfirmHit(L, (float)x, (float)(winH - y));
+            if (hit == 0) { resConfirmHover = -1; ResConfirmAnswer(true); }
+            else if (hit == 1) { resConfirmHover = -1; ResConfirmAnswer(false); }
+        }
+        return;
+    }
     KickTimer();
     if (button == 3 && state_ == GLUT_DOWN) {
         camDistT -= 1.0f * CamFactor(); if (camDistT < 6.0f) camDistT = 6.0f;
@@ -3218,6 +3487,14 @@ void OnMouse(int button, int state_, int x, int y) {
 
 void OnPassiveMotion(int x, int y) {
     KickTimer();
+    if (ResConfirmActive()) {
+        if (ResConfirmPhase() == 2) {
+            ResConfirmLayout L = ComputeResConfirmLayout(winW, winH);
+            int hov = ResConfirmHit(L, (float)x, (float)(winH - y));
+            if (hov != resConfirmHover) { resConfirmHover = hov; glutPostRedisplay(); }
+        }
+        return;
+    }
     int r;
     if (ui == UI_MENU) {
         float gy = (float)(winH - y);
@@ -3405,8 +3682,11 @@ void OnSpecial(int key, int, int) {
         return;
     }
     if (ui == UI_GRAPHICS) {
-        if (key == GLUT_KEY_UP) graphicsSel = (graphicsSel + GRAPHICS_ROWS - 1) % GRAPHICS_ROWS;
-        else if (key == GLUT_KEY_DOWN) graphicsSel = (graphicsSel + 1) % GRAPHICS_ROWS;
+        static const int gfxOrder[19] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18};
+        int pos = 0;
+        for (int k = 0; k < GRAPHICS_ROWS; k++) if (gfxOrder[k] == graphicsSel) { pos = k; break; }
+        if (key == GLUT_KEY_UP) graphicsSel = gfxOrder[(pos + GRAPHICS_ROWS - 1) % GRAPHICS_ROWS];
+        else if (key == GLUT_KEY_DOWN) graphicsSel = gfxOrder[(pos + 1) % GRAPHICS_ROWS];
         else if (key == GLUT_KEY_LEFT) GraphicsAdjust(-1);
         else if (key == GLUT_KEY_RIGHT) GraphicsAdjust(1);
         glutPostRedisplay();
