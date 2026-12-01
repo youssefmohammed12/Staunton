@@ -62,7 +62,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.91"
+#define STAUNTON_VERSION "v1.92"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -407,6 +407,79 @@ int MusicActiveTrack();
 int MusicPendingTrack(); // a deferred switch's target (the stream-age guard), or -1
 MusSwitchResult MusicSwitchTrack(int i);
 void Snd(int kind);
+// generated effects (the Pawn's blips): procedurally built PCM
+// submitted through the same effects voice pool as Snd's clips,
+// under the same preparation/release rules - but waveOut ONLY:
+// no PlayWav fallback, no MessageBeep; failure is silence. The
+// samples are copied into the voice's own buffer, which stays
+// owned by the voice until its prepared header is safely
+// released by the pool's ordinary reuse path.
+bool PlaySfxGenerated(const short* samples, unsigned long sampleCount); // 22050 Hz mono 16-bit, scaled by the effects volume like the clips
+void StopSfxGenerated(); // stop the voice currently holding a generated buffer (safe release: reset only, the buffer is never freed early); a voice since reused by an ordinary clip is left untouched
+
+// ------------------------------ the Pawn (pawn.cpp) ------------------------------
+// Pawn the Guider: one persisted state object, a narrow settings
+// interface (main.cpp's loader/serializer never reach into the
+// fields), the dialogue/typewriter runtime, the presence pass and
+// the reset one-shot. All pawn activity is gated on consent AND
+// enablement, and all of it lives in the menus - nothing here runs
+// during active play.
+struct PawnState {
+    int consent = 0;    // 0 Unasked / 1 Accepted / 2 Declined (a missing key is Unasked)
+    int enabled = 1;    // the Settings on/off, separate from consent; meaningful only when Accepted
+    int defer = 0;      // the tour defer question: 0 pending / 1 answered (Phase 1 never asks; stays 0)
+    int lang = -1;      // -1 unset / 0 English (IDs reserved; later locales append)
+    int tour = 0;       // 0 Not started / 1 In progress / 2 Completed (Phase 2 drives it)
+    int beat = 0;       // tutorial beat index (Phase 2)
+    int resetArmed = 0; // the one-shot reset flag (pawnreset)
+};
+PawnState& PawnStateRef(); // the one state object (pawn.cpp owns it)
+bool PawnSettingsParse(const char* line); // accept one settings.txt line; true when it was a pawn key
+int PawnSettingsWrite(FILE* f); // write the pawn keys; returns the fprintf result
+void PawnTick(int nowMs); // the frame tick (OnTimer feeds it the elapsed clock): dialogue, duck envelope, idle life
+void PawnDrawPass(); // presence + bubble, drawn after DrawMenu; internally gated to the Main menu page
+bool PawnClickAt(float mx, float gy); // the Pawn's own hit regions (bubble, pawn, onboarding chips); true when consumed - menu targets are never inside them
+void PawnNoteInput(int nowMs); // any menu input resets the long-idle clock
+bool PawnPresent(); // he is on screen (or mid-onboarding): consent path allows presence right now
+bool PawnSpeaking(); // a line is being delivered (typewriter running)
+float PawnDuckGain(); // the music duck envelope's current gain (1 = no duck); audio.cpp's volume funnel multiplies by it
+const char* PawnLineText(const char* id); // the English table lookup; nullptr for an unknown id (a missing line never crashes)
+int PawnLineCount(); // table size, for the suite's every-line-resolves check
+const char* PawnLineIdAt(int i);
+// PawnRequestReset outcomes: which stage failed matters,
+// because "nothing was changed" is true of only one of them.
+enum {
+    PAWN_RESET_DONE = 0,          // armed, consumed, saved and verified
+    PAWN_RESET_ARM_FAILED = 1,    // the arm save failed: the reset never began and nothing changed
+    PAWN_RESET_SAVE_FAILED = 2,   // applied in memory, but the cleared state could not be saved; the armed flag remains in the file for startup recovery
+    PAWN_RESET_VERIFY_FAILED = 3, // applied and saved, but the saved file did not verify as the reset state (superseded: verification failure now recovers, see the two outcomes below)
+    PAWN_RESET_VERIFY_REARMED = 4,    // verification failed, and the request was successfully re-armed and persisted: startup will retry the reset
+    PAWN_RESET_VERIFY_UNCERTAIN = 5,  // verification failed, and re-arming could not be persisted either: whether any reset request survives is uncertain
+};
+int PawnRequestReset(); // the Settings action: checked arm, then the shared consumer runs immediately; returns a PAWN_RESET_* outcome
+bool PawnResetConsume(); // the shared one-shot consumer (Settings action + startup): clears state + runtime, saves + verifies; idempotent
+void PawnResetConsumeAtStartup(); // consume an armed flag in InitGraphics, beside the bench one-shot
+string PawnSettingsRowLabel(int i); // Settings rows 6..8 (Guider / Reset / Guider's tour)
+const char* PawnSettingsRowDesc(int i); // the Guider row's description text ("" for other rows)
+bool PawnSettingsRowAdjustable(int i); // rows 6..8: only an Accepted Guider row adjusts
+void PawnSettingsRowAdjust(int i, int dir); // row 6: the consent-gated on/off (never reachable when Unasked/Declined)
+void PawnSettingsRowActivate(int i); // row 7: the momentary reset action (quick confirmation, then the reset)
+// the Pawn's layout: pure geometry in the codebase's layout
+// idiom (draw, hit tests and the validator consume the same
+// record). Coordinates are overlay pixels, y up from the bottom.
+struct PawnLayout {
+    float s = 1;
+    float cellX0 = 0, cellY0 = 0, cellX1 = 0, cellY1 = 0; // the pawn's 3D viewport cell (bottom-right)
+    float bubX0 = 0, bubY0 = 0, bubX1 = 0, bubY1 = 0;     // the speech bubble's maximum rect (bottom strip, left of the pawn)
+    float bubTextW = 0;                                   // usable text width inside the bubble
+};
+PawnLayout ComputePawnLayout(int w, int h);
+int PawnWrapLine(const char* text, int w, int h, string out[4]); // the bubble's word wrap (at most four lines); returns the true line count
+// test-facing seams (pawn_tests.cpp): the blip synth and the
+// onboarding/flow state, exercised headlessly
+int PawnSynthBlip(int mood, int variant, short* out, int cap); // samples written (0 = cap too small); mood: 0 flat, 1 smug, 2 wounded
+int PawnFlowStep(); // the onboarding step (0 = none/done); the suite asserts no Phase 1 path marks the tour In Progress
+bool PawnChipsVisible(); // language or Yes/No chips are on screen
 Move Mk(int from, int to, int promo = 0, bool ep = false, bool ck = false, bool cq = false);
 string SquareName(int sq);
 GameState InitialState();
@@ -652,6 +725,7 @@ void UITextSetAlphaMul(float m); // scoped fade multiplier - UITextDraw multipli
 void UITextDrawCentered(float cx, float baselineY, float sizePx, int weight, float r, float g, float b, float a, const char* text);
 float UITextWidth(const char* text, float sizePx, int weight);
 float UITextWidthAtHeight(const char* text, float sizePx, int weight, int h); // measure as if the window were h px tall
+int NextChar(const char*& p); // decode one UTF-8 character and advance (ui_text.cpp); consumers measure and draw through this one iterator so they cannot drift
 void DrawMenu();
 void DrawControls();
 void DrawSettings();

@@ -84,6 +84,7 @@ bool SaveSettings() {
             settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0, settings.uianim ? 1 : 0,
             settings.cine ? 1 : 0, settings.rich ? 1 : 0,
             settings.sceneshadow ? 1 : 0, (g_mapsizeOverride && g_fileMapsize > 0) ? g_fileMapsize : settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.boarddetail, settings.autopreset, settings.rectier, settings.resw, settings.resh, settings.confw, settings.confh, settings.confbpp, settings.confrate, settings.confmon.c_str(), settings.bench, settings.benchlabel, settings.benchmatrix);
+    if (rc >= 0) rc = PawnSettingsWrite(f); // the Pawn's keys, through his own narrow interface - a failed write fails the save like any other
 // the file is closed unconditionally (a failed fprintf must not
 // skip fclose and leak the handle), and the publish is a checked
 // replace that keeps the old settings until the new file is in place
@@ -151,6 +152,7 @@ void LoadSettings() {
         else if (sscanf(line, "bench=%d", &v) == 1) settings.bench = (v != 0) ? 1 : 0; //one-shot benchmark request (consumed at startup)
         else if (sscanf(line, "benchmatrix=%d", &v) == 1) settings.benchmatrix = (v != 0) ? 1 : 0; //one-shot audit-matrix request (consumed with bench)
         else if (strncmp(line, "benchlabel=", 11) == 0) { strncpy(settings.benchlabel, line + 11, 63); settings.benchlabel[63] = 0; size_t bl = strlen(settings.benchlabel); while (bl && (settings.benchlabel[bl - 1] == '\n' || settings.benchlabel[bl - 1] == '\r')) settings.benchlabel[--bl] = 0; } //the benchmark's build label
+        else if (PawnSettingsParse(line)) {} //the Pawn's keys, through his own narrow interface; absent in older files - his defaults stand (a missing consent key is Unasked, never inferred from the first-run check)
     }
 // resw/resh are a validated PAIR -
 // (0,0) Native or one exact ladder pair. A missing, mismatched or
@@ -2176,6 +2178,7 @@ void DisplayAll() {
         DrawPromoPicker();
         if (paused) DrawPause();
     }
+    if (ui == UI_MENU && menuPage == MenuPage::Main) PawnDrawPass(); //the Pawn's own pass, after the menu - Main page only, never in the board-scene path
     bool resOverlayDrawn = ResConfirmPhase() == 2; //the prompt draws only once the mode is verified (phases: 1 = refit/checking - the row label carries that stage - 2 = awaiting the answer)
     if (resOverlayDrawn || ResNoticeActive()) DrawResConfirmOverlay();
     glutSwapBuffers();
@@ -2214,6 +2217,7 @@ void InitGraphics(int argc, char** argv) {
     CompleteSettingsLoad(); // phase 2: settings first - LoadModels selects model tiers from them, and the saved preferences must exist before that choice is made
     g_fileMapsize = settings.mapsize; //the loaded value is the file's value for the whole session, whatever the session does
     BenchConsume(); //latch and consume a one-shot bench=1 if present (a no-op otherwise); sets benchActive for the callback selection at the end of this function
+    PawnResetConsumeAtStartup(); //consume a pawn reset armed at close, the same one-shot discipline (a no-op otherwise)
     { // STAUNTON_MAPSIZE=4096 raises the shadow-map size for this session only. The placement after BenchConsume() is load-bearing: its SaveSettings (the bench one-shot) must serialize the loaded value, never the override. While the override is active, SaveSettings itself serializes g_fileMapsize (see its mapsize argument), so no save path - F11, a Graphics change, anything - can persist 4096; the load clamp (<=2048, LoadSettings) remains as a second line of defence.
         const char* msEnv = getenv("STAUNTON_MAPSIZE");
         if (msEnv && strcmp(msEnv, "4096") == 0) { settings.mapsize = 4096; g_mapsizeOverride = true; printf("[stage4] STAUNTON_MAPSIZE=4096: shadow maps at 4096 for this session (file value %d preserved)\n", g_fileMapsize); fflush(stdout); } //exact string match (review) - atoi would also have accepted "4096abc"

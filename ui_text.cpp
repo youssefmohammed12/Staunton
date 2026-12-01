@@ -174,35 +174,6 @@ GLint  g_locAtlas = -1, g_locEdge = -1, g_locColor = -1;
 
 int MapChar(int cp) { return (cp >= kFirstChar && cp < kFirstChar + kNumChars) ? cp : '?'; }
 
-// Decodes ONE character from a UTF-8 string and advances p past
-// it. A valid multi-byte sequence yields its codepoint; MapChar
-// then maps anything outside printable ASCII to a single '?', so
-// one unsupported character costs exactly one replacement glyph
-// in BOTH measuring and drawing - every consumer shares this one
-// iterator, so the two cannot drift apart. A malformed or stray
-// byte yields one out-of-range value and consumes 1 byte.
-int NextChar(const char*& p) {
-    unsigned char c = (unsigned char)*p;
-    if (c < 0x80) { p++; return c; }
-    int extra = (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : -1;
-    if (extra < 0) { p++; return 0x110000; }
-    int cp = c & (0x7F >> (extra + 1));
-    for (int i = 1; i <= extra; i++) {
-        unsigned char cc = (unsigned char)p[i];
-        if ((cc & 0xC0) != 0x80) { p++; return 0x110000; }
-        cp = (cp << 6) | (cc & 0x3F);
-    }
-    p += extra + 1;
-    // Reject the well-formed but invalid decodings: overlong
-    // forms (a value encoded in more bytes than it needs - C1 A1
-    // would otherwise decode to a real 'a' and PRINT as one),
-    // UTF-16 surrogates, and values past the Unicode range. All
-    // become the single replacement '?'.
-    int minCp = extra == 1 ? 0x80 : extra == 2 ? 0x800 : 0x10000;
-    if (cp < minCp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return 0x110000;
-    return cp;
-}
-
 float Kern48(const FontFace& face, int cp1, int cp2) {
     int key = (MapChar(cp1) << 8) | MapChar(cp2);
     auto it = face.kern48.find(key);
@@ -498,6 +469,38 @@ void* GlutFontFor(float effSize) {
 float EffectiveSize(float sizePx) { return sizePx * (winH / 700.0f); }
 
 } // namespace
+
+// The one UTF-8 iterator, exported (Staunton.h) so other units
+// (the Pawn's typewriter) measure and reveal through the same
+// decoding the renderer draws with.
+// Decodes ONE character from a UTF-8 string and advances p past
+// it. A valid multi-byte sequence yields its codepoint; MapChar
+// then maps anything outside printable ASCII to a single '?', so
+// one unsupported character costs exactly one replacement glyph
+// in BOTH measuring and drawing - every consumer shares this one
+// iterator, so the two cannot drift apart. A malformed or stray
+// byte yields one out-of-range value and consumes 1 byte.
+int NextChar(const char*& p) {
+    unsigned char c = (unsigned char)*p;
+    if (c < 0x80) { p++; return c; }
+    int extra = (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : -1;
+    if (extra < 0) { p++; return 0x110000; }
+    int cp = c & (0x7F >> (extra + 1));
+    for (int i = 1; i <= extra; i++) {
+        unsigned char cc = (unsigned char)p[i];
+        if ((cc & 0xC0) != 0x80) { p++; return 0x110000; }
+        cp = (cp << 6) | (cc & 0x3F);
+    }
+    p += extra + 1;
+    // Reject the well-formed but invalid decodings: overlong
+    // forms (a value encoded in more bytes than it needs - C1 A1
+    // would otherwise decode to a real 'a' and PRINT as one),
+    // UTF-16 surrogates, and values past the Unicode range. All
+    // become the single replacement '?'.
+    int minCp = extra == 1 ? 0x80 : extra == 2 ? 0x800 : 0x10000;
+    if (cp < minCp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return 0x110000;
+    return cp;
+}
 
 // ---------------- public API --------------------------------------
 UITextBackend UITextInit() {
