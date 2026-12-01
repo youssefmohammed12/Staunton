@@ -225,6 +225,26 @@ static void PawnDismissLine(int nowMs) {
     g_LastLineEndMs = nowMs;
 }
 
+// Re-present a line whose delivery already COMPLETED as a static,
+// finished bubble: full text, no typewriter, no blips, no duck.
+// This is not a second delivery - it is the same finished line
+// still awaiting its dismissal (the no-repeat rule: a completed
+// line is never delivered twice for the same trigger).
+static bool PawnReshowCompleted(const char* id, int priority, int nowMs) {
+    const PawnLineDef* def = PawnFindLine(id);
+    if (!def) return false;
+    if (g_Dlg.active && priority <= g_Dlg.priority) return false;
+    PawnDialogueStop();
+    g_Dlg.active = true;
+    g_Dlg.line = def;
+    g_Dlg.startMs = nowMs;
+    g_Dlg.priority = priority;
+    g_Dlg.totalChars = PawnCountChars(def->text);
+    g_Dlg.revealed = g_Dlg.totalChars;
+    g_Dlg.complete = true;
+    return true;
+}
+
 // ----------------------------- music ducking -----------------------------
 // The envelope state. audio.cpp's MusicVolPacked multiplies the
 // player's volume by PawnDuckGain(); the gain moves only here,
@@ -374,7 +394,8 @@ enum PawnFlowStep {
 static int g_Flow = FLOW_NONE;
 static bool g_FlowLineUp = false;     // the step's line is (or was) on screen; its dismissal advances
 static bool g_StepSpoken = false;     // the step's line has been presented
-static bool g_StepInterrupted = false; // the step's line was cut by leaving the Main page
+static bool g_StepInterrupted = false; // the step's line was cut MID-delivery by leaving the Main page
+static bool g_StepWasComplete = false; // the step's line had COMPLETED delivery when the player left (no-repeat rule)
 
 int PawnFlowStep() { return g_Flow; }
 
@@ -396,6 +417,7 @@ static void PawnFlowSetStep(int step) {
     g_Flow = step;
     g_StepSpoken = false;
     g_StepInterrupted = false;
+    g_StepWasComplete = false;
     g_FlowLineUp = false;
 }
 
@@ -406,6 +428,7 @@ static void PawnFlowService(int nowMs) {
         // the step's line was dismissed: advance the narration
         // steps; the two choice steps wait for their chip
         g_FlowLineUp = false;
+        g_StepWasComplete = false; // the dismissal consumes the completion too: the choice steps do not advance here, so a restored question left marked complete would resurrect itself on the next tick
         switch (g_Flow) {
             case FLOW_GREET: PawnFlowSetStep(FLOW_LANGUAGE); break;
             case FLOW_AFTER_PICK: PawnFlowSetStep(FLOW_NAME_JOKE); break;
@@ -415,6 +438,15 @@ static void PawnFlowService(int nowMs) {
             case FLOW_TOUR: PawnFlowSetStep(FLOW_NONE); break;
             default: break; // FLOW_LANGUAGE / FLOW_OPTIN: no advance without an answer
         }
+        return;
+    }
+    if (!g_Dlg.active && g_StepSpoken && g_StepWasComplete) {
+        // the step's line completed delivery before the player
+        // left the page: restore it as a finished bubble - the
+        // same line, still awaiting its dismissal or its chip
+        // answer - instead of delivering it a second time
+        const char* id = PawnFlowLineId(g_Flow);
+        if (id && PawnReshowCompleted(id, PRIO_ONBOARD, nowMs)) g_FlowLineUp = true; // on screen again: its dismissal advances, as before
         return;
     }
     if (!g_StepSpoken || g_StepInterrupted) {
@@ -490,8 +522,18 @@ void PawnTick(int nowMs) {
     if (!onMain && g_WasOnMain) {
         // leaving the Main page ends any delivery where it stands
         if (g_Dlg.active) {
+            bool wasComplete = g_Dlg.complete;
             PawnDialogueStop();
-            if (g_Flow != FLOW_NONE) { g_StepInterrupted = true; g_FlowLineUp = false; }
+            if (g_Flow != FLOW_NONE) {
+                // the no-repeat rule: only a line cut MID-delivery
+                // counts as interrupted and may be spoken again on
+                // return. A line that had completed delivery is
+                // restored as a finished bubble instead
+                // (PawnFlowService), never re-delivered.
+                g_StepInterrupted = !wasComplete;
+                g_StepWasComplete = wasComplete;
+                g_FlowLineUp = false;
+            }
         }
         // The active-play boundary, stated narrowly: no new Pawn
         // delivery or duck may begin during active play. An
@@ -569,6 +611,7 @@ static void PawnRuntimeClear() {
     g_FlowLineUp = false;
     g_StepSpoken = false;
     g_StepInterrupted = false;
+    g_StepWasComplete = false;
     g_OffBackPending = false;
     g_PokeIdx = 0;
     g_LastPokeMs = -100000;
@@ -868,6 +911,23 @@ static int g_ChipCount = 0;
 
 bool PawnChipsVisible() { return g_Flow == FLOW_LANGUAGE || g_Flow == FLOW_OPTIN; }
 
+// A chip label's baseline, chosen so the label's INK box - not
+// its line box - sits centred in the 24s pill. Manrope's cap
+// height is 0.5271 of the em and its deepest descender ('g' in
+// "English" / "coming") 0.1867, both measured from the shipped
+// faces. The old flat cy0 + 5s baseline left every label's ink
+// ~5 s-units below the pill's centre (pixel-measured on captures
+// at 700x700, 1280x720, 1536x864 and 1920x1080); centring the
+// cap box (plus the descender depth for labels that have one)
+// puts the ink centre on the pill's centre.
+static float PawnChipBaseline(float cy0, float s, const char* label) {
+    float capH = 0.5271f * 13.0f * s;
+    bool descends = false;
+    for (const char* p = label; *p; p++) if (strchr("gjpqy", *p)) descends = true;
+    float descH = descends ? 0.1867f * 13.0f * s : 0.0f;
+    return cy0 + 12.0f * s - (capH - descH) * 0.5f;
+}
+
 static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
     float s = L.s;
     string lines[4];
@@ -946,11 +1006,11 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
             if (defs[i].enabled) {
                 PawnRoundFill(cxp, cy0, cxp + cw, cy1, 6.0f * s, 0.85f, 0.68f, 0.35f, 0.20f);
                 PawnRoundBorder(cxp, cy0, cxp + cw, cy1, 6.0f * s, 0.85f, 0.68f, 0.35f, 0.55f);
-                UITextDraw(cxp + 11.0f * s, cy0 + 5.0f * s, 13, 0, 0.94f, 0.78f, 0.44f, 1.0f, defs[i].label);
+                UITextDraw(cxp + 11.0f * s, PawnChipBaseline(cy0, s, defs[i].label), 13, 0, 0.94f, 0.78f, 0.44f, 1.0f, defs[i].label);
             } else {
                 PawnRoundFill(cxp, cy0, cxp + cw, cy1, 6.0f * s, 0.20f, 0.21f, 0.20f, 0.50f);
                 PawnRoundBorder(cxp, cy0, cxp + cw, cy1, 6.0f * s, 0.75f, 0.74f, 0.68f, 0.16f);
-                UITextDraw(cxp + 11.0f * s, cy0 + 5.0f * s, 13, 0, 0.58f, 0.60f, 0.55f, 1.0f, defs[i].label);
+                UITextDraw(cxp + 11.0f * s, PawnChipBaseline(cy0, s, defs[i].label), 13, 0, 0.58f, 0.60f, 0.55f, 1.0f, defs[i].label);
             }
             cxp += cw + 8.0f * s;
         }
@@ -966,6 +1026,22 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
 // projection, the real pawn geometry (models or fallback), full
 // state save/restore, no shadows, and the piece-marker
 // instrumentation explicitly blind to him.
+//
+// Where he stands inside the cell: the camera below centres the
+// pawn model in the 104s cell, and the model is only ~0.45 world
+// units wide, so unshifted his silhouette would span roughly
+// [36s, 67s] of the cell - while the bubble's tail tip ends at
+// cellX0 + 2s. That left ~34 s-units of empty floor between the
+// tail and the pawn at every window size (pixel-measured on
+// captures at 700x700, 1280x720, 1536x864 and 1920x1080: gaps of
+// 36 / 36 / 43 / 55 px). The draw therefore shifts the viewport
+// left by the difference, standing his left edge at
+// PAWN_FIG_LEFT_S - immediately beside the tail - while the
+// scissor stays on the cell, so nothing can spill past it and
+// the cell remains his hit region exactly as laid out.
+static const float PAWN_SIL_LEFT_S = 36.0f;  // the centred silhouette's left edge, s-units from cellX0
+static const float PAWN_SIL_RIGHT_S = 67.0f; // ... and its right edge
+static const float PAWN_FIG_LEFT_S = 8.0f;   // where his left edge stands after the shift
 static void PawnDrawFigure(const PawnLayout& L) {
     int now = glutGet(GLUT_ELAPSED_TIME);
     float bob = 0, tilt = 0;
@@ -1000,7 +1076,11 @@ static void PawnDrawFigure(const PawnLayout& L) {
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
     glEnable(GL_SCISSOR_TEST);
-    glViewport(vx, vy, vw, vh);
+    // the placement shift (see the constants above): the viewport
+    // moves left, the scissor does not - he stands beside the
+    // bubble's tail instead of in the middle of his cell
+    int shiftPx = (int)((PAWN_SIL_LEFT_S - PAWN_FIG_LEFT_S) * L.s + 0.5f);
+    glViewport(vx - shiftPx, vy, vw, vh);
     glScissor(vx, vy, vw, vh);
     glClear(GL_DEPTH_BUFFER_BIT);
     glMatrixMode(GL_PROJECTION);

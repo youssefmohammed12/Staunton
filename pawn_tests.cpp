@@ -59,6 +59,11 @@ static int g_ApplyCalls = 0;
 static bool g_ApplyOk = true;
 static bool TestDuckApply() { g_ApplyCalls++; return g_ApplyOk; }
 
+// A counting blip submission: a re-delivered line would blip
+// again, so the no-repeat chapter counts submissions.
+static int g_BlipCount = 0;
+static bool CountingBlipSubmit(const short*, unsigned long) { g_BlipCount++; return true; }
+
 static void Tick(int nowMs) { PawnTick(nowMs); }
 static void TickRange(int from, int to, int step) { for (int t = from; t <= to; t += step) PawnTick(t); }
 
@@ -821,6 +826,184 @@ int main(int argc, char** argv) {
         }
         Check(clear, "layout: the pawn footprint + bubble rectangle overlap NO interactive menu target (3 sizes)");
         Check(mirrorOk, "layout: the bubble clears the music switcher's real right edge at all sizes");
+    }
+
+    // ---------- feel: the figure stands beside the tail ----------
+    {
+        // The draw shifts the figure's viewport by
+        // (PAWN_SIL_LEFT_S - PAWN_FIG_LEFT_S) inside the cell;
+        // these are the placement relations that shift must
+        // satisfy - the unshifted centre placement failed the
+        // first by ~34 s-units at every size.
+        const int sizes[3][2] = { {700, 700}, {1280, 720}, {1536, 864} };
+        bool gapOk = true, insideOk = true, clearOk = true;
+        for (int si = 0; si < 3; si++) {
+            PawnLayout PL = ComputePawnLayout(sizes[si][0], sizes[si][1]);
+            float s = PL.s;
+            float tailTipX = PL.bubX1 + 12.0f * s;
+            float figLeft = PL.cellX0 + PAWN_FIG_LEFT_S * s;
+            float figRight = figLeft + (PAWN_SIL_RIGHT_S - PAWN_SIL_LEFT_S) * s;
+            float gap = figLeft - tailTipX;
+            if (gap < 2.0f * s || gap > 10.0f * s) gapOk = false; // immediately beside the tail, never on it
+            if (figRight > PL.cellX1) insideOk = false;           // he stays inside his cell
+            if (figLeft < PL.bubX1 + 14.0f * s) clearOk = false;  // and clear of the bubble plate
+        }
+        Check(gapOk, "feel: the figure's left edge stands 2-10 s-units right of the tail tip (3 sizes)");
+        Check(insideOk, "feel: the shifted figure stays inside his cell (3 sizes)");
+        Check(clearOk, "feel: the shifted figure stays clear of the bubble plate (3 sizes)");
+    }
+
+    // ---------- feel: chip labels centred in their pills ----------
+    {
+        const char* labels[4] = { "English", "Arabic - coming soon", "Yes", "No" };
+        const float ss[3] = { 1.0f, 1.2343f, 1.5429f };
+        bool centred = true;
+        for (int li = 0; li < 4; li++) {
+            // the ink box PawnChipBaseline centres: the cap
+            // height, plus the descender depth when the label
+            // has a descender letter
+            float capH = 0.5271f * 13.0f;
+            bool desc = strpbrk(labels[li], "gjpqy") != nullptr;
+            float descH = desc ? 0.1867f * 13.0f : 0.0f;
+            for (int si = 0; si < 3; si++) {
+                float s = ss[si];
+                float cy0 = 8.0f * s;
+                float base = PawnChipBaseline(cy0, s, labels[li]);
+                float inkCentre = base + (capH - descH) * s * 0.5f;
+                if (fabsf(inkCentre - (cy0 + 12.0f * s)) > 0.6f) centred = false;
+            }
+        }
+        Check(centred, "feel: every chip label's ink box is centred in its pill (4 labels, 3 scales)");
+        // the drawn chip rect is the measured label plus the two
+        // equal pads - the horizontal centring invariant, read off
+        // the real draw's own recorded rects
+        ResetPawnWorld();
+        std::error_code ec; fs::remove("settings.txt", ec);
+        Tick(1000);
+        DismissAndAdvance(1100); // at the language step, chips up
+        DrawOnce();
+        bool rectOk = g_ChipCount == 2;
+        for (int i = 0; i < g_ChipCount && i < 2; i++) {
+            float tw = UITextWidth(labels[i], 13, 0);
+            if (fabsf((g_Chips[i].x1 - g_Chips[i].x0) - (tw + 22.0f)) > 0.75f) rectOk = false;
+        }
+        Check(rectOk, "feel: each drawn chip rect is its label's measured width plus the equal pads");
+    }
+
+    // ---------- no-repeat: a completed line is never re-delivered ----------
+    {
+        ResetPawnWorld();
+        std::error_code ec; fs::remove("settings.txt", ec);
+        g_BlipCount = 0;
+        g_BlipSubmit = CountingBlipSubmit;
+        Tick(1000); // greet_first starts
+        Check(PawnFlowStep() == FLOW_GREET && strcmp(DlgId(), "greet_first") == 0, "norepeat: the greeting starts on the first visit");
+        TickRange(1000, 6400, 40); // the typewriter runs to completion
+        Check(g_Dlg.active && g_Dlg.complete, "norepeat: the greeting completes delivery");
+        int blipsAtComplete = g_BlipCount;
+        Check(blipsAtComplete > 0, "norepeat: the first delivery blipped (the counter is live)");
+        // into Settings and straight back, with nothing new to say
+        ui = UI_SETTINGS; Tick(7000);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(7100);
+        Check(g_Dlg.active && g_Dlg.complete && g_Dlg.revealed == g_Dlg.totalChars && strcmp(DlgId(), "greet_first") == 0,
+              "norepeat: a completed line returns as a finished bubble, not a re-delivery");
+        Check(g_BlipCount == blipsAtComplete, "norepeat: the return fires no new blips (no second delivery)");
+        // and the restored line still dismisses and advances
+        DismissAndAdvance(7200);
+        Check(PawnFlowStep() == FLOW_LANGUAGE && strcmp(DlgId(), "greet_language") == 0, "norepeat: dismissal of the restored line advances the flow");
+        g_BlipSubmit = PlaySfxGenerated;
+    }
+
+    // ---------- no-repeat: an interrupted line may still complete ----------
+    {
+        ResetPawnWorld();
+        Tick(1000); // greet_first starts
+        Tick(1000 + 5 * PAWN_TYPE_MS); // a few characters in
+        Check(g_Dlg.active && !g_Dlg.complete && g_Dlg.revealed < g_Dlg.totalChars, "norepeat: the greeting is mid-delivery");
+        ui = UI_SETTINGS; Tick(2000); // cut off mid-delivery
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(2100);
+        Check(g_Dlg.active && !g_Dlg.complete && strcmp(DlgId(), "greet_first") == 0,
+              "norepeat: a line cut mid-delivery is spoken again on return (interrupted, not completed)");
+        TickRange(2100, 2100 + 240 * PAWN_TYPE_MS, 40);
+        Check(g_Dlg.complete, "norepeat: the resumed line can complete");
+    }
+
+    // ---------- no-repeat: a dismissed choice question stays dismissed ----------
+    {
+        ResetPawnWorld();
+        std::error_code ec; fs::remove("settings.txt", ec);
+        Tick(1000); // greet_first starts
+        TickRange(1000, 1000 + 240 * PAWN_TYPE_MS, 40);
+        Check(g_Dlg.complete, "norepeat choice: the greeting completes");
+        DismissAndAdvance(8300); // -> FLOW_LANGUAGE, greet_language up
+        Check(PawnFlowStep() == FLOW_LANGUAGE && strcmp(DlgId(), "greet_language") == 0, "norepeat choice: the language question is up");
+        TickRange(8400, 8400 + 240 * PAWN_TYPE_MS, 40);
+        Check(g_Dlg.active && g_Dlg.complete, "norepeat choice: the language question completes delivery");
+        // leave for Settings with the completed question undismissed, then return
+        ui = UI_SETTINGS; Tick(16000);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(16100);
+        Check(g_Dlg.active && g_Dlg.complete && strcmp(DlgId(), "greet_language") == 0, "norepeat choice: the completed question returns as a finished bubble");
+        Check(PawnChipsVisible(), "norepeat choice: the chips are live on the restored question");
+        // dismiss the restored question: it must stay dismissed
+        DismissViaClicks(); Tick(16200); Tick(16240);
+        Check(!g_Dlg.active && PawnFlowStep() == FLOW_LANGUAGE, "norepeat choice: the dismissed language question stays dismissed (no resurrection)");
+        Check(PawnChipsVisible(), "norepeat choice: the chips remain visible after the dismissal");
+        // leave and return again: still no restoration
+        ui = UI_SETTINGS; Tick(17000);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(17100);
+        Check(!g_Dlg.active && PawnChipsVisible(), "norepeat choice: leaving and returning does not restore the dismissed question");
+        // and the chips still answer
+        Check(ClickChip(0), "norepeat choice: the English chip still answers after all that");
+        Check(g_Pawn.lang == 0 && PawnFlowStep() == FLOW_AFTER_PICK, "norepeat choice: the answer lands (English, flow advances)");
+    }
+
+    // ---------- no-repeat: the same for the opt-in question ----------
+    {
+        ResetPawnWorld();
+        std::error_code ec; fs::remove("settings.txt", ec);
+        Tick(1000);
+        DismissAndAdvance(1100); // -> FLOW_LANGUAGE
+        Check(ClickChip(0), "norepeat optin: English answers");
+        Tick(1300); // greet_after_pick speaks
+        DismissAndAdvance(1400); // -> FLOW_NAME_JOKE
+        DismissAndAdvance(1500); // -> FLOW_OPTIN, optin_ask up
+        Check(PawnFlowStep() == FLOW_OPTIN && strcmp(DlgId(), "optin_ask") == 0, "norepeat optin: the opt-in question is up");
+        TickRange(1600, 1600 + 240 * PAWN_TYPE_MS, 40);
+        Check(g_Dlg.active && g_Dlg.complete, "norepeat optin: the opt-in question completes delivery");
+        ui = UI_SETTINGS; Tick(9000);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(9100);
+        Check(g_Dlg.active && g_Dlg.complete && strcmp(DlgId(), "optin_ask") == 0, "norepeat optin: the completed question returns as a finished bubble");
+        Check(PawnChipsVisible(), "norepeat optin: the chips are live on the restored question");
+        DismissViaClicks(); Tick(9200); Tick(9240);
+        Check(!g_Dlg.active && PawnFlowStep() == FLOW_OPTIN, "norepeat optin: the dismissed opt-in question stays dismissed (no resurrection)");
+        Check(PawnChipsVisible(), "norepeat optin: the chips remain visible after the dismissal");
+        ui = UI_SETTINGS; Tick(10000);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(10100);
+        Check(!g_Dlg.active && PawnChipsVisible(), "norepeat optin: leaving and returning does not restore the dismissed question");
+        Check(ClickChip(2), "norepeat optin: the Yes chip still answers after all that");
+        Tick(10200);
+        Check(g_Pawn.consent == 1 && PawnFlowStep() == FLOW_YES, "norepeat optin: the answer lands (Accepted, flow advances)");
+    }
+
+    // ---------- no-repeat: pokes rotate, never back-to-back ----------
+    {
+        ResetPawnWorld();
+        g_Pawn.consent = 1; g_Pawn.enabled = 1;
+        Tick(1000);
+        const char* seen[7];
+        bool spoke = true;
+        for (int k = 0; k < 7; k++) {
+            g_LastPokeMs = -100000; // the cooldown is not what this chapter tests
+            if (!ClickPawn()) spoke = false;
+            seen[k] = g_Dlg.line ? g_Dlg.line->id : "";
+            DismissViaClicks();
+        }
+        bool noBackToBack = true, allThree = false;
+        for (int k = 1; k < 7; k++) if (strcmp(seen[k], seen[k - 1]) == 0) noBackToBack = false;
+        allThree = strcmp(seen[0], "poke_1") == 0 && strcmp(seen[1], "poke_2") == 0 && strcmp(seen[2], "poke_3") == 0;
+        Check(spoke, "poke rotation: every click on the pawn speaks");
+        Check(noBackToBack, "poke rotation: never the same poke line twice in a row (7 pokes)");
+        Check(allThree, "poke rotation: the full poke set rotates");
     }
 
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
