@@ -941,7 +941,18 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
     float hgt = 10.0f * s + nLines * 16.0f * s + (chipsStep ? 32.0f * s : 0.0f) + 8.0f * s;
     float maxH = L.bubY1 - L.bubY0;
     if (hgt > maxH) hgt = maxH;
-    float x0 = L.bubX0, x1 = L.bubX1, y0 = L.bubY0, y1 = y0 + hgt;
+    float x0 = L.bubX0, x1 = L.bubX1;
+    // the bubble is centred on the pawn's cell, not anchored to
+    // the strip's floor: he stands centred in his cell, so the
+    // floor-anchored bubble sat well below him (owner's v1.92.1
+    // screenshot - the pawn visibly higher than his bubble, its
+    // tail pointing at his feet). Centring puts the bubble, and
+    // the tail with it, beside him at every line count; the
+    // clamps keep it inside its layout span.
+    float y0 = (L.cellY0 + L.cellY1) * 0.5f - hgt * 0.5f;
+    if (y0 < L.bubY0) y0 = L.bubY0;
+    if (y0 + hgt > L.bubY1) y0 = L.bubY1 - hgt;
+    float y1 = y0 + hgt;
     g_BubShown[0] = x0; g_BubShown[1] = y0; g_BubShown[2] = x1; g_BubShown[3] = y1;
     g_BubShownValid = true;
     g_ChipCount = 0;
@@ -958,14 +969,16 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
     BeginOverlay();
     PawnPlate(x0, y0, x1, y1, 10.0f * s, s);
     // the tail: a small triangle on the bubble's right edge,
-    // pointing at the pawn
+    // pointing at the pawn - centred on the bubble's mid-height,
+    // which is the pawn's own centre height
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glColor4f(0.055f, 0.060f, 0.055f, 0.88f);
+    float tailCy = y0 + hgt * 0.5f;
     glBegin(GL_TRIANGLES);
-        glVertex2f(x1 - 1.0f, y0 + 26.0f * s);
-        glVertex2f(x1 - 1.0f, y0 + 10.0f * s);
-        glVertex2f(x1 + 12.0f * s, y0 + 16.0f * s);
+        glVertex2f(x1 - 1.0f, tailCy + 8.0f * s);
+        glVertex2f(x1 - 1.0f, tailCy - 8.0f * s);
+        glVertex2f(x1 + 12.0f * s, tailCy);
     glEnd();
     glDisable(GL_BLEND);
 
