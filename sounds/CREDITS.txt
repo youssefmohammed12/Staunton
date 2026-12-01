@@ -36,16 +36,22 @@ Track 4 — "ThroughSea" (music4.wav)
     as stated on the track's source page.
   Source page: https://nullrights.com/track/hux1m3julk
     (originally published on OpenGameArt)
-  Conversion: opening 30 s, 5.75 s loop crossfade, RMS matched to
-    track 1 (delta 0.0 dB), peak -7.8 dBFS.
+  Conversion: seamless loop, 19.2 s — the section from 16.2 s
+    to 35.4 s of the piece, its loop points found by
+    PyMusicLooper (chroma-based loop detection) and approved by
+    the owner's ear; 0.05 s de-click at the join, RMS matched
+    to track 1 (delta 0.0 dB), peak -8.2 dBFS.
 
 Track 5 — "A New Town" (music5.wav)
   Artist: The Cynic Project (cynicmusic)
   Recording licence: CC0 1.0 Universal Public Domain Dedication,
     as stated on the track's source page.
   Source page: https://opengameart.org/content/a-new-town-rpg-theme
-  Conversion: opening 42 s, 12.75 s loop crossfade, RMS matched to
-    track 1 (delta 0.0 dB), peak -5.9 dBFS.
+  Conversion: seamless loop, 28.8 s — the section from 22.9 s
+    to 51.7 s of the piece, its loop points found by
+    PyMusicLooper (chroma-based loop detection) and approved by
+    the owner's ear; 0.45 s phase-aligned de-click at the join,
+    RMS matched to track 1 (delta 0.0 dB), peak -3.2 dBFS.
 
 Note on licences: a public-domain composition does not by itself
 make a recording public domain. For every track above, the
