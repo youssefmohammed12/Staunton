@@ -868,7 +868,7 @@ void PauseActivate() {
     glutPostRedisplay();
 }
 
-const int SETTINGS_ROWS = 7; // includes "UI animations" before Back
+const int SETTINGS_ROWS = 10; // the six player rows, the three Guider rows (6..8), and Back
 
 string SettingsRowLabel(int i) {
     char buf[64];
@@ -879,12 +879,25 @@ string SettingsRowLabel(int i) {
         case 3: return string("Scene: ") + SCENES[settings.scene].name;
         case 4: return string("Board theme: ") + THEMES[themeIndex].name;
         case 5: return string("UI animations: ") + (settings.uianim ? "On" : "Off");
-        case 6: return "Back";
+        case 6: case 7: case 8: return PawnSettingsRowLabel(i); // the Guider rows are the Pawn's own (pawn.cpp)
+        case 9: return "Back";
     }
     return "";
 }
 
 void SettingsAdjust(int dir) {
+    // the Guider rows are not left/right values: the toggle is
+    // consent-gated, Reset is a momentary action (Enter/click
+    // only), the tour row is inert - none of them pass through
+    // the value path below
+    if (settingsSel >= 6 && settingsSel <= 8) {
+        if (settingsSel == 6 && PawnSettingsRowAdjustable(6)) {
+            arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
+            PawnSettingsRowAdjust(6, dir);
+        }
+        glutPostRedisplay();
+        return;
+    }
     arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     switch (settingsSel) {
         case 0: { // a refused volume reverts the row - displayed and saved stay what the device plays; DrawSettings renders the note, and a later accepted adjustment clears it
@@ -1877,16 +1890,24 @@ static void ValidatePhase4() {
     done = true;
     ValidateUianimPersistence();
 
-    // the seven-row Settings wiring
+    // the ten-row Settings wiring (the Guider rows landed with
+    // the Pawn: 6 toggle, 7 reset action, 8 tour; Back stays last)
     {
         bool savedAnim = settings.uianim;
         char sfail[160] = "";
-        if (SETTINGS_ROWS != 7) snprintf(sfail, sizeof(sfail), "SETTINGS_ROWS is %d, expected 7", SETTINGS_ROWS);
+        if (SETTINGS_ROWS != 10) snprintf(sfail, sizeof(sfail), "SETTINGS_ROWS is %d, expected 10", SETTINGS_ROWS);
         settings.uianim = true;
         if (!sfail[0] && SettingsRowLabel(5) != "UI animations: On") snprintf(sfail, sizeof(sfail), "row 5 reads '%s' with animations on", SettingsRowLabel(5).c_str());
         settings.uianim = false;
         if (!sfail[0] && SettingsRowLabel(5) != "UI animations: Off") snprintf(sfail, sizeof(sfail), "row 5 reads '%s' with animations off", SettingsRowLabel(5).c_str());
-        if (!sfail[0] && SettingsRowLabel(6) != "Back") snprintf(sfail, sizeof(sfail), "row 6 is '%s', expected Back", SettingsRowLabel(6).c_str());
+        if (!sfail[0] && SettingsRowLabel(9) != "Back") snprintf(sfail, sizeof(sfail), "row 9 is '%s', expected Back", SettingsRowLabel(9).c_str());
+        for (int r = 6; r <= 8 && !sfail[0]; r++)
+            if (SettingsRowLabel(r).empty()) snprintf(sfail, sizeof(sfail), "Guider row %d has no label", r);
+        if (!sfail[0]) { // the Guider description must fit its two-line help area at the reference size
+            string dlines[2];
+            int dn = WrapDescLines(PawnSettingsRowDesc(6), 700, 700, dlines);
+            if (dn > 2) snprintf(sfail, sizeof(sfail), "the Guider description wraps to %d lines at 700x700", dn);
+        }
         settings.uianim = savedAnim;
         printf("[phase4-layout] settings rows %s%s\n", sfail[0] ? "FAIL: " : "OK", sfail);
         fflush(stdout);
@@ -2146,6 +2167,9 @@ void GraphicsActivate() {
 
 void SettingsActivate() {
     if (settingsSel == SETTINGS_ROWS - 1) SettingsBack();
+    else if (settingsSel == 7) PawnSettingsRowActivate(7); // Reset: the momentary action (quick confirmation inside)
+    else if (settingsSel == 6) { if (PawnSettingsRowAdjustable(6)) PawnSettingsRowAdjust(6, 1); glutPostRedisplay(); }
+    else if (settingsSel == 8) { /* the tour row is inert in Phase 1 ("Coming soon") */ }
     else SettingsAdjust(1);
 }
 
@@ -2741,7 +2765,20 @@ void DrawSettings() {
     for (int i = 0; i < SETTINGS_ROWS; i++) {
         string label, value;
         SplitRowLabel(SettingsRowLabel(i), label, value);
-        DrawPageRow(L, label, value, i < SETTINGS_ROWS - 1, i == settingsSel, i);
+        bool adjustable = i < SETTINGS_ROWS - 1;
+        if (i >= 6 && i <= 8) adjustable = PawnSettingsRowAdjustable(i); // the Guider rows draw as values only when they truly adjust
+        DrawPageRow(L, label, value, adjustable, i == settingsSel, i);
+    }
+    { // the selected Guider row's description, in the free band
+      // below the rows - the same wrapped, centred treatment the
+      // Graphics descriptions get in their detail area
+        const char* desc = (settingsSel >= 6 && settingsSel <= 8) ? PawnSettingsRowDesc(settingsSel) : "";
+        if (desc[0]) {
+            string lines[2];
+            int n = WrapDescLines(desc, winW, winH, lines);
+            for (int i = 0; i < n && i < 2; i++)
+                UITextDrawCentered(winW / 2.0f, L.descBase - 14 * L.s - i * L.descLineH, 14, 0, 0.86f, 0.86f, 0.80f, 1.0f, lines[i].c_str());
+        }
     }
     if (!menuStatus.empty()) // the page carries its own feedback (a refused music volume) - DrawMenu's status line is not on this screen
         UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
@@ -3425,6 +3462,7 @@ void OnMouse(int button, int state_, int x, int y) {
         return;
     }
     KickTimer();
+    PawnNoteInput(glutGet(GLUT_ELAPSED_TIME)); // any real input resets the Pawn's long-idle clock
     if (button == 3 && state_ == GLUT_DOWN) {
         camDistT -= 1.0f * CamFactor(); if (camDistT < 6.0f) camDistT = 6.0f;
         glutPostRedisplay(); return;
@@ -3444,6 +3482,7 @@ void OnMouse(int button, int state_, int x, int y) {
                 // same rects DrawMenu draws from
                 float gy = (float)(winH - y);
                 ShellLayout L = ComputeShellLayout(winW, winH, menuPage == MenuPage::Main ? 0 : 1);
+                if (menuPage == MenuPage::Main && PawnClickAt((float)x, gy)) { leftDown = false; dragging = false; return; } // the Pawn's own regions first - they never overlap a menu target
                 if (menuPage == MenuPage::Main) {
                     // the music control is hit-tested before the cards and rows
                     int mz = MusicControlAt(L, (float)x, gy);
@@ -3484,6 +3523,7 @@ void OnMouse(int button, int state_, int x, int y) {
                 if (r >= 0) {
                     settingsSel = r;
                     if (r == SETTINGS_ROWS - 1) SettingsBack();
+                    else if (r == 7) PawnSettingsRowActivate(7); // the Reset row is a button: a click anywhere on it invokes the action
                     else {
                         // the layout's explicit arrow action rects
                         if ((float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
@@ -3546,6 +3586,7 @@ void OnMouse(int button, int state_, int x, int y) {
 
 void OnPassiveMotion(int x, int y) {
     KickTimer();
+    PawnNoteInput(glutGet(GLUT_ELAPSED_TIME));
     if (ResConfirmActive()) {
         if (ResConfirmPhase() == 2) {
             ResConfirmLayout L = ComputeResConfirmLayout(winW, winH);
@@ -3601,6 +3642,7 @@ void OnPassiveMotion(int x, int y) {
 
 void OnMotion(int x, int y) {
     KickTimer();
+    PawnNoteInput(glutGet(GLUT_ELAPSED_TIME));
     if (!leftDown) return;
     if (!dragging && (abs(x - pressX) > 5 || abs(y - pressY) > 5)) dragging = true;
     if (dragging) {
@@ -3625,6 +3667,7 @@ void OnKeyboard(unsigned char key, int, int) {
         return;
     }
     KickTimer();
+    PawnNoteInput(glutGet(GLUT_ELAPSED_TIME));
     if (ui == UI_CONTROLS) {
         ui = (controlsReturn == 1) ? UI_GAME : UI_MENU;
         glutPostRedisplay();
@@ -3726,6 +3769,7 @@ void OnKeyboard(unsigned char key, int, int) {
 void OnSpecial(int key, int, int) {
     if (ResConfirmActive() || ResNoticeActive()) return; // modal - no special key (F11 included) acts during a confirmation/notice
     KickTimer();
+    PawnNoteInput(glutGet(GLUT_ELAPSED_TIME));
     if (key == GLUT_KEY_F11) { ToggleFullscreen(); return; }
     if (ui == UI_MENU) {
         int stops = MenuStopCount();
@@ -3830,6 +3874,7 @@ void OnTimer(int gen) {
     float clockDt = realDt > 10.0f ? 0.0f : realDt;
     lastTickMs = now;
     MusicAutoPoll(now); // the music auto-play rotation (a no-op while muted, off, or not yet due)
+    PawnTick(now); // the Pawn's frame tick: dialogue, duck envelope, idle life (menu-only inside; a near-no-op elsewhere)
 
     {   // camera easing: glide to the target
         float k = 1.0f - expf(-dt * 16.0f);

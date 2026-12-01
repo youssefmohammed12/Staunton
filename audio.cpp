@@ -211,7 +211,11 @@ static bool g_MusReady = false; // g_Mus is written and playing (or paused by th
 static bool g_MusBlocked = false; // g_Mus holds a stream whose release is unproven
 
 static unsigned long MusicVolPacked() {
-    unsigned long v = (unsigned long)(settings.musicVol * 65535 / 100);
+    // the Pawn's duck multiplies here, in the one funnel every
+    // application path uses (live apply and track commits alike),
+    // so a switch inherits the duck and settings.musicVol itself
+    // is never overwritten - at gain 1 this is the old value
+    unsigned long v = (unsigned long)(settings.musicVol * PawnDuckGain() * 65535.0f / 100.0f);
     return (v << 16) | v;
 }
 
@@ -338,7 +342,7 @@ static MusLoadRc MusTryLoad(int idx, MusStream& out) {
 struct WavClip { MusWfx fmt; char* data = nullptr; unsigned long len = 0; bool ok = false; };
 static WavClip g_Clips[4];
 static bool g_ClipsTried = false;
-struct SfxVoice { void* handle = nullptr; MusWfx fmt = {}; MusHdr hdr; char* buf = nullptr; unsigned long bufCap = 0; bool started = false; bool prepared = false; }; // prepared is tracked separately from started: a written voice is both, a prepare-then-failed-write voice is prepared only
+struct SfxVoice { void* handle = nullptr; MusWfx fmt = {}; MusHdr hdr; char* buf = nullptr; unsigned long bufCap = 0; bool started = false; bool prepared = false; bool generated = false; }; // prepared is tracked separately from started: a written voice is both, a prepare-then-failed-write voice is prepared only; generated marks a voice whose current buffer is a generated blip (the Pawn's stop touches only those)
 static SfxVoice g_Voices[6];
 static int g_VoiceNext = 0;
 
@@ -368,6 +372,7 @@ static bool PlaySfxWaveOut(int kind) {
     if (!c.ok) return false;
     SfxVoice& v = g_Voices[g_VoiceNext];
     g_VoiceNext = (g_VoiceNext + 1) % 6;
+    v.generated = false; // an ordinary clip takes the voice: its content is no longer a generated blip
     if (v.handle) {
         if (v.started) { if (g_WoReset) g_WoReset(v.handle); v.started = false; }
         // the buffer is freed and replaced below, so the device
@@ -413,6 +418,80 @@ static bool PlaySfxWaveOut(int kind) {
     v.started = true;
     return true;
 }
+
+// Generated effects (the Pawn's blips): caller-built PCM through
+// the same voice pool, under the same preparation/release rules
+// as the clips - the samples are copied into the voice's own
+// buffer and scaled by the effects volume, and that buffer stays
+// owned by the voice until the pool's ordinary reuse path
+// unprepares it. Unlike Snd's path there is NO fallback: no
+// PlayWav, no MessageBeep - a failure here is silence.
+static const MusWfx kGenFmt = { 1, 1, 22050, 44100, 2, 16, 0 }; // PCM, mono, 22050 Hz, 16-bit - the music spec's format
+bool PlaySfxGenerated(const short* samples, unsigned long sampleCount) {
+    if (!samples || sampleCount == 0) return false;
+    if (settings.sfxVol <= 0) return false; // muted: silence, like Snd
+    if (!AudioInitFns()) return false;
+    SfxVoice& v = g_Voices[g_VoiceNext];
+    g_VoiceNext = (g_VoiceNext + 1) % 6;
+    if (v.handle) {
+        if (v.started) { if (g_WoReset) g_WoReset(v.handle); v.started = false; }
+        if (v.prepared) { // same rule as the clip path: the header must be released before its buffer is replaced
+            if (!g_WoUnprepare || g_WoUnprepare(v.handle, &v.hdr, sizeof(v.hdr)) != 0) return false;
+            v.prepared = false;
+        }
+        if (memcmp(&v.fmt, &kGenFmt, sizeof(MusWfx)) != 0) {
+            if (g_WoClose) g_WoClose(v.handle);
+            v.handle = nullptr;
+        }
+    }
+    if (!v.handle) {
+        if (g_WoOpen(&v.handle, 0xFFFFFFFFu, &kGenFmt, nullptr, nullptr, 0) != 0 || !v.handle) return false;
+        v.fmt = kGenFmt;
+    }
+    unsigned long bytes = sampleCount * 2;
+    if (bytes > v.bufCap) {
+        delete[] v.buf;
+        v.buf = new char[bytes];
+        v.bufCap = bytes;
+    }
+    float vol = settings.sfxVol / 100.0f;
+    short* out = (short*)v.buf;
+    for (unsigned long i = 0; i < sampleCount; i++) {
+        int s = (int)(samples[i] * vol);
+        if (s > 32767) s = 32767; else if (s < -32768) s = -32768;
+        out[i] = (short)s;
+    }
+    memset(&v.hdr, 0, sizeof(v.hdr));
+    v.hdr.lpData = v.buf;
+    v.hdr.dwBufferLength = bytes;
+    if (g_WoPrepare(v.handle, &v.hdr, sizeof(v.hdr)) != 0) return false;
+    v.prepared = true; // the header is the device's until the reuse path unprepares it, as with the clips
+    if (g_WoWrite(v.handle, &v.hdr, sizeof(v.hdr)) != 0) return false;
+    v.started = true;
+    v.generated = true;
+    return true;
+}
+
+// Stop any voice still playing a generated buffer: reset only -
+// the safe release; the buffer stays in the voice until the
+// reuse path unprepares it, never an early free. A voice since
+// reused by an ordinary clip (generated cleared) is untouched.
+void StopSfxGenerated() {
+    for (int i = 0; i < 6; i++) {
+        SfxVoice& v = g_Voices[i];
+        if (v.generated && v.started && v.handle) {
+            if (g_WoReset) g_WoReset(v.handle);
+            v.started = false;
+        }
+    }
+}
+#endif
+
+#ifndef _WIN32
+// audible playback is Windows-only; the generated path's contract
+// (failure is silence) makes the stub simply that
+bool PlaySfxGenerated(const short*, unsigned long) { return false; }
+void StopSfxGenerated() {}
 #endif
 
 // --- auto-play rotation state ---
