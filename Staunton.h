@@ -62,7 +62,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.93.1"
+#define STAUNTON_VERSION "v1.93.2"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 

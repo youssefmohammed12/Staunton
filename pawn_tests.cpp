@@ -1514,8 +1514,7 @@ int main(int argc, char** argv) {
         Check(strcmp(DlgId(), "tut_nudge_scene") == 0, "nudge: a second poke earns the nudge again");
         PawnNoteSceneChanged();
         Check(PawnBeatCursor() == 4, "nudge: the keypress lands even while he is mid-comment");
-        DismissViaClicks(); // the nudge dismisses normally
-        Tick(1800);
+        Tick(1800); // no click: the fulfilled nudge retires itself and the tour carries on
         Check(strcmp(DlgId(), "tut_scene_done") == 0, "nudge: after the nudge, his room comment - not the old instruction - is what follows");
         DismissViaClicks();
         Tick(1900);
@@ -1730,12 +1729,66 @@ int main(int argc, char** argv) {
         Check(strcmp(DlgId(), "tut_nudge_hint") == 0, "nudge: poking him at the hint beat repeats the key (H)");
         PawnNoteHintDisplayed(); // the hint lands while he is mid-comment
         Check(PawnBeatCursor() == 5, "nudge: the displayed hint completes the core behind the nudge");
-        DismissViaClicks(); // the nudge dismisses normally
-        Tick(1200);
+        Tick(1200); // no click: the fulfilled nudge retires itself and the tour carries on
         Check(strcmp(DlgId(), "tut_hint_done") == 0, "nudge: what follows is his hint comment - the old instruction does not return");
         DismissViaClicks();
         Tick(1300);
         Check(strcmp(DlgId(), "tut_done") == 0, "nudge: then the farewell");
+    }
+
+    // ---------- carry-on: a fulfilled instruction retires itself ----------
+    {
+        // (owner's ruling, 2 Dec) the whole tour walks on
+        // keypresses alone - once the button he asked for is
+        // pressed, no click on him is needed to move on
+        TourFixture(1);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        g_TourToggleHook = TestTourToggle; musicOn = true; g_ToggleCalls = 0;
+        Tick(1000);
+        Check(strcmp(DlgId(), "tut_first_move") == 0, "carry-on: the move instruction is up");
+        Check(!g_Dlg.complete, "carry-on: it is still typing when the move lands (the fast-action contract: acting is the acknowledgement)");
+        PawnNoteMove(PAWN_SRC_PLAYER, false, false); // the move lands - no click follows
+        Tick(1100);
+        Check(strcmp(DlgId(), "tut_mute_accident") == 0, "carry-on: the move instruction retired itself and the accident speaks");
+        PawnNoteMusicToggled(PAWN_SRC_PLAYER); // M is pressed - no click follows
+        Tick(1200);
+        Check(strcmp(DlgId(), "tut_unmute") == 0, "carry-on: the accident line retired itself and his comment speaks");
+        DismissViaClicks(); // a comment still dismisses by click - it waits for no action
+        Tick(1300);
+        Check(strcmp(DlgId(), "tut_scene_key") == 0, "carry-on: the next instruction follows the comment's dismissal");
+        PawnNoteSceneChanged(); // B is pressed - no click follows
+        Tick(1400);
+        Check(strcmp(DlgId(), "tut_scene_done") == 0, "carry-on: the scene instruction retired itself and his room comment speaks");
+        DismissViaClicks();
+        Tick(1500);
+        Check(strcmp(DlgId(), "tut_hint") == 0, "carry-on: the hint instruction follows");
+        PawnNoteHintDisplayed(); // H is pressed - no click follows
+        Tick(1600);
+        Check(strcmp(DlgId(), "tut_hint_done") == 0, "carry-on: the hint instruction retired itself and his comment speaks");
+        DismissViaClicks();
+        Tick(1700);
+        Check(strcmp(DlgId(), "tut_done") == 0, "carry-on: and the farewell closes the walk");
+    }
+
+    // ---------- the stale nudge: a poke outrun by its own keypress ----------
+    {
+        // (ChatGPT's v1.93.2 review) the poke and the keypress
+        // land inside one service gap: the nudge must never be
+        // presented for a beat that is no longer owed
+        TourFixture(3);
+        ui = UI_GAME;
+        Tick(3600);
+        Check(strcmp(DlgId(), "tut_scene_key") == 0, "stale nudge: the scene instruction is up");
+        ClickPawnGame(); // completes the reveal
+        Check(g_Dlg.active && g_Dlg.complete, "stale nudge: the instruction stands revealed");
+        ClickPawnGame(); // the poke: the instruction comes down, a nudge is owed...
+        Check(!g_Dlg.active, "stale nudge: the poke took the instruction down");
+        PawnNoteSceneChanged(); // ...but B lands BEFORE the service processes the dismissal
+        Check(PawnBeatCursor() == 4, "stale nudge: the keypress still completes the beat");
+        Tick(6100);
+        Check(strcmp(DlgId(), "tut_scene_done") == 0, "stale nudge: no nudge for a fulfilled beat - his room comment speaks instead");
+        Check(g_TourShow != TSHOW_NUDGE, "stale nudge: the nudge was discarded, never presented");
     }
 
     // ---------- wandering off, and the resume ----------
@@ -1851,7 +1904,7 @@ int main(int argc, char** argv) {
         Tick(1000);
         Check(strcmp(DlgId(), "tut_first_move") == 0 && !g_Dlg.complete, "game click: a beat line is delivering");
         Check(ClickPawnGame() && g_Dlg.complete, "game click: clicking HIM completes the line (the two-click rule works in game)");
-        Check(ClickPawnGame() && !g_Dlg.active, "game click: the second click dismisses it");
+        Check(ClickPawnGame() && !g_Dlg.active, "game click: the second click takes an owed instruction down (for its nudge - the v1.93.1 ruling; the dismissal reading predates it)");
         Check(!PawnClickAt(10, winH - 10), "game click: a click far from his corner falls through to the board");
         paused = true;
         Check(!ClickPawnGame(), "game click: while paused his regions are dead (the gate is closed)");

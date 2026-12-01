@@ -783,10 +783,19 @@ static void PawnTourDeparture() {
 static void PawnTourService(int nowMs, bool onMain) {
     if (!PawnTourStateOn()) { PawnTourClearShow(); return; }
     if (g_TourShow != TSHOW_NONE) {
-        if (g_Dlg.active && g_Dlg.line && g_TourShowId && strcmp(g_Dlg.line->id, g_TourShowId) == 0) { g_TourShowSeen = true; return; }
+        if (g_Dlg.active && g_Dlg.line && g_TourShowId && strcmp(g_Dlg.line->id, g_TourShowId) == 0) {
+            // an instruction (or its nudge) whose action has
+            // just landed retires itself: the tour carries on
+            // without waiting for a click on him (owner's
+            // ruling, 2 Dec) - the dismissal processing below
+            // then runs exactly as if it had been clicked away
+            if ((g_TourShow == TSHOW_BEAT || g_TourShow == TSHOW_NUDGE) && g_TourShowBeat >= 0 && PawnBeatCursor() != g_TourShowBeat) PawnDialogueStop();
+            else { g_TourShowSeen = true; return; }
+        }
         if (g_Dlg.active) return; // a different line holds the stage (a question outranks the tour): wait
         int kind = g_TourShow;
         bool seen = g_TourShowSeen;
+        int shownBeat = g_TourShowBeat; // the nudge inherits its beat from the instruction it guards - the clear below would otherwise forget it, and the carry-on check needs it while the nudge is up
         const char* nudge = g_TourNudgeId; // copied before the clear drops it: a poke at an owed instruction spends it here
         PawnTourClearShow();
         if (seen && kind == TSHOW_DONE) {
@@ -796,12 +805,12 @@ static void PawnTourService(int nowMs, bool onMain) {
             // re-presented below as a finished bubble
         }
         if (seen && kind == TSHOW_COMPLETION) PawnTourFinishPayoff();
-        if (kind == TSHOW_BEAT && nudge && !onMain) {
+        if (kind == TSHOW_BEAT && nudge && !onMain && PawnBeatCursor() == shownBeat) { // the last guard is the stale-nudge race (ChatGPT's v1.93.2 review): a poke and its keypress inside one service gap - the beat already advanced, so the nudge is discarded and the processing below carries on with the new beat
             // poked instead of pressing the key: the nudge
             // speaks now, and its own dismissal (handled just
             // below, on a later tick) re-offers the instruction
             PawnTourShowLine(TSHOW_NUDGE, nudge, nowMs);
-            if (g_TourShow == TSHOW_NUDGE) return;
+            if (g_TourShow == TSHOW_NUDGE) { g_TourShowBeat = shownBeat; return; }
             g_TourOfferCtx = -1; g_TourOfferBeat = -1; // it could not speak: re-offer the instruction instead of losing it
         } else if (kind == TSHOW_NUDGE) {
             // the nudge is done: the instruction it guarded
