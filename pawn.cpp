@@ -76,6 +76,9 @@ static const PawnLineDef kPawnLines[] = {
     { "defer_now",       MOOD_SMUG,    "Excellent. Follow me. Metaphorically. I will be in the corner, pointing at things." },
     { "defer_later",     MOOD_FLAT,    "No rush. When you want the tour, it lives in Settings. I will be here. Standing. Professionally." },
     { "tut_start_game",  MOOD_FLAT,    "Step one: start a game. Press the big obvious button. I would do it myself, but I have no arms. Pawn problems." },
+    { "tut_detour_settings", MOOD_FLAT, "Settings first? Fine, rearrange the furniture. The tour waits. It is patient. One of us is." },
+    { "tut_detour_graphics", MOOD_SMUG, "Graphics? Polishing the room before your first game. Bold priorities. I approve, sadly." },
+    { "tut_detour_controls", MOOD_SMUG, "The controls page? That is literally my job. I explain the buttons. It is the whole job." },
     { "tut_wandered_off", MOOD_FLAT,   "Oh, wandering off? Fine. I'll just wait here. I am excellent at waiting. It is, again, my whole job." },
     { "tut_resume",      MOOD_SMUG,    "Ah, there you are. We were at 'start a game'. You just did it. See? I am a wonderful teacher." },
     { "tut_first_move",  MOOD_FLAT,    "Your move. Pick a piece, pick a square. If it's a bad move, I will pretend I didn't see it. I am very loyal like that." },
@@ -599,6 +602,8 @@ static bool g_TourWanderedOwed = false; // tut_wandered_off is owed in this Main
 static bool g_AccidentOut = false;     // the music accident has been performed and awaits the player's toggle back
 static bool g_AccidentMuted = false;   // the accident muted the music (false: it unmuted it)
 static const char* g_TourPendingLine = nullptr; // an OPTIONAL one-shot owed delivery in the game context (a floating line) - disposable by design
+static const char* g_TourDetourLine = nullptr; // a beat-0 detour comment owed at the next Main arrival (session-only, like the floating lines)
+static int g_TourDetourSeen = 0; // bitmask: which destinations already earned their detour comment this tour run (1 Settings, 2 Graphics, 4 Controls)
 static const char* g_TourPayoffLine = nullptr;  // a REQUIRED beat-completion line owed delivery (tut_unmute / tut_remute) - its own slot: a floating line can never displace it, and a departure never drops it
 static bool g_TutDonePresented = false; // tut_done has been presented since the core completed (later presentations are static restorations)
 static bool g_TutDoneHandled = false;  // the completion transaction's final step has run (or the tour moved on without it)
@@ -623,6 +628,7 @@ static void PawnTourRuntimeReset() {
     g_AccidentOut = false; g_AccidentMuted = false;
     g_TourPendingLine = nullptr;
     g_TourPayoffLine = nullptr;
+    g_TourDetourLine = nullptr; g_TourDetourSeen = 0;
     g_TutDonePresented = false; g_TutDoneHandled = false;
     g_TourRowEndArmed = false;
     PawnTourClearShow();
@@ -644,6 +650,7 @@ static void PawnTourOnSilence() {
     PawnTourClearShow();
     g_TourPendingLine = nullptr;
     g_TourPayoffLine = nullptr;
+    g_TourDetourLine = nullptr; // a detour joke is session fluff: it dies with the silence like the floating lines do
     g_Pawn.beat &= ~(PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN); // an owed payoff is abandoned with everything else on his stage - in memory here; the Settings-off transaction clears the same bits before its own save, so the abandonment is persisted there
     g_AccidentOut = false;
 }
@@ -927,6 +934,14 @@ static void PawnTourService(int nowMs, bool onMain) {
         PawnTourShowLine(TSHOW_WANDERED, "tut_wandered_off", nowMs);
         return;
     }
+    // a detour comment precedes the start line's re-offer: he
+    // remarks on where the player went before he asks again
+    if (g_TourDetourLine) {
+        const char* id = g_TourDetourLine;
+        g_TourDetourLine = nullptr;
+        PawnTourShowLine(TSHOW_FLOAT, id, nowMs);
+        return;
+    }
     if (cursor == 0 && !(g_TourOfferCtx == g_TourContextId && g_TourOfferBeat == 0)) {
         g_TourOfferCtx = g_TourContextId; g_TourOfferBeat = 0;
         PawnTourShowLine(TSHOW_BEAT, "tut_start_game", nowMs);
@@ -1075,6 +1090,20 @@ void PawnTick(int nowMs) {
         PawnTourDeparture(); // arriving at Main ends the tour-game context, if there was one
     }
     if (!onMain && g_WasOnMain) {
+        // a beat-0 detour (owner's addition, 2 Dec): he asked
+        // for a new game and the player went somewhere else
+        // instead - each destination earns its own comment,
+        // delivered on the return to Main. Session-only, once
+        // per destination per tour run; the New Game page is
+        // compliance, not a detour, and the pause menu's pages
+        // never pass through this edge
+        if (PawnTourStateOn() && PawnBeatCursor() == 0) {
+            int bit = ui == UI_SETTINGS ? 1 : ui == UI_GRAPHICS ? 2 : ui == UI_CONTROLS ? 4 : 0;
+            if (bit && !(g_TourDetourSeen & bit) && !g_TourDetourLine) {
+                g_TourDetourSeen |= bit;
+                g_TourDetourLine = bit == 1 ? "tut_detour_settings" : bit == 2 ? "tut_detour_graphics" : "tut_detour_controls";
+            }
+        }
         // leaving the Main page ends any delivery where it stands
         // - with one exception: tut_done, the tour's one
         // context-free line, is left standing when it is up, so
@@ -1325,7 +1354,11 @@ string PawnSettingsRowLabel(int i) {
         if (!g_Pawn.enabled) return "Guider's tour - he is switched off";
         if (g_Pawn.defer == 0) return "Guider's tour - answer him at the Main menu";
         if (g_Pawn.tour == 0) return "Guider's tour - Start";
-        if (g_Pawn.tour == 1) return g_TourRowEndArmed ? "Guider's tour - End tour" : "Guider's tour - Resume";
+        if (g_Pawn.tour == 1) {
+            if (g_TourRowEndArmed) return "Guider's tour - End tour"; // the armed action outranks the state word: the label must name what Activate will do (ChatGPT's v1.93.3 catch - at beat 0 the old order still showed Start while End was armed)
+            if (PawnBeatCursor() == 0) return "Guider's tour - Start"; // armed but not yet begun: nothing exists to resume (owner's catch, 2 Dec - the row called it Resume from the first second)
+            return "Guider's tour - Resume";
+        }
         return "Guider's tour - Completed - Replay";
     }
     return "";
@@ -1411,7 +1444,7 @@ void PawnSettingsRowActivate(int i) {
             if (!SaveSettings()) { g_Pawn.tour = prevTour; menuStatus = "the tour choice could not be saved"; return; }
             if (g_Dlg.active && g_Dlg.line && strncmp(g_Dlg.line->id, "tut_", 4) == 0) PawnDialogueStop();
             PawnTourClearShow();
-            g_AccidentOut = false; g_TourPendingLine = nullptr; g_TourPayoffLine = nullptr; g_TourRowEndArmed = false;
+            g_AccidentOut = false; g_TourPendingLine = nullptr; g_TourPayoffLine = nullptr; g_TourDetourLine = nullptr; g_TourRowEndArmed = false;
             g_Pawn.beat &= ~(PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN); // the tour is over: its owed payoff dies with it (the record is moot at tour=2, and Replay zeroes it)
             if (menuStatus == "the tour choice could not be saved") menuStatus.clear();
             menuStatus = "the tour has ended";
@@ -1853,6 +1886,19 @@ void PawnDrawPass() {
         }
     }
     if (!PawnPresent()) { g_BubShownValid = false; g_ChipCount = 0; return; }
+    // the start marker (owner's addition, 2 Dec): while the
+    // tour's first beat is owed, the New Game row wears a gold
+    // ring - he points at the button without ever touching it,
+    // and the choice stays entirely the player's. The pulse is
+    // UI motion, so it freezes with animations off
+    if (PawnTourStateOn() && PawnBeatCursor() == 0) {
+        float bx0, by0, bx1, by1;
+        if (MainMenuNewGameBand(bx0, by0, bx1, by1)) {
+            int now = glutGet(GLUT_ELAPSED_TIME);
+            float pulse = settings.uianim ? 0.70f + 0.30f * (0.5f + 0.5f * sinf(now * 0.005f)) : 1.0f;
+            PawnRoundBorder(bx0 - 3.0f, by0 - 3.0f, bx1 + 3.0f, by1 + 3.0f, 8.0f, 0.85f, 0.68f, 0.35f, 0.90f * pulse);
+        }
+    }
     PawnDrawFigure(L);
     bool chipsStep = PawnChipsVisible();
     if (g_Dlg.active || chipsStep) PawnDrawBubble(L, chipsStep);

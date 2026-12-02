@@ -115,6 +115,17 @@ int main(int argc, char** argv) {
     Check(MusicActiveTrack() == before, "dispatch: toggling auto-play re-arms - no late fire past the old deadline");
     MusicAutoPoll(200000 + 180000);
     Check(MusicActiveTrack() == before + 1, "dispatch: a full interval after the toggle fires");
+    // The Guider's start marker rings the real New Game band:
+    // it resolves on the Main page and nowhere else.
+    {
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        float bx0, by0, bx1, by1;
+        Check(MainMenuNewGameBand(bx0, by0, bx1, by1) && bx1 > bx0 && by1 > by0, "marker band: the New Game band resolves on the Main page");
+        menuPage = MenuPage::NewGame;
+        Check(!MainMenuNewGameBand(bx0, by0, bx1, by1), "marker band: no band on the New Game page itself");
+        menuPage = MenuPage::Main;
+    }
+
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)
 
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);

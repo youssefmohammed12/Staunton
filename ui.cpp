@@ -2472,8 +2472,28 @@ static void ShellPanel(const ShellLayout& L) {
 // RowBar's colours and vertical shape at the panel's inner
 // width (the shared RowBar stays for Settings and Graphics;
 // the shell has its own wash).
+// A shell row's band: the one geometry both the row's own
+// wash and the Guider's start marker consume, so the marker
+// rings the actual row by construction, not by a copied
+// formula that could drift from it.
+static void ShellRowBand(const ShellLayout& L, float baseline, float& x0, float& y0, float& x1, float& y1) {
+    x0 = L.px0 + 28 * L.s; x1 = L.px1 - 28 * L.s;
+    y0 = baseline - 8.5f * L.s; y1 = baseline + 20.5f * L.s;
+}
+
 static void ShellWash(const ShellLayout& L, float baseline) {
-    UIRoundWash(L.px0 + 28 * L.s, baseline - 8.5f * L.s, L.px1 - 28 * L.s, baseline + 20.5f * L.s, 6.0f * L.s, L.s);
+    float x0, y0, x1, y1;
+    ShellRowBand(L, baseline, x0, y0, x1, y1);
+    UIRoundWash(x0, y0, x1, y1, 6.0f * L.s, L.s);
+}
+
+// The Main page's New Game row band, from the shared geometry
+// above - exported for the Guider's start marker.
+bool MainMenuNewGameBand(float& x0, float& y0, float& x1, float& y1) {
+    if (ui != UI_MENU || menuPage != MenuPage::Main) return false;
+    ShellLayout L = ComputeShellLayout(winW, winH, 0);
+    ShellRowBand(L, L.rowBase[1], x0, y0, x1, y1);
+    return true;
 }
 
 // The menu's setting row: same colours, same arrow

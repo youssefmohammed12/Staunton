@@ -1136,8 +1136,23 @@ int main(int argc, char** argv) {
         PawnSettingsRowActivate(8);
         Check(g_Pawn.tour == 1 && PawnBeatCursor() == 0 && FileContains("pawntour=1"),
               "tour start: Start begins the tour at beat 0, persisted");
-        Check(SettingsRowLabel(8) == "Guider's tour - Resume" && PawnSettingsRowAdjustable(8),
-              "tour start: an in-progress tour reads Resume, and its arrows arm");
+        Check(SettingsRowLabel(8) == "Guider's tour - Start" && PawnSettingsRowAdjustable(8),
+              "tour start: an armed-but-unbegun tour still reads Start (owner's catch: Resume from the first second was a lie), and its arrows arm");
+        g_Pawn.beat = 1; // the first beat is done: now there is something to resume
+        Check(SettingsRowLabel(8) == "Guider's tour - Resume", "tour start: from beat 1 on, Resume is the honest word");
+        g_Pawn.beat = 0;
+        // the armed End action outranks the state word at BOTH
+        // beats: the label names what Activate will do
+        PawnSettingsRowAdjust(8, 1);
+        Check(SettingsRowLabel(8) == "Guider's tour - End tour", "tour start: at beat 0 with End armed, the label says End tour - not Start");
+        PawnSettingsRowAdjust(8, 1);
+        Check(SettingsRowLabel(8) == "Guider's tour - Start", "tour start: disarmed again, beat 0 reads Start");
+        g_Pawn.beat = 1;
+        PawnSettingsRowAdjust(8, 1);
+        Check(SettingsRowLabel(8) == "Guider's tour - End tour", "tour start: at beat 1 with End armed, the label says End tour");
+        PawnSettingsRowAdjust(8, 1);
+        Check(SettingsRowLabel(8) == "Guider's tour - Resume", "tour start: disarmed at beat 1, Resume returns");
+        g_Pawn.beat = 0;
         menuStatus.clear();
     }
 
@@ -1791,6 +1806,79 @@ int main(int argc, char** argv) {
         Check(g_TourShow != TSHOW_NUDGE, "stale nudge: the nudge was discarded, never presented");
     }
 
+    // ---------- beat-0 detours: ignored, he comments - per destination ----------
+    {
+        // (owner's addition, 2 Dec) he asks for a new game; the
+        // player goes somewhere else instead. Each destination
+        // earns its own comment on the return to Main, once per
+        // tour run - and the New Game row wears his marker the
+        // whole time (draw-side; its band is asserted in ui_tests)
+        TourFixture(0);
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Tick(1000);
+        Check(strcmp(DlgId(), "tut_start_game") == 0, "detour: the start line is up");
+        ui = UI_SETTINGS; // the player rearranges the furniture instead
+        Tick(1100);
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Tick(1200);
+        Check(strcmp(DlgId(), "tut_detour_settings") == 0, "detour: Settings earns its own comment on the return");
+        DismissViaClicks();
+        Tick(1300);
+        Check(strcmp(DlgId(), "tut_start_game") == 0, "detour: after the comment, he asks again");
+        ui = UI_SETTINGS; // a second trip to the same place
+        Tick(1400);
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Tick(1500);
+        Check(strcmp(DlgId(), "tut_start_game") == 0, "detour: the same destination never comments twice in a run");
+        ui = UI_GRAPHICS;
+        Tick(1600);
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Tick(1700);
+        Check(strcmp(DlgId(), "tut_detour_graphics") == 0, "detour: Graphics earns a different comment");
+        DismissViaClicks();
+        Tick(1800);
+        ui = UI_CONTROLS;
+        Tick(1900);
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Tick(2000);
+        Check(strcmp(DlgId(), "tut_detour_controls") == 0, "detour: and Controls gets his job joke");
+        DismissViaClicks();
+        Tick(2100);
+        // past beat 0 the machinery is silent: the same trip at
+        // beat 1 earns nothing
+        g_Pawn.beat = 1;
+        ui = UI_SETTINGS;
+        Tick(2200);
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Tick(2300);
+        Check(strcmp(DlgId(), "tut_detour_settings") != 0 && g_TourDetourLine == nullptr, "detour: at beat 1 a Settings trip is just a Settings trip");
+    }
+
+    // ---------- the queued detour: a busy stage cannot spend it ----------
+    {
+        // (ChatGPT's v1.93.3 review) the note's stated guarantee:
+        // a detour queued while the player flashes through Main
+        // undelivered stays queued for the next arrival
+        TourFixture(0);
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Tick(3000);
+        Check(strcmp(DlgId(), "tut_start_game") == 0, "queued detour: the start line is up");
+        ui = UI_SETTINGS;
+        Tick(3100); // the detour queues
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        PawnSpeak("tut_promotion", PRIO_TOUR, 3150); // a protected line holds the stage as he returns
+        Tick(3200);
+        Check(strcmp(DlgId(), "tut_promotion") == 0 && g_TourDetourLine != nullptr, "queued detour: a busy stage leaves the comment queued, unspoken");
+        ui = UI_SETTINGS;
+        Tick(3300); // he leaves again, the comment still undelivered
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Tick(3400);
+        Check(strcmp(DlgId(), "tut_detour_settings") == 0, "queued detour: on the next free arrival it is delivered");
+        DismissViaClicks();
+        Tick(3500);
+        Check(strcmp(DlgId(), "tut_start_game") == 0, "queued detour: and only then does he ask again - delivered once, in order");
+    }
+
     // ---------- wandering off, and the resume ----------
     {
         TourFixture(1);
@@ -1878,8 +1966,8 @@ int main(int argc, char** argv) {
               && !PawnSettingsRowAdjustable(8),
               "row end: End tour completes quietly (no tut_done), effective at once");
         PawnSettingsRowActivate(8); // Replay
-        Check(g_Pawn.tour == 1 && g_Pawn.beat == 0 && FileContains("pawntour=1") && SettingsRowLabel(8) == "Guider's tour - Resume",
-              "row replay: Replay restarts the tour at beat 0 behind its save, consent/defer preserved");
+        Check(g_Pawn.tour == 1 && g_Pawn.beat == 0 && FileContains("pawntour=1") && SettingsRowLabel(8) == "Guider's tour - Start",
+              "row replay: Replay restarts the tour at beat 0 behind its save, consent/defer preserved - and the row honestly reads Start again");
         // Start behind a failed save
         ResetPawnWorld();
         g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1; g_Pawn.tour = 0;

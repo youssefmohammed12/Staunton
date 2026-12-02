@@ -62,7 +62,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.93.2"
+#define STAUNTON_VERSION "v1.93.3"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -714,6 +714,7 @@ void DrawHUD();
 void DrawPromoPicker();
 bool MenuRowIsSetting(int i);
 string MenuRowLabel(int i);
+bool MainMenuNewGameBand(float& x0, float& y0, float& x1, float& y1); // the Main page's New Game row band in ShellWash geometry - the Guider's start marker rings exactly this rect
 void MenuAdjust(int dir);
 void StartGame(bool vsAI);
 void MenuActivate();
