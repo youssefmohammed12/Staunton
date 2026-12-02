@@ -666,15 +666,20 @@ static void MusSaveAfterSwitch() {
 // line of the screen active when it lands - the request came
 // from the menu, but the player may have entered a game since,
 // and the game HUD never draws menuStatus.
-static void MusServicePending(int nowMs) {
+// Returns the track a deferred switch completed to in this call,
+// or -1; wasManual (out) says whether that completion was a manual
+// request or a deferred rotation - the Stage 3 music reactions
+// credit the two differently, and only a completion counts.
+static int MusServicePending(int nowMs, bool& wasManual) {
+    wasManual = false;
 #ifdef _WIN32
-    if (g_MusPendingTrack < 0) return;
-    if ((g_Mus && (g_Mus->handle || g_Mus->data)) && nowMs - g_MusCommitMs < MUS_MIN_STREAM_AGE_MS) return; // a stream exists and is still too young to release
+    if (g_MusPendingTrack < 0) return -1;
+    if ((g_Mus && (g_Mus->handle || g_Mus->data)) && nowMs - g_MusCommitMs < MUS_MIN_STREAM_AGE_MS) return -1; // a stream exists and is still too young to release
     int target = g_MusPendingTrack;
     bool manual = g_MusPendingManual;
     g_MusPendingTrack = -1;
     MusSwitchResult r = MusSwitchInternal(target, manual, true); // force: the age judgement was made just above, on this poll's clock
-    if (r == MusSwitchResult::Switched) { MusSaveAfterSwitch(); return; }
+    if (r == MusSwitchResult::Switched) { MusSaveAfterSwitch(); wasManual = manual; return target; }
     if (manual) {
         const char* menuMsg = nullptr;
         const char* gameMsg = nullptr;
@@ -690,8 +695,10 @@ static void MusServicePending(int nowMs) {
             else menuStatus = menuMsg;
         }
     }
+    return -1;
 #else
     (void)nowMs;
+    return -1;
 #endif
 }
 
@@ -701,19 +708,26 @@ static void MusServicePending(int nowMs) {
 // manual switch. Any failure simply defers to the next interval
 // (a restored failure keeps the old track playing; a blocked one
 // waits for the release retry a manual switch would also need).
-void MusicAutoPoll(int nowMs) {
-    MusServicePending(nowMs); // a deferred switch lands as soon as the stream is old enough
-    if (!settings.musicAuto || !musicOn) { g_MusAutoArm = true; return; } // off or muted: stay armed, never fire
-    if (g_MusAutoArm) { g_MusAutoDueMs = nowMs + MUS_AUTO_INTERVAL_MS; g_MusAutoArm = false; return; }
-    if (nowMs < g_MusAutoDueMs) return;
+MusPollResult MusicAutoPoll(int nowMs) {
+    MusPollResult out;
+    bool pendingManual = false;
+    int landed = MusServicePending(nowMs, pendingManual); // a deferred switch lands as soon as the stream is old enough
+    if (landed >= 0) {
+        if (pendingManual) out.manualTo = landed; // a deferred manual switch completing is a manual completion
+        else out.rotatedTo = landed; // a deferred rotation completing is a rotation completing
+    }
+    if (!settings.musicAuto || !musicOn) { g_MusAutoArm = true; return out; } // off or muted: stay armed, never fire
+    if (g_MusAutoArm) { g_MusAutoDueMs = nowMs + MUS_AUTO_INTERVAL_MS; g_MusAutoArm = false; return out; }
+    if (nowMs < g_MusAutoDueMs) return out;
 #ifdef _WIN32
-    if (!g_MusReady || g_MusBlocked) { g_MusAutoDueMs = nowMs + MUS_AUTO_INTERVAL_MS; return; }
+    if (!g_MusReady || g_MusBlocked) { g_MusAutoDueMs = nowMs + MUS_AUTO_INTERVAL_MS; return out; }
 #endif
     int next = (g_MusicTrack + 1) % MusicTrackCount();
     MusSwitchResult r = MusSwitchInternal(next, false);
     g_MusAutoArm = false; // the switch armed itself; the deadline below is the one that counts
     g_MusAutoDueMs = nowMs + MUS_AUTO_INTERVAL_MS;
-    if (r == MusSwitchResult::Switched) MusSaveAfterSwitch();
+    if (r == MusSwitchResult::Switched) { MusSaveAfterSwitch(); out.rotatedTo = next; }
+    return out;
 }
 void AudioShutdown() {
 #ifdef _WIN32

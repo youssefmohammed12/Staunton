@@ -62,7 +62,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.95.0"
+#define STAUNTON_VERSION "v1.96.0"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -388,7 +388,18 @@ void ToggleFullscreen();
 void MusicStart();
 bool MusicToggle(); // false = the device refused the transport change; musicOn is unchanged
 bool MusicApplyVolume(); // false = the device refused the new volume (live Settings adjustments report it; track commits check it as part of the load)
-void MusicAutoPoll(int nowMs); // the auto-play rotation tick (OnTimer feeds it the elapsed clock; a no-op while muted or switched off)
+// What one auto-play poll completed (Phase 3, Stage 3): the Pawn's
+// music reactions key off completions, and a switch that deferred
+// at request time completes HERE, ticks later, so the poll reports
+// it. manualTo is a deferred MANUAL switch landing; rotatedTo is a
+// rotation landing (directly, or a deferred rotation completing).
+// -1 = nothing of that kind completed in this poll. The type is
+// audio's own - it carries no Pawn dependency.
+struct MusPollResult {
+    int manualTo = -1;
+    int rotatedTo = -1;
+};
+MusPollResult MusicAutoPoll(int nowMs); // the auto-play rotation tick (OnTimer feeds it the elapsed clock; a no-op while muted or switched off)
 void MusicAutoRearm(); // restart the rotation interval (called by the state-changing actions themselves: a successful MusicToggle, the auto-play toggle)
 void AudioShutdown();
 // the Main-menu music switcher. The track table in audio.cpp
@@ -467,11 +478,25 @@ void PawnNoteHintDisplayed(); // HintService() actually landed a hint on screen 
 enum {
     PGT_NONE = 0, PGT_SETTINGS_MUSIC, PGT_SETTINGS_CAMERA, PGT_SETTINGS_UIANIM,
     PGT_GRAPHICS_PRESET, PGT_GRAPHICS_QUALITY, PGT_GRAPHICS_RENDERER,
-    PGT_GRAPHICS_SHADOWS, PGT_GRAPHICS_SCREEN, PGT_GUIDE_HIS_ROWS, PGT_GUIDE_OFFSWITCH
+    PGT_GRAPHICS_SHADOWS, PGT_GRAPHICS_SCREEN, PGT_GUIDE_HIS_ROWS, PGT_GUIDE_OFFSWITCH,
+    PGT_GUIDE_RESET // Stage 3: the Reset row's SECOND membership - its Stage 2 primary stays PGT_GUIDE_HIS_ROWS, and this rides alongside through PawnTarget2ForRow
 };
 void PawnNoteSettingsFocus(int page, int row); // page is UI_SETTINGS or UI_GRAPHICS
 int PawnTargetForRow(int page, int row); // a PGT_* target, or PGT_NONE (ui.cpp)
+int PawnTarget2ForRow(int page, int row); // a row's SECOND semantic target, or PGT_NONE (ui.cpp); only the Settings Reset row has one (PGT_GUIDE_RESET) - the primary mapping above is the guide's and never moves
 void PawnNoteGraphicsAdjusted(int source, int qualityBefore, int qualityAfter); // a Graphics adjustment completed (ui.cpp's GraphicsAdjust, player path only); the guide's quality chapter judges the change by VALUE, so a preset change counts when it moves quality
+void PawnNoteGraphicsRich(int source, bool richBefore, bool richAfter); // the same call site's sibling (Stage 3): the renderer value before/after, for the Rich change reaction
+void PawnNoteFamilyAdjusted(); // a value-changing player adjustment completed on the current Settings/Graphics page (Stage 3's fiddle counting; ui.cpp calls it only after verifying a real change, so clamped no-ops never reach it)
+void PawnNoteResolutionCommitted(); // a resolution change's confirmation transaction committed (main.cpp's commit points; Stage 3 counts it as the family adjustment it is)
+void PawnNoteManualSwitch(int toTrack); // a manual track switch COMPLETED directly at its request site (ui.cpp's MusicStepTrack); deferred completions arrive through PawnNoteMusicPoll instead
+void PawnNoteMusicPoll(const MusPollResult& r); // OnTimer hands each auto-play poll's outcome to the Pawn, between the poll and the tick, so a completion is processed the tick it lands
+void PawnNoteMainSelectionChanged(); // the Main-menu selection just changed (ui.cpp's arrow-key, hover and click paths, at the change itself): the Quit dwell restarts - a change between two ticks must not be missed by the tick's sampling (Stage 3 fix round)
+void PawnNoteFreshGame(); // a user-facing fresh-game action completed (Stage 3's recorder): New Game vs AI arms the recorder with a fresh snapshot, New Game 2P leaves it disarmed; called at the actions themselves, never inside StartGame/Restart
+void PawnNoteGameFinished(); // a game just ended - the recorder's finish observer, called only where gameOver/gameResult have fully settled (DoMove's tail, draw acceptance, after OnTimer's clock checks)
+void PawnNoteGameResigned(bool whiteResigned, int plies); // a resignation just settled (engine.cpp's Resign); the snapshot, not the live mode, judges whose resignation it was
+void PawnNoteQueenCapture(int source, int capturedCode); // beside PawnNoteGameFinished at DoMove's tail: the mover and the captured piece code, for the recorder's queen fact
+void PawnRecorderImportBegin(); // a PGN import transaction begins (engine.cpp's ParsePGN, after its own snapshot): recorder notes are suppressed and the armed state is saved for restore
+void PawnRecorderImportEnd(bool success); // the import transaction ends: success leaves the recorder disarmed (a loaded game is never eligible); failure restores the saved state whole
 bool PawnPresent(); // he is on screen (or mid-onboarding): consent path allows presence right now
 bool PawnSpeaking(); // a line is being delivered (typewriter running)
 float PawnDuckGain(); // the music duck envelope's current gain (1 = no duck); audio.cpp's volume funnel multiplies by it

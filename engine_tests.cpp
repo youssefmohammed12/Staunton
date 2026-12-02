@@ -33,6 +33,11 @@ Settings settings;
 void Snd(int) {}
 void PawnNoteMove(int, bool, bool) {} // the Guider's tutorial notes (pawn.cpp) are inert here - the pawn suite covers them against the real pawn.cpp
 void PawnNoteHintDisplayed() {}
+void PawnNoteGameFinished() {} // Stage 3's recorder notes (pawn.cpp) are inert here for the same reason - the pawn suite covers them against the real pawn.cpp, through the real engine
+void PawnNoteGameResigned(bool, int) {}
+void PawnNoteQueenCapture(int, int) {}
+void PawnRecorderImportBegin() {}
+void PawnRecorderImportEnd(bool) {}
 void glutPostRedisplay() {}
 static int g_testElapsedMs = 0; // GLUT_ELAPSED_TIME double for hintUntilMs/resignArmUntilMs; NowMs() uses TestClockSet/TestClockClear.
 int glutGet(int) { return g_testElapsedMs; }

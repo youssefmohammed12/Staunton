@@ -529,6 +529,16 @@ void DoMove(const Move& m, bool instant, int moveSource) {
     // search and simulation call it constantly and must never
     // reach the notes.
     if (!instant) PawnNoteMove(moveSource, m.promo != 0, InCheck(state, !moverWhite));
+    // the Guider's recorder seam (Stage 3): a SEPARATE observer,
+    // deliberately NOT inside the !instant guard above - it reads
+    // only settled facts (EvaluateEnd has run, the moveLog append
+    // has landed, anim.capturedCode was computed before Apply),
+    // on every path. What keeps a PGN import from recording is
+    // the import transaction's suppression in pawn.cpp, never
+    // this placement. The queen fact precedes the finish note:
+    // a queen capture on the mating move still counts.
+    PawnNoteQueenCapture(moveSource, anim.capturedCode);
+    PawnNoteGameFinished();
     glutPostRedisplay();
 }
 
@@ -721,6 +731,7 @@ bool ParsePGN(const string& text) {
     snap.reviewPly = reviewPly; snap.lastDrawDeclinePly = lastDrawDeclinePly; snap.activeTc = activeTc;
     snap.anim = anim; snap.capFlight = capFlight;
     snap.hintFrom = hintFrom; snap.hintTo = hintTo; snap.hintText = hintText; snap.gameResult = gameResult;
+    PawnRecorderImportBegin(); // the recorder's own transaction (Stage 3) opens beside this one: its notes are suppressed for the import's internal restart and instant moves, and its saved state joins the restore discipline below
     Restart();
     stringstream ss(body);
     string tok;
@@ -785,6 +796,7 @@ bool ParsePGN(const string& text) {
             anim = snap.anim; capFlight = snap.capFlight;
             hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintText = snap.hintText; gameResult = snap.gameResult;
             statusText = buf;
+            PawnRecorderImportEnd(false); // a failed import restores the recorder whole (Stage 3)
             glutPostRedisplay();
             return false;
         }
@@ -811,6 +823,7 @@ bool ParsePGN(const string& text) {
         anim = snap.anim; capFlight = snap.capFlight;
         hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintText = snap.hintText; gameResult = snap.gameResult;
         statusText = "PGN load failed - no moves found - your game was kept";
+        PawnRecorderImportEnd(false); // a failed import restores the recorder whole (Stage 3)
         glutPostRedisplay();
         return false;
     }
@@ -824,6 +837,7 @@ bool ParsePGN(const string& text) {
     else
         snprintf(buf, sizeof(buf), "Loaded %d moves from PGN - %s", applied, state.wt ? "White to move" : "Black to move");
     statusText = buf;
+    PawnRecorderImportEnd(true); // a successful import leaves the recorder disarmed: the loaded game is never eligible (Stage 3)
     glutPostRedisplay();
     return true;
 }
@@ -983,6 +997,7 @@ void Resign() {
     aiAfterAnim = false;
     HintInvalidate();
     statusText = state.wt ? "White resigned - Black wins!" : "Black resigned - White wins!";
+    PawnNoteGameResigned(state.wt, (int)moveLog.size()); // the recorder's resignation note (Stage 3): the resigning side and the game length, judged in pawn.cpp against the SNAPSHOT - this function's own refusal above reads the live mode, and the two can disagree after an A-toggle, by design
     Snd(2);
     glutPostRedisplay();
 }
@@ -1003,6 +1018,7 @@ void OfferDraw() {
             gameResult = "1/2-1/2";
             HintInvalidate();
             statusText = "Draw - agreed with the AI";
+            PawnNoteGameFinished(); // the recorder's finish note (Stage 3), at the acceptance itself
             Snd(2);
         } else {
             lastDrawDeclinePly = (int)moveLog.size();
@@ -1018,6 +1034,7 @@ void OfferDraw() {
         gameResult = "1/2-1/2";
         HintInvalidate();
         statusText = "Draw - agreed";
+        PawnNoteGameFinished(); // the recorder's finish note (Stage 3), at the acceptance itself
         Snd(2);
     } else if (drawOfferPending) {
         statusText = "Draw already offered - waiting for the reply";

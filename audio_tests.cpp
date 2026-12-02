@@ -209,6 +209,21 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     Check(MusicSwitchTrack(3) == MusSwitchResult::Switched, "logical: switch reports Switched");
     Check(MusicActiveTrack() == 3 && settings.musicTrack == 3, "logical: selection and persisted index move");
     Check(MusicSwitchTrack(99) == MusSwitchResult::Switched && MusicActiveTrack() == 4, "logical: index clamped");
+    // ---------- the poll result (Stage 3's music seam) ----------
+    printf("== the poll result (Linux: logical layer)\n");
+    // The poll reports what it completed. The rotation branch is
+    // platform-independent, so it is covered here; a deferred
+    // MANUAL completion (manualTo) is Windows-only - the
+    // stream-age guard never defers without a real stream - and
+    // the pawn suite covers the note's handling of one through
+    // the seam itself.
+    settings.musicAuto = true; musicOn = true;
+    MusicSwitchTrack(0); // a known track; the switch re-arms the interval
+    MusPollResult armRes = MusicAutoPoll(1000000); // arm -> due 1180000
+    Check(armRes.manualTo == -1 && armRes.rotatedTo == -1, "poll: an arming poll completes nothing");
+    MusPollResult fireRes = MusicAutoPoll(1180000);
+    Check(fireRes.rotatedTo == 1 && fireRes.manualTo == -1 && MusicActiveTrack() == 1, "poll: a rotation landing is reported as rotatedTo, never as a manual completion");
+    settings.musicAuto = false;
 #else
     // ---------- muted startup: pause lands before the first write ----------
     printf("== muted startup: pause lands before the first write\n");
@@ -437,6 +452,28 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     Check(MusicActiveTrack() == 0, "auto/rearm: no late fire after a toggle cycle");
     MusicAutoPoll(2300000 + 180000);
     Check(MusicActiveTrack() == 1, "auto/rearm: a full interval after the unmute fires");
+
+    // ---------- the poll result (Stage 3's music seam) ----------
+    printf("== the poll result\n");
+    // The poll reports what it completed: a rotation landing is
+    // reported as a rotation, an arming or not-yet-due poll as
+    // nothing. A deferred MANUAL completion would be reported
+    // as manualTo - the deferral path is Windows-only (the
+    // stream-age guard never defers without a real stream), so
+    // on this platform manualTo stays -1 throughout; the pawn
+    // suite covers the note's handling of a manual completion
+    // through the seam itself.
+    MusicSwitchTrack(0); // a known track; the switch re-arms the interval
+    MusPollResult armRes = MusicAutoPoll(4000000); // arm -> due 4180000
+    Check(armRes.manualTo == -1 && armRes.rotatedTo == -1, "poll: an arming poll completes nothing");
+    MusPollResult fireRes = MusicAutoPoll(4180000);
+    Check(fireRes.rotatedTo == 1 && fireRes.manualTo == -1 && MusicActiveTrack() == 1, "poll: a rotation landing is reported as rotatedTo, never as a manual completion");
+    MusPollResult idleRes = MusicAutoPoll(4180001); // re-armed by the fire; not yet due
+    Check(idleRes.manualTo == -1 && idleRes.rotatedTo == -1, "poll: a not-yet-due poll completes nothing");
+    settings.musicAuto = false;
+    MusPollResult offRes = MusicAutoPoll(4360000);
+    Check(offRes.manualTo == -1 && offRes.rotatedTo == -1, "poll: with auto-play off the poll completes nothing");
+    settings.musicAuto = true;
 
     // ---------- auto-play: a later successful save clears the error ----------
     printf("== auto-play: a later successful save clears the error\n");

@@ -128,6 +128,19 @@ static void GuideFixture(int cursor) {
     PawnGuideWrite(1, cursor, true);
     SaveSettings();
 }
+// A Phase 3 Stage 3 fixture: an accepted, enabled player who
+// has answered the defer question, with the guide's offer
+// suppressed (answered, never to present) and the guide not
+// started - the Stage 3 reactions' habitat is the guide's
+// absence. The day-stamp override is cleared; chapters that
+// test the stamp set it themselves.
+static void Stage3Fixture() {
+    ResetPawnWorld();
+    g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1; g_Pawn.lang = 0;
+    g_Pawn.guide = (3 << PAWN_GUIDE_OFFER_SHIFT);
+    g_PawnTodayOverride = 0;
+    SaveSettings();
+}
 static const char* DlgId() { return g_Dlg.active && g_Dlg.line ? g_Dlg.line->id : ""; }
 // two clicks: complete the line, then dismiss it
 static void DismissViaClicks() { ClickBubble(); ClickBubble(); }
@@ -379,10 +392,13 @@ int main(int argc, char** argv) {
         Tick(47000 + 46000);
         Check(!g_Dlg.active, "idle: once per visit - it does not fire twice in one visit");
         ui = UI_GAME; Tick(94000);
-        ui = UI_MENU; menuPage = MenuPage::Main; Tick(94100); // a new visit; the cooldown still holds
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(94100); // a new visit
         Tick(94100 + 46000);
-        Check(!g_Dlg.active, "idle: the cooldown outlives the visit change");
-        Tick(94100 + 121000);
+        Check(strcmp(DlgId(), "menu_idle_long") == 0, "idle: Stage 3 replaced the 120 s per-key cooldown with the one global 45 s - a new visit 46 s after the last ambient line fires (the replaced Stage 1 check, named in the Stage 3 test report)");
+        PawnCompleteLine(140100); PawnDismissLine(140100);
+        ui = UI_GAME; Tick(141000);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(141100); // another new visit
+        Tick(141100 + 46000);
         Check(strcmp(DlgId(), "menu_idle_long") == 0, "idle: after the cooldown, a new visit may fire it again");
     }
 
@@ -2877,6 +2893,858 @@ int main(int argc, char** argv) {
         Check(strcmp(DlgId(), "guide_sound") == 0, "initial focus: chapter 0 speaks at once - the standing selection was already its focus");
         PawnDialogueStop();
         winW = 700; winH = 700;
+    }
+
+    // ================= Phase 3, Stage 3 =================
+    // ---------- Stage 3: the new lines ----------
+    {
+        Check(PawnLineCount() == 69, "stage3 lines: the table grew by exactly the brief's fourteen entries (55 -> 69)");
+        Check(strcmp(PawnLineText("menu_music_switch"), "We have five songs. You've heard all of them. Twice. I counted.") == 0, "stage3 lines: menu_music_switch is the library's text, verbatim");
+        Check(strcmp(PawnLineText("dev_bugs_chapters"), "Somewhere there is a list of my bugs. It has chapters.") == 0, "stage3 lines: dev_bugs_chapters is the library's text, verbatim");
+        Check(strcmp(PawnLineText("react_reset"), "That one makes me forget everything. The tour, the jokes, you. Especially you. No hard feelings. I will not remember having them.") == 0, "stage3 lines: react_reset is the library's text, verbatim");
+        Check(strcmp(PawnLineText("end_resign_fast"), "That was fast. I've seen longer loading screens.") == 0, "stage3 lines: end_resign_fast is the library's text, verbatim");
+        Check(strcmp(PawnLineText("menu_settings_fiddle"), "Stop changing the settings too much, you will crash the game.") == 0, "stage3 lines: menu_settings_fiddle is the library's text, verbatim");
+        Check(PawnLineText("guide_potato") && PawnLineText("guide_offswitch"), "stage3 lines: the potato and off-switch reactions reuse the guide's chapter lines - no duplicate entries were added for them");
+    }
+
+    // ---------- Stage 3: the day-stamp ordinals ----------
+    {
+        Check(PawnStampOrdinal(20261231) + 1 == PawnStampOrdinal(20270101), "stamp: the ordinal crosses the year boundary by one day");
+        Check(PawnStampOrdinal(20240228) + 1 == PawnStampOrdinal(20240229), "stamp: 2024 is a leap year - Feb 29 exists");
+        Check(PawnStampOrdinal(20240228) + 2 == PawnStampOrdinal(20240301), "stamp: the leap gap Feb 28 -> Mar 1 is two days");
+        Check(PawnStampOrdinal(20230228) + 1 == PawnStampOrdinal(20230301), "stamp: the non-leap gap Feb 28 -> Mar 1 is one day");
+        Check(PawnStampOrdinal(20261210) - PawnStampOrdinal(20261207) == 3, "stamp: a three-day absence is a gap of three, by ordinal, never by packed-integer subtraction");
+    }
+
+    // ---------- Stage 3: menu_return and the stamp step ----------
+    {
+        Stage3Fixture();
+        g_PawnTodayOverride = 20261210;
+        g_Pawn.stats = 20261207; SaveSettings();
+        Tick(1000); // the arrival: gap 3 from the previous stamp
+        Check(strcmp(DlgId(), "menu_return") == 0, "return: a gap of three days presents menu_return on arrival");
+        Check(g_Pawn.stats == 20261210 && FileContains("pawnstats=20261210"), "return: the stamp advanced to today in the same step, through the checked save");
+        // a one-day gap does not fire
+        Stage3Fixture();
+        g_PawnTodayOverride = 20261210; g_Pawn.stats = 20261209; SaveSettings();
+        Tick(1000);
+        Check(!g_Dlg.active && g_Pawn.stats == 20261210, "return: a gap of one day is silent, and the stamp still advances");
+        // a gap of exactly two fires (the boundary)
+        Stage3Fixture();
+        g_PawnTodayOverride = 20261210; g_Pawn.stats = 20261208; SaveSettings();
+        Tick(1000);
+        Check(strcmp(DlgId(), "menu_return") == 0, "return: a gap of exactly two days fires");
+        // the first-ever stamp: nothing to return from
+        Stage3Fixture();
+        g_PawnTodayOverride = 20261210;
+        Tick(1000);
+        Check(!g_Dlg.active && g_Pawn.stats == 20261210, "return: the first-ever stamp is written with no return line");
+        // a failed stamp write: the latched line is still
+        // processed for THIS arrival, the stamp rolls back, and
+        // the same gap is re-evaluated on the next arrival
+        Stage3Fixture();
+        g_PawnTodayOverride = 20261210; g_Pawn.stats = 20261207; SaveSettings();
+        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); } // the suite's save-failure seam
+        Tick(1000);
+        Check(strcmp(DlgId(), "menu_return") == 0, "return: the latched line is processed for the current arrival despite the failed stamp write (read-before-write)");
+        Check(g_Pawn.stats == 20261207, "return: the failed write rolls the runtime stamp back - the old stamp stands");
+        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        PawnCompleteLine(1000); PawnDismissLine(1000);
+        ui = UI_GAME; Tick(2000);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(47000); // the next arrival, past the ambient cooldown
+        Check(strcmp(DlgId(), "menu_return") == 0 && g_Pawn.stats == 20261210, "return: the same gap is re-evaluated on the next arrival - it was not treated as already-seen");
+        // a backwards clock: no gap, no update
+        Stage3Fixture();
+        g_PawnTodayOverride = 20261205; g_Pawn.stats = 20261210; SaveSettings();
+        Tick(1000);
+        Check(!g_Dlg.active && g_Pawn.stats == 20261210, "return: a backwards clock yields no gap and no stamp update (the stamp never moves backwards)");
+        // a disabled arrival: the stamp advances as bookkeeping,
+        // the return is never observed - and the gap is spent
+        Stage3Fixture();
+        g_PawnTodayOverride = 20261210; g_Pawn.stats = 20261207; SaveSettings();
+        g_Pawn.enabled = 0;
+        Tick(1000);
+        Check(!g_Dlg.active && g_Pawn.stats == 20261210, "return: a disabled arrival advances the stamp silently and observes nothing");
+        g_Pawn.enabled = 1;
+        ui = UI_GAME; Tick(2000);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(47000);
+        Check(!g_Dlg.active, "return: the absence was spent as bookkeeping - re-enabling does not replay it");
+        // an Unasked arrival: the stamp does not advance at all
+        ResetPawnWorld();
+        g_PawnTodayOverride = 20261210; g_Pawn.stats = 20261207;
+        Tick(1000);
+        Check(g_Pawn.stats == 20261207, "return: under Unasked consent the stamp never advances (decision D7)");
+        g_PawnTodayOverride = 0;
+    }
+
+    // ---------- Stage 3: the bug-chapters joke ----------
+    {
+        // the positive case, and its persistence
+        Stage3Fixture();
+        g_Pawn.beat |= PAWN_BEAT_FLAG_NATURAL; g_Pawn.guide |= PAWN_GUIDE_FLAG_NATURAL;
+        Tick(1000);
+        Check(strcmp(DlgId(), "dev_bugs_chapters") == 0, "joke: with both natural-completion histories standing, the joke fires on arrival");
+        Check((g_Pawn.guide & PAWN_GUIDE_FLAG_BUGS_SPENT) != 0, "joke: BUGS_SPENT is set in the runtime mirror at the same moment");
+        SaveSettings();
+        g_Pawn = PawnState(); LoadSettings();
+        Check((g_Pawn.guide & PAWN_GUIDE_FLAG_BUGS_SPENT) != 0, "joke: the consumed flag persists through the next checked save (a crash in between loses the joke, never duplicates the histories)");
+        PawnCompleteLine(1000); PawnDismissLine(1000);
+        ui = UI_GAME; Tick(2000);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(47000);
+        Check(strcmp(DlgId(), "dev_bugs_chapters") != 0, "joke: once ever - the second arrival is silent");
+        // a protected stage spends it exactly as a delivery would
+        TourFixture(0);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_NATURAL; g_Pawn.beat |= PAWN_BEAT_FLAG_NATURAL;
+        Tick(1000); // the tour's first line owns the arrival's stage
+        Check(strcmp(DlgId(), "tut_start_game") == 0 && (g_Pawn.guide & PAWN_GUIDE_FLAG_BUGS_SPENT) != 0,
+              "joke: a protected stage (the tour's line up) consumes it undelivered");
+        // a disabled arrival does not spend its eligibility
+        Stage3Fixture();
+        g_Pawn.beat |= PAWN_BEAT_FLAG_NATURAL; g_Pawn.guide |= PAWN_GUIDE_FLAG_NATURAL;
+        g_Pawn.enabled = 0;
+        Tick(1000);
+        Check((g_Pawn.guide & PAWN_GUIDE_FLAG_BUGS_SPENT) == 0, "joke: a disabled arrival leaves the stable eligibility unconsumed");
+        g_Pawn.enabled = 1;
+        ui = UI_GAME; Tick(2000);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(47000);
+        Check(strcmp(DlgId(), "dev_bugs_chapters") == 0, "joke: after re-enabling, the next arrival fires it normally");
+    }
+
+    // ---------- Stage 3: the ambient budget machinery ----------
+    {
+        // one global cooldown across keys: the Quit dwell and
+        // the idle threshold land on the SAME tick - the dwell
+        // is processed first and delivers; the idle event is
+        // consumed behind it without moving the timestamp, and
+        // a later event on a new visit still fires on schedule
+        Stage3Fixture();
+        Tick(1000); // arrival (the idle clock starts here)
+        mainMenuSel = 6; // the Quit row
+        Tick(40000); // the dwell begins
+        Tick(46000); // dwell 6 s AND idle 45 s, one tick
+        Check(strcmp(DlgId(), "menu_quit_hover") == 0 && g_AmbientLastMs == 46000, "ambient: the Quit dwell (6 s, decision D4) fires menu_quit_hover and advances the global timestamp");
+        Check(g_MainAmbientVisit[AMBK_IDLE] == g_Visit, "ambient: the idle event on the same tick was observed and consumed behind it - without moving the timestamp");
+        PawnCompleteLine(46000); PawnDismissLine(46000);
+        mainMenuSel = 0;
+        Tick(92000); // the cooldown has long passed - but the visit's idle budget is spent
+        Check(!g_Dlg.active, "ambient: a blocked event is spent, not deferred - it does not fire later in the same visit");
+        ui = UI_GAME; Tick(92100);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(92200); // a new visit
+        Tick(92200 + 45000);
+        Check(strcmp(DlgId(), "menu_idle_long") == 0, "ambient: on a new visit, a different reaction still fires on schedule");
+        mainMenuSel = 0;
+        // a busy stage consumes the idle event the same way
+        TourFixture(0);
+        Tick(1000); // arrival; the tour's first line owns the stage
+        Check(strcmp(DlgId(), "tut_start_game") == 0, "ambient: setup - the tour's line is up");
+        Tick(47000); // the idle threshold passes under the tour's line
+        Check(g_MainAmbientVisit[AMBK_IDLE] == g_Visit && strcmp(DlgId(), "menu_idle_long") != 0,
+              "ambient: the idle event is observed and consumed even while a tour line is up (it does not wait for a free stage)");
+        DismissViaClicks();
+        Tick(94000);
+        Check(strcmp(DlgId(), "menu_idle_long") != 0, "ambient: the busy-stage-consumed event does not fire later in the visit");
+    }
+
+    // ---------- Stage 3: the deterministic order ----------
+    {
+        // an arrival qualifying for return + joke + a loop
+        // rotation at once: the return delivers, the joke and
+        // the loop are consumed behind it, and the timestamp is
+        // the arrival's own
+        Stage3Fixture();
+        g_PawnTodayOverride = 20261210; g_Pawn.stats = 20261207; SaveSettings();
+        g_Pawn.beat |= PAWN_BEAT_FLAG_NATURAL; g_Pawn.guide |= PAWN_GUIDE_FLAG_NATURAL;
+        MusPollResult pr; pr.rotatedTo = MusicActiveTrack(); // the seeded track: heard by construction
+        PawnNoteMusicPoll(pr); // the rotation is observed on Main, before the arrival tick processes anything
+        Check(g_PendLoop, "order: setup - the loop rotation is observed and pending");
+        Tick(5000); // the arrival
+        Check(strcmp(DlgId(), "menu_return") == 0, "order: at a qualifying arrival the return is processed first and delivers");
+        Check((g_Pawn.guide & PAWN_GUIDE_FLAG_BUGS_SPENT) != 0 && g_AmbientLastMs == 5000,
+              "order: the joke is consumed behind the return (its eligibility spent, the timestamp the arrival's)");
+        PawnCompleteLine(5000); PawnDismissLine(5000);
+        Tick(51000);
+        Check(strcmp(DlgId(), "dev_bugs_chapters") != 0 && strcmp(DlgId(), "menu_music_loop") != 0,
+              "order: neither the joke nor the loop is delivered later - both were consumed at the arrival");
+        g_PawnTodayOverride = 0;
+        // the same order on an ORDINARY tick (the approval's
+        // binding note): Quit and idle qualifying together -
+        // the Quit dwell is processed first
+        Stage3Fixture();
+        Tick(1000); // arrival
+        g_LastInputMs = 7000; // the idle threshold lands exactly at t=52000
+        mainMenuSel = 6;
+        Tick(46000); // the dwell begins; the idle age here is 39 s - not yet
+        Check(!g_Dlg.active, "order: setup - neither event has qualified yet");
+        Tick(52000); // dwell 6 s AND idle 45 s, on the same ordinary tick
+        Check(strcmp(DlgId(), "menu_quit_hover") == 0 && g_MainAmbientVisit[AMBK_IDLE] == g_Visit && g_AmbientLastMs == 52000,
+              "order: on an ordinary tick the Quit dwell is processed before the idle - the idle is consumed behind it");
+        mainMenuSel = 0;
+    }
+
+    // ---------- Stage 3: the game-end recorder ----------
+    {
+        // arm against the AI, human White; a win records, the
+        // arrival presents it, and the result owns its visit
+        Stage3Fixture();
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        Check(g_RecArmed && g_RecHumanWhite, "recorder: New Game vs AI arms it with the human's colour snapshotted");
+        gameResult = "1-0"; gameOver = true; PawnNoteGameFinished();
+        Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_win") == 0, "recorder: a human win records end_win into the slot");
+        gameOver = false;
+        Tick(5000); // the arrival arbitrates the slot
+        Check(strcmp(DlgId(), "end_win") == 0 && !g_ResultSlotPending, "recorder: the next Main arrival presents the recorded line and consumes the slot");
+        Check(g_ResultVetoVisit == g_Visit, "recorder: the presented result owns its visit");
+        PawnCompleteLine(5000); PawnDismissLine(5000);
+        mainMenuSel = 6; Tick(5100); // the dwell begins
+        Tick(11100); // the dwell completes inside the result's own visit
+        Check(!g_Dlg.active && g_AmbientLastMs == 11100, "recorder: an ambient event in the result's visit is cooldown-processed (the timestamp advances) but never delivered (the veto)");
+        mainMenuSel = 0;
+        // the latch: one game, one record
+        Stage3Fixture();
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        gameResult = "1-0"; gameOver = true; PawnNoteGameFinished();
+        gameResult = "1/2-1/2"; PawnNoteGameFinished();
+        Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_win") == 0, "recorder: the latch - a second finish note in the same game changes nothing");
+        gameOver = false;
+        // latest wins, and the slot survives fresh-game actions
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame(); // a new game starts while end_win is undelivered
+        Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_win") == 0, "recorder: a fresh-game action never touches the pending slot");
+        gameResult = "0-1"; gameOver = true; PawnNoteGameFinished();
+        Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_lose") == 0, "recorder: a newer record replaces an undelivered older one (latest wins)");
+        gameOver = false;
+        Tick(20000);
+        Check(strcmp(DlgId(), "end_lose") == 0, "recorder: the arrival delivers the newer line only");
+        // two-player leaves the recorder disarmed
+        Stage3Fixture();
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        aiEnabled = false; PawnNoteFreshGame();
+        Check(!g_RecArmed, "recorder: New Game 2P leaves it disarmed (disarm-first, in both modes)");
+        gameResult = "1-0"; gameOver = true; PawnNoteGameFinished();
+        Check(!g_ResultSlotPending, "recorder: a two-player finish records nothing");
+        gameOver = false;
+        aiEnabled = false;
+    }
+
+    // ---------- Stage 3: the recorder's classification ----------
+    {
+        Stage3Fixture();
+        // the queen fact: the AI capturing the human's queen, by
+        // value, judged against the snapshot - and it outranks
+        // even a win
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame(); // human White
+        PawnNoteQueenCapture(PAWN_SRC_PLAYER, -QUEEN);
+        Check(!g_RecQueenLost, "recorder: the PLAYER capturing a queen is not the fact");
+        PawnNoteQueenCapture(PAWN_SRC_SYSTEM, -ROOK);
+        Check(!g_RecQueenLost, "recorder: the AI capturing a rook is not the fact");
+        PawnNoteQueenCapture(PAWN_SRC_SYSTEM, QUEEN);
+        Check(g_RecQueenLost, "recorder: the AI capturing the human's queen is the fact");
+        gameResult = "1-0"; gameOver = true; PawnNoteGameFinished();
+        Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_queen_lost") == 0, "recorder: the queen fact outranks the result - even a win records end_queen_lost");
+        gameOver = false;
+        aiEnabled = true; aiPlaysWhite = true; PawnNoteFreshGame(); // human Black
+        PawnNoteQueenCapture(PAWN_SRC_SYSTEM, -QUEEN);
+        Check(g_RecQueenLost, "recorder: with the human Black, the captured queen is the negative code");
+        // the fast-resignation boundary, through the note
+        Stage3Fixture();
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        gameResult = "0-1"; gameOver = true;
+        PawnNoteGameResigned(true, 19);
+        Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_resign_fast") == 0, "recorder: the human resigning at 19 plies is a fast resignation");
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        PawnNoteGameResigned(true, 20);
+        Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_lose") == 0, "recorder: at 20 plies it is a plain loss (the boundary is strict)");
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        gameResult = "1-0";
+        PawnNoteGameResigned(false, 5);
+        Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_win") == 0, "recorder: the snapshotted AI side resigning is a human win, never a fast resignation");
+        gameOver = false;
+        // the same case through the REAL Resign(): the AI is
+        // toggled OFF mid-game, so the live-mode refusal no
+        // longer applies, and the former AI side resigns
+        Stage3Fixture();
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame(); // the snapshot: human White
+        aiEnabled = false; // the A-toggle, after the snapshot was taken
+        state = InitialState(); moveLog.clear(); moveLog.push_back("e4"); moveLog.push_back("e5"); moveLog.push_back("Nf3");
+        state.wt = false; // Black - the former AI side - to move
+        gameOver = false; reviewing = false; promoPending = false; anim.active = false; resignArmed = false;
+        Resign(); // arms
+        Check(!gameOver, "recorder: the first Resign press arms, as ever");
+        Resign(); // confirms
+        Check(gameOver && gameResult == "1-0", "recorder: the former AI side's resignation settles as a human win");
+        Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_win") == 0, "recorder: classification read the SNAPSHOT, not the live mode - a win, not a fast resignation");
+        gameOver = false; aiEnabled = false;
+        // a draw through the REAL OfferDraw (the AI accepts at
+        // the initial evaluation)
+        Stage3Fixture();
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        state = InitialState(); moveLog.clear(); lastDrawDeclinePly = -1;
+        state.wt = true; gameOver = false; reviewing = false; promoPending = false; anim.active = false;
+        OfferDraw();
+        Check(gameOver && gameResult == "1/2-1/2" && g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_draw") == 0,
+              "recorder: an accepted draw offer records end_draw at the acceptance itself");
+        gameOver = false; aiEnabled = false;
+        // checkmate through the REAL DoMove sequence (Fool's mate)
+        Stage3Fixture();
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        state = InitialState(); moveLog.clear(); undoStack.clear(); positionHistory.clear(); coordHistory.clear();
+        gameOver = false; settings.anim = false;
+        auto playMove = [&](int from, int to, int src) {
+            for (const Move& m : LegalMoves(state, state.wt)) if (m.from == from && m.to == to) { DoMove(m, false, src); return true; }
+            return false;
+        };
+        Check(playMove(53, 45, PAWN_SRC_PLAYER), "recorder: setup - f3 is legal"); // f2-f3
+        Check(playMove(12, 28, PAWN_SRC_SYSTEM), "recorder: setup - e5 is legal"); // e7-e5
+        Check(playMove(54, 38, PAWN_SRC_PLAYER), "recorder: setup - g4 is legal"); // g2-g4
+        Check(playMove(3, 39, PAWN_SRC_SYSTEM), "recorder: setup - Qh4 is legal"); // d8-h4, mate
+        Check(gameOver && gameResult == "0-1", "recorder: the mate settles through the real DoMove");
+        Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_lose") == 0, "recorder: the DoMove tail's finish note recorded it - no manual note was involved");
+        gameOver = false; aiEnabled = false; settings.anim = true;
+    }
+
+    // ---------- Stage 3: the recorder's slot lifecycle ----------
+    {
+        // a disabled arrival spends the slot
+        Stage3Fixture();
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        gameResult = "1-0"; gameOver = true; PawnNoteGameFinished(); gameOver = false;
+        g_Pawn.enabled = 0;
+        Tick(5000);
+        Check(!g_ResultSlotPending && !g_Dlg.active, "recorder: an arrival while he is off spends the slot, undelivered");
+        g_Pawn.enabled = 1;
+        Tick(6000);
+        Check(!g_Dlg.active, "recorder: the spent slot does not reappear when he returns");
+        // a protected arrival spends it too (the tour owns the stage)
+        Stage3Fixture();
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        gameResult = "0-1"; gameOver = true; PawnNoteGameFinished(); gameOver = false;
+        g_Pawn.tour = 1; g_Pawn.beat = 0; // the tour in progress at its first beat
+        Tick(5000);
+        Check(!g_ResultSlotPending && strcmp(DlgId(), "tut_start_game") == 0, "recorder: a protected arrival (the tour's line up) spends the slot - the protected dialogue is never displaced");
+        aiEnabled = false;
+        // the PGN transaction, through the REAL ParsePGN: a
+        // terminal import records nothing and disarms; a failed
+        // import restores the recorder whole
+        Stage3Fixture();
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        gameResult = "1-0"; gameOver = true; PawnNoteGameFinished(); gameOver = false; // the slot holds end_win
+        Check(ParsePGN("1. f3 e5 2. g4 Qh4# 0-1"), "recorder: setup - the mating PGN imports");
+        Check(!g_RecArmed && g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_win") == 0,
+              "recorder: a successful import disarms (a loaded game is never eligible), records nothing itself, and leaves the slot untouched");
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        PawnNoteQueenCapture(PAWN_SRC_SYSTEM, QUEEN); // a fact the failed import must restore
+        Check(!ParsePGN("1. e4 e5 2. Ke3"), "recorder: setup - an illegal move fails the import");
+        Check(g_RecArmed && g_RecQueenLost, "recorder: a failed import restores the recorder whole - armed state and queen fact alike");
+        gameResult = "1-0"; gameOver = true; PawnNoteGameFinished();
+        Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_queen_lost") == 0, "recorder: the restored recorder goes on to record the restored game");
+        gameOver = false; aiEnabled = false;
+        // flag-fall, through the REAL OnTimer: both clocks at
+        // zero in one tick record the final settled result, once
+        Stage3Fixture();
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        started = true; clocksOn = true; ui = UI_GAME; paused = false; reviewing = false; promoPending = false; gameOver = false;
+        state.wc = -1.0f; state.bc = -1.0f; state.wt = true;
+        OnTimer(g_timerGen);
+        Check(gameOver && gameResult == "1-0", "recorder: both flag checks ran - the second check's result is the settled one");
+        Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_win") == 0, "recorder: the clock-path note, after both checks, recorded that final result once");
+        started = false; clocksOn = false; gameOver = false; aiEnabled = false; ui = UI_MENU; menuPage = MenuPage::Main;
+    }
+
+    // ---------- Stage 3: the recorder's caller audit ----------
+    {
+        Stage3Fixture();
+        // the New Game page's own actions arm and disarm
+        menuPage = MenuPage::NewGame; newGameSel = 0;
+        MenuActivate(); // New Game vs AI
+        Check(ui == UI_GAME && g_RecArmed, "recorder audit: New Game vs AI (the menu action) arms the recorder");
+        ui = UI_MENU; menuPage = MenuPage::NewGame; newGameSel = 1;
+        MenuActivate(); // New Game 2P
+        Check(!g_RecArmed, "recorder audit: New Game 2P (the menu action) leaves it disarmed");
+        // StartGame itself carries no note: the test driver
+        // starts through it, so a direct call must not arm
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        StartGame(false);
+        Check(g_RecArmed && g_RecHumanWhite, "recorder audit: StartGame alone does not touch the recorder (the driver exclusion, by construction)");
+        // the pause menu's Restart re-snapshots the current mode
+        aiEnabled = true; aiPlaysWhite = true; paused = true; pauseSel = 4;
+        PauseActivate();
+        Check(g_RecArmed && !g_RecHumanWhite, "recorder audit: pause Restart arms with a fresh snapshot of the kept mode");
+        // the in-game keys: R restarts (and notes), N after a
+        // game, K's restarting branch only
+        ui = UI_GAME; aiEnabled = false;
+        OnKeyboard('r', 0, 0);
+        Check(!g_RecArmed, "recorder audit: R in a two-player game leaves it disarmed");
+        aiEnabled = true; aiPlaysWhite = false;
+        OnKeyboard('r', 0, 0);
+        Check(g_RecArmed && g_RecHumanWhite, "recorder audit: R against the AI re-arms with the current snapshot");
+        gameOver = true;
+        OnKeyboard('n', 0, 0);
+        Check(g_RecArmed && !gameOver, "recorder audit: N after a finished game restarts and re-arms");
+        started = false; aiEnabled = false;
+        OnKeyboard('k', 0, 0);
+        Check(!g_RecArmed, "recorder audit: K's restarting branch notes too - two-player stays disarmed");
+        ui = UI_MENU; menuPage = MenuPage::Main; aiEnabled = false; started = false; gameOver = false;
+    }
+
+    // ---------- Stage 3: the music observations ----------
+    {
+        // direct switches count at completion; the fifth is
+        // observed and delivered on Main; the threshold is
+        // one-shot per Guider session
+        Stage3Fixture();
+        Tick(1000); // arrival
+        MusicStepTrack(1); MusicStepTrack(1); MusicStepTrack(1); MusicStepTrack(1);
+        Check(g_MusSwitchCount == 4 && !g_Dlg.active, "music: four completed switches are counted, none remarked on");
+        MusicStepTrack(1); // the fifth completes
+        Check(g_MusSwitchCount == 5 && g_PendSwitch, "music: the fifth completion is observed (the threshold event pends)");
+        Tick(2000);
+        Check(strcmp(DlgId(), "menu_music_switch") == 0, "music: the fifth switch speaks menu_music_switch on Main");
+        PawnCompleteLine(2000); PawnDismissLine(2000);
+        MusicStepTrack(1); MusicStepTrack(1);
+        Tick(3000);
+        Check(strcmp(DlgId(), "menu_music_switch") != 0, "music: the threshold is one-shot - switches six and seven are silent");
+        // a deferred completion (credited through the poll's
+        // note) that lands off Main is processed, never presented
+        Stage3Fixture();
+        Tick(1000);
+        MusicStepTrack(1); MusicStepTrack(1); MusicStepTrack(1); MusicStepTrack(1);
+        MusPollResult pr; pr.manualTo = (MusicActiveTrack() + 1) % MusicTrackCount();
+        PawnNoteMusicPoll(pr); // the fifth switch completes HERE, deferred (the Windows path's shape; the note is the seam)
+        Check(g_MusSwitchCount == 5 && g_PendSwitch, "music: a deferred completion is credited exactly like a direct one");
+        ui = UI_GAME; Tick(3000); // the first tick after completion is off Main
+        Check(!g_Dlg.active && g_AmbientLastMs == 3000, "music: off Main, the event is processed (the cooldown step runs) but never presented");
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(3100);
+        Check(strcmp(DlgId(), "menu_music_switch") != 0, "music: the off-Main event is not replayed on arrival");
+        // the fifth switch completing while he is off passes
+        // unobserved and unqueued - and the one-shot is spent
+        Stage3Fixture();
+        Tick(1000);
+        MusicStepTrack(1); MusicStepTrack(1); MusicStepTrack(1); MusicStepTrack(1);
+        g_Pawn.enabled = 0;
+        MusicStepTrack(1);
+        Check(g_MusSwitchCount == 5 && g_MusSwitchSpent && !g_PendSwitch, "music: bookkeeping advances while he is off (the counter tracks), but the moment passes unobserved");
+        g_Pawn.enabled = 1;
+        MusicStepTrack(1);
+        Tick(2000);
+        Check(strcmp(DlgId(), "menu_music_switch") != 0, "music: re-enabling does not replay the spent threshold");
+        // the loop reaction: a rotation to an already-heard
+        // track, observed only on Main
+        Stage3Fixture();
+        Tick(1000); // the heard-set was seeded at the reset with the active track
+        int t0 = MusicActiveTrack();
+        MusPollResult rot; rot.rotatedTo = t0;
+        PawnNoteMusicPoll(rot);
+        Check(g_PendLoop, "music: a rotation to the seeded (already-heard) track is observed on Main");
+        Tick(1500);
+        Check(strcmp(DlgId(), "menu_music_loop") == 0, "music: the loop rotation speaks menu_music_loop");
+        PawnCompleteLine(1500); PawnDismissLine(1500);
+        // an unheard destination is bookkeeping only - until it
+        // has been heard, when a later rotation to it counts
+        ui = UI_GAME; Tick(1600);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(47000); // a new visit, past the first loop line's ambient cooldown
+        int t1 = (t0 + 2) % MusicTrackCount();
+        MusPollResult rot2; rot2.rotatedTo = t1;
+        PawnNoteMusicPoll(rot2);
+        Check(!g_PendLoop && g_Heard[t1], "music: a rotation to an unheard track is not observed - but the heard-set learns it (bookkeeping on every page)");
+        PawnNoteMusicPoll(rot2);
+        Tick(47500);
+        Check(strcmp(DlgId(), "menu_music_loop") == 0, "music: the same destination, now heard, is observed - the first rotation spent no budget");
+        PawnCompleteLine(47500); PawnDismissLine(47500);
+        // a rotation landing off Main is never presented and
+        // never replayed - its bookkeeping still lands
+        Stage3Fixture();
+        Tick(1000);
+        int tc = MusicActiveTrack();
+        ui = UI_GAME;
+        MusPollResult rot3; rot3.rotatedTo = tc;
+        PawnNoteMusicPoll(rot3);
+        Check(!g_PendLoop, "music: a rotation landing off Main is not observed");
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(2000);
+        Check(strcmp(DlgId(), "menu_music_loop") != 0, "music: nor is it replayed on arrival");
+        // inside one poll outcome, the manual completion is
+        // credited before the rotation is observed (the order
+        // shows at processing: the switch delivers, the loop is
+        // consumed behind it)
+        Stage3Fixture();
+        Tick(1000);
+        MusicStepTrack(1); MusicStepTrack(1); MusicStepTrack(1); MusicStepTrack(1);
+        MusPollResult both; both.manualTo = (MusicActiveTrack() + 1) % MusicTrackCount(); both.rotatedTo = MusicActiveTrack();
+        PawnNoteMusicPoll(both);
+        Check(g_PendSwitch && g_PendLoop, "music: one poll outcome can carry both - the manual completion credited first, the rotation observed after");
+        Tick(2000);
+        Check(strcmp(DlgId(), "menu_music_switch") == 0, "music: at processing the switch is delivered before the loop (which the advanced timestamp then blocks)");
+        PawnCompleteLine(2000); PawnDismissLine(2000);
+        // Reset reseeds the heard-set with the then-active track
+        Stage3Fixture();
+        Tick(1000);
+        int before = MusicActiveTrack();
+        MusicStepTrack(1); // the set now holds both tracks
+        PawnRuntimeClear();
+        Check(g_Heard[MusicActiveTrack()] && !g_Heard[before], "music: Reset clears the heard-set and reseeds it with the then-active track");
+    }
+
+    // ---------- Stage 3: the family reactions ----------
+    {
+        // the potato: quality set to its minimum, outside the
+        // guide, once per session - presenting through the
+        // transient family path
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_GRAPHICS; Tick(1000); // the family visit begins
+        settings.quality = 2; graphicsSel = 3;
+        GraphicsAdjust(-1); // 2 -> 1: not the minimum
+        Check(!g_FamReact.active && !g_Dlg.active, "family: quality above the minimum is not the potato");
+        GraphicsAdjust(-1); // 1 -> 0: the minimum
+        Check(g_FamReact.active && g_FamReact.homePage == UI_GRAPHICS && strcmp(DlgId(), "guide_potato") == 0,
+              "family: setting quality to its minimum presents the potato (the guide's own line, through the reaction's state)");
+        Check(PawnFamilyPresent(), "family: a presenting reaction is presence on its home page (section 9.6 rule 3)");
+        DismissViaClicks(); Tick(1100);
+        Check(!g_FamReact.active, "family: once the reaction's line is dismissed, its presenting state is over");
+        settings.quality = 2;
+        GraphicsAdjust(-1); GraphicsAdjust(-1); // to the minimum again
+        Check(!g_FamReact.active && strcmp(DlgId(), "guide_potato") != 0, "family: the potato is once per session");
+        // during the guide, the same act belongs to chapter 4 -
+        // the reaction never presents
+        GuideFixture(4);
+        winW = 700; winH = 700;
+        ui = UI_GRAPHICS; Tick(1000);
+        settings.quality = 2; graphicsSel = 3;
+        GraphicsAdjust(-1); GraphicsAdjust(-1);
+        Check(!g_FamReact.active, "family: while the guide runs, the potato reaction does not present (chapter 4 owns the ground)");
+        // the Rich reaction requires Rich actually active, not
+        // merely requested: in this suite Rich never initialises
+        // (richOK is rich.cpp's own static, set only by the full
+        // asset init the suite deliberately never runs), so the
+        // toggle is a request the reaction must refuse - and
+        // refuse WITHOUT spending its session budget. (The
+        // active-Rich positive path is verified by construction
+        // - the note gates on the renderer's own RichActive() -
+        // and by the owner's playthrough; see the build log.)
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_GRAPHICS; Tick(1000);
+        settings.rich = false; graphicsSel = 10;
+        GraphicsAdjust(1); // toggle Rich on (requested)
+        Check(settings.rich && !g_FamReact.active && !g_RichSeen, "family: Rich requested but not active fires nothing and spends nothing (decision D5)");
+        GraphicsAdjust(1); GraphicsAdjust(1); // off, on again
+        Check(!g_FamReact.active && !g_RichSeen, "family: repeated requests while Rich cannot take still spend nothing");
+        ui = UI_MENU; menuPage = MenuPage::Main;
+    }
+
+    // ---------- Stage 3: the focus reactions ----------
+    {
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        PawnNoteSettingsFocus(UI_SETTINGS, 5);
+        Tick(1100);
+        PawnNoteSettingsFocus(UI_SETTINGS, 6); // the off switch's row
+        Check(g_FamReact.active && g_FamReact.homePage == UI_SETTINGS && strcmp(DlgId(), "guide_offswitch") == 0,
+              "focus: focusing the off row presents the off-switch reaction (the chapter's line, the reaction's state)");
+        DismissViaClicks(); Tick(1200);
+        PawnNoteSettingsFocus(UI_SETTINGS, 5); PawnNoteSettingsFocus(UI_SETTINGS, 6);
+        Check(!g_FamReact.active, "focus: the off reaction is once per family visit - a second focus in the visit is silent");
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(2000);
+        ui = UI_SETTINGS; Tick(2100); // a new family visit
+        PawnNoteSettingsFocus(UI_SETTINGS, 5); PawnNoteSettingsFocus(UI_SETTINGS, 6);
+        Check(g_FamReact.active && strcmp(DlgId(), "guide_offswitch") == 0, "focus: a new family visit re-arms the budget");
+        DismissViaClicks(); Tick(2200);
+        // while he is off, a focus is neither observed nor spent
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        g_Pawn.enabled = 0;
+        PawnNoteSettingsFocus(UI_SETTINGS, 5); PawnNoteSettingsFocus(UI_SETTINGS, 6);
+        Check(!g_FamReact.active && g_FamilyAmbientVisit[AMBF_OFF] != g_FamilyVisit, "focus: a focus while he is off is neither observed nor budget-consumed (section 11 iii)");
+        g_Pawn.enabled = 1;
+        PawnNoteSettingsFocus(UI_SETTINGS, 5); PawnNoteSettingsFocus(UI_SETTINGS, 6);
+        Check(g_FamReact.active && strcmp(DlgId(), "guide_offswitch") == 0, "focus: focusing the row again after re-enabling fires normally");
+        DismissViaClicks(); Tick(1200);
+        // the Reset row: a dual membership - the guide's primary
+        // target is untouched, the sibling carries the reaction
+        Check(PawnTargetForRow(UI_SETTINGS, 7) == PGT_GUIDE_HIS_ROWS && PawnTarget2ForRow(UI_SETTINGS, 7) == PGT_GUIDE_RESET,
+              "focus: the Reset row's dual membership - PGT_GUIDE_HIS_ROWS primary (the guide's), PGT_GUIDE_RESET alongside (Stage 3's)");
+        Check(PawnTarget2ForRow(UI_SETTINGS, 6) == PGT_NONE && PawnTarget2ForRow(UI_GRAPHICS, 7) == PGT_NONE,
+              "focus: no other row carries a second target");
+        PawnNoteSettingsFocus(UI_SETTINGS, 5); PawnNoteSettingsFocus(UI_SETTINGS, 7);
+        Check(g_FamReact.active && strcmp(DlgId(), "react_reset") == 0, "focus: focusing the Reset row presents react_reset");
+        DismissViaClicks(); Tick(1300);
+        // the chapter is unbroken by the dual membership: with
+        // the guide at chapter 8, the same focus speaks the
+        // chapter, not the reaction
+        GuideFixture(8);
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        PawnNoteSettingsFocus(UI_SETTINGS, 7); Tick(1200);
+        Check(strcmp(DlgId(), "guide_his_rows") == 0 && !g_FamReact.active, "focus: with the guide at chapter 8, focusing the Reset row speaks the chapter - the reaction stays out of the guide's way");
+        PawnDialogueStop();
+        // the collapsed layout spends the budget without
+        // delivery, and resizing does not resurrect the row
+        Stage3Fixture();
+        winW = 200; winH = 700; // the collapsed family size (Stage 2's chapters establish it)
+        ui = UI_SETTINGS; Tick(1000);
+        PawnNoteSettingsFocus(UI_SETTINGS, 5); PawnNoteSettingsFocus(UI_SETTINGS, 6);
+        Check(!g_Dlg.active && !g_FamReact.active && g_FamilyAmbientVisit[AMBF_OFF] == g_FamilyVisit,
+              "focus: at a collapsed size the focus is still observed and the budget spent, undelivered (ChatGPT's Stage 3 ruling)");
+        winW = 700;
+        PawnNoteSettingsFocus(UI_SETTINGS, 5); PawnNoteSettingsFocus(UI_SETTINGS, 6);
+        Check(!g_FamReact.active, "focus: resizing afterwards does not resurrect the spent reaction on the still-focused row");
+        winW = 700; winH = 700;
+    }
+
+    // ---------- Stage 3: the family reaction's page discipline ----------
+    {
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        PawnNoteSettingsFocus(UI_SETTINGS, 5); PawnNoteSettingsFocus(UI_SETTINGS, 6); // the off reaction, on Settings
+        Check(g_FamReact.active, "hop: setup - the reaction is presenting on Settings");
+        DrawOnce();
+        Check(g_BubShownValid, "hop: setup - its bubble is drawn at home");
+        float bx = (g_BubShown[0] + g_BubShown[2]) / 2, by = (g_BubShown[1] + g_BubShown[3]) / 2;
+        ui = UI_GRAPHICS; // the hop, with NO tick in between
+        DrawOnce();
+        Check(!g_BubShownValid, "hop: off its home page the reaction draws no bubble (the draw clears the shown state)");
+        Check(!PawnClickAt(bx, by), "hop: the stale bubble geometry answers no click on the wrong page");
+        Tick(2000); // the tick finds it away from home
+        Check(!g_FamReact.active && !g_Dlg.active, "hop: the tick stops and discards it - never suspended, never resumed");
+        ui = UI_SETTINGS; Tick(2100);
+        Check(!g_Dlg.active, "hop: returning home does not resurrect it (its budget stays spent)");
+    }
+
+    // ---------- Stage 3: the fiddle pair ----------
+    {
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000); // the family visit begins
+        settingsSel = 0; settings.musicVol = 50;
+        SettingsAdjust(1); SettingsAdjust(1); SettingsAdjust(1); SettingsAdjust(1);
+        Check(g_FiddleCount == 4 && !g_FamReact.active, "fiddle: four value changes in a visit are counted, unremarked");
+        SettingsAdjust(1); // the fifth
+        Check(g_FamReact.active && strcmp(DlgId(), "menu_settings_fiddle") == 0 && g_FamReact.homePage == UI_SETTINGS,
+              "fiddle: the fifth value-changing adjustment presents menu_settings_fiddle on the page of observation");
+        DismissViaClicks(); Tick(1100);
+        // a clamped no-op never counts; a Guider row never counts
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        settingsSel = 0; settings.musicVol = 50;
+        SettingsAdjust(1); SettingsAdjust(1); SettingsAdjust(1); SettingsAdjust(1); // four real changes
+        settings.musicVol = 100;
+        SettingsAdjust(1); // clamped at the top: no change, no count
+        Check(g_FiddleCount == 4, "fiddle: a clamped no-op adjustment never counts (decision D1)");
+        settingsSel = 8; // the Guider's tour row: arrows never reach the value path
+        SettingsAdjust(1); SettingsAdjust(1); SettingsAdjust(1);
+        Check(g_FiddleCount == 4, "fiddle: Guider-row adjustments never count");
+        settingsSel = 1; settings.sfxVol = 50; SettingsAdjust(1); // the fifth real change (Effects volume)
+        Check(g_FamReact.active && strcmp(DlgId(), "menu_settings_fiddle") == 0, "fiddle: the count resumes where it left off - the fifth real change fires");
+        DismissViaClicks(); Tick(1100);
+        // a preset step counts ONCE, though it moves many fields
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_GRAPHICS; Tick(1000);
+        ApplyPreset(0); // the Low bundle, as the starting point
+        graphicsSel = 0;
+        int beforeCount = g_FiddleCount;
+        GraphicsAdjust(1); // Low -> Medium: several fields move
+        Check(g_FiddleCount == beforeCount + 1, "fiddle: a preset change counts once, however many fields it moves (decision D1)");
+        // a resolution change counts at its COMMIT: the ladder
+        // step applies and commits in the windowed path; a
+        // no-move step (dir 0 onto the same rung) commits nothing
+        graphicsSel = 8; settings.fullscreen = 0; settings.resw = 1280; settings.resh = 720;
+        GraphicsAdjust(1); // 1280x720 -> 1366x768, applied + saved by ResApplyChoice
+        Check(g_FiddleCount == beforeCount + 2 && settings.resw == 1366, "fiddle: a committed resolution change counts (at the commit, through main.cpp's note)");
+        GraphicsAdjust(0); // the same rung again: no change, no commit, no count
+        Check(g_FiddleCount == beforeCount + 2, "fiddle: a resolution step that changes nothing counts nothing");
+        // the counter is the FAMILY visit's, not the page's:
+        // changes continue across a Settings<->Graphics hop
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        settingsSel = 0; settings.musicVol = 50;
+        SettingsAdjust(1); SettingsAdjust(1); SettingsAdjust(1); // three on Settings
+        ui = UI_GRAPHICS; Tick(1100); // the hop: the same visit
+        graphicsSel = 1; // Piece shadows
+        GraphicsAdjust(1); GraphicsAdjust(1); // two more: the fifth lands on Graphics
+        Check(g_FamReact.active && g_FamReact.homePage == UI_GRAPHICS && strcmp(DlgId(), "menu_settings_fiddle") == 0,
+              "fiddle: the count is per family visit - a page hop neither resets it nor moves the reaction's home from the page of observation");
+        DismissViaClicks(); Tick(1200);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(2000);
+        ui = UI_SETTINGS; Tick(2100); // a new family visit
+        settingsSel = 0;
+        SettingsAdjust(1); SettingsAdjust(1); SettingsAdjust(1);
+        Check(g_FiddleCount == 3 && !g_FamReact.active, "fiddle: leaving the family ends the visit - the counter restarts");
+    }
+
+    // ---------- Stage 3: the again chain (decision D2) ----------
+    {
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        auto fiveChanges = [&]() { settingsSel = 0; for (int i = 0; i < 5; i++) SettingsAdjust(1); };
+        ui = UI_SETTINGS; Tick(1000);
+        settings.musicVol = 10;
+        fiveChanges(); // visit 1 reaches the threshold
+        Check(strcmp(DlgId(), "menu_settings_fiddle") == 0, "again: the first qualifying visit hears the fiddle line");
+        DismissViaClicks(); Tick(1100);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(2000);
+        ui = UI_SETTINGS; Tick(47000); // visit 2 (past the ambient cooldown)
+        settings.musicVol = 10;
+        fiveChanges();
+        Check(strcmp(DlgId(), "menu_settings_again") == 0, "again: a second consecutive qualifying visit hears menu_settings_again instead");
+        DismissViaClicks(); Tick(47100);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(48000);
+        ui = UI_SETTINGS; Tick(49000); // visit 3: below the threshold - the chain breaks
+        settingsSel = 0; SettingsAdjust(1); SettingsAdjust(1);
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(50000);
+        ui = UI_SETTINGS; Tick(94000); // visit 4
+        settings.musicVol = 10;
+        fiveChanges();
+        Check(strcmp(DlgId(), "menu_settings_fiddle") == 0, "again: a below-threshold visit breaks the chain - the fiddle line returns");
+        DismissViaClicks(); Tick(94100);
+        // a first visit whose delivery was cooldown-blocked
+        // still qualifies the chain (reaching, not delivery)
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        g_AmbientLastMs = 1000; // a recent ambient line: this visit's delivery will be blocked
+        settingsSel = 0; settings.musicVol = 10;
+        fiveChanges();
+        Check(!g_FamReact.active && g_FiddleThisQualified, "again: a cooldown-blocked first visit still REACHED the threshold (the chain reads reaching, decision D2)");
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(2000);
+        ui = UI_SETTINGS; Tick(47000); // visit 2, the cooldown long past
+        settings.musicVol = 10;
+        fiveChanges();
+        Check(strcmp(DlgId(), "menu_settings_again") == 0, "again: the blocked first visit still arms the again for the second");
+        DismissViaClicks(); Tick(47100);
+    }
+
+    // ---------- Stage 3: Reset completeness ----------
+    {
+        Stage3Fixture();
+        // dirty every piece of Stage 3 runtime: a pending slot,
+        // an armed recorder, switch counts, a spent session latch
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        gameResult = "1-0"; gameOver = true; PawnNoteGameFinished(); gameOver = false;
+        Tick(1000); // the arrival presents the result (and stamps the day)
+        PawnCompleteLine(1000); PawnDismissLine(1000);
+        MusicStepTrack(1); MusicStepTrack(1); MusicStepTrack(1);
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        gameResult = "0-1"; gameOver = true; PawnNoteGameFinished(); gameOver = false; // a second slot, pending
+        Check(g_ResultSlotPending && g_MusSwitchCount == 3 && g_Pawn.stats != 0, "reset: setup - the Stage 3 runtime is dirty");
+        g_Pawn.resetArmed = 1;
+        Check(PawnResetConsume(), "reset: the consumer runs");
+        Check(g_Pawn.stats == 0 && !g_ResultSlotPending && !g_RecArmed && g_MusSwitchCount == 0,
+              "reset: the day stamp, the result slot, the recorder and the session counters all clear (section 9 constraint 2)");
+        Check(FileContains("pawnguide=0") && FileContains("pawnstats=0"), "reset: the saved record is the complete reset state");
+        // and the machinery is genuinely initial, not just zeroed
+        // flags: the idle budget is fresh, the switch threshold
+        // is re-armed. (The accepted state is restored by direct
+        // writes BEFORE the first post-reset tick, so no
+        // onboarding flow ever starts in between.)
+        g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1; g_Pawn.lang = 0; g_Pawn.guide = (3 << PAWN_GUIDE_OFFER_SHIFT);
+        SaveSettings();
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(7000); // the arrival
+        Tick(7000 + 46000);
+        Check(strcmp(DlgId(), "menu_idle_long") == 0, "reset: the visit budgets are initial - the idle reaction can fire again");
+        PawnCompleteLine(53000); PawnDismissLine(53000);
+        MusicStepTrack(1); MusicStepTrack(1); MusicStepTrack(1); MusicStepTrack(1);
+        Check(g_MusSwitchCount == 4, "reset: the switch counter restarted from zero");
+        MusicStepTrack(1);
+        Tick(98000); // past the idle line's ambient cooldown
+        Check(strcmp(DlgId(), "menu_music_switch") == 0, "reset: the fifth-switch threshold is re-armed in the new Guider session");
+        aiEnabled = false;
+    }
+
+    // ---------- Stage 3 fix round: the loop budget's visit (P1) ----------
+    {
+        // a rotation observed on the FIRST poll after an
+        // arrival belongs to the incoming visit: the poll runs
+        // before the tick that increments the visit, and
+        // charging the budget to the previous visit let a
+        // second qualifying rotation pass the once-per-visit
+        // check again inside the same visit
+        Stage3Fixture();
+        Tick(1000); // visit 1 established
+        ui = UI_GAME; Tick(2000); // away
+        ui = UI_MENU; menuPage = MenuPage::Main; // back - no tick yet: the arrival is still pending
+        MusPollResult rot; rot.rotatedTo = MusicActiveTrack(); // the seeded track: heard by construction
+        PawnNoteMusicPoll(rot); // the first callback after the arrival
+        Check(g_PendLoop, "loop visit: the pre-tick rotation is observed");
+        Tick(3000); // the arrival tick: the new visit begins and processes it
+        Check(strcmp(DlgId(), "menu_music_loop") == 0, "loop visit: the rotation delivers in the visit it arrived in");
+        PawnCompleteLine(3000); PawnDismissLine(3000);
+        MusPollResult rot2; rot2.rotatedTo = MusicActiveTrack();
+        PawnNoteMusicPoll(rot2); // a second qualifying rotation, still the same visit
+        Check(!g_PendLoop, "loop visit: the same visit cannot be charged twice - the second rotation is not observed");
+        Tick(49000); // past the ambient cooldown, still the same visit
+        Check(strcmp(DlgId(), "menu_music_loop") != 0, "loop visit: and it does not fire later in the visit either");
+    }
+
+    // ---------- Stage 3 fix round: End guide vs a presenting reaction (P2) ----------
+    {
+        // a reused-ID family reaction is presenting when the
+        // guide is ended: it must be stopped by its OWN state
+        // before the generic guide teardown, whose line-ID
+        // prefix test would otherwise catch its line and leave
+        // the reaction state standing
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        PawnNoteSettingsFocus(UI_SETTINGS, 5); PawnNoteSettingsFocus(UI_SETTINGS, 6); // the off reaction, reusing the guide_offswitch line
+        Check(g_FamReact.active && strcmp(DlgId(), "guide_offswitch") == 0, "end react: setup - the reaction is presenting the reused line");
+        PawnGuideWrite(1, 0, false); SaveSettings(); // the guide is now In progress; its End is the action under test
+        g_GuideRowEndArmed = true;
+        PawnSettingsRowActivate(9); // End guide
+        Check(PawnGuideState() == 3 && !g_Dlg.active, "end react: End guide lands on Ended and the line stops");
+        Check(!g_FamReact.active, "end react: the reaction was stopped by its own state first - no stale reaction state survives the End");
+        winW = 700; winH = 700;
+    }
+
+    // ---------- Stage 3 fix round: a resolution commit behind a failed save (P2) ----------
+    {
+        // the non-Windows fullscreen path: a changed
+        // resolution whose save FAILS committed nothing, so
+        // the fiddle count must not move (the windowed path
+        // and the confirmation transaction already gate on
+        // their saves; this branch did not)
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_GRAPHICS; Tick(1000); // the family visit begins
+        fullscreenOn = true; settings.fullscreen = 1; settings.resw = 1280; settings.resh = 720;
+        int before = g_FiddleCount;
+        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); } // the suite's save-failure seam: the temp name is squatted
+        ResApplyChoice(1366, 768); // the dimensions change, the save fails
+        Check(g_FiddleCount == before, "res save: a changed resolution behind a FAILED save counts no family adjustment");
+        Check(settings.resw == 1280 && settings.resh == 720, "res save: a FAILED save also rolls the preference back - the attempted values do not stay live in memory for a later, unrelated save to persist (rollback fix)");
+        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        ResApplyChoice(1600, 900); // the dimensions change, the save lands
+        Check(g_FiddleCount == before + 1, "res save: the same change behind a successful save counts exactly one");
+        Check(settings.resw == 1600 && settings.resh == 900, "res save: a successful save leaves the new values standing");
+        fullscreenOn = false; settings.fullscreen = 0;
+    }
+
+    // ---------- Stage 3 fix round: the Quit dwell resets at the change (P2) ----------
+    {
+        // the dwell is reset by the selection-change paths,
+        // not by the tick's sampling: a move away from Quit
+        // and back BETWEEN two ticks restarts it, where the
+        // sampled reset saw Quit at both ticks and kept the
+        // stale timestamp alive
+        Stage3Fixture();
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Tick(1000); // the arrival
+        mainMenuSel = 6; // Quit
+        Tick(2000); // the dwell begins
+        Check(g_QuitSinceMs == 2000, "quit dwell: setup - the dwell is running");
+        lastTickMs = glutGet(GLUT_ELAPSED_TIME); // keep KickTimer from firing a stray real-time tick inside the key handler
+        OnSpecial(GLUT_KEY_UP, 0, 0); // away from Quit, between ticks
+        lastTickMs = glutGet(GLUT_ELAPSED_TIME);
+        OnSpecial(GLUT_KEY_DOWN, 0, 0); // and back, still between ticks
+        Check(mainMenuSel == 6 && g_QuitSinceMs == -1, "quit dwell: the change itself reset the dwell, before any tick sampled it");
+        Tick(8000); // the OLD dwell would have completed here (2000 + 6000)
+        Check(strcmp(DlgId(), "menu_quit_hover") != 0 && g_QuitSinceMs == 8000, "quit dwell: no fire from the stale timestamp - the dwell restarted at this tick");
+        Tick(14000); // the restarted dwell completes
+        Check(strcmp(DlgId(), "menu_quit_hover") == 0, "quit dwell: the restarted dwell still fires, 6 s after the restart");
+        mainMenuSel = 0;
     }
 
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);

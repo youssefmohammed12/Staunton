@@ -27,8 +27,7 @@ static const int PAWN_DUCK_DOWN_MS = 150;    // envelope: time to reach the dept
 static const int PAWN_DUCK_HOLD_MS = 250;    // envelope: hold after delivery ends, before release
 static const int PAWN_DUCK_UP_MS = 375;      // envelope: time back to full volume
 static const int PAWN_DUCK_RETRY_MS = 100;   // a refused live-volume application is retried no more often than this
-static const int PAWN_IDLE_SPEAK_MS = 45000; // menu idle before menu_idle_long may fire
-static const int PAWN_IDLE_COOLDOWN_MS = 120000; // and at most once per this span (plus once per visit)
+static const int PAWN_IDLE_SPEAK_MS = 45000; // menu idle before menu_idle_long is observed (Stage 3: the old per-key 120 s cooldown is replaced outright by the one global 45 s ambient cooldown - PAWN_AMBIENT_COOLDOWN_MS below)
 static const int PAWN_DOZE_MS = 20000;       // idle before the silent doze pose
 static const int PAWN_POKE_COOLDOWN_MS = 1200;
 static const int PAWN_RESET_CONFIRM_MS = 4000; // the Settings reset's quick-confirmation window
@@ -135,6 +134,26 @@ static const PawnLineDef kPawnLines[] = {
     { "poke_3",          MOOD_SMUG,    "Okay, that's three. I am telling the king about this." },
     { "off_back",        MOOD_SMUG,    "I'm back! Did you miss me? Don't answer that. I already know." },
     { "menu_idle_long",  MOOD_FLAT,    "Take your time. I'm a pawn. Standing still is my entire profession." },
+    // Phase 3, Stage 3: the menu reactions, the game-end lines,
+    // the change reactions and the developer joke. The wording is
+    // the Line Library's, verbatim (the owner's copy approval is
+    // his own gate); the potato and off-switch reactions REUSE the
+    // guide's chapter lines above (guide_potato / guide_offswitch)
+    // rather than duplicating their text here.
+    { "menu_settings_fiddle", MOOD_FLAT,    "Stop changing the settings too much, you will crash the game." },
+    { "menu_settings_again",  MOOD_WOUNDED, "You again. He is going to catch you messing with the settings, you know." },
+    { "menu_music_switch",    MOOD_SMUG,    "We have five songs. You've heard all of them. Twice. I counted." },
+    { "menu_music_loop",      MOOD_SMUG,    "This song again. We've been here before. I remember. I remember everything." },
+    { "menu_return",          MOOD_SMUG,    "You're back. The board missed you. I kept it warm. Pawns are excellent at sitting on things." },
+    { "menu_quit_hover",      MOOD_WOUNDED, "Leaving already? Fine. I'll guard the board. Nothing can get past me. Except, historically, everything." },
+    { "end_win",              MOOD_SMUG,    "You won. I take partial credit. I was here the whole time, being supportive. Silently. From the menu." },
+    { "end_lose",             MOOD_WOUNDED, "You lost. Shake it off. Even the king falls sometimes. Usually because nobody protected him. Not naming names." },
+    { "end_draw",             MOOD_FLAT,    "A draw. Nobody won. Philosophically, that's the most chess outcome possible." },
+    { "end_resign_fast",      MOOD_SMUG,    "That was fast. I've seen longer loading screens." },
+    { "end_queen_lost",       MOOD_WOUNDED, "You lost your queen. I saw it happen. I said nothing. I am a pawn; intervention is above my rank." },
+    { "dev_bugs_chapters",    MOOD_WOUNDED, "Somewhere there is a list of my bugs. It has chapters." },
+    { "react_rich",           MOOD_SMUG,    "Oh, we are fancy now. Hold on, let me stand straighter." },
+    { "react_reset",          MOOD_WOUNDED, "That one makes me forget everything. The tour, the jokes, you. Especially you. No hard feelings. I will not remember having them." },
 };
 static const int kPawnLineCount = (int)(sizeof(kPawnLines) / sizeof(kPawnLines[0]));
 
@@ -422,7 +441,6 @@ enum PawnTrigger { TRIG_POKE = 1, TRIG_OFF_BACK = 2, TRIG_IDLE_LONG = 3 };
 struct PawnReactionDef { int trigger; const char* lineId; int priority; int cooldownMs; bool oncePerVisit; };
 static const PawnReactionDef kReactions[] = {
     { TRIG_OFF_BACK,  "off_back",       PRIO_OFFBACK, 0,                    false },
-    { TRIG_IDLE_LONG, "menu_idle_long", PRIO_IDLE,    PAWN_IDLE_COOLDOWN_MS, true  },
 };
 static int g_LastReactionMs[4] = { -100000, -100000, -100000, -100000 }; // by trigger
 static int g_ReactionVisit[4] = { -1, -1, -1, -1 };                     // visit of last firing (once-per-visit rules)
@@ -441,6 +459,87 @@ static bool PawnPostReaction(int trigger, int source, int nowMs, int visit) {
     g_ReactionVisit[trigger] = visit;
     return true;
 }
+
+// ------------------- Stage 3: the ambient budget system -------------------
+// Every Stage 3 AMBIENT reaction (the menu reactions and the
+// fiddle pair) is governed by ONE system, and the vocabulary is
+// exact: an event is OBSERVED when its condition becomes true
+// (only while consent is accepted and he is enabled - §2 item 9);
+// observing CONSUMES it (its budget is spent, once, at that
+// moment, whatever happens next); the consumed events of a tick
+// are then PROCESSED in the brief's fixed order - processing
+// checks the ONE global 45 s cooldown, and a processing that the
+// cooldown permits ADVANCES the global timestamp immediately,
+// whether or not any line is then delivered; DELIVERY is
+// attempted only into a free stage and is discarded, never
+// queued, when the stage is busy, the result owns the visit, or
+// the surface cannot hold him. A blocked event is spent, not
+// deferred; a permitted-but-undelivered one has still advanced
+// the timestamp. The §4 action/focus reactions are NOT ambient:
+// they keep their own budgets and never touch this timestamp.
+static const int PAWN_AMBIENT_COOLDOWN_MS = 45000; // the one global ambient cooldown (Stage 3 §2 item 1); the idle THRESHOLD below stays 45 s and is a different number that happens to match
+static const int PAWN_QUIT_DWELL_MS = 6000;        // the Quit dwell before menu_quit_hover is observed (Stage 3, decision D4)
+static const int PAWN_FIDDLE_THRESHOLD = 5;        // value-changing adjustments per family visit that observe the fiddle event (Stage 3, decision D1)
+static int g_AmbientLastMs = -1000000;             // when the last ambient processing was permitted (any key); starts long ago
+// Per-key visit budgets, consumed at observation: Main-visit keys
+// store g_Visit, family-visit keys store g_FamilyVisit.
+enum { AMBK_QUIT = 0, AMBK_IDLE = 1, AMBK_LOOP = 2 };
+static int g_MainAmbientVisit[3] = { -1, -1, -1 };
+enum { AMBF_FIDDLE = 0, AMBF_OFF = 1, AMBF_RESET = 2 };
+static int g_FamilyAmbientVisit[3] = { -1, -1, -1 };
+// Pending Main observations awaiting the tick's ordered ambient
+// processing (latched at the arrival step, or by the music notes).
+static bool g_PendReturn = false; // menu_return, latched at arrival step 2(b)
+static bool g_PendJoke = false;   // dev_bugs_chapters, observed at arrival step 2(d); its BUGS_SPENT bit is already set
+static bool g_PendSwitch = false; // the fifth-switch threshold event, observed at the switch's completion
+static bool g_PendLoop = false;   // a loop rotation observed on Main; its visit budget is already spent
+static int g_QuitSinceMs = -1;    // the current continuous Quit dwell began (Main only; -1 = not dwelling)
+// The game-end result's visit veto (§5.3 step 5): the visit a
+// presented result owns admits no ambient delivery, though the
+// events are still observed, consumed and cooldown-processed.
+static int g_ResultVetoVisit = -1;
+// The family reactions' presenting state (§9.6): identity by
+// STATE, never by line ID - two reactions reuse guide chapter
+// line IDs (guide_potato, guide_offswitch), and no guide
+// consumer may ever mistake one for a chapter. (The functions
+// that run this state live with the family layout section,
+// below; the state itself is declared here because the tick and
+// the runtime clear consult it.)
+struct PawnFamilyReactionState {
+    bool active = false;
+    const char* lineId = nullptr; // the line the state owns (a table pointer, compared by identity with the dialogue's)
+    int homePage = 0;             // UI_SETTINGS or UI_GRAPHICS: the page of observation
+};
+static PawnFamilyReactionState g_FamReact;
+// The fiddle counter and the again-chain carrier (decision D2:
+// session-only, in-memory; a below-threshold visit breaks the
+// chain, a period with no family visit does not).
+static int g_FiddleCount = 0;          // value-changing adjustments in the current family visit
+static int g_FiddleVisitSeen = 0;      // the family visit the counter belongs to
+static bool g_FiddleThisQualified = false; // the current (or most recent) family visit reached the threshold
+static bool g_FiddlePrevQualified = false; // the family visit before it did
+// The §4 session budgets: once per session each.
+static bool g_PotatoSeen = false;
+static bool g_RichSeen = false;
+// The music bookkeeping (§3): the session switch counter, its
+// one-shot latch, and the heard-set. Bookkeeping advances even
+// while he is off (§2 item 9); observation never does.
+static int g_MusSwitchCount = 0;
+static bool g_MusSwitchSpent = false;
+static bool g_Heard[16] = {};     // tracks are indices into audio.cpp's table (5 today); sized generously
+static bool g_HeardInit = false;
+static void PawnHeardSeed() {
+    for (int i = 0; i < 16; i++) g_Heard[i] = false;
+    int t = MusicActiveTrack();
+    if (t >= 0 && t < 16) g_Heard[t] = true; // the track playing when the set is created counts as heard
+    g_HeardInit = true;
+}
+static void PawnHeardAdd(int track) { if (track >= 0 && track < 16) g_Heard[track] = true; }
+// The ambient gate (§2 item 9): observation and budget
+// consumption require consent accepted AND the Guider enabled.
+static bool PawnAmbientGate() { return g_Pawn.consent == 1 && g_Pawn.enabled; }
+// (PawnAmbientProcess itself lives just before PawnTick: it reads
+// the flow/dialogue state, which is defined below.)
 
 // ----------------------------- the first-launch flow -----------------------------
 // greeting -> language -> opt-in -> the tour defer question, at
@@ -655,6 +754,37 @@ static int PawnGuideOffer() { return (g_Pawn.guide >> PAWN_GUIDE_OFFER_SHIFT) & 
 static bool PawnGuideNaturalEver() { return (g_Pawn.guide & PAWN_GUIDE_FLAG_NATURAL) != 0; }
 static bool PawnTourNaturalEver() { return (g_Pawn.beat & PAWN_BEAT_FLAG_NATURAL) != 0; }
 
+// ------------------- Stage 3: the day stamp (pawnstats) -------------------
+// g_Pawn.stats carries the last Main-presence day as a local
+// YYYYMMDD integer (0 = never stamped). Day gaps are ORDINAL
+// differences, never arithmetic on the packed integer: the
+// days-from-civil conversion (Howard Hinnant's public-domain
+// algorithm) makes month, year and leap boundaries exact.
+static long PawnDaysFromCivil(int y, int m, int d) {
+    y -= m <= 2;
+    long era = (y >= 0 ? y : y - 399) / 400;
+    long yoe = (long)y - era * 400;
+    long doy = (153L * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+static int PawnStampOrdinal(int stamp) { // a YYYYMMDD stamp -> its day ordinal; a non-stamp reads as long ago
+    if (stamp < 10000101 || stamp > 99991231) return -1000000;
+    return (int)PawnDaysFromCivil(stamp / 10000, (stamp / 100) % 100, stamp % 100);
+}
+static int g_PawnTodayOverride = 0; // test seam: a YYYYMMDD standing in for today; 0 = the real local date
+static int PawnTodayStamp() {
+    if (g_PawnTodayOverride != 0) return g_PawnTodayOverride;
+    time_t t0 = time(nullptr);
+    struct tm tmv;
+#ifdef _WIN32
+    localtime_s(&tmv, &t0);
+#else
+    localtime_r(&t0, &tmv);
+#endif
+    return (tmv.tm_year + 1900) * 10000 + (tmv.tm_mon + 1) * 100 + tmv.tm_mday;
+}
+
 static int PawnBeatCursor() { return g_Pawn.beat & PAWN_BEAT_CURSOR_MASK; }
 static bool PawnBeatFlag(int f) { return (g_Pawn.beat & f) != 0; }
 static const char* PawnBeatLineId(int cursor) {
@@ -688,6 +818,8 @@ static bool g_GuideRowEndArmed = false; // the same presentation flip on the gui
 static bool g_GuideOfferUp = false;     // the guide's offer question is currently presented on a family page (Phase 3; the offer itself is Stage 2's service)
 static bool g_WasInFamily = false;      // the previous tick's page was inside the Settings/Graphics family
 static int g_FamilyVisit = 0;           // counts family visits (a continuous family presence); Stage 3's focus budgets key off it
+static int g_Visit = 0;                 // increments on each arrival at the Main page (declared here: Stage 3's music note, above the presence section, keys a budget off it)
+static bool g_WasOnMain = false;        // the previous tick ended on the Main page (declared here with g_Visit: the music note reads it to tell a pending arrival from a settled visit - Stage 3 fix round)
 static bool g_PrevGameOverTour = false; // the tick's gameOver edge tracking
 static bool g_TourWasInGamePage = false; // the tick's game-page edge tracking (leaving the page ends his on-screen game context)
 static bool (*g_TourToggleHook)() = nullptr; // test seam: when set, the accident performs its toggle through this instead of MusicToggle() (a refusing device)
@@ -1209,6 +1341,9 @@ static bool PawnGuideReshowChapter(int chapter, int nowMs) {
 }
 
 static bool PawnFamilyLayoutViable(int w, int h, int kind); // the family layout section, below - the guide service consults it (fix round, P1)
+static void PawnFamilyReactionPresent(const char* lineId, int homePage, int nowMs); // the Stage 3 family-reaction path (§9.6), with the family layout section below - the observation notes up here deliver through it
+static void PawnFamilyAmbientPresent(const char* lineId, int homePage, int nowMs); // the fiddle pair's ambient-governed sibling of the above
+static void PawnFamilyReactionStop(); // stops a presenting family reaction by its own state - silence and Reset call it before any generic stop
 
 static int PawnGuideShowHome(int kind, int chapter) {
     switch (kind) {
@@ -1323,8 +1458,27 @@ static void PawnGuidePerformAccident() {
 }
 
 void PawnNoteSettingsFocus(int page, int row) {
+    int prevPage = g_GuideFocusPage, prevRow = g_GuideFocusRow;
     g_GuideFocusPage = page;
     g_GuideFocusRow = row;
+    // Stage 3's focus reactions (the off switch, the Reset row):
+    // observed on the focus EDGE onto the row - focus is a level
+    // for the guide, an event for these. They live outside the
+    // guide (a focus that belongs to a running chapter never
+    // feeds them) and under the §2 item 9 gate: while he is off,
+    // a focus is neither observed nor budget-consumed.
+    if (page == prevPage && row == prevRow) return; // not a new focus
+    if (!PawnAmbientGate()) return;
+    if (PawnGuideState() == 1 || g_Pawn.tour == 1) return; // outside the guide only; the tour exclusion likewise
+    if (PawnTarget2ForRow(page, row) == PGT_GUIDE_RESET) {
+        if (g_FamilyAmbientVisit[AMBF_RESET] == g_FamilyVisit) return; // this visit's budget is spent
+        g_FamilyAmbientVisit[AMBF_RESET] = g_FamilyVisit; // consumed at observation - spent even if the layout then refuses delivery (the collapsed-layout ruling)
+        PawnFamilyReactionPresent("react_reset", UI_SETTINGS, g_LastTickMs);
+    } else if (PawnTargetForRow(page, row) == PGT_GUIDE_OFFSWITCH) {
+        if (g_FamilyAmbientVisit[AMBF_OFF] == g_FamilyVisit) return;
+        g_FamilyAmbientVisit[AMBF_OFF] = g_FamilyVisit;
+        PawnFamilyReactionPresent("guide_offswitch", UI_SETTINGS, g_LastTickMs); // the reaction REUSES the chapter's line ID (§7); its identity is the reaction state, never the ID
+    }
 }
 
 // A completed Graphics adjustment (ui.cpp's GraphicsAdjust,
@@ -1335,6 +1489,16 @@ void PawnNoteSettingsFocus(int page, int row) {
 // Tutorial at its site).
 void PawnNoteGraphicsAdjusted(int source, int qualityBefore, int qualityAfter) {
     if (source != PAWN_SRC_PLAYER) return;
+    // Stage 3's potato reaction (§4): the player set quality to
+    // its minimum - observed by VALUE, so a preset landing on the
+    // minimum counts, judged outside the guide only (chapter 4
+    // owns this ground while it runs; the accident's own write
+    // never reaches this note at all). Once per session.
+    if (PawnGuideState() != 1 && g_Pawn.tour != 1 && PawnAmbientGate()
+        && qualityAfter == 0 && qualityBefore != qualityAfter && !g_PotatoSeen) {
+        g_PotatoSeen = true; // consumed at observation, delivery or not
+        PawnFamilyReactionPresent("guide_potato", UI_GRAPHICS, g_LastTickMs); // the reaction REUSES the chapter's line ID (§7); its identity is the reaction state, never the ID
+    }
     if (PawnGuideState() != 1 || PawnGuideCursor() != 4) return;
     if (qualityBefore == qualityAfter) return;
     if ((g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED)) g_GuideQualityLatched = true; // the restoration: made, or deliberately not made - either way the player's own act, and the chapter may complete. OWED is the distinguisher: it stands only when the accident actually performed, so a forestalled chapter's later changes never latch it into a carry-on it did not earn
@@ -1360,6 +1524,189 @@ void PawnNoteGraphicsAdjusted(int source, int qualityBefore, int qualityAfter) {
             if (!SaveSettings()) g_Pawn.guide = prev;
         }
     }
+}
+
+// Stage 3's Rich reaction (§4): the player switched TO Rich and
+// Rich actually took - the effective state, not the request.
+// Once per session. Observed at the same call site as the note
+// above (ui.cpp's GraphicsAdjust), outside the guide only.
+void PawnNoteGraphicsRich(int source, bool richBefore, bool richAfter) {
+    if (source != PAWN_SRC_PLAYER) return;
+    if (PawnGuideState() == 1 || g_Pawn.tour == 1) return;
+    if (!PawnAmbientGate()) return;
+    if (!richAfter || richBefore) return; // a switch TO Rich, not away, not a no-op
+    if (!RichActive()) return; // requested is not active: nothing to admire
+    if (g_RichSeen) return;
+    g_RichSeen = true; // consumed at observation, delivery or not
+    PawnFamilyReactionPresent("react_rich", UI_GRAPHICS, g_LastTickMs);
+}
+
+// Stage 3's fiddle counting (§3, decision D1): ui.cpp calls this
+// only after verifying a real value change completed on the
+// current family page - its own act, not a rollback's, not a
+// navigation's, never a Guider row's. Five in one family visit
+// observe the fiddle event (or the again event, when the
+// immediately preceding visit also reached five - decision D2);
+// the pair share one budget per family visit, and the event is
+// ambient: the global cooldown governs its delivery.
+void PawnNoteFamilyAdjusted() {
+    if (!PawnAmbientGate()) return; // while he is off, no family observation is taken (§3's gate paragraph)
+    if (PawnGuideState() == 1 || g_Pawn.tour == 1) return; // the guide's habitat is its own: chapter-driven changes are not fiddling
+    if (g_FiddleVisitSeen != g_FamilyVisit) { g_FiddleCount = 0; g_FiddleThisQualified = false; g_FiddleVisitSeen = g_FamilyVisit; } // safety alignment; the tick's family edge normally maintains this
+    g_FiddleCount++;
+    if (g_FiddleCount != PAWN_FIDDLE_THRESHOLD) return; // the event is REACHING five; further changes in the visit are not new events
+    g_FiddleThisQualified = true; // the chain reads reaching, not delivery (D2): a cooldown-blocked or busy-stage first visit still arms the again
+    if (g_FamilyAmbientVisit[AMBF_FIDDLE] == g_FamilyVisit) return; // the pair's shared budget for this visit is spent
+    g_FamilyAmbientVisit[AMBF_FIDDLE] = g_FamilyVisit;
+    PawnFamilyAmbientPresent(g_FiddlePrevQualified ? "menu_settings_again" : "menu_settings_fiddle", ui, g_LastTickMs);
+}
+
+// A committed resolution change IS a family adjustment (§3); its
+// confirmation transaction lives in main.cpp, so the count is
+// taken here, at the commit, never at the request.
+void PawnNoteResolutionCommitted() { PawnNoteFamilyAdjusted(); }
+
+// ------------------- Stage 3: the music observations (§3) -------------------
+// A switch counts when it COMPLETES, by whichever path completes
+// it. The completion feeds the bookkeeping unconditionally (the
+// heard-set and the counter advance even while he is off - §2
+// item 9); only the fifth completion's OBSERVATION is gated, and
+// while he is off the moment passes unobserved and unqueued -
+// the one-shot is spent either way.
+static void PawnMusicSwitchCompleted(int toTrack) {
+    if (!g_HeardInit) PawnHeardSeed();
+    PawnHeardAdd(toTrack);
+    g_MusSwitchCount++;
+    if (g_MusSwitchCount == 5 && !g_MusSwitchSpent) {
+        g_MusSwitchSpent = true; // the threshold moment is one-shot per Guider session, spent however it passes
+        if (PawnAmbientGate()) g_PendSwitch = true; // observed only under the gate
+    }
+}
+
+void PawnNoteManualSwitch(int toTrack) { PawnMusicSwitchCompleted(toTrack); }
+
+// The poll's outcome, handed over by OnTimer between the poll
+// and the tick. Inside the poll step the order is fixed (§2
+// item 8): a manual completion is credited (above) BEFORE a
+// rotation is observed (here). A rotation's bookkeeping (the
+// heard-set) happens on every page; its OBSERVATION as the loop
+// reaction happens only for a rotation on Main, under the gate,
+// once per Main visit - a rotation landing elsewhere is never
+// presented and never replayed on arrival.
+void PawnNoteMusicPoll(const MusPollResult& r) {
+    if (!g_HeardInit) PawnHeardSeed();
+    if (r.manualTo >= 0) PawnMusicSwitchCompleted(r.manualTo);
+    if (r.rotatedTo >= 0) {
+        bool heard = r.rotatedTo < 16 && g_Heard[r.rotatedTo];
+        PawnHeardAdd(r.rotatedTo);
+        bool onMain = (ui == UI_MENU && menuPage == MenuPage::Main);
+        if (heard && onMain && PawnAmbientGate()) {
+            // the visit this observation belongs to (fix round,
+            // P1): OnTimer hands the poll over BEFORE the tick,
+            // so on the first callback after an arrival the
+            // tick's visit increment has not run yet - the
+            // observation is the INCOMING visit's, not the one
+            // just left. Charging the old visit let a second
+            // qualifying rotation pass the once-per-visit check
+            // again inside the same visit.
+            int visit = g_WasOnMain ? g_Visit : g_Visit + 1;
+            if (g_MainAmbientVisit[AMBK_LOOP] != visit) {
+                g_MainAmbientVisit[AMBK_LOOP] = visit; // consumed at observation
+                g_PendLoop = true;
+            }
+        }
+    }
+}
+
+// ------------------- Stage 3: the game-end recorder (§5) -------------------
+// The recorder watches ONE game: the one the most recent
+// user-facing fresh-game action started against the AI. It is
+// armed with a SNAPSHOT (the human's colour, from the mode at
+// the start) because the live mode can change mid-game - the
+// A/C toggles can turn the AI off after the snapshot was taken,
+// and classification reads the snapshot, never the live mode.
+// It records at most one result, into a one-line slot whose
+// lifecycle is its own: fresh-game actions never touch the slot,
+// Reset clears it, and the next Main arrival arbitrates it.
+static bool g_RecArmed = false;
+static bool g_RecHumanWhite = true;
+static bool g_RecQueenLost = false;
+static bool g_RecLatched = false;   // this game has recorded (or is recording) its one result
+static bool g_RecSuppress = false;  // a PGN import transaction is running: notes are inert
+static bool g_RecSavedArmed = false, g_RecSavedHumanWhite = true, g_RecSavedQueen = false, g_RecSavedLatched = false; // the import transaction's saved copy
+static bool g_ResultSlotPending = false;
+static const char* g_ResultSlotLine = nullptr;
+
+void PawnNoteFreshGame() {
+    // Disarm/replace FIRST, in both modes (§5.3): a stale latch
+    // or queen fact from the previous game can never leak into
+    // the new one. Against the AI the recorder arms with a fresh
+    // snapshot; two-player leaves it disarmed. The pending
+    // result slot is NOT touched: it has its own lifecycle.
+    g_RecArmed = false;
+    g_RecQueenLost = false;
+    g_RecLatched = false;
+    if (aiEnabled) {
+        g_RecArmed = true;
+        g_RecHumanWhite = !aiPlaysWhite;
+    }
+}
+
+static void PawnRecordFinish(bool resignFast) {
+    if (!g_RecArmed || g_RecLatched || g_RecSuppress) return;
+    if (!gameOver) return;
+    g_RecLatched = true;
+    const char* id;
+    if (g_RecQueenLost) id = "end_queen_lost"; // the queen fact outranks the manner of the ending
+    else if (resignFast) id = "end_resign_fast";
+    else if (gameResult == "1/2-1/2") id = "end_draw";
+    else {
+        bool whiteWon = (gameResult == "1-0");
+        id = (whiteWon == g_RecHumanWhite) ? "end_win" : "end_lose";
+    }
+    g_ResultSlotPending = true; // latest wins: a newer record replaces an undelivered older one
+    g_ResultSlotLine = id;
+}
+
+void PawnNoteGameFinished() { PawnRecordFinish(false); }
+
+void PawnNoteGameResigned(bool whiteResigned, int plies) {
+    // Only the SNAPSHOTTED human's own quick resignation is a
+    // fast resignation; the former AI side resigning (the
+    // A-toggle case) is a human win, classified by the generic
+    // path - never end_resign_fast.
+    bool fast = (whiteResigned == g_RecHumanWhite) && plies < 20;
+    PawnRecordFinish(fast);
+}
+
+void PawnNoteQueenCapture(int source, int capturedCode) {
+    if (!g_RecArmed || g_RecSuppress) return;
+    if (source != PAWN_SRC_SYSTEM) return; // the fact is the AI capturing, judged at the capture itself
+    int humanQueen = g_RecHumanWhite ? QUEEN : -QUEEN; // piece codes: positive is White (Staunton.h)
+    if (capturedCode == humanQueen) g_RecQueenLost = true;
+}
+
+void PawnRecorderImportBegin() {
+    g_RecSavedArmed = g_RecArmed;
+    g_RecSavedHumanWhite = g_RecHumanWhite;
+    g_RecSavedQueen = g_RecQueenLost;
+    g_RecSavedLatched = g_RecLatched;
+    g_RecSuppress = true; // the import's internal restarts and instant moves never record
+}
+
+void PawnRecorderImportEnd(bool success) {
+    g_RecSuppress = false;
+    if (success) {
+        g_RecArmed = false; // a loaded game is never eligible
+        g_RecQueenLost = false;
+        g_RecLatched = false;
+    } else {
+        g_RecArmed = g_RecSavedArmed; // failure restores the transaction's saved state whole
+        g_RecHumanWhite = g_RecSavedHumanWhite;
+        g_RecQueenLost = g_RecSavedQueen;
+        g_RecLatched = g_RecSavedLatched;
+    }
+    // the slot is not part of the transaction: it survives either way
 }
 
 // The offer's answers, the defer's checked discipline - with
@@ -1611,8 +1958,7 @@ static void PawnGuideService(int nowMs) {
 }
 
 // ----------------------------- presence + the frame tick -----------------------------
-static bool g_WasOnMain = false;
-static int g_Visit = 0;          // increments on each arrival at the Main page
+// (g_WasOnMain is declared with g_Visit above - the music note reads it.)
 static int g_MainSinceMs = 0;
 static int g_LastInputMs = 0;
 static bool g_OffBackPending = false;
@@ -1627,10 +1973,20 @@ bool PawnPresent() {
 
 void PawnNoteInput(int nowMs) { g_LastInputMs = nowMs; }
 
+// The Quit dwell's reset is an EVENT, not a sample (fix round,
+// P2): ui.cpp calls this at the actual selection-change paths -
+// the menu arrow keys, hover and clicks - at the moment the
+// Main selection changes, so a move away from Quit and back
+// BETWEEN two ticks still restarts the dwell (decision D4: the
+// dwell resets on selection changes). The tick's own sampling
+// remains only as the dwell's start and as a backstop.
+void PawnNoteMainSelectionChanged() { g_QuitSinceMs = -1; }
+
 // Silence everything, immediately: dialogue stopped (blips via
 // the safe release), duck released smoothly. Presence itself is
 // the caller's business (the state gate already covers it).
 static void PawnSilence(int nowMs) {
+    PawnFamilyReactionStop(); // a presenting family reaction is presentation too, stopped by its own state first (§9.6 rule 2's permitted stops) - before the generic stop below, so no line-ID test ever has to judge it
     PawnDialogueStop();
     PawnTourOnSilence();
     PawnGuideStopPresentation(); // the guide's presentation dies with the rest of him; its PROGRESS is untouched (the brief's family rule) - the stop helper also sees the joke lines the old flag clear could not
@@ -1638,8 +1994,26 @@ static void PawnSilence(int nowMs) {
     PawnDuckForceRelease(nowMs);
 }
 
+// Processing for one consumed Main ambient event (Stage 3 §2
+// item 2): the cooldown decides the timestamp - a permitted
+// processing advances it immediately, delivery or not - and
+// delivery is attempted only into a free stage, on a visit the
+// game-end result does not own, while he is present.
+// deliverable=false is the off-Main processing (§3's deferred
+// switch rule): the cooldown step still runs, delivery never does.
+static void PawnAmbientProcess(const char* lineId, int nowMs, bool deliverable) {
+    if (nowMs - g_AmbientLastMs < PAWN_AMBIENT_COOLDOWN_MS) return; // blocked: consumed, the timestamp unmoved
+    g_AmbientLastMs = nowMs;
+    if (!deliverable) return;
+    if (!PawnPresent()) return;
+    if (g_ResultVetoVisit == g_Visit) return; // the result owns this visit (§5.3 step 5's veto, applied after the cooldown decision)
+    if (g_Dlg.active || g_Flow != FLOW_NONE) return; // stage busy (§2 items 4/7): discarded, the timestamp stands
+    PawnSpeak(lineId, PRIO_IDLE, nowMs);
+}
+
 void PawnTick(int nowMs) {
     g_LastTickMs = nowMs;
+    if (!g_HeardInit) PawnHeardSeed(); // the heard-set is created at session start, seeded with the then-active track, before any rotation can be observed (§3); Reset reseeds it instead
     if (ui != UI_GAME && g_TourWasInGamePage) {
         // leaving the game page (the pause menu's exits, above
         // all) ends the tour's on-screen game context: a
@@ -1655,12 +2029,39 @@ void PawnTick(int nowMs) {
     if (ui == UI_GAME && !g_TourWasInGamePage && g_TourInGame) g_TourContextId++; // returning to the tour game (a pause trip and back) is a fresh context: the pending beat is offered again
     g_TourWasInGamePage = (ui == UI_GAME);
     bool onMain = (ui == UI_MENU && menuPage == MenuPage::Main);
-    if (onMain && !g_WasOnMain) {
+    bool mainArrival = onMain && !g_WasOnMain;
+    if (mainArrival) {
         g_Visit++;
         g_MainSinceMs = nowMs;
         g_LastInputMs = nowMs;
         g_TourContextId++; // a new Main visit is a new tour context (offers refresh)
         PawnTourDeparture(); // arriving at Main ends the tour-game context, if there was one
+        // §5.3 step 2, internally ordered: the day stamp and the
+        // two arrival observations. (a) the previous stamp is
+        // read and the gap computed from it alone; (b) the
+        // return event is latched under the gate; (c) the stamp
+        // itself is bookkeeping - it advances silently whenever
+        // consent is accepted (either enablement, decision D7),
+        // through a checked save whose failure rolls the runtime
+        // value back so the same gap is re-evaluated next
+        // arrival, and it never moves backwards; (d) the bug-
+        // chapters joke is observed and consumed under the gate.
+        {
+            int prevStamp = g_Pawn.stats;
+            int today = PawnTodayStamp();
+            int gap = (prevStamp != 0 && today != 0) ? PawnStampOrdinal(today) - PawnStampOrdinal(prevStamp) : 0;
+            if (gap < 0) gap = 0; // a backwards clock yields no gap and no update
+            if (gap >= 2 && PawnAmbientGate()) g_PendReturn = true; // latched now, processed at step 5 - it survives even a failed stamp write below
+            if (g_Pawn.consent == 1 && today != 0 && (prevStamp == 0 || PawnStampOrdinal(today) > PawnStampOrdinal(prevStamp))) {
+                int prev = g_Pawn.stats;
+                g_Pawn.stats = today;
+                if (!SaveSettings()) g_Pawn.stats = prev; // rollback: the old stamp stands (§7)
+            }
+            if (PawnAmbientGate() && !(g_Pawn.guide & PAWN_GUIDE_FLAG_BUGS_SPENT) && PawnTourNaturalEver() && PawnGuideNaturalEver()) {
+                g_Pawn.guide |= PAWN_GUIDE_FLAG_BUGS_SPENT; // consumed NOW, in the runtime mirror; it persists with the next checked save (§6)
+                g_PendJoke = true;
+            }
+        }
     }
     if (!onMain && g_WasOnMain) {
         // a beat-0 detour (owner's addition, 2 Dec): he asked
@@ -1716,7 +2117,28 @@ void PawnTick(int nowMs) {
     // two pages continues it, leaving the family ends it. The
     // guide's service and Stage 3's focus budgets key off it
     bool inFamily = (ui == UI_SETTINGS || ui == UI_GRAPHICS);
-    if (inFamily && !g_WasInFamily) g_FamilyVisit++;
+    if (inFamily && !g_WasInFamily) {
+        g_FamilyVisit++;
+        // the fiddle chain folds the visit that just ended into
+        // its carrier (decision D2) before the new visit counts:
+        // the carrier remembers whether the immediately preceding
+        // visit reached the threshold
+        g_FiddlePrevQualified = g_FiddleThisQualified;
+        g_FiddleThisQualified = false;
+        g_FiddleCount = 0;
+        g_FiddleVisitSeen = g_FamilyVisit;
+    }
+    // a Stage 3 family reaction's page discipline (§9.6 rule 1):
+    // any tick that finds it away from its home page - the other
+    // family page, Main, anywhere - stops and discards it, and a
+    // layout collapse under it discards it the same way; the
+    // budget stays spent either way. A reaction whose line has
+    // ended on its home page is simply over.
+    if (g_FamReact.active) {
+        if (!inFamily || g_FamReact.homePage != ui) PawnFamilyReactionStop();
+        else if (!PawnFamilyLayoutViable(winW, winH, ui == UI_GRAPHICS ? 1 : 0)) PawnFamilyReactionStop();
+        else if (!g_Dlg.active || !g_Dlg.line || g_Dlg.line->id != g_FamReact.lineId) g_FamReact = PawnFamilyReactionState();
+    }
     if (!inFamily && g_WasInFamily && g_GuideShow != GSHOW_NONE && g_Dlg.active && g_Dlg.line && g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0) {
         // leaving the family suspends the guide's show where it
         // stands: its line dies with the page, and the service
@@ -1751,17 +2173,59 @@ void PawnTick(int nowMs) {
         }
         PawnFlowService(nowMs);
         PawnTourService(nowMs, true);
+        // §5.3 step 4: a pending game-end result is arbitrated on
+        // the arrival tick, after onboarding and the tour have
+        // had the stage. It is the visit's first-class event: on
+        // a free stage it is presented (and owns the visit
+        // against ambient delivery); a protected stage or a
+        // disabled arrival spends it, undelivered.
+        if (mainArrival && g_ResultSlotPending) {
+            g_ResultSlotPending = false;
+            const char* id = g_ResultSlotLine;
+            g_ResultSlotLine = nullptr;
+            bool protectedStage = g_Flow != FLOW_NONE || g_Dlg.active || g_TourShow != TSHOW_NONE;
+            if (PawnAmbientGate() && !protectedStage && id && PawnSpeak(id, PRIO_TOUR, nowMs)) g_ResultVetoVisit = g_Visit;
+        }
+        // §5.3 step 5: the already-observed ambient events are
+        // processed in §2 item 8's fixed order - return, the
+        // joke, the Quit dwell, the idle, then the audio poll's
+        // outcomes (the switch before the loop). The order
+        // applies on EVERY Main tick, not just the arrival tick
+        // (the approval's binding implementation note).
+        // Observations taken here (quit, idle) require the §2
+        // item 9 gate; latched events were gated when they
+        // latched. The remaining greeting (off_back) follows.
+        if (g_PendReturn) { g_PendReturn = false; PawnAmbientProcess("menu_return", nowMs, true); }
+        if (g_PendJoke) { g_PendJoke = false; PawnAmbientProcess("dev_bugs_chapters", nowMs, true); }
+        if (mainMenuSel == 6) { if (g_QuitSinceMs < 0) g_QuitSinceMs = nowMs; } // the Quit dwell's START, sampled from the live selection; its RESET is an event at the selection-change paths (PawnNoteMainSelectionChanged) - this sample is only the backstop
+        else g_QuitSinceMs = -1; // not on Quit at the sample: no dwell (the event reset above normally lands first)
+        if (PawnAmbientGate() && g_QuitSinceMs >= 0 && nowMs - g_QuitSinceMs >= PAWN_QUIT_DWELL_MS && g_MainAmbientVisit[AMBK_QUIT] != g_Visit) {
+            g_MainAmbientVisit[AMBK_QUIT] = g_Visit; // observed: consumed, delivered or not
+            PawnAmbientProcess("menu_quit_hover", nowMs, true);
+        }
+        if (PawnAmbientGate() && g_MainAmbientVisit[AMBK_IDLE] != g_Visit) {
+            int idleSince = g_LastInputMs > g_MainSinceMs ? g_LastInputMs : g_MainSinceMs;
+            if (g_LastLineEndMs > idleSince) idleSince = g_LastLineEndMs;
+            if (nowMs - idleSince >= PAWN_IDLE_SPEAK_MS) {
+                g_MainAmbientVisit[AMBK_IDLE] = g_Visit; // observed at the threshold even on a busy stage (§2 item 4): consumed, and it does not fire later in the visit
+                PawnAmbientProcess("menu_idle_long", nowMs, true);
+            }
+        }
+        if (g_PendSwitch) { g_PendSwitch = false; PawnAmbientProcess("menu_music_switch", nowMs, true); }
+        if (g_PendLoop) { g_PendLoop = false; PawnAmbientProcess("menu_music_loop", nowMs, true); }
         if (g_OffBackPending && g_Flow == FLOW_NONE && !g_Dlg.active && PawnPresent()) {
             if (PawnPostReaction(TRIG_OFF_BACK, PAWN_SRC_SYSTEM, nowMs, g_Visit)) g_OffBackPending = false;
         }
-        // the long-idle speech reaction: a delayed SPEECH event
-        // with its own once-per-visit + cooldown policy - the
-        // silent idle animation below is a separate, visual thing
-        if (g_Flow == FLOW_NONE && !g_Dlg.active && PawnPresent()) {
-            int idleSince = g_LastInputMs > g_MainSinceMs ? g_LastInputMs : g_MainSinceMs;
-            if (g_LastLineEndMs > idleSince) idleSince = g_LastLineEndMs;
-            if (nowMs - idleSince >= PAWN_IDLE_SPEAK_MS)
-                PawnPostReaction(TRIG_IDLE_LONG, PAWN_SRC_SYSTEM, nowMs, g_Visit);
+    }
+    if (!onMain) {
+        g_QuitSinceMs = -1; // leaving Main resets the Quit dwell
+        if (g_PendSwitch) {
+            // §3's off-Main deferred-switch rule: an event that
+            // completed away from Main is processed at the first
+            // tick after its completion (the cooldown step runs)
+            // but never presented, and never replayed on arrival
+            g_PendSwitch = false;
+            PawnAmbientProcess("menu_music_switch", nowMs, false);
         }
     }
 
@@ -1829,6 +2293,7 @@ void PawnTick(int nowMs) {
 // of the first. Player settings are never touched: the save
 // writes back the loaded values with only the pawn keys changed.
 static void PawnRuntimeClear() {
+    PawnFamilyReactionStop(); // a presenting reaction dies with the rest of him, by its own state (§9.6)
     PawnDialogueStop();
     g_Flow = FLOW_NONE;
     g_FlowLineUp = false;
@@ -1844,6 +2309,31 @@ static void PawnRuntimeClear() {
     PawnTourRuntimeReset(); // the tour's session runtime clears with the rest of him
     g_PrevGameOverTour = false;
     g_TourWasInGamePage = false;
+    // Stage 3's runtime clears with the rest of him (§9 constraint
+    // 2): the ambient timestamp and every visit budget, the
+    // pending observations, the fiddle counter and its chain
+    // carrier, the session counters and latches, the heard-set
+    // (cleared and reseeded), the recorder and the result slot.
+    g_AmbientLastMs = -1000000;
+    for (int i = 0; i < 3; i++) { g_MainAmbientVisit[i] = -1; g_FamilyAmbientVisit[i] = -1; }
+    g_PendReturn = g_PendJoke = g_PendSwitch = g_PendLoop = false;
+    g_QuitSinceMs = -1;
+    g_ResultVetoVisit = -1;
+    g_FiddleCount = 0;
+    g_FiddleVisitSeen = 0;
+    g_FiddleThisQualified = false;
+    g_FiddlePrevQualified = false;
+    g_PotatoSeen = false;
+    g_RichSeen = false;
+    g_MusSwitchCount = 0;
+    g_MusSwitchSpent = false;
+    PawnHeardSeed(); // the heard-set is cleared and reseeded with the then-active track (§3)
+    g_RecArmed = false;
+    g_RecQueenLost = false;
+    g_RecLatched = false;
+    g_RecSuppress = false;
+    g_ResultSlotPending = false;
+    g_ResultSlotLine = nullptr;
 }
 
 // Verify the saved file holds the complete reset state: every
@@ -2051,6 +2541,7 @@ void PawnSettingsRowActivate(int i) {
             int prevGuide = g_Pawn.guide;
             PawnGuideWrite(3, PawnGuideCursor(), false);
             if (!SaveSettings()) { g_Pawn.guide = prevGuide; menuStatus = "the guide choice could not be saved"; return; }
+            PawnFamilyReactionStop(); // a presenting family reaction is stopped by its own state FIRST (fix round, P2): two reactions reuse guide line IDs, and the generic stop below judges by line-ID prefix - it must never be the path that catches a reaction
             PawnGuideStopPresentation(); // his current line dies with the guide - chapter, joke or the done sequence; the prefix test this replaces could not see the joke lines
             g_GuideRowEndArmed = false;
             if (menuStatus == "the guide choice could not be saved") menuStatus.clear();
@@ -2312,12 +2803,65 @@ static bool PawnFamilyLayoutViable(int w, int h, int kind) {
     return L.cellX1 > L.cellX0 && L.bubX1 > L.bubX0 && L.bubTextW > 0.0f;
 }
 
-// His presence on the family pages: the guide's alone - he is
-// there while the guide runs, while its offer question is up,
-// or (on the Settings page) while the offer is due, so the
-// first presentation has a page to land on. Consent and the
-// switch gate him exactly as everywhere else, and a collapsed
-// layout gates him too: no placement, no presence.
+// ---------------- Stage 3: the family reactions (§9.6) ----------------
+// The six Settings/Graphics reactions present through a
+// TRANSIENT path of their own, deliberately NOT the guide-show
+// machinery: a reaction is never suspended, resumed or
+// dismissal-processed - leaving its home page (or the layout
+// collapsing under it) stops it and discards it, and the
+// recorded budget stays spent. Its identity is this STATE, not
+// its line ID: two reactions reuse guide chapter line IDs
+// (guide_potato, guide_offswitch), and no guide consumer may
+// ever mistake one for a chapter. (The audit behind that claim:
+// guide suspension, resumption and dismissal processing all key
+// off g_GuideShow / g_GuideShowId / g_GuideSuspended - state,
+// never line IDs. The one line-ID consumer in the file,
+// PawnIsGuideLine() inside PawnGuideStopPresentation(), only
+// ever stops presentations - and every call path into that stop
+// runs PawnFamilyReactionStop() FIRST, so a reaction is always
+// stopped by its own state before the prefix test can see its
+// line: silence (PawnSilence), the guide row's End
+// (PawnSettingsRowActivate - the state-first call there is the
+// Stage 3 fix round's addition; the original build reached the
+// generic stop directly), and Reset (PawnRuntimeClear).)
+static void PawnFamilyReactionStop() {
+    if (!g_FamReact.active) return;
+    if (g_Dlg.active && g_Dlg.line && g_Dlg.line->id == g_FamReact.lineId) PawnDialogueStop(); // stop only the line this state owns
+    g_FamReact = PawnFamilyReactionState();
+}
+// The family stage is busy while anything else owns it: a line,
+// a flow, a guide show, or another reaction.
+static bool PawnFamilyStageBusy() {
+    return g_Dlg.active || g_Flow != FLOW_NONE || g_GuideShow != GSHOW_NONE || g_FamReact.active;
+}
+// Present a consumed family event. Delivery only: viability and
+// the free stage decide, and a failed delivery is discarded with
+// the budget already spent (the caller consumed it).
+static void PawnFamilyReactionPresent(const char* lineId, int homePage, int nowMs) {
+    if (!PawnFamilyLayoutViable(winW, winH, homePage == UI_GRAPHICS ? 1 : 0)) return; // collapsed: consumed, never delivered (§9 constraint 4's discipline)
+    if (PawnFamilyStageBusy()) return;
+    if (!PawnSpeak(lineId, PRIO_IDLE, nowMs)) return;
+    g_FamReact.active = true;
+    g_FamReact.lineId = g_Dlg.line ? g_Dlg.line->id : nullptr;
+    g_FamReact.homePage = homePage;
+}
+// Fiddle/again delivery: an AMBIENT event, so the global cooldown
+// processing runs first (timestamp discipline identical to the
+// Main reactions'), then the family delivery rules above.
+static void PawnFamilyAmbientPresent(const char* lineId, int homePage, int nowMs) {
+    if (nowMs - g_AmbientLastMs < PAWN_AMBIENT_COOLDOWN_MS) return; // blocked: consumed, timestamp unmoved
+    g_AmbientLastMs = nowMs; // permitted: the timestamp advances even if the stage or the layout then refuses delivery
+    PawnFamilyReactionPresent(lineId, homePage, nowMs);
+}
+
+// His presence on the family pages: the guide's - he is there
+// while the guide runs, while its offer question is up, or (on
+// the Settings page) while the offer is due, so the first
+// presentation has a page to land on. A Stage 3 family reaction
+// presenting on its home page is presence too (§9.6 rule 3),
+// behind the same standing gates. Consent and the switch gate
+// him exactly as everywhere else, and a collapsed layout gates
+// him too: no placement, no presence.
 static bool PawnFamilyPresent() {
     if (g_Pawn.consent != 1 || !g_Pawn.enabled) return false;
     if (!PawnFamilyLayoutViable(winW, winH, ui == UI_GRAPHICS ? 1 : 0)) return false;
@@ -2325,6 +2869,7 @@ static bool PawnFamilyPresent() {
     if (PawnGuideState() == 1 || g_GuideLaterOwed) return true; // running, or owing his Later acknowledgement
     if (g_GuideOfferUp && !g_GuideSuspended && ui == UI_SETTINGS) return true; // the offer's presence is its own page's, and only while the question is actually up: a suspended offer waiting out a trip to Graphics is present nowhere (fix round, P2)
     if (g_GuideShow != GSHOW_NONE && !g_GuideSuspended) return true; // a live guide line is up (the Later line above all: the answer cleared the offer flag, but its acknowledgement still needs his page to be drawn and clicked on)
+    if (g_FamReact.active && g_FamReact.homePage == ui) return true; // a Stage 3 reaction presenting on its home page (§9.6 rule 3)
     return ui == UI_SETTINGS && PawnGuideState() == 0 && PawnGuideOffer() == 0; // the offer is due here (the tour gate above has already deferred it while the tour runs)
 }
 
@@ -2693,8 +3238,11 @@ void PawnDrawPass() {
         // to the wrong page by a hop no tick has seen yet draws
         // no bubble and no chips here - the figure stands, the
         // show waits for its page (or for the tick that
-        // suspends it)
-        bool showHere = PawnGuideShowAtHome();
+        // suspends it). A Stage 3 reaction off its home page
+        // (§9.6 rule 1) gets the same treatment: no bubble drawn
+        // here, and the draw itself clears the shown state so no
+        // stale geometry can be clicked - the tick discards it.
+        bool showHere = PawnGuideShowAtHome() && (!g_FamReact.active || g_FamReact.homePage == ui);
         bool chipsStep = PawnChipsVisible() && showHere; // the offer's Now/Later chips, when the offer is the show - and this page is its home
         if ((g_Dlg.active && showHere) || chipsStep) PawnDrawBubble(L, chipsStep);
         else { g_BubShownValid = false; g_ChipCount = 0; }
@@ -2785,8 +3333,10 @@ bool PawnClickAt(float mx, float gy) {
         // none of it answers: no chip transaction, no completing
         // or dismissing his line. His cell on THIS page is still
         // his region (consumed below), it just cannot reach the
-        // show from here.
-        bool showHere = PawnGuideShowAtHome();
+        // show from here. A Stage 3 reaction off its home page
+        // (§9.6 rule 1) is bounded identically: not completable
+        // or dismissible from the wrong page, ever.
+        bool showHere = PawnGuideShowAtHome() && (!g_FamReact.active || g_FamReact.homePage == ui);
         // the offer's chips first (they live inside the bubble):
         // an answer is a transaction, not a dismissal
         if (showHere) {

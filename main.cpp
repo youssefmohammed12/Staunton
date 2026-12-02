@@ -698,6 +698,7 @@ static void ResTxRollbackStart(const string& reason) {
 // and verification. (TK_FINISH never routes here: its
 // completion is ResFinishComplete, on the same proof.)
 static void ResCommitTx() {
+    bool resCommitted = false; // Stage 3: a resolution value actually changed and its save succeeded - the fiddle count is taken at this commit, never at the request
     if (gTx.kind == TK_ROW && gTx.confirmed) {
         int ow = gTx.oldResw, oh = gTx.oldResh;
         settings.resw = gTx.w; settings.resh = gTx.h;
@@ -706,6 +707,7 @@ static void ResCommitTx() {
             ResTxRollbackStart("Could not save - resolution unchanged."); // checked restore + the window's refit back, or recovery - never a bare mode restore
             return;
         }
+        resCommitted = (gTx.w != ow || gTx.h != oh);
     } else if (gTx.kind == TK_NATIVE) {
         int ow = gTx.oldResw, oh = gTx.oldResh;
         settings.resw = 0; settings.resh = 0;
@@ -717,8 +719,10 @@ static void ResCommitTx() {
             ResTxRollbackStart("Could not save - resolution unchanged.");
             return;
         }
+        resCommitted = (ow != 0 || oh != 0);
         gFsModeApplied = false; // the desktop is back at its session-original mode
     }
+    if (resCommitted) PawnNoteResolutionCommitted();
     // TK_ENTRY (either flavour) and unconfirmed kinds have nothing to
     // save here: an entry's preference was already persisted, and an
     // unconfirmed ROW commits through ResConfirmAnswer instead.
@@ -783,6 +787,7 @@ void ResConfirmAnswer(bool keep) {
 #ifdef _WIN32
     gFsDevice = gTx.device; gFsModeApplied = true;
 #endif
+    if (gTx.kind == TK_ROW && (gTx.w != gTx.oldResw || gTx.h != gTx.oldResh)) PawnNoteResolutionCommitted(); // the confirmation committed a changed resolution (Stage 3): counted here, at the commit - an unconfirmed or rolled-back change never reaches this line
     gTx.state = RTX_NONE;
     gResStatus.clear();
     glutPostRedisplay();
@@ -1041,7 +1046,9 @@ void ResApplyChoice(int w, int h) {
         ResOpenModeTx(TK_ROW, w, h); // confirmed or not is decided inside, by the one record rule; the save waits for verification
         return;
 #else
-        settings.resw = w; settings.resh = h; SaveSettings(); // non-Windows: fullscreen is the display's own mode - the preference is bookkeeping only
+        { int ow = settings.resw, oh = settings.resh; settings.resw = w; settings.resh = h;
+          if (SaveSettings()) { if (w != ow || h != oh) PawnNoteResolutionCommitted(); }
+          else { settings.resw = ow; settings.resh = oh; } } // non-Windows: fullscreen is the display's own mode - the preference is bookkeeping only; the commit counts only behind a successful checked save (Stage 3 fix round, P2: a failed save committed nothing), and a failed save also rolls the preference back to ow/oh - the attempted values must not stay live in memory, where a later unrelated save would persist a resolution the player never successfully chose (rollback fix)
         return;
 #endif
     }
@@ -1054,7 +1061,10 @@ void ResApplyChoice(int w, int h) {
         settings.resw = ow; settings.resh = oh;
         ResWindowedSizeFor(cw, ch); glutReshapeWindow(cw, ch);
         ResSetFailure("Could not save the resolution - reverted.");
-    } else gResStatus.clear();
+    } else {
+        gResStatus.clear();
+        if (w != ow || h != oh) PawnNoteResolutionCommitted(); // a changed resolution committed (Stage 3): counted at the commit, so a rolled-back change above never counts
+    }
 }
 
 // Entering fullscreen with a saved custom preference (the

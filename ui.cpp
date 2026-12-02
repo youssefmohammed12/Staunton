@@ -766,6 +766,7 @@ void MusicStepTrack(int dir) {
     MusSwitchResult r = MusicSwitchTrack(next);
     switch (r) {
         case MusSwitchResult::Switched:
+            PawnNoteManualSwitch(next); // the switch completed HERE (Stage 3's music counting keys off completions); a Deferred lands later and is credited by the poll's note instead
             // a successful switch + save clears any stale error an
             // earlier attempt left on the line
             if (!SaveSettings()) menuStatus = "music choice could not be saved";
@@ -842,8 +843,8 @@ void MenuActivate() {
         }
     } else {
         switch (newGameSel) {
-            case 0: StartGame(true); break;
-            case 1: StartGame(false); break;
+            case 0: StartGame(true); PawnNoteFreshGame(); break; // the recorder's arming note rides the ACTION (Stage 3): StartGame itself stays note-free, so the test driver starting through it never arms
+            case 1: StartGame(false); PawnNoteFreshGame(); break;
             case 2: case 3: case 4: case 5: case 6: MenuAdjust(1); break;
             case 7: menuPage = MenuPage::Main; break;
         }
@@ -862,7 +863,7 @@ void PauseActivate() {
         case 1: settingsReturn = 1; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the initial focus, from the Pause route too
         case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
         case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
-        case 4: Restart(); paused = false; break;
+        case 4: Restart(); PawnNoteFreshGame(); paused = false; break; // Restart keeps the current mode: the note re-snapshots it (Stage 3's caller audit)
         case 5: paused = false; menuPage = MenuPage::Main; ui = UI_MENU; break; // the main menu always reopens on its Main page
         case 6: ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
     }
@@ -909,6 +910,12 @@ void SettingsAdjust(int dir) {
         return;
     }
     arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
+    // Stage 3's fiddle counting reads a before/after fingerprint
+    // of the value fields: success is a real in-memory change
+    // (decision D5), so a clamped no-op and the volume row's
+    // refusal (which reverts inside case 0) never reach the note
+    int fpMusic = settings.musicVol, fpSfx = settings.sfxVol, fpCam = settings.camSpeed;
+    int fpScene = settings.scene, fpTheme = themeIndex; bool fpAnim = settings.uianim;
     switch (settingsSel) {
         case 0: { // a refused volume reverts the row - displayed and saved stay what the device plays; DrawSettings renders the note, and a later accepted adjustment clears it
             int prevVol = settings.musicVol;
@@ -923,6 +930,9 @@ void SettingsAdjust(int dir) {
         case 5: if (dir != 0) settings.uianim = !settings.uianim; break; // the Graphics bool-row pattern
     }
     SaveSettings();
+    if (settings.musicVol != fpMusic || settings.sfxVol != fpSfx || settings.camSpeed != fpCam
+        || settings.scene != fpScene || themeIndex != fpTheme || settings.uianim != fpAnim)
+        PawnNoteFamilyAdjusted();
     glutPostRedisplay();
 }
 
@@ -2116,6 +2126,18 @@ void GraphicsBack() {
 
 void GraphicsAdjust(int dir) {
     int qualityBefore = settings.quality; // the guide's observer (below) judges the completed adjustment by value: a preset change counts when it moves quality
+    bool richBefore = settings.rich; // Stage 3's Rich reaction reads the same before/after pair at the same call site
+    // Stage 3's fiddle fingerprint: every bundled value field
+    // EXCEPT the resolution pair - resolution counts only through
+    // its confirmation transaction's commit note (main.cpp), so
+    // an unconfirmed or rolled-back change never reaches the
+    // counter from here. A preset step moves several fields and
+    // still counts ONCE: the fingerprint differs, or it does not.
+    int fpA[9]; PresetFields(fpA);
+    int fpShadows = settings.shadows, fpSceneSh = settings.sceneshadow, fpMap = settings.mapsize;
+    bool fpAnim = settings.anim, fpPerf = settings.perf, fpFull = settings.fullscreen, fpCine = settings.cine;
+    int fpCull = settings.culltight, fpFps = settings.fpscap, fpPost = settings.post, fpMsaa = settings.hdrmsaa;
+    int fpFxaa = settings.fxaa, fpAniso = settings.aniso, fpBoard = settings.boarddetail, fpTier = settings.rectier;
     arrowPopRow = graphicsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     int presetBefore[9]; PresetFields(presetBefore); // for the Recommended clear below - compared after the switch
     switch (graphicsSel) {
@@ -2169,6 +2191,18 @@ void GraphicsAdjust(int dir) {
     if (!(graphicsSel == 8 && (ResConfirmActive() || settings.fullscreen == 0))) SaveSettings();
     EnsureTiersForSettings();
     PawnNoteGraphicsAdjusted(PAWN_SRC_PLAYER, qualityBefore, settings.quality); // after the save and the tier pass: a completed player adjustment only; quality-neutral rows reach it with equal values and the observer ignores them
+    PawnNoteGraphicsRich(PAWN_SRC_PLAYER, richBefore, settings.rich); // Stage 3's Rich reaction, from the same call site
+    {   // Stage 3's fiddle count for this page: the fingerprint
+        // moved (the preset bundle's fields included, via fpA)
+        int fpB[9]; PresetFields(fpB);
+        bool moved = settings.shadows != fpShadows || settings.sceneshadow != fpSceneSh || settings.mapsize != fpMap
+            || settings.anim != fpAnim || settings.perf != fpPerf || settings.fullscreen != fpFull || settings.cine != fpCine
+            || settings.rich != richBefore || settings.culltight != fpCull || settings.fpscap != fpFps || settings.post != fpPost
+            || settings.hdrmsaa != fpMsaa || settings.fxaa != fpFxaa || settings.aniso != fpAniso || settings.boarddetail != fpBoard
+            || settings.rectier != fpTier;
+        for (int k = 0; k < 9 && !moved; k++) if (fpB[k] != fpA[k]) moved = true;
+        if (moved) PawnNoteFamilyAdjusted();
+    }
     glutPostRedisplay();
 }
 
@@ -2214,6 +2248,15 @@ int PawnTargetForRow(int page, int row) {
         }
         return PGT_NONE;
     }
+    return PGT_NONE;
+}
+
+// A row's SECOND semantic target (Stage 3): only the Settings
+// Reset row has one - its Stage 2 primary above (PGT_GUIDE_HIS_
+// ROWS, the guide's chapter-8 home) is untouched, and this
+// sibling carries the Reset focus reaction's target alongside.
+int PawnTarget2ForRow(int page, int row) {
+    if (page == UI_SETTINGS && row == 7) return PGT_GUIDE_RESET;
     return PGT_NONE;
 }
 
@@ -3551,18 +3594,19 @@ void OnMouse(int button, int state_, int x, int y) {
                     // the music control is hit-tested before the cards and rows
                     int mz = MusicControlAt(L, (float)x, gy);
                     if (mz >= 0) {
-                        mainMenuSel = MAIN_MUSIC_STOP;
+                        if (mainMenuSel != MAIN_MUSIC_STOP) { mainMenuSel = MAIN_MUSIC_STOP; PawnNoteMainSelectionChanged(); } // a click that moves the selection restarts the Quit dwell at the change (Stage 3 fix round)
                         if (mz == 3) MusicAutoToggle(); // the caption row toggles auto-play
                         else MusicStepTrack(mz == 0 ? -1 : 1);
                         leftDown = false; dragging = false;
                         return;
                     }
                     int card = ShellCardAt(L, (float)x, gy);
-                    if (card >= 0) { mainMenuSel = 0; MenuSetLook(card == 1); leftDown = false; dragging = false; return; }
-                    if (card == -2) { mainMenuSel = 0; leftDown = false; dragging = false; return; } // the gap: focus only
+                    if (card >= 0) { if (mainMenuSel != 0) PawnNoteMainSelectionChanged(); mainMenuSel = 0; MenuSetLook(card == 1); leftDown = false; dragging = false; return; }
+                    if (card == -2) { if (mainMenuSel != 0) PawnNoteMainSelectionChanged(); mainMenuSel = 0; leftDown = false; dragging = false; return; } // the gap: focus only
                 }
                 int stop = ShellStopAt(L, (float)x, gy);
                 if (stop >= 0) {
+                    if (MenuSelRef() != stop) PawnNoteMainSelectionChanged(); // a click that moves the selection restarts the Quit dwell at the change (Stage 3 fix round)
                     MenuSelRef() = stop;
                     if (MenuRowIsSetting(stop)) {
                         float lc, rc;
@@ -3691,7 +3735,7 @@ void OnPassiveMotion(int x, int y) {
         if (menuPage == MenuPage::Main && MusicControlAt(L, (float)x, gy) >= 0) target = MAIN_MUSIC_STOP; // hover focuses the switcher
         else if (menuPage == MenuPage::Main && ShellCardAt(L, (float)x, gy) != -1) target = 0;
         else { int st = ShellStopAt(L, (float)x, gy); if (st >= 0) target = st; }
-        if (target >= 0 && target != MenuSelRef()) { MenuSelRef() = target; glutPostRedisplay(); }
+        if (target >= 0 && target != MenuSelRef()) { MenuSelRef() = target; PawnNoteMainSelectionChanged(); glutPostRedisplay(); } // hover changed the selection: the Quit dwell restarts at the change (Stage 3 fix round)
     } else if (ui == UI_GAME && paused) {
         ShellLayout L = ComputeShellLayout(winW, winH, 2);
         int st = ShellStopAt(L, (float)x, (float)(winH - y));
@@ -3808,14 +3852,14 @@ void OnKeyboard(unsigned char key, int, int) {
         else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
     else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); }
         else if (k == 'f') { camThetaT += 180.0f; glutPostRedisplay(); }
-        else if (k == 'n' && gameOver) Restart();
+        else if (k == 'n' && gameOver) { Restart(); PawnNoteFreshGame(); } // the recorder's note rides every user-facing fresh-game action (Stage 3's caller audit) - the review branch's N included
         return;
     }
     if (k == 'u') Undo();
     else if (k == 'x') Resign();
     else if (k == 'd') OfferDraw();
-    else if (k == 'n') { if (gameOver) Restart(); }
-    else if (k == 'r') Restart();
+    else if (k == 'n') { if (gameOver) { Restart(); PawnNoteFreshGame(); } }
+    else if (k == 'r') { Restart(); PawnNoteFreshGame(); }
     else if (k == 'f') { camThetaT += 180.0f; glutPostRedisplay(); }
     else if (k == 'h') ShowHint();
     else if (k == 'a') {
@@ -3834,6 +3878,7 @@ void OnKeyboard(unsigned char key, int, int) {
         tcIndex = (tcIndex + 1) % 6;
         if (!started || gameOver) {
             Restart();
+            PawnNoteFreshGame(); // only the restarting branch is a fresh game; the "next game" branch leaves the recorder on the current one
             statusText = string("Time control: ") + TC_LIST[tcIndex].name;
         } else {
             statusText = string("Next game: ") + TC_LIST[tcIndex].name + " - finish this one or press R";
@@ -3855,8 +3900,8 @@ void OnSpecial(int key, int, int) {
     if (ui == UI_MENU) {
         int stops = MenuStopCount();
         int& sel = MenuSelRef();
-        if (key == GLUT_KEY_UP) sel = (sel + stops - 1) % stops;
-        else if (key == GLUT_KEY_DOWN) sel = (sel + 1) % stops;
+        if (key == GLUT_KEY_UP) { sel = (sel + stops - 1) % stops; PawnNoteMainSelectionChanged(); } // the selection changed at the keypress itself: the Quit dwell restarts here, not at the next tick's sample (Stage 3 fix round)
+        else if (key == GLUT_KEY_DOWN) { sel = (sel + 1) % stops; PawnNoteMainSelectionChanged(); }
         else if (key == GLUT_KEY_LEFT) { if (menuPage == MenuPage::Main ? (sel == 0 || sel == MAIN_MUSIC_STOP) : MenuRowIsSetting(sel)) MenuAdjust(-1); }
         else if (key == GLUT_KEY_RIGHT) { if (menuPage == MenuPage::Main ? (sel == 0 || sel == MAIN_MUSIC_STOP) : MenuRowIsSetting(sel)) MenuAdjust(1); }
         glutPostRedisplay();
@@ -3954,7 +3999,8 @@ void OnTimer(int gen) {
     // was suspended, not play - it is not charged.
     float clockDt = realDt > 10.0f ? 0.0f : realDt;
     lastTickMs = now;
-    MusicAutoPoll(now); // the music auto-play rotation (a no-op while muted, off, or not yet due)
+    MusPollResult poll = MusicAutoPoll(now); // the music auto-play rotation (a no-op while muted, off, or not yet due)
+    PawnNoteMusicPoll(poll); // the poll's completions reach the Pawn between the poll and the tick, so a deferred switch or rotation is processed the tick it lands (Stage 3)
     PawnTick(now); // the Pawn's frame tick: dialogue, duck envelope, idle life (menu-only inside; a near-no-op elsewhere)
 
     {   // camera easing: glide to the target
@@ -3994,6 +4040,7 @@ void OnTimer(int gen) {
         if (state.wt) state.wc -= clockDt; else state.bc -= clockDt;
         if (state.wc <= 0.0f) { gameOver = true; gameResult = "0-1"; HintInvalidate(); statusText = "Time - Black wins on time"; Snd(2); }
         if (state.bc <= 0.0f) { gameOver = true; gameResult = "1-0"; HintInvalidate(); statusText = "Time - White wins on time"; Snd(2); }
+        if (gameOver) PawnNoteGameFinished(); // the recorder's clock-path note (Stage 3): after BOTH flag checks, so a tick where both run records the final settled result, once - a flag-fall is neither a resignation nor a queen capture
     }
     // The AI thinks on its worker thread (engine.cpp). Thinking
     // starts the moment the turn is owed - overlapping the move
