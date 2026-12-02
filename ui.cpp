@@ -834,8 +834,8 @@ void MenuActivate() {
                 if (LoadPGN()) { paused = false; menuStatus.clear(); ui = UI_GAME; }
                 else menuStatus = "game.pgn not found next to the game";
                 break;
-            case 3: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; break;
-            case 4: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; break;
+            case 3: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the page opens on row 0: the initial focus is a focus event (the guide's seam)
+            case 4: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
             case 5: controlsReturn = 0; ui = UI_CONTROLS; break;
             case 6: ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
             case MAIN_MUSIC_STOP: MusicStepTrack(1); break; // Enter advances to the next track, like the setting rows
@@ -859,8 +859,8 @@ string PauseRowLabel(int i) {
 void PauseActivate() {
     switch (pauseSel) {
         case 0: paused = false; break;
-        case 1: settingsReturn = 1; settingsSel = 0; ui = UI_SETTINGS; break;
-        case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; break;
+        case 1: settingsReturn = 1; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the initial focus, from the Pause route too
+        case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
         case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
         case 4: Restart(); paused = false; break;
         case 5: paused = false; menuPage = MenuPage::Main; ui = UI_MENU; break; // the main menu always reopens on its Main page
@@ -2115,6 +2115,7 @@ void GraphicsBack() {
 }
 
 void GraphicsAdjust(int dir) {
+    int qualityBefore = settings.quality; // the guide's observer (below) judges the completed adjustment by value: a preset change counts when it moves quality
     arrowPopRow = graphicsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     int presetBefore[9]; PresetFields(presetBefore); // for the Recommended clear below - compared after the switch
     switch (graphicsSel) {
@@ -2167,6 +2168,7 @@ void GraphicsAdjust(int dir) {
     // safe.)
     if (!(graphicsSel == 8 && (ResConfirmActive() || settings.fullscreen == 0))) SaveSettings();
     EnsureTiersForSettings();
+    PawnNoteGraphicsAdjusted(PAWN_SRC_PLAYER, qualityBefore, settings.quality); // after the save and the tier pass: a completed player adjustment only; quality-neutral rows reach it with equal values and the observer ignores them
     glutPostRedisplay();
 }
 
@@ -2182,6 +2184,37 @@ void SettingsActivate() {
     else if (settingsSel == 8) PawnSettingsRowActivate(8); // the tour row: Start / Resume / End tour / Replay (each state-gated inside pawn.cpp)
     else if (settingsSel == 9) PawnSettingsRowActivate(9); // the guide row: Start / Resume / End guide / Replay (each state-gated inside pawn.cpp)
     else SettingsAdjust(1);
+}
+
+// The Settings guide's semantic targets (Phase 3): chapters
+// name concepts, never raw rows, and this translation - living
+// beside the row labels it mirrors - is the only place that
+// knows which row a concept is. A future row expansion then
+// retargets a chapter only by editing this one table. The
+// multi-row groups are the brief's pinned ones: a group fires
+// on the first focus of ANY of its rows.
+int PawnTargetForRow(int page, int row) {
+    if (page == UI_SETTINGS) {
+        switch (row) {
+            case 0: case 1: return PGT_SETTINGS_MUSIC;    // Music volume, Effects volume
+            case 2: case 3: case 4: return PGT_SETTINGS_CAMERA; // Camera speed, Scene, Board theme
+            case 5: return PGT_SETTINGS_UIANIM;           // UI animations
+            case 7: case 8: return PGT_GUIDE_HIS_ROWS;    // Reset row, Guider's tour row
+            case 6: return PGT_GUIDE_OFFSWITCH;           // the Guider On/Off row itself
+        }
+        return PGT_NONE;
+    }
+    if (page == UI_GRAPHICS) {
+        switch (row) {
+            case 0: return PGT_GRAPHICS_PRESET;           // Preset
+            case 3: return PGT_GRAPHICS_QUALITY;          // Scene detail
+            case 10: return PGT_GRAPHICS_RENDERER;        // Renderer (the two Looks)
+            case 1: return PGT_GRAPHICS_SHADOWS;          // Piece shadows (the chapter covers Scene shadows in its line)
+            case 7: case 8: return PGT_GRAPHICS_SCREEN;   // Fullscreen, Resolution
+        }
+        return PGT_NONE;
+    }
+    return PGT_NONE;
 }
 
 // Settings/Graphics geometry comes from ComputeSettingsLayout
@@ -3554,6 +3587,7 @@ void OnMouse(int button, int state_, int x, int y) {
                 int r = PageRowAt(L, (float)x, (float)(winH - y));
                 if (r >= 0) {
                     settingsSel = r;
+                    PawnNoteSettingsFocus(UI_SETTINGS, r); // a click selects before it acts: the focus lands first
                     if (r == SETTINGS_ROWS - 1) SettingsBack();
                     else if (r == 7) PawnSettingsRowActivate(7); // the Reset row is a button: a click anywhere on it invokes the action
                     else if (r == 8) {
@@ -3583,6 +3617,7 @@ void OnMouse(int button, int state_, int x, int y) {
                 int r = PageRowAt(L, (float)x, (float)(winH - y));
                 if (r >= 0) {
                     graphicsSel = r;
+                    PawnNoteSettingsFocus(UI_GRAPHICS, r); // a click selects before it acts: the focus lands first
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
                     else {
                         // the layout's explicit arrow action rects
@@ -3664,11 +3699,11 @@ void OnPassiveMotion(int x, int y) {
     } else if (ui == UI_SETTINGS) {
         SettingsLayout L = ComputeSettingsLayout(winW, winH, 0);
         int r = PageRowAt(L, (float)x, (float)(winH - y));
-        if (r >= 0 && r != settingsSel) { settingsSel = r; glutPostRedisplay(); }
+        if (r >= 0 && r != settingsSel) { settingsSel = r; PawnNoteSettingsFocus(UI_SETTINGS, r); glutPostRedisplay(); } // hover is a focus path too
     } else if (ui == UI_GRAPHICS) {
         SettingsLayout L = ComputeSettingsLayout(winW, winH, 1);
         int r = PageRowAt(L, (float)x, (float)(winH - y));
-        if (r >= 0 && r != graphicsSel) { graphicsSel = r; glutPostRedisplay(); }
+        if (r >= 0 && r != graphicsSel) { graphicsSel = r; PawnNoteSettingsFocus(UI_GRAPHICS, r); glutPostRedisplay(); } // hover is a focus path too
     } else if (ui == UI_TESTS) {
         int r = TestsRowAt(x, y);
         if (r >= 0 && r != testsSel) { testsSel = r; glutPostRedisplay(); }
@@ -3834,8 +3869,8 @@ void OnSpecial(int key, int, int) {
         return;
     }
     if (ui == UI_SETTINGS) {
-        if (key == GLUT_KEY_UP) settingsSel = (settingsSel + SETTINGS_ROWS - 1) % SETTINGS_ROWS;
-        else if (key == GLUT_KEY_DOWN) settingsSel = (settingsSel + 1) % SETTINGS_ROWS;
+        if (key == GLUT_KEY_UP) { settingsSel = (settingsSel + SETTINGS_ROWS - 1) % SETTINGS_ROWS; PawnNoteSettingsFocus(UI_SETTINGS, settingsSel); }
+        else if (key == GLUT_KEY_DOWN) { settingsSel = (settingsSel + 1) % SETTINGS_ROWS; PawnNoteSettingsFocus(UI_SETTINGS, settingsSel); }
         else if (key == GLUT_KEY_LEFT) SettingsAdjust(-1);
         else if (key == GLUT_KEY_RIGHT) SettingsAdjust(1);
         glutPostRedisplay();
@@ -3845,8 +3880,8 @@ void OnSpecial(int key, int, int) {
         static const int gfxOrder[19] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18};
         int pos = 0;
         for (int k = 0; k < GRAPHICS_ROWS; k++) if (gfxOrder[k] == graphicsSel) { pos = k; break; }
-        if (key == GLUT_KEY_UP) graphicsSel = gfxOrder[(pos + GRAPHICS_ROWS - 1) % GRAPHICS_ROWS];
-        else if (key == GLUT_KEY_DOWN) graphicsSel = gfxOrder[(pos + 1) % GRAPHICS_ROWS];
+        if (key == GLUT_KEY_UP) { graphicsSel = gfxOrder[(pos + GRAPHICS_ROWS - 1) % GRAPHICS_ROWS]; PawnNoteSettingsFocus(UI_GRAPHICS, graphicsSel); }
+        else if (key == GLUT_KEY_DOWN) { graphicsSel = gfxOrder[(pos + 1) % GRAPHICS_ROWS]; PawnNoteSettingsFocus(UI_GRAPHICS, graphicsSel); }
         else if (key == GLUT_KEY_LEFT) GraphicsAdjust(-1);
         else if (key == GLUT_KEY_RIGHT) GraphicsAdjust(1);
         glutPostRedisplay();

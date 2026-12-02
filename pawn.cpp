@@ -113,6 +113,23 @@ static const PawnLineDef kPawnLines[] = {
     { "tut_promotion",   MOOD_SMUG,    "Your pawn reached the end! That's me, by the way. That's my whole dream. You can turn it into a queen. I would. Queens get to move anywhere. Show-offs." },
     { "tut_check",       MOOD_WOUNDED, "Check! That means the king is in danger. Not my king, obviously. I would never let that happen. I was... elsewhere." },
     { "tut_done",        MOOD_SMUG,    "And that's the tour. From now on, I stay quiet during your games - a professional, see? - but I'll be in the menus if you miss me. You will." },
+    { "guide_offer",     MOOD_SMUG,    "You found my page. Everything here changes how the game looks and sounds - including me. Want me to walk you through it?" },
+    { "guide_later",     MOOD_FLAT,    "Fine. It starts from my row down there, whenever you want it. I will practise my pointing." },
+    { "guide_sound",     MOOD_SMUG,    "Music volume, effects volume. Everything you hear comes through these two. Even me. Especially me." },
+    { "guide_camera_scene", MOOD_FLAT, "How fast the camera swings, which room we are in, and what the board wears. The room is my whole world. I have opinions about the wallpaper." },
+    { "guide_uianim",    MOOD_SMUG,    "This one makes the menus glide and bounce a little. Turn it off and everything snaps. Efficient. Joyless. Like a knight's sense of humour." },
+    { "guide_preset",    MOOD_FLAT,    "The big lever. One choice sets all nine graphics options below it at once. For people who want pretty without the homework." },
+    { "guide_quality",   MOOD_WOUNDED, "This decides how pretty I am. Lowest: I am a rumour of a pawn. Highest: you can count my regrets." },
+    { "guide_potato",    MOOD_WOUNDED, "Bold. I now have the detail of a potato." },
+    { "guide_looks",     MOOD_SMUG,    "Two wardrobes. Classic is my work suit. Rich is the same suit, but the light loves it more." },
+    { "guide_shadows",   MOOD_FLAT,    "My shadow is projected. Like my confidence. Ask the developer why - he has a whole story. We do not have that kind of time." },
+    { "guide_screen",    MOOD_FLAT,    "Fullscreen, and how big the window is. This is my frame. Too small and I am a portrait. Too big and I am a mural." },
+    { "guide_his_rows",  MOOD_WOUNDED, "That one makes me forget everything. The tour, the jokes, you. Especially you. No hard feelings. I will not remember having them." },
+    { "guide_offswitch", MOOD_WOUNDED, "And this... is the button that closes me. I am showing it to you because I trust you. That was not a guilt trip. It was a little bit a guilt trip." },
+    { "guide_done",      MOOD_SMUG,    "And that is the settings, all of them. You drive, I comment. It has always been the arrangement. Now it is official." },
+    { "joke_bubble",     MOOD_WOUNDED, "He spent three hours moving my speech bubble. Three. Hours. I could have learned to fly." },
+    { "joke_budget",     MOOD_FLAT,    "I was supposed to have a real voice. Then the developer saw the budget. The budget was zero. So: blips." },
+    { "joke_complaints", MOOD_WOUNDED, "The developer made the chess engine smarter than me on purpose. I filed a complaint. He is also the complaints department." },
     { "poke_1",          MOOD_WOUNDED, "Hey. Careful. I am fragile. I am also the guide. Show some respect." },
     { "poke_2",          MOOD_FLAT,    "Again? I am not a button. I am a personality." },
     { "poke_3",          MOOD_SMUG,    "Okay, that's three. I am telling the king about this." },
@@ -601,7 +618,10 @@ static const int PAWN_BEAT_FLAG_NATURAL = 1 << 15;       // natural_ever (Phase 
 // Completed / 3 Ended), bits 2-5 the chapter cursor (the NEXT
 // pending chapter, 0-10), bits 6-7 the offer resolution
 // (0 unresolved / 1 Now / 2 Later / 3 suppressed), bit 8 the
-// quality accident performed, bit 9 restoration owed, bit 10 the
+// quality accident HANDLED - performed, or forestalled by the
+// player's own earlier change (bit 9 distinguishes them: it
+// stands only when the accident actually performed), bit 9
+// restoration owed, bit 10 the
 // guide_done presentation marker, bit 11 guide_natural_ever (the
 // guide's sticky natural-completion HISTORY: set inside the
 // completion transaction, cleared by Reset, never by Replay),
@@ -850,6 +870,7 @@ static void PawnTourDeparture() {
 // line, never queues behind one, and onboarding outranks it.
 static void PawnTourService(int nowMs, bool onMain) {
     if (!PawnTourStateOn()) { PawnTourClearShow(); return; }
+    if (PawnGuideState() == 1) return; // the exclusion guard (Phase 3, Stage 2): while the Settings guide runs, the tour presents nothing - its show state freezes where it stands and resumes when the guide ends. The row transitions already refuse the pair; this covers a restored pair of In-progress records, which must never make both guides speak
     if (g_TourShow != TSHOW_NONE) {
         if (g_Dlg.active && g_Dlg.line && g_TourShowId && strcmp(g_Dlg.line->id, g_TourShowId) == 0) {
             // an instruction (or its nudge) whose action has
@@ -1100,6 +1121,495 @@ void PawnNoteHintDisplayed() {
     g_TutDoneHandled = false;
 }
 
+// ----------------------------- the Settings guide (Phase 3) -----------------------------
+// The tour's sibling: a focus-driven walk of the Settings and
+// Graphics pages. The persisted model is pawnguide (its packing
+// sits beside pawnbeat's above); the chapters are comments keyed
+// to semantic TARGETS - the player's focus, reported through
+// PawnNoteSettingsFocus by every path that can set a family
+// page's selection, is the only trigger, and chapter k speaks
+// when the focus first lands on chapter k's target while k is
+// the pending chapter. There is no next button and no forced
+// order of VISITING: the cursor is the order, and a chapter
+// whose page the player is not on simply waits. Dismissal of a
+// chapter line is its completion, behind the same checked-save
+// discipline as the tour's beats; jokes are one-shots whose
+// flags are set at presentation and persisted by the next
+// checked save (the tour's accepted one-shot pattern).
+//
+// The show machine mirrors PawnTourService's: it watches the
+// line it has up for dismissal, processes the dismissal, then
+// presents whatever the state calls for - dismissal processing
+// BEFORE new presentations in the same tick, and only ever into
+// a free stage. Leaving the family suspends a show where it
+// stands (the tick's family edge stops its line): a line cut
+// mid-delivery is re-spoken on return, a completed one is
+// restored as a finished bubble - the no-repeat rule, on the
+// family pages. The offer's dismissal processing is the one
+// exception to page-binding: it runs on whichever family page
+// the service next ticks on, because a dismissed question must
+// record its suppression even if the player has already moved.
+// Every other show's dismissal processing is home-bound like
+// its presentation (fix round 3): a dismissal taken on the
+// home page but not yet processed waits there, unprocessed,
+// until the player returns to that page.
+enum { GSHOW_NONE = 0, GSHOW_OFFER, GSHOW_LATER, GSHOW_JOKE, GSHOW_CHAPTER, GSHOW_POTATO, GSHOW_DONE, GSHOW_DONE_JOKE };
+static int g_GuideShow = GSHOW_NONE;          // what the guide currently has on screen
+static const char* g_GuideShowId = nullptr;   // its line id - a dismissal is matched against the live dialogue
+static bool g_GuideShowSeen = false;          // the shown line was observed active; its disappearance is a dismissal
+static int g_GuideShowChapter = -1;           // the chapter a GSHOW_CHAPTER line was presented for
+static bool g_GuideSuspended = false;         // the show was up when the player left the family; it resumes on return
+static bool g_GuideSuspendedMid = false;      // ... and its line was still delivering (re-speak, not reshow)
+static int g_GuideFocusPage = 0;              // the last family focus note: page (UI_SETTINGS / UI_GRAPHICS) ...
+static int g_GuideFocusRow = -1;              // ... and its raw row (translated by PawnTargetForRow, ui.cpp)
+static bool g_GuideLaterOwed = false;         // guide_later is owed presentation (the Later answer's acknowledgement)
+static bool g_GuidePotatoOwed = false;        // the potato line is owed (the quality accident's second half)
+static bool g_GuideAccidentTried = false;     // the quality accident was performed, failed, or forestalled for this run of chapter 4
+static bool g_GuideQualityLatched = false;    // a player quality change landed after the accident: restoration made (or deliberately not made). Runtime-only: a restart before the chapter cursor advances loses it, and the restoration must be made again - the note's known limits carry the full wording
+static bool g_GuideAccidentLineDone = false;  // chapter 4's line was delivered and dismissed with the accident standing: the chapter now waits for the latch alone and must not re-present its line at the standing focus
+
+struct PawnChapterDef { const char* lineId; int target; int page; };
+static const PawnChapterDef kPawnChapters[10] = {
+    { "guide_sound",        PGT_SETTINGS_MUSIC,    UI_SETTINGS }, // 0: the two volume rows
+    { "guide_camera_scene", PGT_SETTINGS_CAMERA,   UI_SETTINGS }, // 1: camera speed, scene, board theme
+    { "guide_uianim",       PGT_SETTINGS_UIANIM,   UI_SETTINGS }, // 2: UI animations
+    { "guide_preset",       PGT_GRAPHICS_PRESET,   UI_GRAPHICS }, // 3: the Preset row
+    { "guide_quality",      PGT_GRAPHICS_QUALITY,  UI_GRAPHICS }, // 4: Scene detail - the accident's chapter
+    { "guide_looks",        PGT_GRAPHICS_RENDERER, UI_GRAPHICS }, // 5: the Renderer row (the two Looks)
+    { "guide_shadows",      PGT_GRAPHICS_SHADOWS,  UI_GRAPHICS }, // 6: Piece shadows (its line covers Scene shadows too)
+    { "guide_screen",       PGT_GRAPHICS_SCREEN,   UI_GRAPHICS }, // 7: Fullscreen, Resolution
+    { "guide_his_rows",     PGT_GUIDE_HIS_ROWS,    UI_SETTINGS }, // 8: the Reset row and his own tour row
+    { "guide_offswitch",    PGT_GUIDE_OFFSWITCH,   UI_SETTINGS }, // 9: his own On/Off switch - a comment only; flipping it is never a guide event
+};
+
+static void PawnGuideClearShow() {
+    g_GuideShow = GSHOW_NONE; g_GuideShowId = nullptr; g_GuideShowSeen = false; g_GuideShowChapter = -1;
+    g_GuideSuspended = false; g_GuideSuspendedMid = false;
+}
+
+static bool PawnGuideSpeakAs(int kind, const char* id, int nowMs) {
+    if (!PawnSpeak(id, PRIO_TOUR, nowMs)) return false;
+    g_GuideShow = kind; g_GuideShowId = id; g_GuideShowSeen = true;
+    return true;
+}
+static bool PawnGuideReshowAs(int kind, const char* id, int nowMs) {
+    if (!PawnReshowCompleted(id, PRIO_TOUR, nowMs)) return false;
+    g_GuideShow = kind; g_GuideShowId = id; g_GuideShowSeen = true;
+    return true;
+}
+static bool PawnGuideSpeakChapter(int chapter, int nowMs) {
+    if (!PawnGuideSpeakAs(GSHOW_CHAPTER, kPawnChapters[chapter].lineId, nowMs)) return false;
+    g_GuideShowChapter = chapter;
+    return true;
+}
+static bool PawnGuideReshowChapter(int chapter, int nowMs) {
+    if (!PawnGuideReshowAs(GSHOW_CHAPTER, kPawnChapters[chapter].lineId, nowMs)) return false;
+    g_GuideShowChapter = chapter;
+    return true;
+}
+
+static bool PawnFamilyLayoutViable(int w, int h, int kind); // the family layout section, below - the guide service consults it (fix round, P1)
+
+static int PawnGuideShowHome(int kind, int chapter) {
+    switch (kind) {
+        case GSHOW_CHAPTER: return (chapter >= 0 && chapter < 10) ? kPawnChapters[chapter].page : UI_SETTINGS;
+        case GSHOW_POTATO: return UI_GRAPHICS; // chapter 4's second half lives where the accident happened
+        default: return UI_SETTINGS;           // the offer, its Later line, the jokes and the done sequence are Settings-side
+    }
+}
+
+// The show-home boundary (fix round 2, P2): the service
+// suspends a show that wakes on the wrong family page, but
+// suspension runs on a tick - and drawing and clicking happen
+// between ticks. A hop from Settings to Graphics that no tick
+// observed leaves the show standing and unsuspended, and the
+// presence clauses alone would let its bubble be drawn and its
+// chips answered on the wrong page in the gap. So the boundary
+// enforces home itself, at the draw and the click: while the
+// current page is not the active show's home, the show's
+// bubble and chips are neither drawn nor clickable here. The
+// FIGURE's presence is not this gate's business - he may stand
+// on both family pages while the guide runs; he may not speak,
+// or be answered, from a page that does not own the show. With
+// no show up there is nothing to gate. This composes with the
+// service's suspension (the state cleanup, unchanged) and with
+// the presence rules: presence decides whether he stands here
+// at all, this decides whether his show may surface here.
+static bool PawnGuideShowAtHome() {
+    if (g_GuideShow == GSHOW_NONE) return true;
+    return PawnGuideShowHome(g_GuideShow, g_GuideShowChapter) == ui;
+}
+
+static bool PawnIsGuideLine(const char* id) {
+    return id && (strncmp(id, "guide_", 6) == 0 || strncmp(id, "joke_", 5) == 0);
+}
+
+// His guide presentation dies; his guide PROGRESS is untouched.
+// Shared by silence (the switch-off), the guide row's End and
+// the reset's runtime clear - the row's old prefix test could
+// not see the joke lines; the show machine can.
+static void PawnGuideStopPresentation() {
+    if (g_Dlg.active && g_Dlg.line && (PawnIsGuideLine(g_Dlg.line->id) ||
+        (g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0))) PawnDialogueStop();
+    PawnGuideClearShow();
+    g_GuideOfferUp = false;
+    g_GuideLaterOwed = false;
+}
+
+static void PawnGuideRuntimeReset() {
+    PawnGuideClearShow();
+    g_GuideOfferUp = false;
+    g_GuideLaterOwed = false;
+    g_GuidePotatoOwed = false;
+    g_GuideAccidentTried = false;
+    g_GuideQualityLatched = false;
+    g_GuideAccidentLineDone = false;
+    g_GuideFocusPage = 0;
+    g_GuideFocusRow = -1;
+}
+
+// The chapter cursor's advance, one checked transaction: a
+// failed save rolls the record back and the caller restores the
+// dismissed line as a finished bubble, so the dismissal can be
+// retried - a failed save never silently advances the guide.
+static bool PawnGuideAdvanceChapter() {
+    int prev = g_Pawn.guide;
+    PawnGuideWrite(1, PawnGuideCursor() + 1, false);
+    if (!SaveSettings()) { g_Pawn.guide = prev; return false; }
+    return true;
+}
+
+// guide_done's presentation marker, checked BEFORE the line is
+// delivered (tut_done's discipline): a process that dies during
+// guide_done finds the flag standing and restores a finished
+// bubble instead of delivering it a second time.
+static bool PawnGuideMarkDonePresented() {
+    int prev = g_Pawn.guide;
+    g_Pawn.guide |= PAWN_GUIDE_FLAG_DONE;
+    if (!SaveSettings()) { g_Pawn.guide = prev; return false; }
+    return true;
+}
+
+// The completion transaction: state Naturally Completed, cursor
+// at its end, the accident flags cleared and natural_ever set -
+// all in the one checked write (the tour's completion shape).
+static bool PawnGuideComplete() {
+    int prev = g_Pawn.guide;
+    PawnGuideWrite(2, 10, true);
+    g_Pawn.guide |= PAWN_GUIDE_FLAG_NATURAL;
+    if (!SaveSettings()) { g_Pawn.guide = prev; return false; }
+    return true;
+}
+
+// The quality accident (chapter 4): at its chapter's focus the
+// guide sets Scene detail to Low itself, in ONE checked
+// transaction with the accident + restoration-owed flags - the
+// music accident's shape, on a setting instead of a toggle. The
+// player's own later change (any value, either direction) is
+// the restoration; the guide never sets it back. A failed save
+// rolls both the record and the setting back and the chapter
+// proceeds as a plain comment chapter.
+static void PawnGuidePerformAccident() {
+    if (g_GuideAccidentTried) return;
+    g_GuideAccidentTried = true;
+    if (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) return; // already handled (a restart found the flag standing): performed, and the setting on disk is already Low - or forestalled, and the player's own value stands. Either way it must not perform now
+    if (settings.quality <= 0) return; // already at the bottom: nothing to perform, nothing owed - the chapter is a plain comment
+    int prevGuide = g_Pawn.guide;
+    int prevQuality = settings.quality;
+    g_Pawn.guide |= PAWN_GUIDE_FLAG_ACCIDENT | PAWN_GUIDE_FLAG_OWED;
+    settings.quality = 0;
+    if (!SaveSettings()) { g_Pawn.guide = prevGuide; settings.quality = prevQuality; return; }
+    g_LastEventSource = PAWN_SRC_TUTORIAL; // provenance: this change is his, not the player's - the latch below keys off exactly that distinction
+}
+
+void PawnNoteSettingsFocus(int page, int row) {
+    g_GuideFocusPage = page;
+    g_GuideFocusRow = row;
+}
+
+// A completed Graphics adjustment (ui.cpp's GraphicsAdjust,
+// player path only). The guide's quality chapter judges the
+// change by VALUE - a preset change counts when it moves
+// quality - and only a PLAYER change counts: the accident's own
+// write never passes through here (it saves directly, tagged
+// Tutorial at its site).
+void PawnNoteGraphicsAdjusted(int source, int qualityBefore, int qualityAfter) {
+    if (source != PAWN_SRC_PLAYER) return;
+    if (PawnGuideState() != 1 || PawnGuideCursor() != 4) return;
+    if (qualityBefore == qualityAfter) return;
+    if ((g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED)) g_GuideQualityLatched = true; // the restoration: made, or deliberately not made - either way the player's own act, and the chapter may complete. OWED is the distinguisher: it stands only when the accident actually performed, so a forestalled chapter's later changes never latch it into a carry-on it did not earn
+    else {
+        // changed before the accident could perform:
+        // forestalled - the player has already exercised the
+        // control, so the chapter proceeds as the already-Low
+        // case (builder's ruling on an interleaving the brief
+        // does not pin; flagged in the Stage 2 note). The
+        // handled outcome is PERSISTED (fix round, on
+        // ChatGPT's ruling): the ACCIDENT flag stands with
+        // OWED clear - the accident chapter handled without
+        // the accident performing - behind the same checked
+        // save as every other guide fact, so a restart cannot
+        // resurrect an accident the player already
+        // forestalled. A failed save rolls the flag back and
+        // the outcome degrades to this session only: the
+        // runtime flag still retires the accident here.
+        g_GuideAccidentTried = true;
+        if (!(g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT)) {
+            int prev = g_Pawn.guide;
+            g_Pawn.guide |= PAWN_GUIDE_FLAG_ACCIDENT;
+            if (!SaveSettings()) g_Pawn.guide = prev;
+        }
+    }
+}
+
+// The offer's answers, the defer's checked discipline - with
+// the crash-safety contract on Now: the FULL start record
+// (offer answered, guide In progress at chapter 0, accident
+// history cleared) is saved BEFORE the question line is
+// dismissed, so a close at any later moment resumes inside the
+// guide rather than at a half-started one. If the save fails,
+// the whole guide record rolls back and the question stays up.
+static void PawnAnswerGuideOffer(bool now, int nowMs) {
+    if (g_GuideShow != GSHOW_OFFER) return;
+    int prev = g_Pawn.guide;
+    if (now) {
+        g_Pawn.guide = (prev & ~(PAWN_GUIDE_OFFER_MASK << PAWN_GUIDE_OFFER_SHIFT)) | (1 << PAWN_GUIDE_OFFER_SHIFT);
+        PawnGuideWrite(1, 0, true); // a fresh run: accident and done flags reset; the joke flags and natural_ever are history and stay
+        if (!SaveSettings()) { g_Pawn.guide = prev; return; }
+        PawnGuideClearShow();
+        g_GuideOfferUp = false;
+        PawnDismissLine(nowMs);
+    } else {
+        g_Pawn.guide = (prev & ~(PAWN_GUIDE_OFFER_MASK << PAWN_GUIDE_OFFER_SHIFT)) | (2 << PAWN_GUIDE_OFFER_SHIFT);
+        if (!SaveSettings()) { g_Pawn.guide = prev; return; }
+        PawnGuideClearShow();
+        g_GuideOfferUp = false;
+        PawnDismissLine(nowMs);
+        g_GuideLaterOwed = true; // his acknowledgement presents at the next service tick
+    }
+}
+
+static void PawnGuideService(int nowMs) {
+    if (g_Pawn.consent != 1 || !g_Pawn.enabled) return;
+    if (g_Flow != FLOW_NONE) return; // onboarding outranks him everywhere (the tour's own rule)
+    if (g_Pawn.tour == 1) return;    // the exclusion guard, guide side: while the tour runs the guide presents nothing - the transitions already refuse the pair; a restored pair must not make both speak
+    bool onSettings = (ui == UI_SETTINGS);
+    bool onGraphics = (ui == UI_GRAPHICS);
+    if (!onSettings && !onGraphics) return; // the tick calls this only inside the family; the guard keeps the contract honest
+
+    if (!PawnFamilyLayoutViable(winW, winH, onGraphics ? 1 : 0)) {
+        // no placement: no presence AND no guide activity (fix
+        // round, P1). The presence gate has always refused to
+        // draw him at a collapsed size; the service now refuses
+        // to act there too - no new presentation starts and no
+        // guide action performs (the quality accident above
+        // all: it must never save a setting he is not on screen
+        // to explain). A show already up is suspended and
+        // stopped with the same discipline as leaving the
+        // family, so the typewriter later in PawnTick has
+        // nothing invisible left to advance. A dismissal
+        // already taken is not processed here either: like a
+        // departure, it waits for his return to a viable size.
+        if (g_GuideShow != GSHOW_NONE && !g_GuideSuspended && g_Dlg.active && g_Dlg.line && g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0) {
+            g_GuideSuspendedMid = !g_Dlg.complete;
+            g_GuideSuspended = true;
+            PawnDialogueStop();
+        }
+        return;
+    }
+
+    if (g_GuideShow != GSHOW_NONE) {
+        if (g_GuideSuspended) {
+            // back in the family after a suspension: the show
+            // resumes where the page change cut it - re-spoken
+            // if it was mid-delivery, restored finished if it
+            // had completed. A show whose home is the other
+            // family page stays suspended until that page.
+            if (PawnGuideShowHome(g_GuideShow, g_GuideShowChapter) != ui) return;
+            bool mid = g_GuideSuspendedMid;
+            int kind = g_GuideShow; const char* id = g_GuideShowId; int chapter = g_GuideShowChapter;
+            g_GuideSuspended = false; g_GuideSuspendedMid = false;
+            bool ok = mid ? PawnGuideSpeakAs(kind, id, nowMs) : PawnGuideReshowAs(kind, id, nowMs);
+            if (ok && kind == GSHOW_CHAPTER) g_GuideShowChapter = chapter;
+            if (!ok) g_GuideSuspended = true; // could not resume (a higher line holds the stage): stay suspended and retry
+            return;
+        }
+        if (g_Dlg.active && g_Dlg.line && g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0
+            && PawnGuideShowHome(g_GuideShow, g_GuideShowChapter) != ui) {
+            // the show is up on the WRONG family page (fix
+            // round, P2): a hop the tick's family edge never
+            // observed - Settings to Graphics between ticks,
+            // through Main or not - left it standing here, and
+            // the suspension branch above only ever runs for a
+            // show already marked. Home is enforced every tick:
+            // suspend it with the departure discipline and let
+            // it wait for its page. A show whose line was
+            // already dismissed is not this - its processing
+            // below is page-independent by design (the offer's
+            // suppression above all).
+            g_GuideSuspendedMid = !g_Dlg.complete;
+            g_GuideSuspended = true;
+            PawnDialogueStop();
+            return;
+        }
+        if (g_Dlg.active && g_Dlg.line && g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0) {
+            // chapter 4's carry-on (the LAW): the player changed
+            // quality while the instruction was still up - once
+            // the line has finished delivering, it retires by
+            // itself and its dismissal is processed below, with
+            // no click on him. Pure comments never do this.
+            if (g_GuideShow == GSHOW_CHAPTER && g_GuideShowChapter == 4 && g_GuideQualityLatched && g_Dlg.complete) PawnDialogueStop();
+            else { g_GuideShowSeen = true; return; }
+        }
+        if (g_Dlg.active) return; // a different line holds the stage: wait
+        // ---- the dismissal processing ----
+        int kind = g_GuideShow; const char* id = g_GuideShowId; int chapter = g_GuideShowChapter; bool seen = g_GuideShowSeen;
+        if (kind != GSHOW_OFFER && PawnGuideShowHome(kind, chapter) != ui) {
+            // a dismissed show's PROCESSING is home-bound too
+            // (fix round 3, P2): the boundary predicate guards
+            // the bubble while the line is up, but the follow-ups
+            // a dismissal triggers are durable facts - chapter
+            // 9's processing writes the done marker and starts
+            // guide_done; guide_done's processing consumes the
+            // complaints one-shot. Processed on the wrong page,
+            // those facts persist for a delivery the boundary
+            // rightly hides - and an exit before the next tick
+            // would restore guide_done as a finished bubble the
+            // player never received. So the show simply stays
+            // pending here: nothing is cleared, nothing is
+            // consumed, and the return to its home page
+            // processes the same dismissal - the player is never
+            // asked to dismiss twice. The offer is the standing
+            // exception: its suppression is page-independent by
+            // design (below).
+            return;
+        }
+        PawnGuideClearShow();
+        if (seen) {
+            switch (kind) {
+                case GSHOW_OFFER: {
+                    // a plain dismissal is an answer too:
+                    // suppression, recorded checked - and
+                    // page-independent within the family, so it
+                    // lands even if the player has already moved
+                    // to Graphics. A failed save re-presents the
+                    // question fresh rather than losing the
+                    // answer or suppressing on a guess.
+                    int prev = g_Pawn.guide;
+                    g_Pawn.guide = (prev & ~(PAWN_GUIDE_OFFER_MASK << PAWN_GUIDE_OFFER_SHIFT)) | (3 << PAWN_GUIDE_OFFER_SHIFT);
+                    if (!SaveSettings()) { g_Pawn.guide = prev; PawnGuideSpeakAs(GSHOW_OFFER, "guide_offer", nowMs); return; }
+                    g_GuideOfferUp = false;
+                    break;
+                }
+                case GSHOW_LATER: break; // a comment: nothing follows it
+                case GSHOW_JOKE: break;  // one-shots: their flags were set at presentation
+                case GSHOW_CHAPTER: {
+                    if (chapter == 4 && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED)) {
+                        g_GuidePotatoOwed = true; // the accident's second half is owed before the cursor moves; the presentations below speak it
+                        g_GuideAccidentLineDone = true; // and the chapter has spoken: from here it waits for the latch alone
+                        break;
+                    }
+                    if (chapter == 9) {
+                        // the done sequence's marker transaction
+                        // comes FIRST: guide_done is delivered
+                        // only with FLAG_DONE standing behind it
+                        if (!PawnGuideMarkDonePresented()) { PawnGuideReshowChapter(9, nowMs); return; }
+                        if (PawnGuideSpeakAs(GSHOW_DONE, "guide_done", nowMs)) return;
+                        break; // could not speak: FLAG_DONE stands, and the presentations below restore it finished
+                    }
+                    if (!PawnGuideAdvanceChapter()) { PawnGuideReshowChapter(chapter, nowMs); return; } // save failed: the line returns finished, its next dismissal retries
+                    break;
+                }
+                case GSHOW_POTATO: {
+                    if (g_GuideQualityLatched) {
+                        if (!PawnGuideAdvanceChapter()) { PawnGuideReshowAs(GSHOW_POTATO, "guide_potato", nowMs); return; }
+                        g_GuideAccidentTried = false; g_GuideQualityLatched = false; g_GuideAccidentLineDone = false;
+                    }
+                    // not latched: the potato stays dismissed and
+                    // the chapter completes when the latch lands
+                    // (the presentations check it every tick)
+                    break;
+                }
+                case GSHOW_DONE: {
+                    if (!(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_COMPLAINTS)) {
+                        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_COMPLAINTS; // set at presentation, persisted by the completion transaction below or the next checked save
+                        if (PawnGuideSpeakAs(GSHOW_DONE_JOKE, "joke_complaints", nowMs)) return;
+                    }
+                    if (!PawnGuideComplete()) { PawnGuideReshowAs(GSHOW_DONE, "guide_done", nowMs); return; }
+                    break;
+                }
+                case GSHOW_DONE_JOKE: {
+                    if (!PawnGuideComplete()) { PawnGuideReshowAs(GSHOW_DONE_JOKE, "joke_complaints", nowMs); return; }
+                    break;
+                }
+                default: break;
+            }
+        }
+        if (g_Dlg.active) return; // the processing put a line up (a reshow, the done sequence): done for this tick
+    }
+
+    // ---- the presentations ----
+    if (g_Dlg.active) return;
+    if (PawnGuideState() == 0 && PawnGuideOffer() == 0) {
+        // the offer: asked on the Settings page only, and only
+        // while the tour is not running (the guard above has
+        // already returned for that pair)
+        if (!onSettings) return;
+        if (PawnGuideSpeakAs(GSHOW_OFFER, "guide_offer", nowMs)) g_GuideOfferUp = true;
+        return;
+    }
+    if (g_GuideLaterOwed) {
+        if (!onSettings) return; // its home is the Settings page where the question was asked
+        if (PawnGuideSpeakAs(GSHOW_LATER, "guide_later", nowMs)) g_GuideLaterOwed = false;
+        return;
+    }
+    if (PawnGuideState() != 1) return;
+    int cursor = PawnGuideCursor();
+    if (cursor >= 10) return;
+    if (cursor == 9 && (g_Pawn.guide & PAWN_GUIDE_FLAG_DONE)) {
+        // a restart found the done marker standing with the
+        // sequence unfinished: guide_done is restored as a
+        // finished bubble, never re-delivered
+        PawnGuideReshowAs(GSHOW_DONE, "guide_done", nowMs);
+        return;
+    }
+    if (g_GuidePotatoOwed) {
+        if (!onGraphics) return; // the potato speaks where the accident happened
+        if (PawnGuideSpeakAs(GSHOW_POTATO, "guide_potato", nowMs)) g_GuidePotatoOwed = false;
+        return;
+    }
+    if (cursor == 4 && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED) && g_GuideQualityLatched) {
+        // the latch alone completes chapter 4: the potato was
+        // dismissed on an earlier visit and the player changed
+        // quality on this one - no dismissal is pending, so the
+        // advance happens here (the LAW: his request, once
+        // fulfilled, moves his dialogue on by itself)
+        if (PawnGuideAdvanceChapter()) { g_GuideAccidentTried = false; g_GuideQualityLatched = false; g_GuideAccidentLineDone = false; }
+        return;
+    }
+    if (cursor == 4 && g_GuideAccidentLineDone) return; // the accident's chapter has spoken and its potato has been seen: it waits for the latch alone - the standing focus must not re-present its line
+    const PawnChapterDef& ch = kPawnChapters[cursor];
+    if (ui != ch.page) return; // chapters speak only on their home page; a chapter whose page the player is not on waits
+    if (cursor == 0 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUBBLE)) {
+        // the opening joke: the guide's first breath on the
+        // Settings page, before the first chapter - it needs no
+        // focus (his presence is the occasion). Its flag is set
+        // at presentation, the accepted one-shot pattern.
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUBBLE;
+        if (PawnGuideSpeakAs(GSHOW_JOKE, "joke_bubble", nowMs)) return;
+    }
+    if (g_GuideFocusPage != ch.page || PawnTargetForRow(g_GuideFocusPage, g_GuideFocusRow) != ch.target) return; // the chapter waits for its focus
+    if (cursor == 0 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUDGET)) {
+        // the budget joke rides chapter 0's first focus, before
+        // its line: the player's first walk to the volume rows
+        // is its occasion
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET;
+        if (PawnGuideSpeakAs(GSHOW_JOKE, "joke_budget", nowMs)) return;
+    }
+    if (cursor == 4) PawnGuidePerformAccident(); // the accident performs at its chapter's focus, before the instruction line speaks
+    PawnGuideSpeakChapter(cursor, nowMs);
+}
+
 // ----------------------------- presence + the frame tick -----------------------------
 static bool g_WasOnMain = false;
 static int g_Visit = 0;          // increments on each arrival at the Main page
@@ -1123,7 +1633,7 @@ void PawnNoteInput(int nowMs) { g_LastInputMs = nowMs; }
 static void PawnSilence(int nowMs) {
     PawnDialogueStop();
     PawnTourOnSilence();
-    g_GuideOfferUp = false; // the guide's presentation dies with the rest of him; its PROGRESS is untouched (the brief's family rule)
+    PawnGuideStopPresentation(); // the guide's presentation dies with the rest of him; its PROGRESS is untouched (the brief's family rule) - the stop helper also sees the joke lines the old flag clear could not
     g_GuideRowEndArmed = false; // the guide row's armed End is presentation too (fix round, P2): PawnRuntimeClear already cleared it - silence must not leave a stale End armed for his return
     PawnDuckForceRelease(nowMs);
 }
@@ -1207,7 +1717,21 @@ void PawnTick(int nowMs) {
     // guide's service and Stage 3's focus budgets key off it
     bool inFamily = (ui == UI_SETTINGS || ui == UI_GRAPHICS);
     if (inFamily && !g_WasInFamily) g_FamilyVisit++;
+    if (!inFamily && g_WasInFamily && g_GuideShow != GSHOW_NONE && g_Dlg.active && g_Dlg.line && g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0) {
+        // leaving the family suspends the guide's show where it
+        // stands: its line dies with the page, and the service
+        // resumes it on return - re-spoken if it was cut
+        // mid-delivery, restored finished if it had completed
+        // (the no-repeat rule, on the family pages). A show
+        // whose line was already dismissed is not suspended:
+        // its dismissal is simply processed on the return to
+        // its home page (fix round 3).
+        g_GuideSuspendedMid = !g_Dlg.complete;
+        g_GuideSuspended = true;
+        PawnDialogueStop();
+    }
     g_WasInFamily = inFamily;
+    if (inFamily) PawnGuideService(nowMs);
 
     if (onMain) {
         if (g_Pawn.consent == 0 && g_Flow == FLOW_NONE) {
@@ -1312,8 +1836,8 @@ static void PawnRuntimeClear() {
     g_StepInterrupted = false;
     g_StepWasComplete = false;
     g_OffBackPending = false;
-    g_GuideOfferUp = false;
     g_GuideRowEndArmed = false;
+    PawnGuideRuntimeReset(); // the guide's whole session runtime clears with the rest of him (show, suspension, focus, accident bookkeeping)
     g_PokeIdx = 0;
     g_LastPokeMs = -100000;
     for (int i = 0; i < 4; i++) { g_LastReactionMs[i] = -100000; g_ReactionVisit[i] = -1; }
@@ -1527,8 +2051,8 @@ void PawnSettingsRowActivate(int i) {
             int prevGuide = g_Pawn.guide;
             PawnGuideWrite(3, PawnGuideCursor(), false);
             if (!SaveSettings()) { g_Pawn.guide = prevGuide; menuStatus = "the guide choice could not be saved"; return; }
-            if (g_Dlg.active && g_Dlg.line && strncmp(g_Dlg.line->id, "guide_", 6) == 0) PawnDialogueStop();
-            g_GuideOfferUp = false; g_GuideRowEndArmed = false;
+            PawnGuideStopPresentation(); // his current line dies with the guide - chapter, joke or the done sequence; the prefix test this replaces could not see the joke lines
+            g_GuideRowEndArmed = false;
             if (menuStatus == "the guide choice could not be saved") menuStatus.clear();
             menuStatus = "the guide has ended";
             return;
@@ -1541,6 +2065,7 @@ void PawnSettingsRowActivate(int i) {
         int prevGuide = g_Pawn.guide;
         PawnGuideWrite(1, 0, true); // a fresh run: accident and done flags reset; the offer, the joke flags and natural_ever are history and stay
         if (!SaveSettings()) { g_Pawn.guide = prevGuide; menuStatus = "the guide choice could not be saved"; return; }
+        g_GuideAccidentTried = false; g_GuideQualityLatched = false; g_GuidePotatoOwed = false; g_GuideAccidentLineDone = false; // the accident's session bookkeeping belongs to the run that just ended
         g_GuideRowEndArmed = false;
         if (menuStatus == "the guide choice could not be saved") menuStatus.clear();
         menuStatus = gs == 2 ? "the guide will begin again here in Settings" : "the guide will begin here in Settings";
@@ -1687,68 +2212,129 @@ PawnLayout ComputePawnLayout(int w, int h) {
     return L;
 }
 
-// The family pages' layout (Phase 3): the shell plate owns the
-// centre of both pages and the description band owns the bottom
-// centre, so he takes the LEFT margin - cell in the bottom-left
-// corner, bubble above it, the bubble's width clamped to end
-// clear of the plate's left edge (recomputed from the shell
-// layout's own inputs, the Main bubble's anti-drift discipline;
-// the suite asserts the spans against the real shell layout).
-// Narrow windows get a fallback instead of the bubble floor:
-// when the available span drops below the floor, the floor is
-// what would cross the plate, so the pair scales down to the
-// span (see the body).
-PawnLayout ComputePawnLayoutFamily(int w, int h) {
+// The family pages' layout (Phase 3, placement settled in
+// Stage 2 under ChatGPT's P1 gate): the Stage 1 corner was
+// measured against the SHELL plate, but the Settings/Graphics
+// pages carry their own content - row labels whose ink runs
+// nearly the full plate width, descriptions under the rows, the
+// Graphics inspector card - and at the 700x700 reference size
+// the shell margin is 16px: no corner placement exists there
+// that clears the pages' own content. The placement is
+// therefore measured against each page's OWN layout
+// (ComputeSettingsLayout's plate, recomputed here from its own
+// inputs, the anti-drift discipline) and takes one of two
+// homes:
+//
+// - MARGIN (bottom-left, the Stage 1 corner): only where the
+//   page's plate genuinely leaves a margin wide enough for the
+//   full cell AND a readable bubble - at the established sizes
+//   that is Settings at wide aspect ratios, and never Graphics
+//   (the two-column plate leaves ~200s at any 16:9 size, short
+//   of the readable-bubble bar). Cell in the corner, bubble
+//   above it, width clamped clear of the plate.
+// - TOP (the strip above the page title): everywhere else. The
+//   one band both pages keep empty at every size is the strip
+//   between the window's top edge and the title's ink (~153s on
+//   Settings, ~89s on Graphics, measured against the real
+//   layouts). Cell at the strip's left, sized to the strip;
+//   bubble beside it, its floor above the title's cap height.
+//
+// Where even the top bubble would collapse (w below ~234s -
+// widths at which the pages' own 668s/844s plates have long
+// overflowed the window; the game enforces no minimum size and
+// 700x700 is its reference size), the layout collapses to zero
+// extents and the family presence reports false: no placement
+// at all, rather than one that touches the page.
+PawnLayout ComputePawnLayoutFamily(int w, int h, int kind) {
     PawnLayout L;
     float s = h / 700.0f;
     L.s = s;
-    float plateLeft = w / 2.0f - 230.0f * s; // ComputeShellLayout's px0, from its own inputs
-    // the span the corner may occupy: from the left margin to
-    // the plate, less the 36s clearance the bubble keeps from
-    // the plate's edge
-    float avail = plateLeft - 36.0f * s - 24.0f * s;
-    float cell = 104.0f * s;
-    float bw = 340.0f * s;
-    if (bw > avail) bw = avail;
-    if (bw < 120.0f * s) {
-        // the narrow fallback (fix round, P1): the 120s floor
-        // was meant as "better a tight bubble than none", but
-        // at the 700x700 reference size avail is only 60 -
-        // forcing the floor put the bubble 24px and the cell
-        // 8px across the plate's left edge, breaking this
-        // layout's own constraint. The floor yields to the
-        // space: the bubble takes what is there, and the cell
-        // shrinks to the same width when it would be the wider
-        // of the two, so figure and bubble end at one clear
-        // line, short of the plate.
-        if (bw < 0.0f) bw = 0.0f;
-        if (cell > bw) cell = bw;
+    float cx = w / 2.0f;
+    // the page's own plate left edge, from ComputeSettingsLayout's
+    // inputs: Settings' plate is 668s wide; Graphics' is 668s in
+    // single-column mode and 844s in two-column mode (w >= 840s)
+    float plateLeft;
+    if (kind == 1 && (float)w >= 840.0f * s) plateLeft = cx - 422.0f * s;
+    else plateLeft = cx - 334.0f * s;
+    float margin = plateLeft; // the window's left edge to the plate
+    float marginBubW = margin - 36.0f * s < 340.0f * s ? margin - 36.0f * s : 340.0f * s; // 24s cell offset + 12s clearance from the plate
+    if (margin >= 140.0f * s && marginBubW - 24.0f * s >= 190.0f * s) {
+        // MARGIN mode: the full cell fits with room to spare
+        // (24s offset + 104s cell + 12s spare) and the bubble
+        // keeps a readable text width
+        float cell = 104.0f * s;
+        L.cellX0 = 24.0f * s;
+        L.cellX1 = L.cellX0 + cell;
+        L.cellY0 = 6.0f * s;
+        L.cellY1 = L.cellY0 + cell;
+        L.bubX0 = L.cellX0;
+        L.bubX1 = L.bubX0 + marginBubW;
+        L.bubY0 = 126.0f * s; // above the cell, clear of the description band at the bottom centre
+        L.bubY1 = 236.0f * s;
+        L.bubTextW = marginBubW - 24.0f * s;
+        return L;
     }
+    // TOP mode: the strip above the title. titleBase is the
+    // page layout's own (Settings h-168s, Graphics h-104s); the
+    // cell keeps 6s off the top edge and ends 4s above the
+    // title's cap height (~16s at the pages' 30px title), the
+    // bubble's floor sits 21s above the baseline - above the
+    // ink, clear of it at every width, the title being centred
+    // and the bubble spanning the full remaining width.
+    float titleBase = (float)h - (kind == 0 ? 168.0f : 104.0f) * s;
+    float cellH = 104.0f * s;
+    float stripCell = ((float)h - 6.0f * s) - (titleBase + 20.0f * s); // the cell the strip can hold
+    if (cellH > stripCell) cellH = stripCell;
     L.cellX0 = 24.0f * s;
-    L.cellX1 = L.cellX0 + cell;
-    L.cellY0 = 6.0f * s;
-    L.cellY1 = L.cellY0 + cell;
-    L.bubX0 = L.cellX0;
-    L.bubX1 = L.bubX0 + bw;
-    L.bubY0 = 126.0f * s; // above the cell, clear of the description band at the bottom centre
-    L.bubY1 = 236.0f * s;
-    L.bubTextW = bw - 24.0f * s;
+    L.cellX1 = L.cellX0 + cellH;
+    L.cellY1 = (float)h - 6.0f * s;
+    L.cellY0 = L.cellY1 - cellH;
+    L.bubX0 = L.cellX1 + 10.0f * s;
+    L.bubX1 = (float)w - 24.0f * s;
+    L.bubY0 = titleBase + 21.0f * s;
+    L.bubY1 = (float)h - 6.0f * s;
+    L.bubTextW = (L.bubX1 - L.bubX0) - 24.0f * s;
+    if (L.bubX1 - L.bubX0 < 72.0f * s || cellH <= 0.0f) {
+        // the collapse fallback: no honest placement exists at
+        // this width - zero extents, and PawnFamilyPresent
+        // reports false on the viability check below
+        L.cellX0 = L.cellX1 = L.cellY0 = L.cellY1 = 0.0f;
+        L.bubX0 = L.bubX1 = L.bubY0 = L.bubY1 = 0.0f;
+        L.bubTextW = 0.0f;
+    }
     return L;
 }
 
+// A family layout is viable when it actually placed him: the
+// collapse fallback above is the only non-viable outcome.
+static bool PawnFamilyLayoutViable(int w, int h, int kind) {
+    PawnLayout L = ComputePawnLayoutFamily(w, h, kind);
+    return L.cellX1 > L.cellX0 && L.bubX1 > L.bubX0 && L.bubTextW > 0.0f;
+}
+
 // His presence on the family pages: the guide's alone - he is
-// there while the guide runs, or while its offer question is up.
-// Consent and the switch gate him exactly as everywhere else.
+// there while the guide runs, while its offer question is up,
+// or (on the Settings page) while the offer is due, so the
+// first presentation has a page to land on. Consent and the
+// switch gate him exactly as everywhere else, and a collapsed
+// layout gates him too: no placement, no presence.
 static bool PawnFamilyPresent() {
     if (g_Pawn.consent != 1 || !g_Pawn.enabled) return false;
-    return PawnGuideState() == 1 || g_GuideOfferUp;
+    if (!PawnFamilyLayoutViable(winW, winH, ui == UI_GRAPHICS ? 1 : 0)) return false;
+    if (g_Pawn.tour == 1) return false; // the exclusion contract, stated for presence as for dialogue (fix round, P2): while the tour runs, the family pages are not his at all - a restored pair of In-progress records yields no Settings-guide presence, not merely no speech. The transitions refuse the pair, so in honest play this gate never bites; on the restored conflict it is the whole answer
+    if (PawnGuideState() == 1 || g_GuideLaterOwed) return true; // running, or owing his Later acknowledgement
+    if (g_GuideOfferUp && !g_GuideSuspended && ui == UI_SETTINGS) return true; // the offer's presence is its own page's, and only while the question is actually up: a suspended offer waiting out a trip to Graphics is present nowhere (fix round, P2)
+    if (g_GuideShow != GSHOW_NONE && !g_GuideSuspended) return true; // a live guide line is up (the Later line above all: the answer cleared the offer flag, but its acknowledgement still needs his page to be drawn and clicked on)
+    return ui == UI_SETTINGS && PawnGuideState() == 0 && PawnGuideOffer() == 0; // the offer is due here (the tour gate above has already deferred it while the tour runs)
 }
 
 // The bubble's word wrap: greedy, at most four lines, measured
 // through the same explicit-height helper the other layouts use.
-int PawnWrapLine(const char* text, int w, int h, string out[4]) {
-    PawnLayout L = ComputePawnLayout(w, h);
-    float maxW = L.bubTextW;
+// The width is the CALLER's layout's - the family pages wrap at
+// their own bubble width, not the Main page's (Stage 2: the
+// Stage 1 draw wrapped family lines at the Main width, which
+// overflowed the narrow family bubble it drew them into).
+static int PawnWrapText(const char* text, float maxW, int h, string out[4]) {
     int lines = 0;
     string cur;
     const char* p = text;
@@ -1769,6 +2355,13 @@ int PawnWrapLine(const char* text, int w, int h, string out[4]) {
     if (!cur.empty()) { if (lines < 4) out[lines] = cur; lines++; }
     (void)p;
     return lines;
+}
+
+// The Main layout's wrap, kept as the named entry the suite and
+// the Main draw have always used.
+int PawnWrapLine(const char* text, int w, int h, string out[4]) {
+    PawnLayout L = ComputePawnLayout(w, h);
+    return PawnWrapText(text, L.bubTextW, h, out);
 }
 
 // ----------------------------- bubble drawing -----------------------------
@@ -1834,7 +2427,7 @@ struct PawnChipRect { float x0 = 0, y0 = 0, x1 = 0, y1 = 0; int id = -1; bool en
 static PawnChipRect g_Chips[4];
 static int g_ChipCount = 0;
 
-bool PawnChipsVisible() { return g_Flow == FLOW_LANGUAGE || g_Flow == FLOW_OPTIN || g_Flow == FLOW_DEFER; }
+bool PawnChipsVisible() { return g_Flow == FLOW_LANGUAGE || g_Flow == FLOW_OPTIN || g_Flow == FLOW_DEFER || (g_GuideShow == GSHOW_OFFER && !g_GuideSuspended); } // the guide's offer question carries its own Now/Later chips (Phase 3) - but not while the show is suspended off its page: a suspended offer shows nothing, on Main least of all
 
 // A chip label's baseline, chosen so the label's INK box - not
 // its line box - sits centred in the 24s pill. Manrope's cap
@@ -1859,7 +2452,7 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
     int nLines = 0;
     int lineChars[4] = { 0, 0, 0, 0 };
     if (g_Dlg.active) {
-        nLines = PawnWrapLine(g_Dlg.line->text, winW, winH, lines);
+        nLines = PawnWrapText(g_Dlg.line->text, L.bubTextW, winH, lines); // wrapped at THIS layout's width - the family pages' narrower bubble included
         if (nLines > 4) nLines = 4;
         for (int i = 0; i < nLines; i++) lineChars[i] = PawnCountChars(lines[i].c_str());
     }
@@ -1893,17 +2486,30 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
                  GL_SCISSOR_BIT | GL_TEXTURE_BIT | GL_DEPTH_BUFFER_BIT | GL_LIGHTING_BIT);
     BeginOverlay();
     PawnPlate(x0, y0, x1, y1, 10.0f * s, s);
-    // the tail: a small triangle on the bubble's right edge,
-    // pointing at the pawn - centred on the bubble's mid-height,
-    // which is the pawn's own centre height
+    // the tail: a small triangle on the bubble's edge nearest
+    // the pawn, pointing at him. Which edge that is belongs to
+    // the layout: on Main and in game he stands to the bubble's
+    // right (the original edge); in the family's margin mode he
+    // stands BELOW it; in the top mode he stands to its LEFT.
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glColor4f(0.055f, 0.060f, 0.055f, 0.88f);
     float tailCy = y0 + hgt * 0.5f;
     glBegin(GL_TRIANGLES);
+    if (L.cellX1 <= x0 + 0.5f) { // the pawn is left of the bubble (family top mode): tail on the left edge
+        glVertex2f(x0 + 1.0f, tailCy + 8.0f * s);
+        glVertex2f(x0 + 1.0f, tailCy - 8.0f * s);
+        glVertex2f(x0 - 12.0f * s, tailCy);
+    } else if (L.cellY1 <= y0 + 0.5f) { // the pawn is below the bubble (family margin mode): tail on the bottom edge, over his cell's centre
+        float tailCx = (L.cellX0 + L.cellX1) * 0.5f;
+        glVertex2f(tailCx - 8.0f * s, y0 + 1.0f);
+        glVertex2f(tailCx + 8.0f * s, y0 + 1.0f);
+        glVertex2f(tailCx, y0 - 12.0f * s);
+    } else { // the pawn is right of the bubble (Main, game): tail on the right edge, centred on the bubble's mid-height, which is the pawn's own centre height
         glVertex2f(x1 - 1.0f, tailCy + 8.0f * s);
         glVertex2f(x1 - 1.0f, tailCy - 8.0f * s);
         glVertex2f(x1 + 12.0f * s, tailCy);
+    }
     glEnd();
     glDisable(GL_BLEND);
 
@@ -1932,6 +2538,9 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
         } else if (g_Flow == FLOW_DEFER) {
             defs[n++] = { "Now", 4, true };
             defs[n++] = { "Later", 5, true };
+        } else if (g_GuideShow == GSHOW_OFFER) {
+            defs[n++] = { "Now", 6, true };
+            defs[n++] = { "Later", 7, true };
         } else {
             defs[n++] = { "Yes", 2, true };
             defs[n++] = { "No", 3, true };
@@ -2019,8 +2628,13 @@ static void PawnDrawFigure(const PawnLayout& L) {
     glEnable(GL_SCISSOR_TEST);
     // the placement shift (see the constants above): the viewport
     // moves left, the scissor does not - he stands beside the
-    // bubble's tail instead of in the middle of his cell
-    int shiftPx = (int)((PAWN_SIL_LEFT_S - PAWN_FIG_LEFT_S) * L.s + 0.5f);
+    // bubble's tail instead of in the middle of his cell. The
+    // shift is proportional to the cell's width (the constants
+    // are stated for the 104s cell): a smaller cell - the family
+    // top mode's - renders him proportionally smaller, so the
+    // same fraction keeps his left edge at the same relative
+    // stand. For the 104s cell the value is exactly the old one.
+    int shiftPx = (int)((L.cellX1 - L.cellX0) * ((PAWN_SIL_LEFT_S - PAWN_FIG_LEFT_S) / 104.0f) + 0.5f);
     glViewport(vx - shiftPx, vy, vw, vh);
     glScissor(vx, vy, vw, vh);
     glClear(GL_DEPTH_BUFFER_BIT);
@@ -2070,11 +2684,19 @@ void PawnDrawPass() {
     if (ui == UI_SETTINGS || ui == UI_GRAPHICS) {
         // the family pages (Phase 3): he presents there only
         // for the guide - its offer, its chapters - under the
-        // guide's own eligibility, in the family layout
+        // guide's own eligibility, in the family layout for THIS
+        // page (the two pages place him differently)
         if (!PawnFamilyPresent()) { g_BubShownValid = false; g_ChipCount = 0; return; }
-        PawnLayout L = ComputePawnLayoutFamily(winW, winH);
+        PawnLayout L = ComputePawnLayoutFamily(winW, winH, ui == UI_GRAPHICS ? 1 : 0);
         PawnDrawFigure(L);
-        if (g_Dlg.active) PawnDrawBubble(L, false); // no chips on the family pages yet - the offer's chips arrive with the offer service
+        // the show-home boundary (fix round 2): a show carried
+        // to the wrong page by a hop no tick has seen yet draws
+        // no bubble and no chips here - the figure stands, the
+        // show waits for its page (or for the tick that
+        // suspends it)
+        bool showHere = PawnGuideShowAtHome();
+        bool chipsStep = PawnChipsVisible() && showHere; // the offer's Now/Later chips, when the offer is the show - and this page is its home
+        if ((g_Dlg.active && showHere) || chipsStep) PawnDrawBubble(L, chipsStep);
         else { g_BubShownValid = false; g_ChipCount = 0; }
         return;
     }
@@ -2156,11 +2778,33 @@ bool PawnClickAt(float mx, float gy) {
         if (!PawnFamilyPresent()) return false;
         int nowF = glutGet(GLUT_ELAPSED_TIME);
         PawnNoteInput(nowF);
-        PawnLayout LF = ComputePawnLayoutFamily(winW, winH);
-        bool onBubbleF = g_BubShownValid && mx >= g_BubShown[0] && mx <= g_BubShown[2] && gy >= g_BubShown[1] && gy <= g_BubShown[3];
+        // the show-home boundary (fix round 2): the chips and
+        // the bubble a previous page drew may still be standing
+        // in g_Chips/g_BubShown - stale geometry from the show's
+        // home page. While this page is not the show's home,
+        // none of it answers: no chip transaction, no completing
+        // or dismissing his line. His cell on THIS page is still
+        // his region (consumed below), it just cannot reach the
+        // show from here.
+        bool showHere = PawnGuideShowAtHome();
+        // the offer's chips first (they live inside the bubble):
+        // an answer is a transaction, not a dismissal
+        if (showHere) {
+            for (int i = 0; i < g_ChipCount; i++) {
+                if (mx >= g_Chips[i].x0 && mx <= g_Chips[i].x1 && gy >= g_Chips[i].y0 && gy <= g_Chips[i].y1) {
+                    if (g_Chips[i].enabled) {
+                        if (g_Chips[i].id == 6) PawnAnswerGuideOffer(true, nowF);
+                        else if (g_Chips[i].id == 7) PawnAnswerGuideOffer(false, nowF);
+                    }
+                    return true; // his chip: consumed either way
+                }
+            }
+        }
+        PawnLayout LF = ComputePawnLayoutFamily(winW, winH, ui == UI_GRAPHICS ? 1 : 0);
+        bool onBubbleF = showHere && g_BubShownValid && mx >= g_BubShown[0] && mx <= g_BubShown[2] && gy >= g_BubShown[1] && gy <= g_BubShown[3];
         bool onPawnF = mx >= LF.cellX0 && mx <= LF.cellX1 && gy >= LF.cellY0 && gy <= LF.cellY1;
         if (!onBubbleF && !onPawnF) return false;
-        if (g_Dlg.active) {
+        if (showHere && g_Dlg.active) {
             if (!g_Dlg.complete) PawnCompleteLine(nowF);
             else PawnDismissLine(nowF);
         }

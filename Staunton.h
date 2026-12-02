@@ -62,7 +62,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.94.0"
+#define STAUNTON_VERSION "v1.95.0"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -456,6 +456,22 @@ void PawnNoteMove(int source, bool promotion, bool givesCheck); // the live-move
 void PawnNoteMusicToggled(int source); // a keyboard M press actually toggled the music (ui.cpp calls this only when MusicToggle() succeeded)
 void PawnNoteSceneChanged(); // the in-game B handler changed the room (ui.cpp, game handler only - review-mode B never calls this)
 void PawnNoteHintDisplayed(); // HintService() actually landed a hint on screen (engine.cpp) - the H keypress alone never calls this
+// the Settings guide's seams (Phase 3, Stage 2): the focus note
+// is fed by EVERY path that can set a family page's selection
+// (page entry's initial focus, mouse hover, mouse click,
+// keyboard navigation) and carries the raw row; the guide thinks
+// in semantic targets, and ui.cpp owns the translation both ways
+// (PawnTargetForRow) so a row reorder can never silently
+// retarget a chapter. Focus events are player-sourced by
+// definition - the note carries no source.
+enum {
+    PGT_NONE = 0, PGT_SETTINGS_MUSIC, PGT_SETTINGS_CAMERA, PGT_SETTINGS_UIANIM,
+    PGT_GRAPHICS_PRESET, PGT_GRAPHICS_QUALITY, PGT_GRAPHICS_RENDERER,
+    PGT_GRAPHICS_SHADOWS, PGT_GRAPHICS_SCREEN, PGT_GUIDE_HIS_ROWS, PGT_GUIDE_OFFSWITCH
+};
+void PawnNoteSettingsFocus(int page, int row); // page is UI_SETTINGS or UI_GRAPHICS
+int PawnTargetForRow(int page, int row); // a PGT_* target, or PGT_NONE (ui.cpp)
+void PawnNoteGraphicsAdjusted(int source, int qualityBefore, int qualityAfter); // a Graphics adjustment completed (ui.cpp's GraphicsAdjust, player path only); the guide's quality chapter judges the change by VALUE, so a preset change counts when it moves quality
 bool PawnPresent(); // he is on screen (or mid-onboarding): consent path allows presence right now
 bool PawnSpeaking(); // a line is being delivered (typewriter running)
 float PawnDuckGain(); // the music duck envelope's current gain (1 = no duck); audio.cpp's volume funnel multiplies by it
@@ -490,7 +506,7 @@ struct PawnLayout {
     float bubTextW = 0;                                   // usable text width inside the bubble
 };
 PawnLayout ComputePawnLayout(int w, int h);
-PawnLayout ComputePawnLayoutFamily(int w, int h); // the Settings/Graphics family pages (Phase 3): his corner there, measured against the shell plate
+PawnLayout ComputePawnLayoutFamily(int w, int h, int kind); // the Settings/Graphics family pages (Phase 3): kind 0 = Settings, 1 = Graphics (ComputeSettingsLayout's convention); the placement is measured against the page's OWN content (Stage 2) - the margin corner where the page's plate leaves room for him, the strip above the title where it does not
 PawnLayout ComputePawnLayoutGame(int w, int h); // the game-page layout: the menu geometry raised clear of the game HUD's bottom-centre status plate
 int PawnWrapLine(const char* text, int w, int h, string out[4]); // the bubble's word wrap (at most four lines); returns the true line count
 // test-facing seams (pawn_tests.cpp): the blip synth and the
