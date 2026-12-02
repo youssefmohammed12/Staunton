@@ -154,6 +154,7 @@ void LoadSettings() {
         else if (strncmp(line, "benchlabel=", 11) == 0) { strncpy(settings.benchlabel, line + 11, 63); settings.benchlabel[63] = 0; size_t bl = strlen(settings.benchlabel); while (bl && (settings.benchlabel[bl - 1] == '\n' || settings.benchlabel[bl - 1] == '\r')) settings.benchlabel[--bl] = 0; } //the benchmark's build label
         else if (PawnSettingsParse(line)) {} //the Pawn's keys, through his own narrow interface; absent in older files - his defaults stand (a missing consent key is Unasked, never inferred from the first-run check)
     }
+    PawnSettingsLoaded(); //the Pawn's post-parse normalization (Phase 3): the legacy tour migration runs only now, with the whole file read - pawnbeat's history bit may sit after pawntour in the file
 // resw/resh are a validated PAIR -
 // (0,0) Native or one exact ladder pair. A missing, mismatched or
 // arbitrary pair resolves to Native for the session rather than
@@ -2178,7 +2179,7 @@ void DisplayAll() {
         DrawPromoPicker();
         if (paused) DrawPause();
     }
-    if ((ui == UI_MENU && menuPage == MenuPage::Main) || ui == UI_GAME) PawnDrawPass(); //the Pawn's own pass, after the page - the Main menu page, plus the game page where his own strict tour gate decides (never in the board-scene path)
+    if ((ui == UI_MENU && menuPage == MenuPage::Main) || ui == UI_GAME || ui == UI_SETTINGS || ui == UI_GRAPHICS) PawnDrawPass(); //the Pawn's own pass, after the page - the Main menu page, the game page where his own strict tour gate decides (never in the board-scene path), and the Settings/Graphics family where his guide gate decides (Phase 3)
     bool resOverlayDrawn = ResConfirmPhase() == 2; //the prompt draws only once the mode is verified (phases: 1 = refit/checking - the row label carries that stage - 2 = awaiting the answer)
     if (resOverlayDrawn || ResNoticeActive()) DrawResConfirmOverlay();
     glutSwapBuffers();

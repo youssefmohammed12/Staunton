@@ -62,7 +62,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.93.3"
+#define STAUNTON_VERSION "v1.94.0"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -430,13 +430,16 @@ struct PawnState {
     int enabled = 1;    // the Settings on/off, separate from consent; meaningful only when Accepted
     int defer = 0;      // the tour defer question: 0 pending / 1 answered (Phase 2 asks it after the opt-in)
     int lang = -1;      // -1 unset / 0 English (IDs reserved; later locales append)
-    int tour = 0;       // 0 Not started / 1 In progress / 2 Completed (Phase 2 drives it)
-    int beat = 0;       // the packed tutorial record: low byte = the NEXT pending core beat (0 first game, 1 first move, 2 music toggle, 3 scene, 4 hint, 5 core complete); high bits are the one-shot flags (promotion seen, check seen, resume owed) - pawn.cpp's helpers are the only readers/writers
+    int tour = 0;       // the tour's CURRENT-RUN state (Phase 3 split it from its history): 0 Not started / 1 In progress / 2 Naturally Completed / 3 Ended - pawn.cpp's helpers are the only readers/writers
+    int beat = 0;       // the packed tutorial record: low byte = the NEXT pending core beat (0 first game, 1 first move, 2 music toggle, 3 scene, 4 hint, 5 core complete); high bits are the one-shot flags (promotion seen, check seen, resume owed) - bit 15 is natural_ever, the tour's sticky natural-completion HISTORY (Phase 3) - pawn.cpp's helpers are the only readers/writers
     int resetArmed = 0; // the one-shot reset flag (pawnreset)
+    int guide = 0;      // the packed Settings-guide record (pawnguide, Phase 3): state, chapter cursor, offer resolution, the quality accident's flags, the guide_done marker, guide_natural_ever and the one-shot joke flags - pawn.cpp's helpers are the only readers/writers
+    int stats = 0;      // the stats record (pawnstats, Phase 3): the last-visit day stamp as a local YYYYMMDD value; 0 = never stamped
 };
 PawnState& PawnStateRef(); // the one state object (pawn.cpp owns it)
 bool PawnSettingsParse(const char* line); // accept one settings.txt line; true when it was a pawn key
 int PawnSettingsWrite(FILE* f); // write the pawn keys; returns the fprintf result
+void PawnSettingsLoaded(); // post-parse normalization, called once after the whole settings file is read (the legacy tour migration needs pawnbeat's bit 15, which the file may carry after pawntour)
 void PawnTick(int nowMs); // the frame tick (OnTimer feeds it the elapsed clock): dialogue, duck envelope, idle life
 void PawnDrawPass(); // presence + bubble, drawn after the page; internally gated to the Main menu page, plus the game page under the tour's strict gate
 bool PawnClickAt(float mx, float gy); // the Pawn's own hit regions (bubble, pawn, onboarding chips); true when consumed - menu targets are never inside them
@@ -487,6 +490,7 @@ struct PawnLayout {
     float bubTextW = 0;                                   // usable text width inside the bubble
 };
 PawnLayout ComputePawnLayout(int w, int h);
+PawnLayout ComputePawnLayoutFamily(int w, int h); // the Settings/Graphics family pages (Phase 3): his corner there, measured against the shell plate
 PawnLayout ComputePawnLayoutGame(int w, int h); // the game-page layout: the menu geometry raised clear of the game HUD's bottom-centre status plate
 int PawnWrapLine(const char* text, int w, int h, string out[4]); // the bubble's word wrap (at most four lines); returns the true line count
 // test-facing seams (pawn_tests.cpp): the blip synth and the

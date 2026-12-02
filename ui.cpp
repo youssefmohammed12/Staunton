@@ -869,7 +869,7 @@ void PauseActivate() {
     glutPostRedisplay();
 }
 
-const int SETTINGS_ROWS = 10; // the six player rows, the three Guider rows (6..8), and Back
+const int SETTINGS_ROWS = 11; // the six player rows, the four Guider rows (6..9), and Back
 
 string SettingsRowLabel(int i) {
     char buf[64];
@@ -880,8 +880,8 @@ string SettingsRowLabel(int i) {
         case 3: return string("Scene: ") + SCENES[settings.scene].name;
         case 4: return string("Board theme: ") + THEMES[themeIndex].name;
         case 5: return string("UI animations: ") + (settings.uianim ? "On" : "Off");
-        case 6: case 7: case 8: return PawnSettingsRowLabel(i); // the Guider rows are the Pawn's own (pawn.cpp)
-        case 9: return "Back";
+        case 6: case 7: case 8: case 9: return PawnSettingsRowLabel(i); // the Guider rows are the Pawn's own (pawn.cpp)
+        case 10: return "Back";
     }
     return "";
 }
@@ -892,7 +892,7 @@ void SettingsAdjust(int dir) {
     // only), the tour row's arrows only flip its presented
     // Resume/End choice - none of them pass through the value
     // path below
-    if (settingsSel >= 6 && settingsSel <= 8) {
+    if (settingsSel >= 6 && settingsSel <= 9) {
         if (settingsSel == 6 && PawnSettingsRowAdjustable(6)) {
             arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
             PawnSettingsRowAdjust(6, dir);
@@ -900,6 +900,10 @@ void SettingsAdjust(int dir) {
         if (settingsSel == 8 && PawnSettingsRowAdjustable(8)) {
             arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
             PawnSettingsRowAdjust(8, dir);
+        }
+        if (settingsSel == 9 && PawnSettingsRowAdjustable(9)) {
+            arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
+            PawnSettingsRowAdjust(9, dir);
         }
         glutPostRedisplay();
         return;
@@ -1901,13 +1905,13 @@ static void ValidatePhase4() {
     {
         bool savedAnim = settings.uianim;
         char sfail[160] = "";
-        if (SETTINGS_ROWS != 10) snprintf(sfail, sizeof(sfail), "SETTINGS_ROWS is %d, expected 10", SETTINGS_ROWS);
+        if (SETTINGS_ROWS != 11) snprintf(sfail, sizeof(sfail), "SETTINGS_ROWS is %d, expected 11", SETTINGS_ROWS);
         settings.uianim = true;
         if (!sfail[0] && SettingsRowLabel(5) != "UI animations: On") snprintf(sfail, sizeof(sfail), "row 5 reads '%s' with animations on", SettingsRowLabel(5).c_str());
         settings.uianim = false;
         if (!sfail[0] && SettingsRowLabel(5) != "UI animations: Off") snprintf(sfail, sizeof(sfail), "row 5 reads '%s' with animations off", SettingsRowLabel(5).c_str());
-        if (!sfail[0] && SettingsRowLabel(9) != "Back") snprintf(sfail, sizeof(sfail), "row 9 is '%s', expected Back", SettingsRowLabel(9).c_str());
-        for (int r = 6; r <= 8 && !sfail[0]; r++)
+        if (!sfail[0] && SettingsRowLabel(10) != "Back") snprintf(sfail, sizeof(sfail), "row 10 is '%s', expected Back", SettingsRowLabel(10).c_str());
+        for (int r = 6; r <= 9 && !sfail[0]; r++)
             if (SettingsRowLabel(r).empty()) snprintf(sfail, sizeof(sfail), "Guider row %d has no label", r);
         if (!sfail[0]) { // the Guider description must fit its two-line help area at the reference size
             string dlines[2];
@@ -2176,6 +2180,7 @@ void SettingsActivate() {
     else if (settingsSel == 7) PawnSettingsRowActivate(7); // Reset: the momentary action (quick confirmation inside)
     else if (settingsSel == 6) { if (PawnSettingsRowAdjustable(6)) PawnSettingsRowAdjust(6, 1); glutPostRedisplay(); }
     else if (settingsSel == 8) PawnSettingsRowActivate(8); // the tour row: Start / Resume / End tour / Replay (each state-gated inside pawn.cpp)
+    else if (settingsSel == 9) PawnSettingsRowActivate(9); // the guide row: Start / Resume / End guide / Replay (each state-gated inside pawn.cpp)
     else SettingsAdjust(1);
 }
 
@@ -2792,13 +2797,13 @@ void DrawSettings() {
         string label, value;
         SplitRowLabel(SettingsRowLabel(i), label, value);
         bool adjustable = i < SETTINGS_ROWS - 1;
-        if (i >= 6 && i <= 8) adjustable = PawnSettingsRowAdjustable(i); // the Guider rows draw as values only when they truly adjust
+        if (i >= 6 && i <= 9) adjustable = PawnSettingsRowAdjustable(i); // the Guider rows draw as values only when they truly adjust
         DrawPageRow(L, label, value, adjustable, i == settingsSel, i);
     }
     { // the selected Guider row's description, in the free band
       // below the rows - the same wrapped, centred treatment the
       // Graphics descriptions get in their detail area
-        const char* desc = (settingsSel >= 6 && settingsSel <= 8) ? PawnSettingsRowDesc(settingsSel) : "";
+        const char* desc = (settingsSel >= 6 && settingsSel <= 9) ? PawnSettingsRowDesc(settingsSel) : "";
         if (desc[0]) {
             string lines[2];
             int n = WrapDescLines(desc, winW, winH, lines);
@@ -3544,6 +3549,7 @@ void OnMouse(int button, int state_, int x, int y) {
                 return;
             }
             if (ui == UI_SETTINGS) {
+                if (PawnClickAt((float)x, (float)(winH - y))) { leftDown = false; dragging = false; return; } // the Guider's own regions on the family pages first (Phase 3) - a click on him never reaches a row
                 SettingsLayout L = ComputeSettingsLayout(winW, winH, 0);
                 int r = PageRowAt(L, (float)x, (float)(winH - y));
                 if (r >= 0) {
@@ -3556,6 +3562,12 @@ void OnMouse(int button, int state_, int x, int y) {
                         else if (PawnSettingsRowAdjustable(8) && (float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) SettingsAdjust(1);
                         else PawnSettingsRowActivate(8);
                     }
+                    else if (r == 9) {
+                        // the guide row is the same kind of button (Start / Resume / End guide / Replay), with the same arrow twist while a guide is in progress
+                        if (PawnSettingsRowAdjustable(9) && (float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
+                        else if (PawnSettingsRowAdjustable(9) && (float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) SettingsAdjust(1);
+                        else PawnSettingsRowActivate(9);
+                    }
                     else {
                         // the layout's explicit arrow action rects
                         if ((float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
@@ -3566,6 +3578,7 @@ void OnMouse(int button, int state_, int x, int y) {
                 return;
             }
             if (ui == UI_GRAPHICS) {
+                if (PawnClickAt((float)x, (float)(winH - y))) { leftDown = false; dragging = false; return; } // the Guider's own regions on the family pages first (Phase 3)
                 SettingsLayout L = ComputeSettingsLayout(winW, winH, 1);
                 int r = PageRowAt(L, (float)x, (float)(winH - y));
                 if (r >= 0) {

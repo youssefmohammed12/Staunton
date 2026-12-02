@@ -46,15 +46,30 @@ bool PawnSettingsParse(const char* line) {
     if (sscanf(line, "pawnenabled=%d", &v) == 1) { g_Pawn.enabled = v ? 1 : 0; return true; }
     if (sscanf(line, "pawndefer=%d", &v) == 1) { g_Pawn.defer = v ? 1 : 0; return true; }
     if (sscanf(line, "pawnlang=%d", &v) == 1) { g_Pawn.lang = v < -1 ? -1 : v > 0 ? 0 : v; return true; } // only English exists; later locales widen the clamp
-    if (sscanf(line, "pawntour=%d", &v) == 1) { g_Pawn.tour = v < 0 ? 0 : v > 2 ? 2 : v; return true; }
+    if (sscanf(line, "pawntour=%d", &v) == 1) { g_Pawn.tour = v < 0 ? 0 : v > 3 ? 3 : v; return true; } // four-valued since Phase 3 (3 = Ended)
     if (sscanf(line, "pawnbeat=%d", &v) == 1) { g_Pawn.beat = v < 0 ? 0 : v; return true; }
     if (sscanf(line, "pawnreset=%d", &v) == 1) { g_Pawn.resetArmed = v ? 1 : 0; return true; }
+    if (sscanf(line, "pawnguide=%d", &v) == 1) { g_Pawn.guide = v < 0 ? 0 : v; return true; }
+    if (sscanf(line, "pawnstats=%d", &v) == 1) { g_Pawn.stats = v < 0 ? 0 : v; return true; }
     return false;
 }
 
 int PawnSettingsWrite(FILE* f) {
-    return fprintf(f, "pawnconsent=%d\npawnenabled=%d\npawndefer=%d\npawnlang=%d\npawntour=%d\npawnbeat=%d\npawnreset=%d\n",
-                   g_Pawn.consent, g_Pawn.enabled, g_Pawn.defer, g_Pawn.lang, g_Pawn.tour, g_Pawn.beat, g_Pawn.resetArmed);
+    return fprintf(f, "pawnconsent=%d\npawnenabled=%d\npawndefer=%d\npawnlang=%d\npawntour=%d\npawnbeat=%d\npawnreset=%d\npawnguide=%d\npawnstats=%d\n",
+                   g_Pawn.consent, g_Pawn.enabled, g_Pawn.defer, g_Pawn.lang, g_Pawn.tour, g_Pawn.beat, g_Pawn.resetArmed, g_Pawn.guide, g_Pawn.stats);
+}
+
+// Post-parse normalization (ChatGPT's Phase 3 implementation
+// caution): the serializer writes pawntour BEFORE pawnbeat, and
+// the loader reads the file sequentially, so the legacy
+// reclassification cannot happen inside the pawntour line's own
+// parse - bit 15 may not have been read yet. Once the whole file
+// is in: a pawntour=2 whose beat record carries the natural_ever
+// bit is a genuine natural completion; a pawntour=2 without it is
+// a pre-split record that proves neither outcome, and loads as
+// Ended (3) - the reading that grants nothing unearned.
+void PawnSettingsLoaded() {
+    if (g_Pawn.tour == 2 && !(g_Pawn.beat & (1 << 15))) g_Pawn.tour = 3;
 }
 
 // ----------------------------- the line table -----------------------------
@@ -578,6 +593,47 @@ static const int PAWN_BEAT_FLAG_DONE = 1 << 11;   // tut_done's presentation has
 static const int PAWN_BEAT_FLAG_PAYOFF = 1 << 12;       // the accident's payoff line is owed - written in the same checked save as the beat's completion, so a restart cannot lose it
 static const int PAWN_BEAT_FLAG_PAYOFF_REMUTE = 1 << 13; // the owed payoff is tut_remute (the accident unmuted the music); clear = tut_unmute (it muted)
 static const int PAWN_BEAT_FLAG_PAYOFF_SEEN = 1 << 14;   // the payoff's presentation has begun - recorded before delivery, so a process that dies during it restores a finished bubble
+static const int PAWN_BEAT_FLAG_NATURAL = 1 << 15;       // natural_ever (Phase 3): the tour was NATURALLY completed at least once - history, not current state; set only inside the completion transaction, cleared by neither Replay nor End, read only by the developer-joke gate
+
+// ------------------------- the guide record (Phase 3) -------------------------
+// pawnguide's packing, beside pawnbeat's: bits 0-1 the guide's
+// current state (0 Not started / 1 In progress / 2 Naturally
+// Completed / 3 Ended), bits 2-5 the chapter cursor (the NEXT
+// pending chapter, 0-10), bits 6-7 the offer resolution
+// (0 unresolved / 1 Now / 2 Later / 3 suppressed), bit 8 the
+// quality accident performed, bit 9 restoration owed, bit 10 the
+// guide_done presentation marker, bit 11 guide_natural_ever (the
+// guide's sticky natural-completion HISTORY: set inside the
+// completion transaction, cleared by Reset, never by Replay),
+// bits 12-14 the one-shot joke flags, bit 15 the bug-chapters
+// joke's consumed flag.
+static const int PAWN_GUIDE_STATE_MASK = 0x3;
+static const int PAWN_GUIDE_CURSOR_SHIFT = 2;
+static const int PAWN_GUIDE_CURSOR_MASK = 0xF;
+static const int PAWN_GUIDE_OFFER_SHIFT = 6;
+static const int PAWN_GUIDE_OFFER_MASK = 0x3;
+static const int PAWN_GUIDE_FLAG_ACCIDENT = 1 << 8;
+static const int PAWN_GUIDE_FLAG_OWED = 1 << 9;
+static const int PAWN_GUIDE_FLAG_DONE = 1 << 10;
+static const int PAWN_GUIDE_FLAG_NATURAL = 1 << 11;
+static const int PAWN_GUIDE_FLAG_JOKE_BUBBLE = 1 << 12;
+static const int PAWN_GUIDE_FLAG_JOKE_BUDGET = 1 << 13;
+static const int PAWN_GUIDE_FLAG_JOKE_COMPLAINTS = 1 << 14;
+static const int PAWN_GUIDE_FLAG_BUGS_SPENT = 1 << 15;
+
+static void PawnGuideWrite(int state, int cursor, bool clearAccident) {
+    int g = g_Pawn.guide;
+    g = (g & ~PAWN_GUIDE_STATE_MASK) | (state & PAWN_GUIDE_STATE_MASK);
+    g = (g & ~(PAWN_GUIDE_CURSOR_MASK << PAWN_GUIDE_CURSOR_SHIFT)) | ((cursor & PAWN_GUIDE_CURSOR_MASK) << PAWN_GUIDE_CURSOR_SHIFT);
+    if (clearAccident) g &= ~(PAWN_GUIDE_FLAG_ACCIDENT | PAWN_GUIDE_FLAG_OWED | PAWN_GUIDE_FLAG_DONE);
+    g_Pawn.guide = g;
+}
+
+static int PawnGuideState() { return g_Pawn.guide & PAWN_GUIDE_STATE_MASK; }
+static int PawnGuideCursor() { return (g_Pawn.guide >> PAWN_GUIDE_CURSOR_SHIFT) & PAWN_GUIDE_CURSOR_MASK; }
+static int PawnGuideOffer() { return (g_Pawn.guide >> PAWN_GUIDE_OFFER_SHIFT) & PAWN_GUIDE_OFFER_MASK; }
+static bool PawnGuideNaturalEver() { return (g_Pawn.guide & PAWN_GUIDE_FLAG_NATURAL) != 0; }
+static bool PawnTourNaturalEver() { return (g_Pawn.beat & PAWN_BEAT_FLAG_NATURAL) != 0; }
 
 static int PawnBeatCursor() { return g_Pawn.beat & PAWN_BEAT_CURSOR_MASK; }
 static bool PawnBeatFlag(int f) { return (g_Pawn.beat & f) != 0; }
@@ -608,6 +664,10 @@ static const char* g_TourPayoffLine = nullptr;  // a REQUIRED beat-completion li
 static bool g_TutDonePresented = false; // tut_done has been presented since the core completed (later presentations are static restorations)
 static bool g_TutDoneHandled = false;  // the completion transaction's final step has run (or the tour moved on without it)
 static bool g_TourRowEndArmed = false; // the Settings tour row currently presents End tour instead of Resume
+static bool g_GuideRowEndArmed = false; // the same presentation flip on the guide row (Phase 3)
+static bool g_GuideOfferUp = false;     // the guide's offer question is currently presented on a family page (Phase 3; the offer itself is Stage 2's service)
+static bool g_WasInFamily = false;      // the previous tick's page was inside the Settings/Graphics family
+static int g_FamilyVisit = 0;           // counts family visits (a continuous family presence); Stage 3's focus budgets key off it
 static bool g_PrevGameOverTour = false; // the tick's gameOver edge tracking
 static bool g_TourWasInGamePage = false; // the tick's game-page edge tracking (leaving the page ends his on-screen game context)
 static bool (*g_TourToggleHook)() = nullptr; // test seam: when set, the accident performs its toggle through this instead of MusicToggle() (a refusing device)
@@ -691,9 +751,10 @@ static const char* PawnTourNudgeFor(int beat) {
 // no-repeat machinery) and its next dismissal retries the save,
 // so the tour never completes silently on a failed write.
 static void PawnTourFinishDone() {
-    int prevTour = g_Pawn.tour;
+    int prevTour = g_Pawn.tour, prevBeat = g_Pawn.beat;
     g_Pawn.tour = 2;
-    if (!SaveSettings()) { g_Pawn.tour = prevTour; return; }
+    g_Pawn.beat |= PAWN_BEAT_FLAG_NATURAL; // the history bit is written in the same checked transaction as the completion itself (Phase 3): a failed save leaves neither behind
+    if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; return; }
     g_TutDoneHandled = true;
     g_TourRowEndArmed = false;
 }
@@ -1062,6 +1123,8 @@ void PawnNoteInput(int nowMs) { g_LastInputMs = nowMs; }
 static void PawnSilence(int nowMs) {
     PawnDialogueStop();
     PawnTourOnSilence();
+    g_GuideOfferUp = false; // the guide's presentation dies with the rest of him; its PROGRESS is untouched (the brief's family rule)
+    g_GuideRowEndArmed = false; // the guide row's armed End is presentation too (fix round, P2): PawnRuntimeClear already cleared it - silence must not leave a stale End armed for his return
     PawnDuckForceRelease(nowMs);
 }
 
@@ -1137,6 +1200,14 @@ void PawnTick(int nowMs) {
         }
     }
     g_WasOnMain = onMain;
+
+    // the family visit counter (Phase 3): a continuous presence
+    // inside Settings/Graphics is one visit - moving between the
+    // two pages continues it, leaving the family ends it. The
+    // guide's service and Stage 3's focus budgets key off it
+    bool inFamily = (ui == UI_SETTINGS || ui == UI_GRAPHICS);
+    if (inFamily && !g_WasInFamily) g_FamilyVisit++;
+    g_WasInFamily = inFamily;
 
     if (onMain) {
         if (g_Pawn.consent == 0 && g_Flow == FLOW_NONE) {
@@ -1241,6 +1312,8 @@ static void PawnRuntimeClear() {
     g_StepInterrupted = false;
     g_StepWasComplete = false;
     g_OffBackPending = false;
+    g_GuideOfferUp = false;
+    g_GuideRowEndArmed = false;
     g_PokeIdx = 0;
     g_LastPokeMs = -100000;
     for (int i = 0; i < 4; i++) { g_LastReactionMs[i] = -100000; g_ReactionVisit[i] = -1; }
@@ -1253,16 +1326,17 @@ static void PawnRuntimeClear() {
 // pawn key present, at its initial value. A key that is missing
 // is a failed verification, never a pass.
 static bool PawnResetVerifySaved() {
-    static const struct { const char* key; int want; } kWant[7] = {
+    static const struct { const char* key; int want; } kWant[9] = {
         { "pawnconsent", 0 }, { "pawnenabled", 1 }, { "pawndefer", 0 }, { "pawnlang", -1 },
         { "pawntour", 0 }, { "pawnbeat", 0 }, { "pawnreset", 0 },
+        { "pawnguide", 0 }, { "pawnstats", 0 }, // Phase 3: Reset covers the new records too - it cannot report success while guide or stats state survives
     };
     FILE* f = fopen("settings.txt", "r");
     if (!f) return false;
-    bool found[7] = { false, false, false, false, false, false, false };
+    bool found[9] = { false, false, false, false, false, false, false, false, false };
     char line[64];
     while (fgets(line, sizeof(line), f)) {
-        for (int i = 0; i < 7; i++) {
+        for (int i = 0; i < 9; i++) {
             char pat[24];
             snprintf(pat, sizeof(pat), "%s=%%d", kWant[i].key);
             int v;
@@ -1275,7 +1349,7 @@ static bool PawnResetVerifySaved() {
     bool readErr = ferror(f) != 0;
     bool closeErr = fclose(f) != 0;
     if (readErr || closeErr) return false;
-    for (int i = 0; i < 7; i++) if (!found[i]) return false;
+    for (int i = 0; i < 9; i++) if (!found[i]) return false;
     return true;
 }
 
@@ -1353,7 +1427,7 @@ string PawnSettingsRowLabel(int i) {
         if (g_Pawn.consent == 2) return "Guider's tour - declined";
         if (!g_Pawn.enabled) return "Guider's tour - he is switched off";
         if (g_Pawn.defer == 0) return "Guider's tour - answer him at the Main menu";
-        if (g_Pawn.tour == 0) return "Guider's tour - Start";
+        if (g_Pawn.tour == 0 || g_Pawn.tour == 3) return "Guider's tour - Start"; // Not started, or Ended: a fresh run is what the row offers (Phase 3 - Ended no longer borrows Completed's Replay)
         if (g_Pawn.tour == 1) {
             if (g_TourRowEndArmed) return "Guider's tour - End tour"; // the armed action outranks the state word: the label must name what Activate will do (ChatGPT's v1.93.3 catch - at beat 0 the old order still showed Start while End was armed)
             if (PawnBeatCursor() == 0) return "Guider's tour - Start"; // armed but not yet begun: nothing exists to resume (owner's catch, 2 Dec - the row called it Resume from the first second)
@@ -1361,18 +1435,34 @@ string PawnSettingsRowLabel(int i) {
         }
         return "Guider's tour - Completed - Replay";
     }
+    if (i == 9) {
+        if (g_Pawn.consent == 0) return "Guider's guide - not set up yet";
+        if (g_Pawn.consent == 2) return "Guider's guide - declined";
+        if (!g_Pawn.enabled) return "Guider's guide - he is switched off";
+        if (PawnGuideOffer() == 0) return "Guider's guide - he will ask you here";
+        int gs = PawnGuideState();
+        if (gs == 1) {
+            if (g_GuideRowEndArmed) return "Guider's guide - End guide";
+            if (PawnGuideCursor() == 0) return "Guider's guide - Start";
+            return "Guider's guide - Resume";
+        }
+        if (gs == 2) return "Guider's guide - Completed - Replay";
+        return "Guider's guide - Start"; // Not started (offer answered), or Ended: a fresh run
+    }
     return "";
 }
 
 const char* PawnSettingsRowDesc(int i) {
     if (i == 6) return "The Guider. When off, he disappears completely - no comments, no tutorial, no appearances - until you turn him back on. His progress and memory are kept.";
     if (i == 8) return "His guided tour of the game: starting a game, your first move, and the keys that matter - M for the music, B for the room, H for a hint. It goes at your pace and resumes where you left it.";
+    if (i == 9) return "His guided tour of these very settings: the sounds, the room, the graphics - and his own rows at the end. He talks, you drive.";
     return "";
 }
 
 bool PawnSettingsRowAdjustable(int i) {
     if (i == 6) return g_Pawn.consent == 1; // subordinate to consent: Unasked non-interactive, Declined locked
     if (i == 8) return g_Pawn.consent == 1 && g_Pawn.enabled != 0 && g_Pawn.defer == 1 && g_Pawn.tour == 1; // in progress only: the arrows flip the presented Resume/End choice
+    if (i == 9) return g_Pawn.consent == 1 && g_Pawn.enabled != 0 && PawnGuideState() == 1; // the guide row's arrows flip Resume/End guide the same way
     return false; // Reset is an action row - it never draws as a value
 }
 
@@ -1382,6 +1472,10 @@ void PawnSettingsRowAdjust(int i, int dir) {
         // Resume or End tour - a presentation choice only: no
         // state changes, nothing is saved, until Activate runs it
         if (dir != 0 && PawnSettingsRowAdjustable(8)) g_TourRowEndArmed = !g_TourRowEndArmed;
+        return;
+    }
+    if (i == 9) {
+        if (dir != 0 && PawnSettingsRowAdjustable(9)) g_GuideRowEndArmed = !g_GuideRowEndArmed;
         return;
     }
     if (i != 6 || dir == 0) return;
@@ -1417,6 +1511,41 @@ void PawnSettingsRowAdjust(int i, int dir) {
 }
 
 void PawnSettingsRowActivate(int i) {
+    if (i == 9) {
+        // the guide row's actions, with the tour row's exact
+        // discipline: state-gated, behind the checked save with
+        // a full rollback, subordinate to consent and the
+        // toggle - and the offer comes first: there is no
+        // bypass around his question (it is asked on this page)
+        if (g_Pawn.consent != 1 || !g_Pawn.enabled) return; // Unasked / Declined / off: inert
+        if (PawnGuideOffer() == 0) { menuStatus = "he has a question for you first - it appears on this page"; return; }
+        int gs = PawnGuideState();
+        if (gs == 1) {
+            if (!g_GuideRowEndArmed) { menuStatus = "the guide continues here - walk the rows and he will talk"; return; } // Resume: the guide lives on this page; there is nowhere to go back TO
+            // End guide: quiet and immediate; the state is
+            // Ended (3), never Completed
+            int prevGuide = g_Pawn.guide;
+            PawnGuideWrite(3, PawnGuideCursor(), false);
+            if (!SaveSettings()) { g_Pawn.guide = prevGuide; menuStatus = "the guide choice could not be saved"; return; }
+            if (g_Dlg.active && g_Dlg.line && strncmp(g_Dlg.line->id, "guide_", 6) == 0) PawnDialogueStop();
+            g_GuideOfferUp = false; g_GuideRowEndArmed = false;
+            if (menuStatus == "the guide choice could not be saved") menuStatus.clear();
+            menuStatus = "the guide has ended";
+            return;
+        }
+        // Start (Not started with the offer answered, or Ended)
+        // and Replay (naturally Completed) both begin a fresh
+        // run at chapter 0 - and both respect the exclusion:
+        // the two guides never run at once
+        if (g_Pawn.tour == 1) { menuStatus = "his tour is in progress - finish it or end it first"; return; }
+        int prevGuide = g_Pawn.guide;
+        PawnGuideWrite(1, 0, true); // a fresh run: accident and done flags reset; the offer, the joke flags and natural_ever are history and stay
+        if (!SaveSettings()) { g_Pawn.guide = prevGuide; menuStatus = "the guide choice could not be saved"; return; }
+        g_GuideRowEndArmed = false;
+        if (menuStatus == "the guide choice could not be saved") menuStatus.clear();
+        menuStatus = gs == 2 ? "the guide will begin again here in Settings" : "the guide will begin here in Settings";
+        return;
+    }
     if (i == 8) {
         // the tour row's actions, each state-gated and each
         // behind the checked save with a full rollback - the
@@ -1425,9 +1554,10 @@ void PawnSettingsRowActivate(int i) {
         // bypass around it
         if (g_Pawn.consent != 1 || !g_Pawn.enabled) return; // Unasked / Declined / off: inert
         if (g_Pawn.defer == 0) { menuStatus = "he is waiting with a question at the Main menu"; return; }
-        if (g_Pawn.tour == 0) { // Start: the tour begins at the next Main-menu visit
+        if (g_Pawn.tour == 0 || g_Pawn.tour == 3) { // Start - fresh, or after an End: the tour begins at the next Main-menu visit
+            if (PawnGuideState() == 1) { menuStatus = "his Settings guide is in progress - finish it or end it first"; return; } // mutual exclusion, enforced at the transition itself, not just the row (Phase 3)
             int prevTour = g_Pawn.tour, prevBeat = g_Pawn.beat;
-            g_Pawn.tour = 1; g_Pawn.beat = 0;
+            g_Pawn.tour = 1; g_Pawn.beat = prevBeat & PAWN_BEAT_FLAG_NATURAL; // a fresh run resets the record - except the history bit, which is not the run's to clear
             if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; menuStatus = "the tour choice could not be saved"; return; }
             PawnTourRuntimeReset();
             if (menuStatus == "the tour choice could not be saved") menuStatus.clear();
@@ -1435,26 +1565,33 @@ void PawnSettingsRowActivate(int i) {
             return;
         }
         if (g_Pawn.tour == 1) {
-            if (!g_TourRowEndArmed) { SettingsBack(); return; } // Resume: back to wherever Settings was opened from - the tour continues from the persisted beat
-            // End tour: a quiet completion - no tut_done, no
+            if (!g_TourRowEndArmed) { // Resume: back to wherever Settings was opened from - the tour continues from the persisted beat
+                if (PawnGuideState() == 1) { menuStatus = "his Settings guide is in progress - finish it or end it first"; return; } // mutual exclusion on Resume too (fix round): Start and Replay checked the guide; a restored pair of In-progress records must not let Resume walk past it
+                SettingsBack(); return;
+            }
+            // End tour: a quiet ending - no tut_done, no
             // ceremony - and presence ends at once, even under a
-            // game paused behind this page
+            // game paused behind this page. The state is Ended
+            // (3), never Completed: the distinction is the row's
+            // whole vocabulary now (Phase 3)
             int prevTour = g_Pawn.tour;
-            g_Pawn.tour = 2;
+            g_Pawn.tour = 3;
             if (!SaveSettings()) { g_Pawn.tour = prevTour; menuStatus = "the tour choice could not be saved"; return; }
             if (g_Dlg.active && g_Dlg.line && strncmp(g_Dlg.line->id, "tut_", 4) == 0) PawnDialogueStop();
             PawnTourClearShow();
             g_AccidentOut = false; g_TourPendingLine = nullptr; g_TourPayoffLine = nullptr; g_TourDetourLine = nullptr; g_TourRowEndArmed = false;
-            g_Pawn.beat &= ~(PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN); // the tour is over: its owed payoff dies with it (the record is moot at tour=2, and Replay zeroes it)
+            g_Pawn.beat &= ~(PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN); // the tour is over: its owed payoff dies with it - the history bit is NOT among these; ending a run does not rewrite history
             if (menuStatus == "the tour choice could not be saved") menuStatus.clear();
             menuStatus = "the tour has ended";
             return;
         }
         // Completed: Replay - an immediate restart of the whole
         // tour. Consent, language and the defer answer are
-        // preserved; the beat record returns to its start
+        // preserved; the beat record returns to its start -
+        // except the history bit, which Replay never clears
+        if (PawnGuideState() == 1) { menuStatus = "his Settings guide is in progress - finish it or end it first"; return; } // mutual exclusion (Phase 3)
         int prevTour = g_Pawn.tour, prevBeat = g_Pawn.beat;
-        g_Pawn.tour = 1; g_Pawn.beat = 0;
+        g_Pawn.tour = 1; g_Pawn.beat = prevBeat & PAWN_BEAT_FLAG_NATURAL;
         if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; menuStatus = "the tour choice could not be saved"; return; }
         PawnTourRuntimeReset();
         if (menuStatus == "the tour choice could not be saved") menuStatus.clear();
@@ -1548,6 +1685,63 @@ PawnLayout ComputePawnLayout(int w, int h) {
     L.bubX0 = x0;
     L.bubTextW = (L.bubX1 - L.bubX0) - 24.0f * s;
     return L;
+}
+
+// The family pages' layout (Phase 3): the shell plate owns the
+// centre of both pages and the description band owns the bottom
+// centre, so he takes the LEFT margin - cell in the bottom-left
+// corner, bubble above it, the bubble's width clamped to end
+// clear of the plate's left edge (recomputed from the shell
+// layout's own inputs, the Main bubble's anti-drift discipline;
+// the suite asserts the spans against the real shell layout).
+// Narrow windows get a fallback instead of the bubble floor:
+// when the available span drops below the floor, the floor is
+// what would cross the plate, so the pair scales down to the
+// span (see the body).
+PawnLayout ComputePawnLayoutFamily(int w, int h) {
+    PawnLayout L;
+    float s = h / 700.0f;
+    L.s = s;
+    float plateLeft = w / 2.0f - 230.0f * s; // ComputeShellLayout's px0, from its own inputs
+    // the span the corner may occupy: from the left margin to
+    // the plate, less the 36s clearance the bubble keeps from
+    // the plate's edge
+    float avail = plateLeft - 36.0f * s - 24.0f * s;
+    float cell = 104.0f * s;
+    float bw = 340.0f * s;
+    if (bw > avail) bw = avail;
+    if (bw < 120.0f * s) {
+        // the narrow fallback (fix round, P1): the 120s floor
+        // was meant as "better a tight bubble than none", but
+        // at the 700x700 reference size avail is only 60 -
+        // forcing the floor put the bubble 24px and the cell
+        // 8px across the plate's left edge, breaking this
+        // layout's own constraint. The floor yields to the
+        // space: the bubble takes what is there, and the cell
+        // shrinks to the same width when it would be the wider
+        // of the two, so figure and bubble end at one clear
+        // line, short of the plate.
+        if (bw < 0.0f) bw = 0.0f;
+        if (cell > bw) cell = bw;
+    }
+    L.cellX0 = 24.0f * s;
+    L.cellX1 = L.cellX0 + cell;
+    L.cellY0 = 6.0f * s;
+    L.cellY1 = L.cellY0 + cell;
+    L.bubX0 = L.cellX0;
+    L.bubX1 = L.bubX0 + bw;
+    L.bubY0 = 126.0f * s; // above the cell, clear of the description band at the bottom centre
+    L.bubY1 = 236.0f * s;
+    L.bubTextW = bw - 24.0f * s;
+    return L;
+}
+
+// His presence on the family pages: the guide's alone - he is
+// there while the guide runs, or while its offer question is up.
+// Consent and the switch gate him exactly as everywhere else.
+static bool PawnFamilyPresent() {
+    if (g_Pawn.consent != 1 || !g_Pawn.enabled) return false;
+    return PawnGuideState() == 1 || g_GuideOfferUp;
 }
 
 // The bubble's word wrap: greedy, at most four lines, measured
@@ -1873,6 +2067,17 @@ void PawnDrawPass() {
         else { g_BubShownValid = false; g_ChipCount = 0; }
         return;
     }
+    if (ui == UI_SETTINGS || ui == UI_GRAPHICS) {
+        // the family pages (Phase 3): he presents there only
+        // for the guide - its offer, its chapters - under the
+        // guide's own eligibility, in the family layout
+        if (!PawnFamilyPresent()) { g_BubShownValid = false; g_ChipCount = 0; return; }
+        PawnLayout L = ComputePawnLayoutFamily(winW, winH);
+        PawnDrawFigure(L);
+        if (g_Dlg.active) PawnDrawBubble(L, false); // no chips on the family pages yet - the offer's chips arrive with the offer service
+        else { g_BubShownValid = false; g_ChipCount = 0; }
+        return;
+    }
     if (ui != UI_MENU || menuPage != MenuPage::Main) return;
     PawnLayout L = ComputePawnLayout(winW, winH);
     {   // print-only measured geometry, once per window size (the
@@ -1940,6 +2145,26 @@ bool PawnClickAt(float mx, float gy) {
             else PawnDismissLine(now);
         }
         return true; // his region: consumed either way, so a click on him never falls through to the board
+    }
+    if (ui == UI_SETTINGS || ui == UI_GRAPHICS) {
+        // his family-page regions (Phase 3): the bubble and the
+        // pawn's cell, in the family layout the draw pass used.
+        // ui.cpp's mouse paths consult him BEFORE row
+        // hit-testing, so a click on him never reaches a row.
+        // Dismissal only - no pokes here; on these pages he is
+        // working, not performing
+        if (!PawnFamilyPresent()) return false;
+        int nowF = glutGet(GLUT_ELAPSED_TIME);
+        PawnNoteInput(nowF);
+        PawnLayout LF = ComputePawnLayoutFamily(winW, winH);
+        bool onBubbleF = g_BubShownValid && mx >= g_BubShown[0] && mx <= g_BubShown[2] && gy >= g_BubShown[1] && gy <= g_BubShown[3];
+        bool onPawnF = mx >= LF.cellX0 && mx <= LF.cellX1 && gy >= LF.cellY0 && gy <= LF.cellY1;
+        if (!onBubbleF && !onPawnF) return false;
+        if (g_Dlg.active) {
+            if (!g_Dlg.complete) PawnCompleteLine(nowF);
+            else PawnDismissLine(nowF);
+        }
+        return true; // his region: consumed either way
     }
     if (ui != UI_MENU || menuPage != MenuPage::Main) return false;
     if (!PawnPresent()) return false;

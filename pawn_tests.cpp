@@ -194,7 +194,7 @@ int main(int argc, char** argv) {
         Check(SaveSettings(), "persist: the checked save succeeds in the scratch dir");
         Check(FileContains("pawnconsent=1") && FileContains("pawnenabled=0") && FileContains("pawnlang=0")
               && FileContains("pawndefer=0") && FileContains("pawntour=0") && FileContains("pawnbeat=0")
-              && FileContains("pawnreset=0"), "persist: all seven pawn keys are written");
+              && FileContains("pawnreset=0") && FileContains("pawnguide=0") && FileContains("pawnstats=0"), "persist: all nine pawn keys are written");
         g_Pawn = PawnState();
         LoadSettings();
         Check(g_Pawn.consent == 1 && g_Pawn.enabled == 0 && g_Pawn.lang == 0, "persist: the round-trip restores the state");
@@ -529,8 +529,8 @@ int main(int argc, char** argv) {
 
     // ---------- Settings rows ----------
     {
-        Check(SETTINGS_ROWS == 10, "settings: the page has ten rows");
-        Check(SettingsRowLabel(9) == "Back", "settings: Back stays last");
+        Check(SETTINGS_ROWS == 11, "settings: the page has eleven rows (the guide row joined in Phase 3)");
+        Check(SettingsRowLabel(10) == "Back", "settings: Back stays last");
         ResetPawnWorld();
         Check(SettingsRowLabel(6) == "Guider - not set up yet" && !PawnSettingsRowAdjustable(6),
               "settings: Unasked - the Guider row is non-interactive");
@@ -716,9 +716,13 @@ int main(int argc, char** argv) {
         fclose(f);
         Check(!PawnResetVerifySaved(), "reset verify: a file MISSING pawnreset does not verify");
         f = fopen("settings.txt", "w");
-        fputs("pawnconsent=0\npawnenabled=1\npawndefer=0\npawnlang=-1\npawntour=0\npawnbeat=0\npawnreset=0\n", f);
+        fputs("pawnconsent=0\npawnenabled=1\npawndefer=0\npawnlang=-1\npawntour=0\npawnbeat=0\npawnreset=0\npawnguide=0\npawnstats=0\n", f);
         fclose(f);
         Check(PawnResetVerifySaved(), "reset verify: the complete reset state verifies");
+        f = fopen("settings.txt", "w");
+        fputs("pawnconsent=0\npawnenabled=1\npawndefer=0\npawnlang=-1\npawntour=0\npawnbeat=0\npawnreset=0\npawnstats=0\n", f); // pawnguide missing (Phase 3)
+        fclose(f);
+        Check(!PawnResetVerifySaved(), "reset verify: a file MISSING pawnguide does not verify - Reset covers the new records");
         f = fopen("settings.txt", "w");
         fputs("pawnconsent=1\npawnenabled=1\npawndefer=0\npawnlang=-1\npawntour=0\npawnbeat=0\npawnreset=0\n", f);
         fclose(f);
@@ -1258,6 +1262,8 @@ int main(int argc, char** argv) {
         DismissViaClicks(); Tick(3200);
         Check(g_Pawn.tour == 2 && FileContains("pawntour=2") && !PawnTourGate(),
               "completion: dismissing tut_done records Completed (step 4) and his in-game presence ends");
+        Check((g_Pawn.beat & (1 << 15)) != 0 && PawnTourNaturalEver(),
+              "completion: the same transaction sets the natural_ever history bit (Phase 3)");
     }
 
     // ---------- the DoMove seam: check is read off the right king ----------
@@ -1962,12 +1968,12 @@ int main(int argc, char** argv) {
         PawnSettingsRowAdjust(8, 1);
         Check(SettingsRowLabel(8) == "Guider's tour - End tour", "row end: the arrows flip the presented action to End tour");
         PawnSettingsRowActivate(8);
-        Check(g_Pawn.tour == 2 && menuStatus == "the tour has ended" && SettingsRowLabel(8) == "Guider's tour - Completed - Replay"
+        Check(g_Pawn.tour == 3 && menuStatus == "the tour has ended" && SettingsRowLabel(8) == "Guider's tour - Start"
               && !PawnSettingsRowAdjustable(8),
-              "row end: End tour completes quietly (no tut_done), effective at once");
-        PawnSettingsRowActivate(8); // Replay
+              "row end: End tour ends quietly (no tut_done), effective at once - and the state is Ended (3), never Completed: the row offers a fresh Start");
+        PawnSettingsRowActivate(8); // Start again, from Ended
         Check(g_Pawn.tour == 1 && g_Pawn.beat == 0 && FileContains("pawntour=1") && SettingsRowLabel(8) == "Guider's tour - Start",
-              "row replay: Replay restarts the tour at beat 0 behind its save, consent/defer preserved - and the row honestly reads Start again");
+              "row restart: Start after an End restarts the tour at beat 0 behind its save, consent/defer preserved");
         // Start behind a failed save
         ResetPawnWorld();
         g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1; g_Pawn.tour = 0;
@@ -1981,6 +1987,148 @@ int main(int argc, char** argv) {
         Check(SettingsRowLabel(8) == "Guider's tour - he is switched off", "row off: while he is off, the row says so");
         PawnSettingsRowActivate(8);
         Check(g_Pawn.tour == 0, "row off: and stays inert");
+        menuStatus.clear();
+    }
+
+    // ---------- Phase 3 stage 1: records, migration, the state split ----------
+    {
+        ResetPawnWorld();
+        Check(PawnSettingsParse("pawnguide=12345") && g_Pawn.guide == 12345, "records: pawnguide parses and lands");
+        Check(PawnSettingsParse("pawnstats=20261202") && g_Pawn.stats == 20261202, "records: pawnstats parses and lands");
+        Check(PawnSettingsParse("pawnguide=-4") && g_Pawn.guide == 0, "records: a negative guide clamps to the initial value");
+        Check(PawnSettingsParse("pawntour=9") && g_Pawn.tour == 3, "records: the tour clamp is four-valued now");
+        // legacy migration (post-parse, per ChatGPT's caution)
+        g_Pawn = PawnState(); g_Pawn.tour = 2; g_Pawn.beat = 5;
+        PawnSettingsLoaded();
+        Check(g_Pawn.tour == 3, "migration: a legacy pawntour=2 without bit 15 loads as Ended");
+        g_Pawn.tour = 2; g_Pawn.beat = 5 | (1 << 15);
+        PawnSettingsLoaded();
+        Check(g_Pawn.tour == 2, "migration: pawntour=2 WITH bit 15 stays naturally Completed");
+        g_Pawn.tour = 1; PawnSettingsLoaded();
+        Check(g_Pawn.tour == 1, "migration: an in-progress tour is untouched");
+        menuStatus.clear();
+    }
+
+    // ---------- Phase 3 stage 1: the review's exact sequence - complete, Replay, End ----------
+    {
+        TourFixture(2);
+        g_Pawn.tour = 2; g_Pawn.beat = 5 | (1 << 11) | (1 << 15); // the state the completion transaction leaves: Completed, history standing
+        ui = UI_SETTINGS;
+        Check(SettingsRowLabel(8) == "Guider's tour - Completed - Replay", "state split: a naturally completed tour offers Replay");
+        PawnSettingsRowActivate(8); // Replay
+        Check(g_Pawn.tour == 1 && PawnBeatCursor() == 0 && PawnTourNaturalEver(), "state split: Replay restarts the run and the history bit survives it");
+        PawnSettingsRowAdjust(8, 1); // arm End
+        PawnSettingsRowActivate(8); // End the replay
+        Check(g_Pawn.tour == 3 && SettingsRowLabel(8) == "Guider's tour - Start", "state split: End after a Replay lands on Ended - the row offers Start, not Replay");
+        Check(PawnTourNaturalEver(), "state split: and the history bit STILL stands - the joke gate keeps its eligibility");
+        menuStatus.clear();
+    }
+
+    // ---------- Phase 3 stage 1: the guide row and mutual exclusion ----------
+    {
+        ResetPawnWorld();
+        g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1;
+        ui = UI_SETTINGS;
+        Check(SettingsRowLabel(9) == "Guider's guide - he will ask you here", "guide row: while his question is unanswered, the row says so");
+        PawnSettingsRowActivate(9);
+        Check(PawnGuideState() == 0 && menuStatus == "he has a question for you first - it appears on this page", "guide row: no bypass around the offer");
+        g_Pawn.guide = 2 << PAWN_GUIDE_OFFER_SHIFT; // the offer answered Later: guide Not started, offer resolved
+        Check(SettingsRowLabel(9) == "Guider's guide - Start", "guide row: an answered offer unlocks Start");
+        { string dl[2]; Check(WrapDescLines(PawnSettingsRowDesc(9), 700, 700, dl) <= 2, "guide row: its description fits the two-line help area at the reference size"); }
+        PawnSettingsRowActivate(9); // Start
+        Check(PawnGuideState() == 1 && PawnGuideCursor() == 0 && FileContains("pawnguide="), "guide row: Start begins the guide at chapter 0 behind its save");
+        Check(SettingsRowLabel(9) == "Guider's guide - Start", "guide row: at chapter 0 the honest word is Start (the tour row's lesson)");
+        // exclusion: the tour cannot start while the guide runs
+        PawnSettingsRowActivate(8);
+        Check(g_Pawn.tour == 0 && menuStatus == "his Settings guide is in progress - finish it or end it first", "exclusion: the tour's Start is refused while the guide is in progress - at the transition, not just the row");
+        // the guide's own End, armed by its arrows
+        PawnSettingsRowAdjust(9, 1);
+        Check(SettingsRowLabel(9) == "Guider's guide - End guide", "guide row: the armed End names itself");
+        PawnSettingsRowActivate(9);
+        Check(PawnGuideState() == 3 && SettingsRowLabel(9) == "Guider's guide - Start", "guide row: End guide lands on Ended, and the row offers a fresh Start");
+        // and the reverse exclusion: with the tour running, the guide cannot start
+        PawnSettingsRowActivate(8); // tour Start (guide is Ended now, so this is allowed)
+        Check(g_Pawn.tour == 1, "exclusion: the tour starts once the guide has ended");
+        PawnSettingsRowActivate(9);
+        Check(PawnGuideState() == 3 && menuStatus == "his tour is in progress - finish it or end it first", "exclusion: the guide's Start is refused while the tour is in progress");
+        menuStatus.clear();
+    }
+
+    // ---------- Phase 3 fix round: silence cleanup + Resume exclusion ----------
+    {
+        // P2: silence clears the guide row's armed End, exactly
+        // as PawnRuntimeClear does - the guide's PROGRESS is not
+        // presentation and must survive; the armed End must not
+        ResetPawnWorld();
+        g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1;
+        g_Pawn.guide = (2 << PAWN_GUIDE_OFFER_SHIFT); PawnGuideWrite(1, 2, false); // guide In progress, at chapter 2
+        PawnSettingsRowAdjust(9, 1); // arm End on the guide row
+        Check(SettingsRowLabel(9) == "Guider's guide - End guide", "silence cleanup: End arms on the guide row");
+        PawnSettingsRowAdjust(6, -1); // switch him off: PawnSilence runs
+        Check(!g_Pawn.enabled, "silence cleanup: the toggle switched him off");
+        PawnSettingsRowAdjust(6, 1); // back on, in the same family visit
+        Check(g_Pawn.enabled && PawnGuideState() == 1 && PawnGuideCursor() == 2, "silence cleanup: the guide's progress survives the off/on round trip");
+        Check(SettingsRowLabel(9) == "Guider's guide - Resume", "silence cleanup: the armed End presentation does not survive silence");
+
+        // Resume exclusion: Start and Replay already refused a
+        // running guide; a restored pair of In-progress records
+        // must not let the tour row's Resume walk past it either
+        ResetPawnWorld();
+        g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1;
+        g_Pawn.tour = 1; g_Pawn.beat = 1; // tour In progress, past beat 0
+        g_Pawn.guide = (2 << PAWN_GUIDE_OFFER_SHIFT); PawnGuideWrite(1, 0, false); // the guide In progress too
+        ui = UI_SETTINGS; settingsReturn = 0; // Back would land on the Main menu
+        menuStatus.clear();
+        PawnSettingsRowActivate(8); // unarmed: the Resume branch
+        Check(ui == UI_SETTINGS && menuStatus == "his Settings guide is in progress - finish it or end it first", "exclusion: the tour's Resume is refused while the guide is in progress");
+        PawnGuideWrite(3, 0, false); // the guide ends
+        menuStatus.clear();
+        PawnSettingsRowActivate(8);
+        Check(ui == UI_MENU, "exclusion: Resume still returns once no guide runs");
+        menuStatus.clear();
+    }
+
+    // ---------- Phase 3 stage 1: family presentation ----------
+    {
+        ResetPawnWorld();
+        g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1;
+        g_Pawn.guide = (2 << PAWN_GUIDE_OFFER_SHIFT) | 1; // offer answered, guide In progress
+        ui = UI_SETTINGS;
+        Check(PawnFamilyPresent(), "family: he is present on Settings while the guide runs");
+        PawnSpeak("poke_1", PRIO_TOUR, 1000);
+        DrawOnce();
+        Check(g_BubShownValid, "family: the draw pass renders his bubble on Settings");
+        float cx = (g_BubShown[0] + g_BubShown[2]) / 2, cy = (g_BubShown[1] + g_BubShown[3]) / 2;
+        Check(PawnClickAt(cx, cy), "family: a click on his bubble is his, not a row's");
+        Tick(1100);
+        DismissViaClicks();
+        Check(!g_Dlg.active, "family: clicks dismiss the line on Settings");
+        ui = UI_GRAPHICS;
+        Check(PawnFamilyPresent(), "family: and present on Graphics - one family");
+        g_Pawn.guide = (2 << PAWN_GUIDE_OFFER_SHIFT) | 0; // guide Not started, no offer up
+        ui = UI_SETTINGS;
+        Check(!PawnFamilyPresent(), "family: no guide, no offer - he is not on the family pages");
+        // geometry: his bubble and cell stay clear of the shell
+        // plate - measured against the REAL ComputeShellLayout,
+        // at the standard sizes, at the 700x700 reference size
+        // (fix round, P1: the old 120s bubble floor forced the
+        // bubble 24px and the cell 8px across the plate there)
+        // and just under the Graphics two-column breakpoint
+        Check(ComputeSettingsLayout(800, 700, 1).mode == 0, "family geometry: 800x700 sits on the narrow side of the Graphics two-column breakpoint");
+        const int fsizes[5][2] = { {1600, 900}, {1280, 720}, {1024, 768}, {700, 700}, {800, 700} };
+        for (int sz = 0; sz < 5; sz++) {
+            int w = fsizes[sz][0], h = fsizes[sz][1];
+            PawnLayout FL = ComputePawnLayoutFamily(w, h);
+            ShellLayout SL = ComputeShellLayout(w, h, 0);
+            Check(FL.bubX1 < SL.px0 && FL.cellX1 < SL.px0, "family geometry: bubble and cell end clear of the plate's left edge");
+            Check(FL.bubY0 > FL.cellY1, "family geometry: the bubble floats above the cell");
+            Check(FL.bubX1 > FL.bubX0 && FL.cellX1 > FL.cellX0, "family geometry: the corner keeps a positive extent at every size");
+        }
+        { PawnLayout FL = ComputePawnLayoutFamily(700, 700);
+          Check(FL.bubX1 - FL.bubX0 < 120.0f, "family geometry: at 700x700 the bubble floor yields to the available span"); }
+        { PawnLayout FL = ComputePawnLayoutFamily(1024, 768);
+          Check(FL.bubX1 - FL.bubX0 >= 120.0f * FL.s, "family geometry: at the standard sizes the layout is unchanged (the floor never engages)"); }
+        winW = 1600; winH = 900;
         menuStatus.clear();
     }
 
