@@ -62,7 +62,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.96.0"
+#define STAUNTON_VERSION "v1.97.0"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -488,6 +488,9 @@ void PawnNoteGraphicsAdjusted(int source, int qualityBefore, int qualityAfter); 
 void PawnNoteGraphicsRich(int source, bool richBefore, bool richAfter); // the same call site's sibling (Stage 3): the renderer value before/after, for the Rich change reaction
 void PawnNoteFamilyAdjusted(); // a value-changing player adjustment completed on the current Settings/Graphics page (Stage 3's fiddle counting; ui.cpp calls it only after verifying a real change, so clamped no-ops never reach it)
 void PawnNoteResolutionCommitted(); // a resolution change's confirmation transaction committed (main.cpp's commit points; Stage 3 counts it as the family adjustment it is)
+void PawnNoteGuideChanged(int page, int row); // §5.1 (v1.97.0): a verified value change on a family row, called from exactly the PawnNoteFamilyAdjusted call sites (plus the resolution-commit seam, via PawnNoteResolutionCommitted); pawn.cpp translates page/row through PawnTargetForRow and completes a covered pending guide chapter whose line has been presented
+int PawnGuidePendingTarget(); // §5.2: the pending guide chapter's PGT_* target, or -1 when no chapter is pending, the guide is not running, or the show is suspended (pawn.cpp)
+bool PawnGuidePendingLineActive(); // §5.2: the pending chapter's line is currently the active dialogue (the anchor marker's full-alpha condition)
 void PawnNoteManualSwitch(int toTrack); // a manual track switch COMPLETED directly at its request site (ui.cpp's MusicStepTrack); deferred completions arrive through PawnNoteMusicPoll instead
 void PawnNoteMusicPoll(const MusPollResult& r); // OnTimer hands each auto-play poll's outcome to the Pawn, between the poll and the tick, so a completion is processed the tick it lands
 void PawnNoteMainSelectionChanged(); // the Main-menu selection just changed (ui.cpp's arrow-key, hover and click paths, at the change itself): the Quit dwell restarts - a change between two ticks must not be missed by the tick's sampling (Stage 3 fix round)
@@ -531,7 +534,7 @@ struct PawnLayout {
     float bubTextW = 0;                                   // usable text width inside the bubble
 };
 PawnLayout ComputePawnLayout(int w, int h);
-PawnLayout ComputePawnLayoutFamily(int w, int h, int kind); // the Settings/Graphics family pages (Phase 3): kind 0 = Settings, 1 = Graphics (ComputeSettingsLayout's convention); the placement is measured against the page's OWN content (Stage 2) - the margin corner where the page's plate leaves room for him, the strip above the title where it does not
+PawnLayout ComputePawnLayoutFamily(int w, int h, int kind); // the Settings/Graphics family pages (Phase 3): kind 0 = Settings, 1 = Graphics (ComputeSettingsLayout's convention); the placement is measured against the page's OWN content (Stage 2) - the strip above the title on both pages (§6.3, v1.97.0: TOP-only; the margin corner is retired)
 PawnLayout ComputePawnLayoutGame(int w, int h); // the game-page layout: the menu geometry raised clear of the game HUD's bottom-centre status plate
 int PawnWrapLine(const char* text, int w, int h, string out[4]); // the bubble's word wrap (at most four lines); returns the true line count
 // test-facing seams (pawn_tests.cpp): the blip synth and the

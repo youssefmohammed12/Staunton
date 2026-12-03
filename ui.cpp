@@ -931,8 +931,10 @@ void SettingsAdjust(int dir) {
     }
     SaveSettings();
     if (settings.musicVol != fpMusic || settings.sfxVol != fpSfx || settings.camSpeed != fpCam
-        || settings.scene != fpScene || themeIndex != fpTheme || settings.uianim != fpAnim)
+        || settings.scene != fpScene || themeIndex != fpTheme || settings.uianim != fpAnim) {
         PawnNoteFamilyAdjusted();
+        PawnNoteGuideChanged(UI_SETTINGS, settingsSel); // §5.1: the guide's change note shadows the fiddle note at exactly its call sites (it is a no-op unless the guide runs)
+    }
     glutPostRedisplay();
 }
 
@@ -1369,6 +1371,7 @@ static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
         float c = L.rowBase[i] + L.bandOff;
         L.rowBandBot[i] = c - L.pitch / 2; L.rowBandTop[i] = c + L.pitch / 2;
     }
+    if (kind == 0) L.descBase = L.rowBandBot[SETTINGS_ROWS - 1] - 2 * s; // §6.1 (v1.97.0): the Settings description band is RESERVED, not floating - it hangs below the Back row's band with a 2s gap, derived from the row record just computed, at every window size. (Kind 1 keeps the shared 114s: Graphics' descriptions live in the inspector-card detail area, a different mechanism.)
     return L;
 }
 
@@ -1439,7 +1442,14 @@ static void DrawPageRow(const SettingsLayout& L, const string& label, const stri
     }
     float tr = selected ? 1.0f : 0.80f, tg = selected ? 0.98f : 0.80f, tb = selected ? 0.92f : 0.74f;
     if (!adjustable) {
-        UITextDrawCentered(cx, y, ts, 0, tr, tg, tb, 1.0f, label.c_str());
+        // §6.2 (v1.97.0): the recomposed string - label + ": " +
+        // value when a value exists - so a non-adjustable row's
+        // state word is never silently dropped (the Guider rows'
+        // non-adjustable states above all). Rows with no value
+        // (Back, Reset, Graphics' Back) render byte-identically
+        // to before: the recomposition is the label alone.
+        string full = value.empty() ? label : label + ": " + value;
+        UITextDrawCentered(cx, y, ts, 0, tr, tg, tb, 1.0f, full.c_str());
         return;
     }
     float ar = selected ? 0.92f : 0.72f, ag = selected ? 0.74f : 0.74f, ab = selected ? 0.42f : 0.70f;
@@ -2201,7 +2211,7 @@ void GraphicsAdjust(int dir) {
             || settings.hdrmsaa != fpMsaa || settings.fxaa != fpFxaa || settings.aniso != fpAniso || settings.boarddetail != fpBoard
             || settings.rectier != fpTier;
         for (int k = 0; k < 9 && !moved; k++) if (fpB[k] != fpA[k]) moved = true;
-        if (moved) PawnNoteFamilyAdjusted();
+        if (moved) { PawnNoteFamilyAdjusted(); PawnNoteGuideChanged(UI_GRAPHICS, graphicsSel); } // §5.1: the guide's change note shadows the fiddle note at exactly its call sites
     }
     glutPostRedisplay();
 }
@@ -2243,7 +2253,7 @@ int PawnTargetForRow(int page, int row) {
             case 0: return PGT_GRAPHICS_PRESET;           // Preset
             case 3: return PGT_GRAPHICS_QUALITY;          // Scene detail
             case 10: return PGT_GRAPHICS_RENDERER;        // Renderer (the two Looks)
-            case 1: return PGT_GRAPHICS_SHADOWS;          // Piece shadows (the chapter covers Scene shadows in its line)
+            case 1: case 2: return PGT_GRAPHICS_SHADOWS;  // Piece shadows, Scene shadows (§5.1: chapter 6's group is BOTH shadow rows - its line covers Scene shadows, and the map now does too; the only target-map change in v1.97.0)
             case 7: case 8: return PGT_GRAPHICS_SCREEN;   // Fullscreen, Resolution
         }
         return PGT_NONE;
@@ -2860,6 +2870,30 @@ void DrawControls() {
     EndOverlay();
 }
 
+// §5.2 (v1.97.0) Use 1 - the guide's anchor marker: while the guide
+// runs, every row of the pending chapter's target group wears a gold
+// rounded-rect ring around its band, drawn in three concentric passes
+// (outsets 3s / 4.2s / 5.4s, radius 8s) so it reads as one thick ring.
+// Alpha is 1.0 while the chapter's line is the active dialogue, else
+// the shipped pulse (frozen at 1.0 with UI animations off). pawn.cpp
+// exports only the pending target and the full-alpha condition; the
+// row->target translation is this file's own PawnTargetForRow.
+static void DrawPawnAnchorMarkers(const SettingsLayout& L, int page, int rows) {
+    int target = PawnGuidePendingTarget();
+    if (target < 0) return;
+    float alpha = PawnGuidePendingLineActive() ? 1.0f
+        : (settings.uianim ? 0.70f + 0.30f * (0.5f + 0.5f * sinf(glutGet(GLUT_ELAPSED_TIME) * 0.005f)) : 1.0f);
+    static const float kOutsets[3] = { 3.0f, 4.2f, 5.4f };
+    for (int i = 0; i < rows; i++) {
+        if (PawnTargetForRow(page, i) != target) continue;
+        for (int p = 0; p < 3; p++) {
+            float o = kOutsets[p] * L.s;
+            UIRoundRectBorder(L.rowHitX0[i] - o, L.rowBandBot[i] - o, L.rowHitX1[i] + o, L.rowBandTop[i] + o,
+                              8.0f * L.s, 0.85f, 0.68f, 0.35f, alpha);
+        }
+    }
+}
+
 void DrawSettings() {
     BeginOverlay();
     FadeScope fade(FadeOpacityFor(4));
@@ -2867,7 +2901,10 @@ void DrawSettings() {
     SettingsLayout L = ComputeSettingsLayout(winW, winH, 0);
     ValidateSettingsLayout();
     ValidatePhase4();
-    UIRoundPlate(L.rowHitX0[0] - 24 * L.s, L.rowBase[SETTINGS_ROWS - 1] - 22 * L.s, L.rowHitX1[0] + 24 * L.s, L.titleBase + 46 * L.s, 12.0f * L.s, 0.78f, 0.16f, L.s);
+    float plateBot = L.rowBase[SETTINGS_ROWS - 1] - 22 * L.s; // §6.1 (v1.97.0): the plate always extends to contain the reserved description band (two lines at 16s pitch plus margins), whether or not a description is currently drawn
+    float bandBot = L.descBase - 32 * L.s;
+    if (bandBot < plateBot) plateBot = bandBot;
+    UIRoundPlate(L.rowHitX0[0] - 24 * L.s, plateBot, L.rowHitX1[0] + 24 * L.s, L.titleBase + 46 * L.s, 12.0f * L.s, 0.78f, 0.16f, L.s);
     UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "SETTINGS");
     for (int i = 0; i < SETTINGS_ROWS; i++) {
         string label, value;
@@ -2876,6 +2913,7 @@ void DrawSettings() {
         if (i >= 6 && i <= 9) adjustable = PawnSettingsRowAdjustable(i); // the Guider rows draw as values only when they truly adjust
         DrawPageRow(L, label, value, adjustable, i == settingsSel, i);
     }
+    DrawPawnAnchorMarkers(L, UI_SETTINGS, SETTINGS_ROWS); // §5.2 Use 1: after the row loop, the pending chapter's rows wear the anchor marker
     { // the selected Guider row's description, in the free band
       // below the rows - the same wrapped, centred treatment the
       // Graphics descriptions get in their detail area
@@ -2883,8 +2921,11 @@ void DrawSettings() {
         if (desc[0]) {
             string lines[2];
             int n = WrapDescLines(desc, winW, winH, lines);
-            for (int i = 0; i < n && i < 2; i++)
-                UITextDrawCentered(winW / 2.0f, L.descBase - 14 * L.s - i * L.descLineH, 14, 0, 0.86f, 0.86f, 0.80f, 1.0f, lines[i].c_str());
+            for (int i = 0; i < n && i < 2; i++) {
+                float base = L.descBase - 14 * L.s - i * L.descLineH;
+                if (base < L.foot1Base + 12 * L.s) break; // §6.1 (v1.97.0) footer-clip rule: only the lines that fit above foot1Base + 12s are drawn - a clipped description is acceptable, an overlapping one is not
+                UITextDrawCentered(winW / 2.0f, base, 14, 0, 0.86f, 0.86f, 0.80f, 1.0f, lines[i].c_str());
+            }
         }
     }
     if (!menuStatus.empty()) // the page carries its own feedback (a refused music volume) - DrawMenu's status line is not on this screen
@@ -3056,6 +3097,7 @@ void DrawGraphics() {
         SplitRowLabel(GraphicsRowLabel(i), label, value);
         DrawPageRow(L, label, value, i < GRAPHICS_ROWS - 1, i == graphicsSel, i);
     }
+    DrawPawnAnchorMarkers(L, UI_GRAPHICS, GRAPHICS_ROWS); // §5.2 Use 1: after the row loop (chapter 6 marks BOTH shadow rows through the extended map)
     { // Inspector card: selected option description + visual/cost meters
         const char *dt, *dnote;
         int dvis, dcost;
