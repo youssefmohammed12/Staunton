@@ -63,6 +63,9 @@ static bool GeomOnlyMode()  { static int c = -1; if (c < 0) { const char* e = ge
 static int  g_fileMapsize = -1;     //the mapsize that belongs in settings.txt, captured at load; the STAUNTON_MAPSIZE override never touches it
 static bool g_mapsizeOverride = false; // the session override is active - SaveSettings serializes g_fileMapsize, not the live value
 void MapSizeOverrideClear() { if (g_mapsizeOverride) { g_mapsizeOverride = false; g_fileMapsize = settings.mapsize; } } // an explicit choice (row/preset, ui.cpp) becomes the file value
+bool MapSizeOverrideActive() { return g_mapsizeOverride; } // Wave 2 (§9.4): snapshot/restore seam for the forestall's whole-settings rollback in ui.cpp's GraphicsAdjust
+int MapSizeOverrideFileValue() { return g_fileMapsize; }
+void MapSizeOverrideRestore(bool active, int fileValue) { g_mapsizeOverride = active; g_fileMapsize = fileValue; }
 
 static bool gFirstRunApplied = false; //LoadSettings applied the Recommended preset on a genuine first run - InitGraphics re-applies aniso once the texture registry exists
 static bool gFirstRunPending = false; // phase 1 of the split loader saw ENOENT - phase 2 (CompleteSettingsLoad, context current) performs the first-run application

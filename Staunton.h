@@ -62,7 +62,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.97.0"
+#define STAUNTON_VERSION "v1.98.0"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -373,6 +373,9 @@ void UpdateUiScale(bool startup = false);
 void ShutdownGame(); // display restoration, then AIThinkShutdown - every exit path and the window close go through it
 void DrawResConfirmOverlay(); // ui.cpp: the modal confirmation prompt, drawn over everything
 void MapSizeOverrideClear(); // an explicit mapsize change (Graphics row / preset) ends the STAUNTON_MAPSIZE session override
+bool MapSizeOverrideActive(); // Wave 2 (§9.4): the session override's state, for GraphicsAdjust's whole-settings snapshot around the forestall's unified commit
+int MapSizeOverrideFileValue(); // the file mapsize the override preserves
+void MapSizeOverrideRestore(bool active, int fileValue); // restore a snapshotted override state whole (the forestall commit's rollback)
 bool FileReplace(const char* tmpPath, const char* finalPath); // checked atomic replace (MoveFileEx on Windows, rename on POSIX); the old file survives a failed replace
 void LoadSettings();
 extern bool benchActive; // defined in main.cpp - latched at startup from the one-shot bench=1 (see BenchConsume there)
@@ -446,6 +449,8 @@ struct PawnState {
     int resetArmed = 0; // the one-shot reset flag (pawnreset)
     int guide = 0;      // the packed Settings-guide record (pawnguide, Phase 3): state, chapter cursor, offer resolution, the quality accident's flags, the guide_done marker, guide_natural_ever and the one-shot joke flags - pawn.cpp's helpers are the only readers/writers
     int stats = 0;      // the stats record (pawnstats, Phase 3): the last-visit day stamp as a local YYYYMMDD value; 0 = never stamped
+    int covered = 0;    // the cross-guide covered record (pawncovered, Wave 2): bit k stands when stop k of the Settings/Graphics walk has been covered - by the walk itself, or (stop 3) by the tour's scene beat; mask 0x3FFF; the walk reads it for the scene stop's variant line, the tour never reads it
+    int guideacc = 0;   // the accident disposition (guideacc, Wave 2): stop 7's eligibility snapshot, written in the same checked transaction that lands the walk's cursor on stop 7 - 0 none recorded / 1 Eligible / 2 Already Low; cleared to 0 inside stop 7's completion transactions
 };
 PawnState& PawnStateRef(); // the one state object (pawn.cpp owns it)
 bool PawnSettingsParse(const char* line); // accept one settings.txt line; true when it was a pawn key
@@ -478,8 +483,8 @@ void PawnNoteHintDisplayed(); // HintService() actually landed a hint on screen 
 enum {
     PGT_NONE = 0, PGT_SETTINGS_MUSIC, PGT_SETTINGS_CAMERA, PGT_SETTINGS_UIANIM,
     PGT_GRAPHICS_PRESET, PGT_GRAPHICS_QUALITY, PGT_GRAPHICS_RENDERER,
-    PGT_GRAPHICS_SHADOWS, PGT_GRAPHICS_SCREEN, PGT_GUIDE_HIS_ROWS, PGT_GUIDE_OFFSWITCH,
-    PGT_GUIDE_RESET // Stage 3: the Reset row's SECOND membership - its Stage 2 primary stays PGT_GUIDE_HIS_ROWS, and this rides alongside through PawnTarget2ForRow
+    PGT_GRAPHICS_SHADOWS, PGT_GUIDE_OFFSWITCH,
+    PGT_GUIDE_RESET // Stage 3: the Reset row's SECOND membership, riding alongside through PawnTarget2ForRow (Wave 2: the row's primary membership is PGT_NONE - the his-rows chapter is retired, and no consumer of PGT_GUIDE_HIS_ROWS or PGT_GRAPHICS_SCREEN remained, so both constants went with their chapters)
 };
 void PawnNoteSettingsFocus(int page, int row); // page is UI_SETTINGS or UI_GRAPHICS
 int PawnTargetForRow(int page, int row); // a PGT_* target, or PGT_NONE (ui.cpp)
@@ -488,9 +493,12 @@ void PawnNoteGraphicsAdjusted(int source, int qualityBefore, int qualityAfter); 
 void PawnNoteGraphicsRich(int source, bool richBefore, bool richAfter); // the same call site's sibling (Stage 3): the renderer value before/after, for the Rich change reaction
 void PawnNoteFamilyAdjusted(); // a value-changing player adjustment completed on the current Settings/Graphics page (Stage 3's fiddle counting; ui.cpp calls it only after verifying a real change, so clamped no-ops never reach it)
 void PawnNoteResolutionCommitted(); // a resolution change's confirmation transaction committed (main.cpp's commit points; Stage 3 counts it as the family adjustment it is)
-void PawnNoteGuideChanged(int page, int row); // §5.1 (v1.97.0): a verified value change on a family row, called from exactly the PawnNoteFamilyAdjusted call sites (plus the resolution-commit seam, via PawnNoteResolutionCommitted); pawn.cpp translates page/row through PawnTargetForRow and completes a covered pending guide chapter whose line has been presented
-int PawnGuidePendingTarget(); // §5.2: the pending guide chapter's PGT_* target, or -1 when no chapter is pending, the guide is not running, or the show is suspended (pawn.cpp)
-bool PawnGuidePendingLineActive(); // §5.2: the pending chapter's line is currently the active dialogue (the anchor marker's full-alpha condition)
+void PawnNoteGuideChanged(int page, int row); // a verified value change on a family row, called from exactly the PawnNoteFamilyAdjusted call sites (plus the resolution-commit seam, via PawnNoteResolutionCommitted); Wave 2: pawn.cpp judges the change by ROW equality against the pending stop (page + row), never by target group - stop 7 (Scene detail) is the named exception, judged by value through PawnNoteGraphicsAdjusted
+int PawnGuidePendingRow(); // Wave 2: the pending walk stop's row on its home page, or -1 when no stop is pending, the guide is not running, the show is suspended, or the stop's line has not been presented this run (the anchor marker rings exactly this one row)
+int PawnGuidePendingRowPage(); // Wave 2: the pending walk stop's home page (UI_SETTINGS / UI_GRAPHICS), or 0 when no stop is pending
+bool PawnGuidePendingLineActive(); // the pending stop's line is currently the active dialogue (the anchor marker's full-alpha condition)
+int PawnGuideStop7Case(int qualityBefore); // Wave 2 (§9.4): the stop-7 disposition consult for ui.cpp's GraphicsAdjust, called AFTER the adjustment's mutation with the pre-adjustment value captured in qualityBefore passed in - the classification reads only that passed-in value, never the already-mutated setting: 0 = not applicable (stop 7 not pending, the accident already performed, or this adjustment does not move quality), 1 = forestall applies (Eligible, accident not yet performed, quality moves), 2 = the plain Already-Low case; the call also performs the legacy disposition initialization from qualityBefore where the record lacks one
+bool PawnGuideForestallCommit(); // Wave 2 (§9.4): the forestall's single checked transaction (forestall disposition + cursor advance + covered bit + disposition cleared, one save); ui.cpp calls it INSTEAD of the plain save when PawnGuideStop7Case returned 1; false = the save failed and nothing committed (ui.cpp restores the whole pre-adjustment settings state)
 void PawnNoteManualSwitch(int toTrack); // a manual track switch COMPLETED directly at its request site (ui.cpp's MusicStepTrack); deferred completions arrive through PawnNoteMusicPoll instead
 void PawnNoteMusicPoll(const MusPollResult& r); // OnTimer hands each auto-play poll's outcome to the Pawn, between the poll and the tick, so a completion is processed the tick it lands
 void PawnNoteMainSelectionChanged(); // the Main-menu selection just changed (ui.cpp's arrow-key, hover and click paths, at the change itself): the Quit dwell restarts - a change between two ticks must not be missed by the tick's sampling (Stage 3 fix round)
@@ -532,7 +540,21 @@ struct PawnLayout {
     float cellX0 = 0, cellY0 = 0, cellX1 = 0, cellY1 = 0; // the pawn's 3D viewport cell (bottom-right)
     float bubX0 = 0, bubY0 = 0, bubX1 = 0, bubY1 = 0;     // the speech bubble's maximum rect (bottom strip, left of the pawn)
     float bubTextW = 0;                                   // usable text width inside the bubble
+    bool pawnStandsLeft = false; // Wave 2 (W-A): which side of the bubble the Pawn stands on - a FACT set by the layout constructors (true only in ComputePawnLayoutFamily), read by the bubble's anchor branch and its tail alike, so the two can never disagree
 };
+// the drawn ring record (Wave 2, §11): the band the most recent
+// frame's ring draw actually ringed - written by the real draw code
+// (ui.cpp's anchor marker, pawn.cpp's beat-0 ring), cleared at the
+// head of every frame's pawn draw composition; tests read it, the
+// game never branches on it
+struct PawnRingShown {
+    bool valid = false;
+    int page = 0;  // the page the ring drew on (UI_MENU / UI_SETTINGS / UI_GRAPHICS)
+    int row = -1;  // the ringed row on a family page; -1 on the Main page (the beat-0 band)
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0; // the ringed band's rect, overlay pixels
+};
+extern PawnRingShown g_RingShown;
+void PawnRingRecordClear(); // valid = false; called at the head of DrawMenu / DrawSettings / DrawGraphics (ui.cpp) and for game frames at the head of PawnDrawPass (pawn.cpp)
 PawnLayout ComputePawnLayout(int w, int h);
 PawnLayout ComputePawnLayoutFamily(int w, int h, int kind); // the Settings/Graphics family pages (Phase 3): kind 0 = Settings, 1 = Graphics (ComputeSettingsLayout's convention); the placement is measured against the page's OWN content (Stage 2) - the strip above the title on both pages (§6.3, v1.97.0: TOP-only; the margin corner is retired)
 PawnLayout ComputePawnLayoutGame(int w, int h); // the game-page layout: the menu geometry raised clear of the game HUD's bottom-centre status plate

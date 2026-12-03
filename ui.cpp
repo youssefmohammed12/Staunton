@@ -2137,6 +2137,16 @@ void GraphicsBack() {
 void GraphicsAdjust(int dir) {
     int qualityBefore = settings.quality; // the guide's observer (below) judges the completed adjustment by value: a preset change counts when it moves quality
     bool richBefore = settings.rich; // Stage 3's Rich reaction reads the same before/after pair at the same call site
+    // Wave 2 (§9.4): the forestall's whole-settings snapshot -
+    // the complete pre-adjustment state (every settings field,
+    // the autopreset/rectier pair included, plus the session
+    // map-size override state, which lives outside the struct).
+    // Taken before any mutation; restored WHOLE if the guide's
+    // unified commit fails, so a refused forestall leaves the
+    // game exactly as the adjustment found it.
+    Settings settingsBeforeAll = settings;
+    bool overrideBefore = MapSizeOverrideActive();
+    int overrideFileBefore = MapSizeOverrideFileValue();
     // Stage 3's fiddle fingerprint: every bundled value field
     // EXCEPT the resolution pair - resolution counts only through
     // its confirmation transaction's commit note (main.cpp), so
@@ -2192,13 +2202,45 @@ void GraphicsAdjust(int dir) {
         int presetAfter[9]; PresetFields(presetAfter);
         for (int k = 0; k < 9; k++) if (presetAfter[k] != presetBefore[k]) { settings.autopreset = 0; break; }
     }
-    // While a fullscreen resolution confirmation is pending, this
+    // Wave 2 (§9.4): the forestall join. When stop 7 is pending,
+    // its disposition Eligible, the accident not yet performed,
+    // and THIS adjustment moves quality, the guide's stop
+    // completes on the change - and the change and the guide's
+    // outcome commit in ONE checked save (pawn.cpp's
+    // PawnGuideForestallCommit), never independently of each
+    // other. The consult runs here, after the mutation (so the
+    // quality move is a fact) and before any save; it also
+    // performs the legacy disposition initialization from
+    // qualityBefore where the record lacks one.
+    int anisoAfterMutation = settings.aniso;
+    bool forestall = settings.quality != qualityBefore && PawnGuideStop7Case(qualityBefore) == 1;
+    if (forestall) {
+        if (!PawnGuideForestallCommit()) {
+            // the unified save failed: the adjustment is refused
+            // WHOLE - the complete pre-adjustment settings state
+            // is restored (memory AND file hold the old quality:
+            // the plain save below never ran), the override state
+            // returns to its pre-adjustment shape, the aniso side
+            // effect is re-applied from the restored value, and
+            // no observer note fires for a change that did not
+            // land (§W7(h)/(l)).
+            settings = settingsBeforeAll;
+            MapSizeOverrideRestore(overrideBefore, overrideFileBefore);
+            if (anisoAfterMutation != settings.aniso) AnisoApplyAll();
+            return;
+        }
+        // committed: the unified save IS this adjustment's save;
+        // the notes below proceed in their ordinary order (the
+        // guide's own branches in them are inert - the stop has
+        // already advanced)
+    } else if (!(graphicsSel == 8 && (ResConfirmActive() || settings.fullscreen == 0))) SaveSettings();
+    // (the guard on the plain save is the standing one: while a
+    // fullscreen resolution confirmation is pending, this
     // function's unconditional save must not run for the
     // Resolution row - the transaction commits through its own
-    // checked save on Enter, and only then. (The pending values
+    // checked save on Enter, and only then. The pending values
     // never enter settings early, so any OTHER row's save remains
     // safe.)
-    if (!(graphicsSel == 8 && (ResConfirmActive() || settings.fullscreen == 0))) SaveSettings();
     EnsureTiersForSettings();
     PawnNoteGraphicsAdjusted(PAWN_SRC_PLAYER, qualityBefore, settings.quality); // after the save and the tier pass: a completed player adjustment only; quality-neutral rows reach it with equal values and the observer ignores them
     PawnNoteGraphicsRich(PAWN_SRC_PLAYER, richBefore, settings.rich); // Stage 3's Rich reaction, from the same call site
@@ -2237,13 +2279,23 @@ void SettingsActivate() {
 // retargets a chapter only by editing this one table. The
 // multi-row groups are the brief's pinned ones: a group fires
 // on the first focus of ANY of its rows.
+// Wave 2 (§5.3.1/§6.2): the walk no longer consults this map for
+// its marker or its completion judging (both read the stop
+// table's (page, row) directly, by row equality). What remains
+// here serves the Stage 3 focus reactions: the off-switch
+// reaction still rides the primary map (Settings row 6 ->
+// PGT_GUIDE_OFFSWITCH) and the Reset reaction the secondary map
+// below. The his-rows case (Settings 7/8) and the screen case
+// (Graphics 7/8 - the cut fullscreen chapter, §6.2) are REMOVED:
+// those rows now map PGT_NONE, and with no consumer left in the
+// tree, PGT_GUIDE_HIS_ROWS and PGT_GRAPHICS_SCREEN themselves
+// are gone (§12 seam 9's sweep).
 int PawnTargetForRow(int page, int row) {
     if (page == UI_SETTINGS) {
         switch (row) {
             case 0: case 1: return PGT_SETTINGS_MUSIC;    // Music volume, Effects volume
             case 2: case 3: case 4: return PGT_SETTINGS_CAMERA; // Camera speed, Scene, Board theme
             case 5: return PGT_SETTINGS_UIANIM;           // UI animations
-            case 7: case 8: return PGT_GUIDE_HIS_ROWS;    // Reset row, Guider's tour row
             case 6: return PGT_GUIDE_OFFSWITCH;           // the Guider On/Off row itself
         }
         return PGT_NONE;
@@ -2253,8 +2305,7 @@ int PawnTargetForRow(int page, int row) {
             case 0: return PGT_GRAPHICS_PRESET;           // Preset
             case 3: return PGT_GRAPHICS_QUALITY;          // Scene detail
             case 10: return PGT_GRAPHICS_RENDERER;        // Renderer (the two Looks)
-            case 1: case 2: return PGT_GRAPHICS_SHADOWS;  // Piece shadows, Scene shadows (§5.1: chapter 6's group is BOTH shadow rows - its line covers Scene shadows, and the map now does too; the only target-map change in v1.97.0)
-            case 7: case 8: return PGT_GRAPHICS_SCREEN;   // Fullscreen, Resolution
+            case 1: case 2: return PGT_GRAPHICS_SHADOWS;  // Piece shadows, Scene shadows
         }
         return PGT_NONE;
     }
@@ -2262,9 +2313,8 @@ int PawnTargetForRow(int page, int row) {
 }
 
 // A row's SECOND semantic target (Stage 3): only the Settings
-// Reset row has one - its Stage 2 primary above (PGT_GUIDE_HIS_
-// ROWS, the guide's chapter-8 home) is untouched, and this
-// sibling carries the Reset focus reaction's target alongside.
+// Reset row has one, carrying the Reset focus reaction's target
+// alongside its (now PGT_NONE) primary.
 int PawnTarget2ForRow(int page, int row) {
     if (page == UI_SETTINGS && row == 7) return PGT_GUIDE_RESET;
     return PGT_NONE;
@@ -2795,6 +2845,7 @@ static int MusicControlAt(const ShellLayout& L, float mx, float gy) {
 }
 
 void DrawMenu() {
+    PawnRingRecordClear(); // §11: the frame's pawn draw composition starts here - last frame's ring record never survives into this one
     BeginOverlay();
     FadeScope fade(FadeOpacityFor(menuPage == MenuPage::Main ? 1 : 2));
     Veil(0.55f);
@@ -2870,31 +2921,40 @@ void DrawControls() {
     EndOverlay();
 }
 
-// §5.2 (v1.97.0) Use 1 - the guide's anchor marker: while the guide
-// runs, every row of the pending chapter's target group wears a gold
+// §5.2 Use 1 - the guide's anchor marker: while the guide runs,
+// the pending stop's row - exactly one row - wears a gold
 // rounded-rect ring around its band, drawn in three concentric passes
 // (outsets 3s / 4.2s / 5.4s, radius 8s) so it reads as one thick ring.
-// Alpha is 1.0 while the chapter's line is the active dialogue, else
+// Alpha is 1.0 while the stop's line is the active dialogue, else
 // the shipped pulse (frozen at 1.0 with UI animations off). pawn.cpp
 // exports only the pending target and the full-alpha condition; the
 // row->target translation is this file's own PawnTargetForRow.
 static void DrawPawnAnchorMarkers(const SettingsLayout& L, int page, int rows) {
-    int target = PawnGuidePendingTarget();
-    if (target < 0) return;
+    // Wave 2 (§5.3): the marker rings exactly ONE row - the
+    // pending stop's own row, on its home page, and only once the
+    // stop's line has been presented in this run (pawn.cpp's
+    // export carries the presented latch, the suspension and the
+    // state). The group ring is gone: the row IS the stop.
+    int row = PawnGuidePendingRow();
+    if (row < 0 || PawnGuidePendingRowPage() != page) return;
+    if (row >= rows) return;
     float alpha = PawnGuidePendingLineActive() ? 1.0f
         : (settings.uianim ? 0.70f + 0.30f * (0.5f + 0.5f * sinf(glutGet(GLUT_ELAPSED_TIME) * 0.005f)) : 1.0f);
     static const float kOutsets[3] = { 3.0f, 4.2f, 5.4f };
-    for (int i = 0; i < rows; i++) {
-        if (PawnTargetForRow(page, i) != target) continue;
-        for (int p = 0; p < 3; p++) {
-            float o = kOutsets[p] * L.s;
-            UIRoundRectBorder(L.rowHitX0[i] - o, L.rowBandBot[i] - o, L.rowHitX1[i] + o, L.rowBandTop[i] + o,
-                              8.0f * L.s, 0.85f, 0.68f, 0.35f, alpha);
-        }
+    for (int p = 0; p < 3; p++) {
+        float o = kOutsets[p] * L.s;
+        UIRoundRectBorder(L.rowHitX0[row] - o, L.rowBandBot[row] - o, L.rowHitX1[row] + o, L.rowBandTop[row] + o,
+                          8.0f * L.s, 0.85f, 0.68f, 0.35f, alpha);
     }
+    // §11: the drawn ring record, written by the draw itself -
+    // the ringed band, exactly as ringed
+    g_RingShown.valid = true; g_RingShown.page = page; g_RingShown.row = row;
+    g_RingShown.x0 = L.rowHitX0[row]; g_RingShown.y0 = L.rowBandBot[row];
+    g_RingShown.x1 = L.rowHitX1[row]; g_RingShown.y1 = L.rowBandTop[row];
 }
 
 void DrawSettings() {
+    PawnRingRecordClear(); // §11: the frame's pawn draw composition starts here - last frame's ring record never survives into this one
     BeginOverlay();
     FadeScope fade(FadeOpacityFor(4));
     Veil(0.62f);
@@ -3072,6 +3132,7 @@ void DrawResConfirmOverlay() {
 }
 
 void DrawGraphics() {
+    PawnRingRecordClear(); // §11: the frame's pawn draw composition starts here - last frame's ring record never survives into this one
     BeginOverlay();
     FadeScope fade(FadeOpacityFor(5));
     Veil(0.62f);
