@@ -3001,6 +3001,276 @@ int main(int argc, char** argv) {
         PawnDialogueStop();
     }
 
+    // ---------- v1.98.3 PEND: the latch arms at pending, not at presentation ----------
+    {
+        // (a) the owner's exact stall: stop 5 pending, and BOTH
+        // flips (off, then back on) land before its line has
+        // presented. Under the Wave 2 rule both were discarded
+        // and the walk waited forever; now the latch stands on
+        // the pending stop, the line still presents and delivers
+        // in full, and the carry-on fires unaided. The marker
+        // keeps its presentation arming throughout (pin (v),
+        // asserted in this window and again at PEND(c)).
+        GuideFixture(5);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // spent, as in SNAP(b): the stop itself is under test
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS;
+        settingsSel = 5; SettingsAdjust(1); // off - before any tick, before the line
+        settingsSel = 5; SettingsAdjust(1); // back on - the round trip the owner made
+        Check(settings.uianim && !g_GuideStopPresented[5] && g_GuideStopLatched[5], "PEND(a): both flips landed before the line presented - the latch stands on the pending stop");
+        Check(PawnGuidePendingRow() == -1, "PEND(a): the marker is still absent in that window - it arms at presentation, not at pending");
+        Tick(1000);
+        Check(strcmp(DlgId(), "guide_uianim") == 0 && g_GuideStopPresented[5] && PawnGuidePendingRow() == 5, "PEND(a): the line still presents in full - and the marker appears with the presentation, not before");
+        int ft = 1200; while (ft <= 16000 && !g_Dlg.complete) { Tick(ft); ft += 200; }
+        Tick(ft); Tick(ft + 200);
+        Check(PawnGuideCursor() == 6, "PEND(a): the line delivered in full and the walk carried on UNAIDED - the pre-presentation flips counted");
+        PawnDialogueStop();
+    }
+    {
+        // (b) the same pre-presentation flip at a Settings SLIDER
+        // stop (stop 1, Effects volume)
+        GuideFixture(1);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // spent: the stop itself is under test
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS;
+        settingsSel = 1; SettingsAdjust(1); // the try, before the line
+        Check(!g_GuideStopPresented[1] && g_GuideStopLatched[1], "PEND(b): the slider flip before presentation latches the pending stop");
+        Tick(1000);
+        Check(strcmp(DlgId(), "walk_effects") == 0 && g_GuideStopPresented[1], "PEND(b): stop 1's line still presents in full");
+        int ft = 1200; while (ft <= 16000 && !g_Dlg.complete) { Tick(ft); ft += 200; }
+        Tick(ft); Tick(ft + 200);
+        Check(PawnGuideCursor() == 2, "PEND(b): delivered in full, the walk carried on unaided");
+        PawnDialogueStop();
+    }
+    {
+        // (c) the same at a Graphics stop (stop 9, Piece shadows) -
+        // and the marker's window asserted on the second page too
+        GuideFixture(9);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // fix round 1 re-pin idiom: spent, else the finding-5 derivation owes the budget joke into this block's stage ahead of the stop
+        winW = 700; winH = 700;
+        ui = UI_GRAPHICS;
+        graphicsSel = 1; GraphicsAdjust(1); // the try, before the line
+        Check(!g_GuideStopPresented[9] && g_GuideStopLatched[9] && PawnGuidePendingRow() == -1, "PEND(c): the Graphics flip before presentation latches the pending stop - and the marker is still absent");
+        Tick(1000);
+        Check(strcmp(DlgId(), "walk_shadows_piece") == 0 && g_GuideStopPresented[9] && PawnGuidePendingRow() == 1 && PawnGuidePendingRowPage() == UI_GRAPHICS, "PEND(c): stop 9's line presents in full, the marker with it");
+        int ft = 1200; while (ft <= 16000 && !g_Dlg.complete) { Tick(ft); ft += 200; }
+        Tick(ft); Tick(ft + 200);
+        Check(PawnGuideCursor() == 10, "PEND(c): delivered in full, the walk carried on unaided");
+        PawnDialogueStop();
+    }
+    {
+        // (d) the flip lands while a JOKE holds the stage between
+        // pending and presentation (the opening joke at stop 0)
+        GuideFixture(0);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // the budget joke is not this block's business; the BUBBLE joke is the stage-holder and stays unspent
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        Check(strcmp(DlgId(), "joke_bubble") == 0 && !g_GuideStopPresented[0], "PEND(d): setup - the opening joke holds the stage; stop 0 is pending, unpresented");
+        settingsSel = 0; SettingsAdjust(1); // the flip lands during the joke
+        Check(g_GuideStopLatched[0], "PEND(d): the flip during the joke latches the pending stop");
+        DismissViaClicks(); Tick(1200); Tick(1400);
+        Check(strcmp(DlgId(), "walk_music") == 0 && g_GuideStopPresented[0], "PEND(d): the joke dismissed, stop 0's line presents in full");
+        int ft = 1600; while (ft <= 18000 && !g_Dlg.complete) { Tick(ft); ft += 200; }
+        Tick(ft); Tick(ft + 200);
+        Check(PawnGuideCursor() == 1, "PEND(d): delivered in full, the walk carried on - the during-joke flip counted");
+        PawnDialogueStop();
+    }
+    {
+        // (e) the boundary: a flip on the NEXT stop's row while
+        // the current stop pends banks nothing - for either stop
+        GuideFixture(0);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUBBLE | PAWN_GUIDE_FLAG_JOKE_BUDGET;
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS;
+        settingsSel = 1; SettingsAdjust(1); // stop 1's row, while stop 0 pends, before any line
+        Check(!g_GuideStopLatched[0] && !g_GuideStopLatched[1] && PawnGuideCursor() == 0, "PEND(e): a flip on the next stop's row counts for nothing - no banking across stops");
+        Tick(1000);
+        Check(strcmp(DlgId(), "walk_music") == 0, "PEND(e): stop 0's line presents");
+        settingsSel = 0; SettingsAdjust(1); // stop 0's own try, after presentation
+        int ft = 1200; while (ft <= 16000 && !g_Dlg.complete) { Tick(ft); ft += 200; }
+        Tick(ft); Tick(ft + 200);
+        Check(PawnGuideCursor() == 1 && strcmp(DlgId(), "walk_effects") == 0 && !g_GuideStopLatched[1], "PEND(e): stop 1 presents still owing its OWN change - the early flip was not banked for it");
+        PawnDialogueStop();
+    }
+    {
+        // (f) stop 7's plain case under the same rule: the
+        // disposition already reads Already Low (written when the
+        // stop became pending); a quality change lands BEFORE the
+        // line presents - driven at a viable-but-unfit width, the
+        // W7(e) window - and latches; the line then presents,
+        // delivers in full, and the stop completes on the banked
+        // change. (W7(i)'s first half is the neighbouring case:
+        // no disposition yet - that change INITIALIZES it, and
+        // this same latch now stands behind it; the forestall
+        // cases (Eligible) are untouched, as W7(e)/(f) pin.)
+        GuideFixture(7);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // the sibling idiom (fix rounds 1-2): else the derivation owes the budget joke into this block's stage
+        settings.quality = 0; g_Pawn.guideacc = 2; // Already Low, as the advance onto stop 7 wrote it
+        winW = 700; winH = 700;
+        ui = UI_GRAPHICS;
+        int unfitW = 0;
+        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
+        Check(unfitW > 0, "PEND(f): setup - a viable-but-unfit width exists for guide_quality");
+        winW = unfitW; Tick(1000); // the stop cannot present at this width: the change below lands pre-presentation
+        graphicsSel = 3; GraphicsAdjust(1); // quality 0 -> 1, before the line
+        Check(settings.quality == 1 && !g_GuideStopPresented[7] && g_GuideStopLatched[7] && PawnGuideCursor() == 7, "PEND(f): the pre-presentation quality change latches stop 7's plain case - the stop is still pending, its line unshown");
+        winW = 700; Tick(1200);
+        Check(strcmp(DlgId(), "guide_quality") == 0 && g_GuideStopPresented[7] && !(g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT), "PEND(f): the line presents in full at a fitting width - no accident (the disposition was Already Low)");
+        int ft = 1400; while (ft <= 18000 && !g_Dlg.complete) { Tick(ft); ft += 200; }
+        Tick(ft); Tick(ft + 200);
+        Check(PawnGuideCursor() == 8, "PEND(f): delivered in full, the stop completes on the banked change");
+        PawnDialogueStop();
+    }
+    {
+        // (g) fix round 1 — ChatGPT's P1 on v1.98.3, the owner's
+        // rule verbatim ("hold it for its typing time, click
+        // skips sooner"): stop 5 pending with animations ON, and
+        // ONE flip OFF lands before the line presents. The latch
+        // banks — and the line is then BORN COMPLETE, because
+        // animations are off at its presentation. PEND(a) never
+        // saw this shape (its round trip left animations ON, so
+        // its line typed). Without the hold, the carry-on would
+        // retire this line on the next tick, unread; with it,
+        // the line stands for its full typing duration first.
+        GuideFixture(5);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // spent, as in PEND(a): the stop itself is under test
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS;
+        settingsSel = 5; SettingsAdjust(1); // off - the banked change, before any tick, before the line
+        Check(!settings.uianim && !g_GuideStopPresented[5] && g_GuideStopLatched[5], "PEND(g): the OFF flip lands pre-presentation - the latch stands on the pending stop");
+        Tick(1000);
+        Check(strcmp(DlgId(), "guide_uianim") == 0 && g_GuideStopPresented[5] && g_Dlg.complete && g_GuideStopHoldLeftMs[5] == g_Dlg.totalChars * PAWN_TYPE_MS, "PEND(g): the line presents BORN COMPLETE with the hold standing - the P1's exact shape (fix round 2 re-pin: the hold is a remaining budget now; at presentation it stands in full)");
+        int holdEnd = g_Dlg.startMs + g_Dlg.totalChars * PAWN_TYPE_MS;
+        Tick(1200); Tick(2000); Tick(holdEnd - 200);
+        Check(strcmp(DlgId(), "guide_uianim") == 0 && PawnGuideCursor() == 5, "PEND(g): inside the hold window the instruction STANDS - the carry-on may not retire it unread");
+        Tick(holdEnd + 200); Tick(holdEnd + 400);
+        Check(PawnGuideCursor() == 6, "PEND(g): the typing duration spent, the carry-on fires unaided");
+        settings.uianim = true;
+        PawnDialogueStop();
+    }
+    {
+        // (h) the held line, dismissed by a CLICK inside the
+        // hold window: the click reaches the ordinary dismissal,
+        // which advances behind the standing latch - the hold
+        // gates only the automatic carry-on, never the player.
+        GuideFixture(5);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // spent, as in PEND(a)
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS;
+        settingsSel = 5; SettingsAdjust(1); // off, pre-presentation
+        Tick(1000);
+        Check(strcmp(DlgId(), "guide_uianim") == 0 && g_GuideStopHoldLeftMs[5] > 0, "PEND(h): setup - the held line is up");
+        int holdEnd = g_Dlg.startMs + g_Dlg.totalChars * PAWN_TYPE_MS;
+        ClickBubble(); // the line stands complete: one click dismisses it
+        Tick(1200); Tick(1400);
+        Check(PawnGuideCursor() == 6 && 1400 < holdEnd, "PEND(h): the click skipped the hold - the walk advanced well inside the window");
+        settings.uianim = true;
+        PawnDialogueStop();
+    }
+    {
+        // (i) the animated mirror of (g): the latch pre-stands
+        // (PEND(a)'s off->on round trip) but the line is born
+        // TYPING - no hold is recorded, and the carry-on fires
+        // at natural completion with no added wait.
+        GuideFixture(5);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // spent, as in PEND(a)
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS;
+        settingsSel = 5; SettingsAdjust(1); // off
+        settingsSel = 5; SettingsAdjust(1); // back on - animations stand at presentation
+        Check(settings.uianim && g_GuideStopLatched[5] && !g_GuideStopPresented[5], "PEND(i): setup - the latch pre-stands, animations on");
+        Tick(1000);
+        Check(strcmp(DlgId(), "guide_uianim") == 0 && !g_Dlg.complete && g_GuideStopHoldLeftMs[5] == 0, "PEND(i): the line is born typing - no hold is recorded");
+        int startMs = g_Dlg.startMs, durMs = g_Dlg.totalChars * PAWN_TYPE_MS;
+        int ft = 1200; while (ft <= 16000 && !g_Dlg.complete) { Tick(ft); ft += 200; }
+        Tick(ft); Tick(ft + 200);
+        Check(PawnGuideCursor() == 6 && ft + 200 < startMs + 2 * durMs, "PEND(i): natural completion carries on at once - no second typing duration is added");
+        PawnDialogueStop();
+    }
+    {
+        // (j) the scope boundary: animations OFF throughout, the
+        // line presents born complete with NO latch yet, and the
+        // player's flip lands AFTER presentation - his own pace:
+        // the carry-on is immediate, no hold. (The hold exists
+        // only for a latch that stood before the line.)
+        GuideFixture(5);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // spent, as in PEND(a)
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS;
+        settings.uianim = false; // off before the stop presents (the field set directly, as in SNAP(a))
+        Tick(1000);
+        Check(strcmp(DlgId(), "guide_uianim") == 0 && g_Dlg.complete && !g_GuideStopLatched[5] && g_GuideStopHoldLeftMs[5] == 0, "PEND(j): setup - born complete, no latch yet, no hold");
+        int holdEnd = g_Dlg.startMs + g_Dlg.totalChars * PAWN_TYPE_MS;
+        settingsSel = 5; SettingsAdjust(1); // the flip lands now - after presentation (and turns animations back on)
+        Check(g_GuideStopLatched[5], "PEND(j): the post-presentation flip latches");
+        Tick(1200); Tick(1400);
+        Check(PawnGuideCursor() == 6 && 1400 < holdEnd, "PEND(j): the carry-on is immediate - the player's own pace is never held");
+        PawnDialogueStop();
+    }
+    {
+        // (k) fix round 2 — ChatGPT's P1 on fix round 1: round
+        // 1's hold was a boolean, cleared at every suspension,
+        // capture and reshow on the assumption a restored line
+        // was already read. An interruption landing BEFORE the
+        // interval elapsed broke it: the line restored finished,
+        // the hold was gone, the carry-on retired it on the
+        // next tick — one rendered frame of reading time. The
+        // hold is a remaining presented-time budget now: this
+        // block presents the (g) shape, leaves the family 400 ms
+        // into the interval, spends a long absence away (wall
+        // clock does not count), returns — and the restored line
+        // stands for exactly what is left before it carries on.
+        GuideFixture(5);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // spent, as in PEND(g)
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS;
+        settingsSel = 5; SettingsAdjust(1); // off - the banked change, before the line
+        Tick(1000);
+        int durMs = g_Dlg.totalChars * PAWN_TYPE_MS;
+        Check(strcmp(DlgId(), "guide_uianim") == 0 && g_GuideStopHoldLeftMs[5] == durMs, "PEND(k): setup - the held line is up, the full typing budget stands");
+        Tick(1300);
+        Check(strcmp(DlgId(), "guide_uianim") == 0 && PawnGuideCursor() == 5, "PEND(k): 300 ms in, the line stands inside its hold");
+        ui = UI_MENU; menuPage = MenuPage::Main; Tick(1400); // leaving the family suspends the show - and banks the stretch [1000, 1400]
+        Check(!g_Dlg.active && g_GuideSuspended && g_GuideStopHoldLeftMs[5] == durMs - 400, "PEND(k): the exit BANKED the presented stretch - the budget keeps the remainder");
+        Tick(5000); // a long absence, still away
+        Check(g_GuideStopHoldLeftMs[5] == durMs - 400, "PEND(k): wall-clock time away spends nothing - the budget is untouched");
+        ui = UI_SETTINGS; Tick(5400); // the return: the finished line restores
+        Check(g_Dlg.active && strcmp(DlgId(), "guide_uianim") == 0 && PawnGuideCursor() == 5, "PEND(k): restored on return, the instruction stands again");
+        int restoredDeadline = 5400 + (durMs - 400);
+        Tick(restoredDeadline - 200);
+        Check(g_Dlg.active && strcmp(DlgId(), "guide_uianim") == 0 && PawnGuideCursor() == 5, "PEND(k): inside the REMAINING interval the restored line still stands - the interruption bought it no early grave");
+        Tick(restoredDeadline + 200); Tick(restoredDeadline + 400);
+        Check(PawnGuideCursor() == 6, "PEND(k): the accumulated presented time reached the typing duration - the carry-on fires unaided");
+        settings.uianim = true;
+        PawnDialogueStop();
+    }
+    {
+        // (k2) the same shape through the switch-off capture:
+        // the flip banks the stretch into the record, the return
+        // restores the line with its remaining interval — and a
+        // CLICK during the restored hold still skips it outright
+        // (the owner's rule's second half, on a restored line).
+        GuideFixture(5);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // spent, as in PEND(g)
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS;
+        settingsSel = 5; SettingsAdjust(1); // off, pre-presentation
+        Tick(1000);
+        int durMs = g_Dlg.totalChars * PAWN_TYPE_MS;
+        Check(strcmp(DlgId(), "guide_uianim") == 0 && g_GuideStopHoldLeftMs[5] == durMs, "PEND(k2): setup - the held line is up, the full typing budget stands");
+        Tick(1200); // 200 ms presented
+        PawnSettingsRowAdjust(6, -1); // switch him off: the capture banks the stretch (at the last tick's clock)
+        Check(g_GuideInterrupt.hasShow && g_GuideInterrupt.delivery == GINT_DELIVERY_COMPLETED && g_GuideStopHoldLeftMs[5] == durMs - 200, "PEND(k2): the switch-off capture BANKED the presented stretch - the budget kept the remainder");
+        PawnSettingsRowAdjust(6, 1); // back on
+        Tick(1600); // the return order restores the finished line
+        Check(g_Dlg.active && strcmp(DlgId(), "guide_uianim") == 0 && PawnGuideCursor() == 5 && g_GuideStopHoldLeftMs[5] == durMs - 200, "PEND(k2): restored with its remaining interval intact - no fresh duration, none lost");
+        ClickBubble(); // the player skips the restored hold himself
+        Tick(1800); Tick(2000);
+        Check(PawnGuideCursor() == 6 && 2000 < 1600 + (durMs - 200), "PEND(k2): the click skipped the restored hold - the walk advanced well inside the remaining window");
+        settings.uianim = true;
+        PawnDialogueStop();
+    }
+
     // ---------- v1.98.2 ARM: the reset confirm window dies with its lapse and its page ----------
     {
         Stage3Fixture();
@@ -4636,20 +4906,30 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
     }
 
-    // ---------- §T4 tail: a change BEFORE presentation never
-    // latches (§5.1 B1: the latch requires presented) ----------
+    // ---------- §T4 tail (v1.98.3 RE-PIN): a change BEFORE
+    // presentation now latches - the latch arms at PENDING ----------
     {
+        // This block pinned the Wave 2 rule (§5.1 B1: the latch
+        // requires presented; a pre-presentation change "completes
+        // and skips nothing"). The owner's v1.98.2 re-play reversed
+        // the rule: he flipped stop 5's setting before its line
+        // appeared, the change was discarded, and the walk stalled
+        // with no signal. The latch now arms at pending - the
+        // change is BANKED, and read-first is kept by the carry-on's
+        // completeness gate instead of by the discard: the line
+        // still presents in full, and only its dismissal (behind a
+        // complete delivery) spends the banked change.
         GuideFixture(0);
         ui = UI_SETTINGS;
         PawnNoteGuideChanged(UI_SETTINGS, 0); // a change with no line up
-        Check(!g_GuideStopLatched[0], "T4: a change before the stop's line was presented does NOT latch - completion is earned on the try, after presentation");
+        Check(g_GuideStopLatched[0], "T4 (v1.98.3): a change before the stop's line was presented DOES latch - the latch arms at pending, the change is banked");
         PawnNoteSettingsFocus(UI_SETTINGS, 0); Tick(1000);
         Check(strcmp(DlgId(), "joke_bubble") == 0, "T4: stop 0's joke still rides first, ahead of the stop's presentation");
         DismissAndAdvance(1100);
         PawnNoteSettingsFocus(UI_SETTINGS, 0); Tick(1300);
-        Check(strcmp(DlgId(), "walk_music") == 0, "T4: the stop still presents normally afterwards");
-        DismissViaClicks();
-        Check(PawnGuideCursor() == 0, "T4: and the pre-presentation change is not retroactively counted on dismissal either");
+        Check(strcmp(DlgId(), "walk_music") == 0, "T4: the stop still presents normally afterwards - the banked change skipped no line");
+        DismissViaClicks(); Tick(1500);
+        Check(PawnGuideCursor() == 1, "T4 (v1.98.3): and the banked change IS counted at the line's dismissal - the stop completes on the change he made before it");
     }
 
     // ---------- §T10: joke relocation (G5) ----------
@@ -4802,6 +5082,44 @@ int main(int argc, char** argv) {
         g_GuideRowEndArmed = true;
         PawnSettingsRowActivate(9);
         Check(PawnGuideState() == 3 && !PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED), "T6 suspend: End-guide clears SUSPENDED in its transaction");
+        winW = 700; winH = 700;
+    }
+    {
+        // v1.98.3 STATUS: the tour-paused note's lifetime. The
+        // tick polices it in the reset-arm's own-note discipline:
+        // while SUSPENDED does not stand, the note's condition is
+        // gone and the tick clears the row's OWN string; while it
+        // stands, the note is the truth and survives; a different
+        // status is never the policing's to clear.
+        TourFixture(1);
+        g_Pawn.guide = (1 << PAWN_GUIDE_OFFER_SHIFT); SaveSettings(); // offer answered Now, guide not started
+        g_WasInFamily = false;
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        Check(strcmp(DlgId(), "crossroads_tour") == 0, "STATUS: setup - the crossroads question is up (the T6 suspend shape)");
+        Check(ClickChip(9), "STATUS: setup - Guide me here is answered");
+        Check(PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED) && PawnGuideState() == 1, "STATUS: setup - suspended, guide running");
+        menuStatus.clear();
+        PawnSettingsRowActivate(8); // the suspended arm posts its note
+        Check(menuStatus == "the tour is paused for the guide - finish or end the guide and it resumes", "STATUS: the suspended arm posts its note");
+        Tick(1200);
+        Check(menuStatus == "the tour is paused for the guide - finish or end the guide and it resumes", "STATUS: while SUSPENDED stands the note survives the tick - it is the truth, and the policing leaves it");
+        Check(PawnGuideComplete(), "STATUS: the guide completion transaction lands");
+        Check(!PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED) && menuStatus == "the tour is paused for the guide - finish or end the guide and it resumes", "STATUS: completion alone does NOT clear the note (the defect, isolated) - it stands past its condition until the tick");
+        Tick(1400);
+        Check(menuStatus.empty(), "STATUS: one tick with SUSPENDED clear and the policing clears the row's own note");
+        // the End path: post again under a fresh suspension, then
+        // end the guide - its own note replaces the paused one,
+        // and the tick leaves that one alone
+        g_Pawn.beat |= PAWN_BEAT_FLAG_SUSPENDED; PawnGuideWrite(1, 0, false); SaveSettings();
+        menuStatus.clear();
+        PawnSettingsRowActivate(8);
+        Check(menuStatus == "the tour is paused for the guide - finish or end the guide and it resumes", "STATUS: the note posts again under the fresh suspension");
+        g_GuideRowEndArmed = true;
+        PawnSettingsRowActivate(9); // End guide
+        Check(PawnGuideState() == 3 && !PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED) && menuStatus != "the tour is paused for the guide - finish or end the guide and it resumes", "STATUS: End-guide resolves the pair - the paused note is gone (the End transaction's own note stands in its place)");
+        Tick(1600);
+        Check(menuStatus == "the guide has ended", "STATUS: the End note is a DIFFERENT string, still standing after the tick - the policing never clears an unrelated status");
         winW = 700; winH = 700;
     }
     {

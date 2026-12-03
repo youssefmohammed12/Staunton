@@ -1384,10 +1384,16 @@ static void SplitRowLabel(const string& full, string& label, string& value) {
 }
 
 // Greedy word wrap for the detail-area description: at most two
-// lines inside the window's margins, measured through the same
-// explicit-height helper the layout uses. Returns the true line
-// count (the validator asserts it never exceeds two for any
-// description the game can produce); drawing uses the first two.
+// lines inside the AREA's margins, measured through the same
+// explicit-height helper the layout uses. The width passed is
+// the area the lines must live in - since v1.98.3 that is the
+// PLATE's width at both draw sites (and in the validators that
+// prove the fit), not the window's: wrapped at the window's
+// width, the longest descriptions fit the window but spilled
+// past the narrower plate on both sides (the owner's
+// screenshot). Returns the true line count (the validator
+// asserts it never exceeds two for any description the game can
+// produce); drawing uses the first two.
 static int WrapDescLines(const string& text, int w, int h, string out[2]) {
     float maxW = w - 64.0f * (h / 700.0f);
     int lines = 0;
@@ -1743,12 +1749,16 @@ static void ValidateSettingsLayout() {
         }
         for (size_t i = 0; i < descs.size() && !fail[0]; i++) {
             string lines[2];
-            int n = WrapDescLines(descs[i], w, h, lines);
+            // v1.98.3: the fit is proven against the inspector
+            // card's own width - the plate span the DrawGraphics
+            // draw wraps to - not the window's (see WrapDescLines)
+            float plateW = (L.rowHitX1[L.rows - 1] + 24.0f * s) - (L.rowHitX0[L.rows - 1] - 24.0f * s);
+            int n = WrapDescLines(descs[i], (int)plateW, h, lines);
             if (n > 2) snprintf(fail, sizeof(fail), "description wraps to %d lines: '%s'", n, descs[i].c_str());
             // prove the wrapped lines themselves fit - a single
             // word wider than the line bypasses the wrap condition
             // when the current line is empty
-            float maxW = w - 64.0f * s;
+            float maxW = plateW - 64.0f * s;
             for (int li = 0; li < n && li < 2 && !fail[0]; li++)
                 if (UITextWidthAtHeight(lines[li].c_str(), 14, 0, h) > maxW + 0.6f)
                     snprintf(fail, sizeof(fail), "description line wider than the detail area: '%s'", lines[li].c_str());
@@ -1933,10 +1943,18 @@ static void ValidatePhase4() {
         if (!sfail[0] && SettingsRowLabel(10) != "Back") snprintf(sfail, sizeof(sfail), "row 10 is '%s', expected Back", SettingsRowLabel(10).c_str());
         for (int r = 6; r <= 9 && !sfail[0]; r++)
             if (SettingsRowLabel(r).empty()) snprintf(sfail, sizeof(sfail), "Guider row %d has no label", r);
-        if (!sfail[0]) { // the Guider description must fit its two-line help area at the reference size
-            string dlines[2];
-            int dn = WrapDescLines(PawnSettingsRowDesc(6), 700, 700, dlines);
-            if (dn > 2) snprintf(sfail, sizeof(sfail), "the Guider description wraps to %d lines at 700x700", dn);
+        if (!sfail[0]) { // every Guider-row description must fit its two-line help area at the reference size
+            // v1.98.3: wrapped at the PLATE's width, as DrawSettings
+            // now draws them - the tour row's text is the longest,
+            // and at the window's width it fit the window while
+            // spilling past the plate (the owner's screenshot)
+            SettingsLayout L7 = ComputeSettingsLayout(700, 700, 0);
+            float plateW7 = (L7.rowHitX1[0] + 24.0f * L7.s) - (L7.rowHitX0[0] - 24.0f * L7.s);
+            for (int r = 6; r <= 9 && !sfail[0]; r++) {
+                string dlines[2];
+                int dn = WrapDescLines(PawnSettingsRowDesc(r), (int)plateW7, 700, dlines);
+                if (dn > 2) snprintf(sfail, sizeof(sfail), "the row %d description wraps to %d lines at the plate width", r, dn);
+            }
         }
         settings.uianim = savedAnim;
         printf("[phase4-layout] settings rows %s%s\n", sfail[0] ? "FAIL: " : "OK", sfail);
@@ -2977,10 +2995,15 @@ void DrawSettings() {
     { // the selected Guider row's description, in the free band
       // below the rows - the same wrapped, centred treatment the
       // Graphics descriptions get in their detail area
+      // v1.98.3: wrapped to the PLATE's inner width (the plate
+      // span drawn above), not the window's - at the window's
+      // width the long tour description fit the window and
+      // spilled past the plate on both sides
         const char* desc = (settingsSel >= 6 && settingsSel <= 9) ? PawnSettingsRowDesc(settingsSel) : "";
         if (desc[0]) {
             string lines[2];
-            int n = WrapDescLines(desc, winW, winH, lines);
+            float plateW = (L.rowHitX1[0] + 24 * L.s) - (L.rowHitX0[0] - 24 * L.s);
+            int n = WrapDescLines(desc, (int)plateW, winH, lines);
             for (int i = 0; i < n && i < 2; i++) {
                 float base = L.descBase - 14 * L.s - i * L.descLineH;
                 if (base < L.foot1Base + 12 * L.s) break; // §6.1 (v1.97.0) footer-clip rule: only the lines that fit above foot1Base + 12s are drawn - a clipped description is acceptable, an overlapping one is not
@@ -3166,7 +3189,10 @@ void DrawGraphics() {
         UIRoundPlate(px0, 40 * L.s, px1, 146 * L.s, 10.0f * L.s, 0.80f, 0.16f, L.s);
         if (dt[0]) {
             string lines[2];
-            int n = WrapDescLines(dt, winW, winH, lines);
+            // v1.98.3: the same window-vs-area flaw as the Settings
+            // description had - wrapped to the inspector card's own
+            // width (px0..px1, the plate span above), not the window's
+            int n = WrapDescLines(dt, (int)(px1 - px0), winH, lines);
             float base = dvis >= 0 ? (n == 1 ? 114 * L.s : 122 * L.s) : (n == 1 ? 88 * L.s : 98 * L.s);
             for (int i = 0; i < n && i < 2; i++)
                 UITextDrawCentered(winW / 2.0f, base - i * L.descLineH, 14, 0, 0.86f, 0.86f, 0.80f, 1.0f, lines[i].c_str());

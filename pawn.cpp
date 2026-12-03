@@ -1639,16 +1639,81 @@ static const char* PawnGuideStopLineId(int stop) {
 
 // The per-stop runtime (the B1 pattern, re-keyed): presented (the
 // stop's line has been presented in this run), latched (a
-// qualifying change landed after presentation - the stop may
-// complete; the advance retries while this stands), dismissed
-// (the line was shown and dismissed - not re-presented while
-// the dismissal stands). Runtime-only: a restart before the cursor
-// advances loses them and the stop's line presents again.
+// qualifying change landed while the stop was PENDING - the stop
+// may complete once its line has delivered; the advance retries
+// while this stands), dismissed (the line was shown and
+// dismissed - not re-presented while the dismissal stands).
+// Runtime-only: a restart before the cursor advances loses them
+// and the stop's line presents again. v1.98.3: the latch arms at
+// pending, not at presentation - the owner's re-play flipped a
+// stop's setting before its line appeared and the change was
+// discarded into an indefinite, signal-less wait (see
+// PawnNoteGuideChanged). The carry-on hold (fix round 1): the
+// stop's line was FIRST-presented with its latch already
+// standing and born complete (animations off at presentation)
+// - the carry-on owes that line its full typing duration
+// before retiring it (the owner's rule: "hold it for its
+// typing time, click skips sooner"). Fix round 2: the hold is
+// a REMAINING presented-time budget, not a boolean - round 1
+// cleared it at every suspension, capture and reshow on the
+// assumption a restored line was already read, but an
+// interruption landing BEFORE the interval elapsed left the
+// restored line one tick from retirement, the same unread
+// grave through another door. The budget now banks the
+// presented stretch at every interruption seam and resumes
+// accumulating at the restore: the line must be PRESENTED for
+// its typing time in total - no more, no less; wall-clock time
+// spent away spends nothing. It clears only when the budget
+// is exhausted in the line's presence (the carry-on then
+// proceeds), when the player dismisses the line, or with the
+// run's per-stop runtime here.
 static bool g_GuideStopPresented[14] = {};
 static bool g_GuideStopLatched[14] = {};
 static bool g_GuideStopDismissed[14] = {};
+static int g_GuideStopHoldLeftMs[14] = {};   // presented ms the carry-on still owes the stop's line; 0 = no hold stands
+static int g_GuideStopHoldStampMs[14] = {};  // when the current presented stretch began; read only while the stretch is ticking
+static bool g_GuideStopHoldTicking[14] = {}; // a presented stretch is accumulating against the budget
+static void PawnGuideHoldSet(int stop, int totalMs, int nowMs) {
+    g_GuideStopHoldLeftMs[stop] = totalMs;
+    g_GuideStopHoldStampMs[stop] = nowMs;
+    g_GuideStopHoldTicking[stop] = true;
+}
+// an interruption takes the stop's line down: fold the stretch
+// it was presented for into the budget and stop the clock. A
+// second bank without an intervening presentation is a no-op
+// (the seams can stack - a capture can find a show already
+// suspended and banked).
+static void PawnGuideHoldBank(int stop, int nowMs) {
+    if (stop < 0 || stop >= 14) return;
+    if (g_GuideStopHoldLeftMs[stop] > 0 && g_GuideStopHoldTicking[stop]) {
+        int elapsed = nowMs - g_GuideStopHoldStampMs[stop];
+        if (elapsed < 0) elapsed = 0;
+        g_GuideStopHoldLeftMs[stop] -= elapsed;
+        if (g_GuideStopHoldLeftMs[stop] < 0) g_GuideStopHoldLeftMs[stop] = 0;
+    }
+    g_GuideStopHoldTicking[stop] = false;
+}
+// a (re)presentation of the stop's line: the remaining budget
+// starts accumulating from this moment - never a fresh
+// interval, never the reshow's own reset startMs.
+static void PawnGuideHoldRearm(int stop, int nowMs) {
+    if (stop < 0 || stop >= 14) return;
+    if (g_GuideStopHoldLeftMs[stop] <= 0) return; // no hold stands: nothing to accumulate against
+    g_GuideStopHoldStampMs[stop] = nowMs;
+    g_GuideStopHoldTicking[stop] = true;
+}
+static void PawnGuideHoldClear(int stop) {
+    if (stop < 0 || stop >= 14) return;
+    g_GuideStopHoldLeftMs[stop] = 0;
+    g_GuideStopHoldTicking[stop] = false;
+}
+static bool PawnGuideHoldSatisfied(int stop, int nowMs) {
+    if (g_GuideStopHoldLeftMs[stop] <= 0) return true;
+    if (!g_GuideStopHoldTicking[stop]) return false; // a standing budget with no presented stretch never ripens on its own
+    return nowMs - g_GuideStopHoldStampMs[stop] >= g_GuideStopHoldLeftMs[stop];
+}
 static void PawnGuideResetStopRuntime() {
-    for (int i = 0; i < 14; i++) { g_GuideStopPresented[i] = false; g_GuideStopLatched[i] = false; g_GuideStopDismissed[i] = false; }
+    for (int i = 0; i < 14; i++) { g_GuideStopPresented[i] = false; g_GuideStopLatched[i] = false; g_GuideStopDismissed[i] = false; g_GuideStopHoldLeftMs[i] = 0; g_GuideStopHoldStampMs[i] = 0; g_GuideStopHoldTicking[i] = false; }
     g_GuiderAskPresented = false; g_GuiderAskOwed = false; g_GuiderBackOwed = false;
     g_GuideBudgetJokeOwed = false; g_GuideResetTriedOwed = false; // v1.98.2: a fresh run holds neither completion-owed line
     PawnGuideClearInterrupt(); // a fresh run holds no interrupted show (§8.5's named clears: a fresh start is one)
@@ -1679,6 +1744,8 @@ static bool PawnGuideSpeakStop(int stop, int nowMs) {
 static bool PawnGuideReshowStop(int stop, int nowMs) {
     if (!PawnGuideReshowAs(GSHOW_CHAPTER, PawnGuideStopLineId(stop), nowMs)) return false;
     g_GuideShowChapter = stop;
+    PawnGuideHoldBank(stop, nowMs); // fix round 2: a reshow folds whatever stretch was presented into the hold's remaining budget - in the known paths the dismissal already cleared the hold (the bank is then a no-op); any path that restores a held line without a dismissal keeps the budget honest instead of dropping it (fix round 1 cleared it here)
+    PawnGuideHoldRearm(stop, nowMs); // and the restored stretch starts accumulating against what remains
     return true;
 }
 
@@ -1924,26 +1991,41 @@ static bool PawnGuideComplete() {
 // PawnNoteResolutionCommitted, the resolution-commit sites), with
 // the raw page/row of the verified change. Wave 2 (§5.2.2): the
 // judgement is ROW EQUALITY - the change completes a TRY stop
-// when its (page, row) IS the pending stop's own (page, row) and
-// the stop's line has been presented in this run; the service
-// then completes the stop behind the same checked advance a
-// dismissal performs for COMMENT stops. Row equality is what
+// when its (page, row) IS the pending stop's own (page, row); the
+// service then completes the stop behind the same checked advance
+// a dismissal performs for COMMENT stops. Row equality is what
 // closes the v1.97.0 pairing defect for good: a change on any
 // other row of the old target group - even one sharing the stop's
 // semantic target - completes nothing. Stop 7 is the named
 // exception: it is not judged here at all (its Scene detail row
 // reaches this note too, through the same call site) - it is
 // judged by value through PawnNoteGraphicsAdjusted (§9).
-// A change before first presentation completes and skips
-// nothing: he still gets to say his line.
+// v1.98.3: the latch arms when the stop becomes PENDING (the
+// cursor's arrival), NOT when its line presents. The Wave 2 rule
+// discarded a change landing before first presentation ("he
+// still gets to say his line") - and in the owner's re-play that
+// discard was a stall: he flipped UI animations off and back on
+// before stop 5's line appeared, both flips were thrown away,
+// and the walk waited forever for a change he had already made,
+// with no signal anything was wrong. Read-first survives the
+// change of arming: the carry-on still requires the line FULLY
+// DELIVERED before the stop completes (the service's gate), so
+// he always gets to say his line - the change is banked against
+// it, never a skip past it. The marker keeps the old arming
+// (§5.3.2: it points at what the player was just told to try).
+// The gates below are the service's own: a change landing before
+// the guide starts, while he is switched off, or while the show
+// stands suspended counts for nothing - and row equality already
+// confines the latch to the pending stop, so a change aimed at a
+// FUTURE stop's row banks nothing for it either.
 void PawnNoteGuideChanged(int page, int row) {
     if (PawnGuideState() != 1) return;
+    if (g_Pawn.consent != 1 || !g_Pawn.enabled || g_GuideSuspended) return; // the service's gates, as at PawnGuideResetTriedPress: off or suspended, the change is not the walk's to count
     int cursor = PawnGuideCursor();
     if (cursor < 0 || cursor >= 14) return;
     if (kPawnStops[cursor].kind != STOP_TRY) return; // COMMENT stops complete on dismissal; stop 7 is value-judged elsewhere
     if (kPawnStops[cursor].page != page || kPawnStops[cursor].row != row) return; // only the pending stop's own row counts
-    if (!g_GuideStopPresented[cursor]) return;
-    g_GuideStopLatched[cursor] = true;
+    g_GuideStopLatched[cursor] = true; // v1.98.3: armed at pending - no presented gate stands here any more
 }
 
 // Wave 2 (§5.3): the anchor marker's exports, and no more: the
@@ -2100,11 +2182,16 @@ void PawnNoteGraphicsAdjusted(int source, int qualityBefore, int qualityAfter) {
     if (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) return; // the accident performed (or a forestall already committed and advanced the stop): every later change is just play (§9.2.2) - with the accident standing, completion rides the potato line's dismissal alone (§9.2), never a restoration latch
     if (g_Pawn.guideacc == 1 && !g_GuideAccidentTried) return; // Eligible and unperformed: this change is the forestall, and its unified commit inside GraphicsAdjust owns it - it either already advanced the stop (the cursor check above) or refused the adjustment whole (in which case this note never ran)
     // The plain case: the disposition reads Already Low, or the
-    // accident was tried and declined. A change after the stop's
-    // presentation completes it under §5.2.2 exactly as at any
+    // accident was tried and declined. A change while the stop
+    // is pending completes it under §5.2.2 exactly as at any
     // other TRY stop - through the latch, so the finished line
     // retires by itself and a failed advance can retry.
-    if (!g_GuideStopPresented[7]) return;
+    // v1.98.3: the presented gate is gone here too - the latch
+    // arms at pending, under the same service gates as
+    // PawnNoteGuideChanged (a change while he is off or the
+    // show suspended counts for nothing); the disposition and
+    // accident machinery above is untouched.
+    if (g_Pawn.consent != 1 || !g_Pawn.enabled || g_GuideSuspended) return;
     g_GuideStopLatched[7] = true;
 }
 
@@ -2360,6 +2447,7 @@ static void PawnGuideService(int nowMs) {
         // already taken is not processed here either: like a
         // departure, it waits for his return to a viable size.
         if (g_GuideShow != GSHOW_NONE && !g_GuideSuspended && g_Dlg.active && g_Dlg.line && g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0) {
+            if (g_GuideShow == GSHOW_CHAPTER && g_GuideShowChapter >= 0 && g_GuideShowChapter < 14) PawnGuideHoldBank(g_GuideShowChapter, nowMs); // fix round 2: the suspension banks the presented stretch into the hold's remaining budget - the resume owes what is left, not a fresh interval and not none (fix round 1 cleared it here)
             g_GuideSuspendedMid = !g_Dlg.complete;
             g_GuideSuspended = true;
             PawnDialogueStop();
@@ -2412,7 +2500,7 @@ static void PawnGuideService(int nowMs) {
             int kind = g_GuideShow; const char* id = g_GuideShowId; int chapter = g_GuideShowChapter;
             g_GuideSuspended = false; g_GuideSuspendedMid = false;
             bool ok = mid ? PawnGuideSpeakAs(kind, id, nowMs) : PawnGuideReshowAs(kind, id, nowMs);
-            if (ok && kind == GSHOW_CHAPTER) g_GuideShowChapter = chapter;
+            if (ok && kind == GSHOW_CHAPTER) { g_GuideShowChapter = chapter; PawnGuideHoldRearm(chapter, nowMs); } // fix round 2: the resumed presentation accumulates against the hold's remaining budget again (a no-op when no hold stands)
             if (!ok) g_GuideSuspended = true; // could not resume (a higher line holds the stage): stay suspended and retry
             return;
         }
@@ -2429,6 +2517,7 @@ static void PawnGuideService(int nowMs) {
             // already dismissed is not this - its processing
             // below is page-independent by design (the offer's
             // suppression above all).
+            if (g_GuideShow == GSHOW_CHAPTER && g_GuideShowChapter >= 0 && g_GuideShowChapter < 14) PawnGuideHoldBank(g_GuideShowChapter, nowMs); // fix round 2: the suspension banks the presented stretch into the hold's remaining budget - the resume owes what is left, not a fresh interval and not none (fix round 1 cleared it here)
             g_GuideSuspendedMid = !g_Dlg.complete;
             g_GuideSuspended = true;
             PawnDialogueStop();
@@ -2451,7 +2540,26 @@ static void PawnGuideService(int nowMs) {
             if (g_GuideShow == GSHOW_CHAPTER && g_Dlg.complete && g_GuideShowChapter >= 0 && g_GuideShowChapter < 14) {
                 if (g_GuideShowChapter == 7 && (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED)) {
                     carryOn = PawnFamilyPresentationFits(UI_GRAPHICS, "guide_potato_chapter", PCHIPS_NONE);
-                } else if (g_GuideStopLatched[g_GuideShowChapter]) carryOn = true; // a TRY stop's latch (stop 7's plain case latches the same way)
+                } else if (g_GuideStopLatched[g_GuideShowChapter]) {
+                    // a TRY stop's latch (stop 7's plain case
+                    // latches the same way) - with the carry-on
+                    // hold: a stop whose latch stood BEFORE its
+                    // line presented, the line itself born
+                    // complete (animations off), is owed the
+                    // delivery interval it never had. The
+                    // carry-on waits out the hold's remaining
+                    // presented-time budget (fix round 2: the
+                    // budget banks across interruptions, so the
+                    // wait is the line's own typing duration in
+                    // total presented time, however many sittings
+                    // it takes) - so the instruction stands
+                    // readable first (the owner's rule: "hold it
+                    // for its typing time, click skips sooner"; a
+                    // click reaches the dismissal processing
+                    // below, which this gate never touches).
+                    carryOn = PawnGuideHoldSatisfied(g_GuideShowChapter, nowMs);
+                    if (carryOn && g_GuideStopHoldLeftMs[g_GuideShowChapter] > 0) PawnGuideHoldClear(g_GuideShowChapter); // the budget stands exhausted in the line's presence: the record's work is done
+                }
             }
             if (carryOn) PawnDialogueStop();
             else { g_GuideShowSeen = true; return; }
@@ -2499,6 +2607,7 @@ static void PawnGuideService(int nowMs) {
                 case GSHOW_LATER: break; // a comment: nothing follows it
                 case GSHOW_JOKE: break;  // one-shots: their flags were set at presentation
                 case GSHOW_CHAPTER: {
+                    if (chapter >= 0 && chapter < 14) PawnGuideHoldClear(chapter); // fix round 2: a dismissal of the stop's line ends the hold outright - the player's click above all: the reading requirement is satisfied by his explicit act, never carried past it (the carry-on's own dismissal lands here too, its budget already exhausted at the gate)
                     if (chapter == 7 && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED)) {
                         g_GuidePotatoOwed = true; // the accident's second half is owed before the cursor moves; the presentations below speak it (the fused pair reaches this same seam through the carry-on, with no dismissal between the two lines)
                         g_GuideAccidentLineDone = true; // and stop 7 has spoken: from here it waits for the potato line's own dismissal (§9.2)
@@ -2645,7 +2754,7 @@ static void PawnGuideService(int nowMs) {
             if (!PawnCrossroadsStageFree()) return;
             if (!PawnFamilyPresentationFits(ui, id, kind == GSHOW_OFFER ? PCHIPS_OFFER : PCHIPS_NONE)) return; // unfit: the component stands unconsumed and retries
             if (PawnGuideSpeakAs(kind, id, nowMs)) { // a fresh delivery of the captured line - the typewriter starts over
-                if (kind == GSHOW_CHAPTER) g_GuideShowChapter = stop;
+                if (kind == GSHOW_CHAPTER) { g_GuideShowChapter = stop; PawnGuideHoldRearm(stop, nowMs); } // fix round 2: the restored presentation accumulates against the hold's remaining budget (a no-op when no hold stands)
                 g_GuideInterrupt.hasShow = false; PawnGuideInterruptSyncActive();
             }
             return;
@@ -2654,7 +2763,7 @@ static void PawnGuideService(int nowMs) {
             if (!PawnCrossroadsStageFree()) return;
             if (!PawnFamilyPresentationFits(ui, id, kind == GSHOW_OFFER ? PCHIPS_OFFER : PCHIPS_NONE)) return; // unfit: the component stands unconsumed and retries
             if (PawnGuideReshowAs(kind, id, nowMs)) { // a finished reshow of the captured line
-                if (kind == GSHOW_CHAPTER) g_GuideShowChapter = stop;
+                if (kind == GSHOW_CHAPTER) { g_GuideShowChapter = stop; PawnGuideHoldRearm(stop, nowMs); } // fix round 2: the restored presentation accumulates against the hold's remaining budget - from THIS moment, not the reshow's reset startMs plus a fresh duration (a no-op when no hold stands)
                 g_GuideInterrupt.hasShow = false; PawnGuideInterruptSyncActive();
             }
             return;
@@ -2777,13 +2886,19 @@ static void PawnGuideService(int nowMs) {
         return;
     }
     if (cursor == 7 && g_GuideAccidentLineDone) return; // stop 7 has spoken and its potato has been presented: the stop completes at the potato's dismissal - its line is not re-presented
-    if ((kPawnStops[cursor].kind == STOP_TRY || cursor == 7) && g_GuideStopLatched[cursor]) { // stop 7's plain case latches and retries exactly like a TRY stop's
+    if ((kPawnStops[cursor].kind == STOP_TRY || cursor == 7) && g_GuideStopLatched[cursor] && g_GuideStopPresented[cursor]) { // stop 7's plain case latches and retries exactly like a TRY stop's
         // The latch stands with no dismissal pending (the change
         // landed after the line was dismissed) - the advance
         // retries here, at the guide's next tick, behind the same
         // checked save. While it keeps failing the stop stays
         // pending with the latch standing, and its line is NOT
         // re-presented: the player already fulfilled its request.
+        // v1.98.3: the presented condition is load-bearing now -
+        // the latch arms at PENDING, so it can stand before the
+        // line has ever been shown; this retry is only for a stop
+        // whose line HAS been shown. An unpresented stop falls
+        // through to its presentation below, and the carry-on
+        // completes it once the line has delivered in full.
         if (PawnGuideAdvanceStop()) { g_GuideStopLatched[cursor] = false; g_GuideStopDismissed[cursor] = false; }
         return;
     }
@@ -2819,7 +2934,10 @@ static void PawnGuideService(int nowMs) {
     // above serve it ahead of stop 7.
     if (!PawnFamilyPresentationFits(st.page, PawnGuideStopLineId(cursor), PCHIPS_NONE)) return; // §6.4.7: unfit, the stop does not start - the pending state that produced it is untouched and it is re-attempted on later ticks. The gate stands BEFORE stop 7's accident below: a viable-but-unfit layout must not partially start the stop (no quality change, no accident transaction) while its instruction defers
     if (cursor == 7) { PawnGuideEnsureStop7Disposition(settings.quality); PawnGuidePerformAccident(); } // the accident performs at its stop's presentation, before the instruction line speaks - and only once the instruction is known to fit, and only when the persisted disposition says Eligible (§9.4)
-    if (PawnGuideSpeakStop(cursor, nowMs)) g_GuideStopPresented[cursor] = true; // presentation in this run is what arms the stop's latch (and the marker) - a change landing before this moment completes nothing
+    if (PawnGuideSpeakStop(cursor, nowMs)) {
+        g_GuideStopPresented[cursor] = true; // presentation in this run is what arms the stop's MARKER (§5.3.2) - the latch has armed at pending since v1.98.3, so a change landing before this moment is banked, and the carry-on spends it once this line has delivered in full
+        if (g_GuideStopLatched[cursor] && g_Dlg.complete) PawnGuideHoldSet(cursor, g_Dlg.totalChars * PAWN_TYPE_MS, nowMs); // fix round 1: the latch stood at this presentation AND the line was born complete (animations off - complete in the same instant it is spoken): the carry-on owes it its typing duration, or the banked latch would retire it unread on the next tick. Fix round 2: the debt is recorded as a remaining presented-time budget, banked across any interruption, so the interval survives the doors round 1 left open
+    }
 }
 
 // ------------------- §5.3 (v1.97.0): the crossroads -------------------
@@ -3080,7 +3198,7 @@ void PawnNoteMainSelectionChanged() { g_QuitSinceMs = -1; }
 // new guide show begins). The record itself is runtime-only and
 // is never written by anything but this capture and the
 // service's consumption.
-static void PawnGuideCaptureInterrupt() {
+static void PawnGuideCaptureInterrupt(int nowMs) {
     // the reaction's (re)arming reads the same moment (§8.3): a
     // switch-off after the ask has been presented in this run
     // arms a fresh instance - recomputed at every capture, so a
@@ -3097,6 +3215,7 @@ static void PawnGuideCaptureInterrupt() {
         g_GuideInterrupt.showKind = g_GuideShow;
         g_GuideInterrupt.showId = g_GuideShowId;
         g_GuideInterrupt.showStop = g_GuideShowChapter;
+        if (g_GuideShow == GSHOW_CHAPTER && g_GuideShowChapter >= 0 && g_GuideShowChapter < 14) PawnGuideHoldBank(g_GuideShowChapter, nowMs); // fix round 2: the capture banks the presented stretch into the hold's remaining budget - the §8.5 restore owes what is left (a show captured already-suspended was banked at its suspension; the bank is then a no-op. Fix round 1 cleared it here)
         if (g_GuideSuspended) {
             g_GuideInterrupt.delivery = GINT_DELIVERY_SUSPENDED;
             g_GuideInterrupt.suspendedMid = g_GuideSuspendedMid;
@@ -3122,7 +3241,7 @@ static void PawnGuideCaptureInterrupt() {
 }
 
 static void PawnSilence(int nowMs) {
-    PawnGuideCaptureInterrupt(); // Wave 2 (§8.5): the capture precedes every destructive step below - it is the silence path's first operation
+    PawnGuideCaptureInterrupt(nowMs); // Wave 2 (§8.5): the capture precedes every destructive step below - it is the silence path's first operation
     PawnFamilyReactionStop(); // a presenting family reaction is presentation too, stopped by its own state first (§9.6 rule 2's permitted stops) - before the generic stop below, so no line-ID test ever has to judge it
     PawnCrossroadsStopPresentation(); // §5.3: the crossroads' presentation dies with the rest of him - by its own state, before the generic stop; SUSPENDED stands in the record (§5.3.2.7)
     g_TutEndedOwed = false; g_TutEndedShow = false; g_TutEndedShowSeen = false; // §5.4.2: switch-off clears the owed moment - it dies with the visit's stage rather than surviving into a later enable
@@ -3297,6 +3416,23 @@ void PawnTick(int nowMs) {
         if (menuStatus == "reset the Guider? activate again to confirm") menuStatus.clear();
     }
 
+    // v1.98.3: the tour row's suspended note gets the same
+    // policing, in the same own-note discipline. The string is
+    // posted by the tour row's suspended arm and, unlike the
+    // arm above, it had no lifetime at all: the guide's
+    // completion clears SUSPENDED inside its transaction and
+    // never touches menuStatus, so the note outlived the
+    // condition it described and stood on the page after the
+    // tour had resumed (the owner's re-play). While SUSPENDED
+    // does not stand, the note's condition is gone - the tick
+    // clears it, but only while it still holds this row's OWN
+    // string, never an unrelated one. While the suspension
+    // stands the note is the truth and is left alone. (No
+    // general menuStatus timer: this condition-string only,
+    // the reset-arm precedent's scope exactly.)
+    if (!PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED)
+        && menuStatus == "the tour is paused for the guide - finish or end the guide and it resumes") menuStatus.clear();
+
     // the family visit counter (Phase 3): a continuous presence
     // inside Settings/Graphics is one visit - moving between the
     // two pages continues it, leaving the family ends it. The
@@ -3334,6 +3470,7 @@ void PawnTick(int nowMs) {
         // whose line was already dismissed is not suspended:
         // its dismissal is simply processed on the return to
         // its home page (fix round 3).
+        if (g_GuideShow == GSHOW_CHAPTER && g_GuideShowChapter >= 0 && g_GuideShowChapter < 14) PawnGuideHoldBank(g_GuideShowChapter, nowMs); // fix round 2: the suspension banks the presented stretch into the hold's remaining budget - the resume owes what is left, not a fresh interval and not none (fix round 1 cleared it here)
         g_GuideSuspendedMid = !g_Dlg.complete;
         g_GuideSuspended = true;
         PawnDialogueStop();
