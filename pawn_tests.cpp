@@ -2373,9 +2373,9 @@ int main(int argc, char** argv) {
         Tick(1800);
         Check(strcmp(DlgId(), "joke_bubble") == 0, "offer: the opening joke is the guide's first breath");
         DismissAndAdvance(2000);
-        Check(!g_Dlg.active && PawnGuideCursor() == 0, "offer: after the joke, the first stop waits for its focus");
+        Check(strcmp(DlgId(), "walk_music") == 0 && PawnGuideCursor() == 0, "offer: after the joke, the first stop presents on the guide's own initiative - no focus is waited for (v1.98.1)");
         PawnNoteSettingsFocus(UI_SETTINGS, 0); Tick(2200);
-        Check(strcmp(DlgId(), "walk_music") == 0 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUDGET), "offer Wave 2: stop 0 speaks DIRECTLY at its first focus - joke_budget rides stop 6, not stop 0 (section 5.5.3)");
+        Check(strcmp(DlgId(), "walk_music") == 0 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUDGET), "offer Wave 2: stop 0's line stands - joke_budget rides stop 6, not stop 0 (section 5.5.3)");
         DismissAndAdvance(2600);
         Check(PawnGuideCursor() == 0, "offer Wave 2: dismissing a TRY stop's line alone does NOT advance the cursor (section 5.2.2 - stops complete on the try)");
         settingsSel = 0; SettingsAdjust(1); Tick(2800); // a change on chapter 0's target (a volume row) after presentation
@@ -2481,14 +2481,14 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
         ui = UI_SETTINGS; Tick(1000);
         PawnNoteSettingsFocus(UI_SETTINGS, 3); Tick(1200);
-        Check(!g_Dlg.active, "W3 walk: focusing a row that is not the pending stop's row presents nothing");
+        Check(strcmp(DlgId(), "walk_music") == 0, "W3 walk: the pending stop has presented on its own initiative - focus sitting on a different row neither summons it nor blocks it (v1.98.1: the walk leads)");
         // stop 0 - walk_music (Settings row 0)
         PawnNoteSettingsFocus(UI_SETTINGS, 0); Tick(1400);
         Check(strcmp(DlgId(), "walk_music") == 0, "W3 walk: stop 0 presents walk_music at Settings row 0");
         settingsSel = 1; SettingsAdjust(1); Tick(1600);
         Check(PawnGuideCursor() == 0, "W3 walk: a change on Settings row 1 (the old sound GROUP's other row) does NOT complete stop 0 - completion is row-exact (section 5.2.2)");
         settingsSel = 0; SettingsAdjust(1); TickRange(1800, 9000, 200);
-        Check(PawnGuideCursor() == 1 && (g_Pawn.covered & 0x1) && !g_Dlg.active, "W3 walk: a change on stop 0's own row completes it - cursor 1, covered bit 0 set, the line retired by the carry-on");
+        Check(PawnGuideCursor() == 1 && (g_Pawn.covered & 0x1) && strcmp(DlgId(), "walk_effects") == 0, "W3 walk: a change on stop 0's own row completes it - cursor 1, covered bit 0 set, the line retired by the carry-on and stop 1's line already up, presented by the walk itself (v1.98.1)");
         Check(FileContains("pawncovered=1"), "W3 walk: the covered record persists bit 0");
         // stop 1 - walk_effects (Settings row 1)
         PawnNoteSettingsFocus(UI_SETTINGS, 1); Tick(9200);
@@ -2528,9 +2528,8 @@ int main(int argc, char** argv) {
         graphicsSel = 0; GraphicsAdjust(1); TickRange(44800, 52000, 200);
         Check(PawnGuideCursor() == 7 && g_Pawn.guideacc == 1 && FileContains("guideacc=1"), "W3 walk: a preset change completes stop 6; the advance onto stop 7 persists the disposition from the quality standing at that moment (Eligible, guideacc=1, section 9.4)");
         // stop 7 - guide_quality (Graphics row 3): the accident, fused
-        Check(settings.quality > 0, "W3 walk: quality stands above Low as stop 7 is approached (the accident has something to take)");
-        PawnNoteSettingsFocus(UI_GRAPHICS, 3); Tick(52200);
-        Check(settings.quality == 0 && (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED) && strcmp(DlgId(), "guide_quality") == 0, "W3 walk: stop 7 performs the accident and speaks");
+        Tick(52200);
+        Check(settings.quality == 0 && (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED) && PawnGuideCursor() == 7, "W3 walk: stop 7 presented itself inside the same tick range and performed the accident - no focus was offered or needed (v1.98.1: presentation is the accident's occasion)");
         TickRange(52400, 62000, 200);
         Check(strcmp(DlgId(), "guide_potato_chapter") == 0 && PawnGuideCursor() == 7, "W7 fused: the chapter potato follows the completed accident line BY ITSELF - no click, no change (section 9.2)");
         graphicsSel = 3; GraphicsAdjust(1); Tick(62200); // the player restores quality by hand
@@ -2613,7 +2612,7 @@ int main(int argc, char** argv) {
 
     // ---------- Wave 2 W7: the accident, fused and decoupled (section 9.2) ----------
     {
-        // (a)/(b)/(g): the accident performs at its focus; the
+        // (a)/(b)/(g): the accident performs at its presentation; the
         // chapter potato FOLLOWS the completed accident line by
         // itself (no click, no change), waiting out an absence;
         // restoring quality by hand completes nothing; the
@@ -2623,7 +2622,7 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
         ui = UI_GRAPHICS;
         PawnNoteSettingsFocus(UI_GRAPHICS, 3); Tick(1000);
-        Check(settings.quality == 0 && (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED) && strcmp(DlgId(), "guide_quality") == 0, "W7(a): the accident performs at stop 7's focus - quality dropped, ACCIDENT and OWED standing, the instruction line up");
+        Check(settings.quality == 0 && (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED) && strcmp(DlgId(), "guide_quality") == 0, "W7(a): the accident performs at stop 7's presentation - quality dropped, ACCIDENT and OWED standing, the instruction line up");
         int ft = 1200; while (ft <= 10000 && !g_Dlg.complete) { Tick(ft); ft += 200; }
         Check(g_Dlg.complete && strcmp(DlgId(), "guide_quality") == 0, "W7(b): the accident line stands finished before the fusion is judged (the service reads completion on the NEXT tick - the finished line still stands here)");
         ui = UI_SETTINGS; Tick(ft); ft += 200; // away from the line's home page, still in the family
@@ -2647,24 +2646,32 @@ int main(int argc, char** argv) {
         PawnNoteSettingsFocus(UI_GRAPHICS, 3); Tick(1000);
         Check(strcmp(DlgId(), "guide_quality") == 0 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && !(g_Pawn.guide & PAWN_GUIDE_FLAG_OWED), "W7(d): with the disposition Already Low the line speaks and NO accident is performed - nothing to take, nothing owed");
         graphicsSel = 3; GraphicsAdjust(1); TickRange(1200, 9000, 200);
-        Check(PawnGuideCursor() == 8 && !g_Dlg.active, "W7(d): a change on the row after presentation completes the stop plainly, by the ordinary TRY rule");
+        Check(PawnGuideCursor() == 8 && strcmp(DlgId(), "guide_looks") == 0, "W7(d): a change on the row after presentation completes the stop plainly, by the ordinary TRY rule - and stop 8's line is already up (v1.98.1)");
     }
 
     // ---------- Wave 2 W7(e)/(f): the forestall - the player's own change pre-empts the accident ----------
     {
-        // (e) through the Quality row itself
+        // (e) through the Quality row itself. v1.98.1 re-drive:
+        // the forestall's window is PRE-presentation, and with
+        // the focus gate gone a fitting tick presents stop 7 (and
+        // performs the accident) before any change can land - so
+        // the change is driven at a viable-but-unfit width, the
+        // forestall's remaining real-play window, found
+        // mechanically as in the accident-unfit block.
         GuideFixture(7);
         settings.quality = 2; g_Pawn.guideacc = 1;
         winW = 700; winH = 700;
-        ui = UI_GRAPHICS; Tick(1000); // no focus on row 3: the line has not presented
-        graphicsSel = 3; GraphicsAdjust(-1); // the player lowers quality 2 -> 1 before ever focusing the row
+        ui = UI_GRAPHICS;
+        int unfitW = 0;
+        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
+        Check(unfitW > 0, "W7(e): setup - a viable-but-unfit width exists for guide_quality");
+        winW = unfitW; Tick(1000); // the stop cannot present at this width: the change below lands pre-presentation
+        graphicsSel = 3; GraphicsAdjust(-1); // the player lowers quality 2 -> 1 before the stop has presented
         Check(settings.quality == 1 && FileContains("quality=1"), "W7(e): the player's own quality value stands and persists");
         Check(PawnGuideCursor() == 8 && (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && !(g_Pawn.guide & PAWN_GUIDE_FLAG_OWED) && (g_Pawn.covered & (1 << 7)) && g_Pawn.guideacc == 0, "W7(e): the forestall commits in the same save - ACCIDENT standing (history), OWED clear (nothing is owed), covered bit 7 set, cursor 8, disposition consumed");
         Check(FileContains("pawnguide=353") && FileContains("pawncovered=128"), "W7(e): the committed record persists exactly (state 1, cursor 8, offer Now, ACCIDENT = 353; covered = 128)");
-        PawnNoteSettingsFocus(UI_GRAPHICS, 3); Tick(1200);
-        Check(!g_Dlg.active, "W7(e): focusing the Quality row afterwards presents nothing - the stop is behind the walk");
-        PawnNoteSettingsFocus(UI_GRAPHICS, 10); Tick(1400);
-        Check(strcmp(DlgId(), "guide_looks") == 0, "W7(e): the walk stands at stop 8 - its line presents at its own row");
+        winW = 700; Tick(1200);
+        Check(strcmp(DlgId(), "guide_looks") == 0, "W7(e): the walk stands at stop 8 - its line presents on the guide's own initiative once the layout fits, and stop 7 is behind the walk (v1.98.1)");
         PawnDialogueStop();
         // (f) through the Preset row - a preset change that moves quality forestalls identically
         GuideFixture(7);
@@ -2683,7 +2690,11 @@ int main(int argc, char** argv) {
         GuideFixture(7); // the fixture's save persists quality=2
         g_Pawn.guideacc = 1; SaveSettings(); // and the Eligible disposition with it
         winW = 700; winH = 700;
-        ui = UI_GRAPHICS; Tick(1000);
+        ui = UI_GRAPHICS;
+        int unfitW = 0; // v1.98.1 re-drive, as in W7(e): the forestall needs the change to land pre-presentation - a viable-but-unfit width is its window
+        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
+        Check(unfitW > 0, "W7(h): setup - a viable-but-unfit width exists for guide_quality");
+        winW = unfitW; Tick(1000);
         { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); } // the suite's save-failure seam
         graphicsSel = 3; GraphicsAdjust(-1); // the forestall's unified save fails
         Check(settings.quality == 2 && PawnGuideCursor() == 7 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && !(g_Pawn.covered & (1 << 7)) && g_Pawn.guideacc == 1, "W7(h): the failed save leaves memory exactly as it was - old quality, cursor 7, no ACCIDENT, no covered bit, disposition still Eligible");
@@ -2704,13 +2715,17 @@ int main(int argc, char** argv) {
         GuideFixture(7);
         settings.quality = 2; g_Pawn.guideacc = 1; SaveSettings(); // Eligible, persisted
         winW = 700; winH = 700;
-        ui = UI_GRAPHICS; Tick(1000);
+        ui = UI_GRAPHICS;
+        int unfitW2 = 0; // the same unfit window for the no-reload half
+        for (int w = 690; w >= 100 && !unfitW2; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW2 = w; }
+        Check(unfitW2 > 0, "W7(h): setup - the unfit width exists for the no-reload half too");
+        winW = unfitW2; Tick(1000);
         { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
         graphicsSel = 3; GraphicsAdjust(-1); // the forestall's unified save fails again
         Check(!g_GuideAccidentTried && settings.quality == 2 && PawnGuideCursor() == 7 && g_Pawn.guideacc == 1, "W7(h): the failed forestall does NOT spend the accident latch - the runtime flag rolls back with the rest of the transaction");
         { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
-        PawnNoteSettingsFocus(UI_GRAPHICS, 3); Tick(1200); // the visit that follows, no reload anywhere
-        Check(settings.quality == 0 && (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED) && strcmp(DlgId(), "guide_quality") == 0, "W7(h): in the same process the Eligible accident still performs on the visit - the failed forestall suppressed nothing");
+        winW = 700; Tick(1200); // the visit that follows, no reload anywhere - at a fitting size the stop presents itself
+        Check(settings.quality == 0 && (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED) && strcmp(DlgId(), "guide_quality") == 0, "W7(h): in the same process the Eligible accident still performs once the layout fits - the failed forestall suppressed nothing");
         PawnDialogueStop();
     }
 
@@ -2724,7 +2739,11 @@ int main(int argc, char** argv) {
         const int snap[9] = { settings.shadows, settings.sceneshadow, settings.quality, settings.perf, settings.rich, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso };
         const int snapAuto = settings.autopreset, snapTier = settings.rectier;
         winW = 700; winH = 700;
-        ui = UI_GRAPHICS; Tick(1000);
+        ui = UI_GRAPHICS;
+        int unfitW = 0; // v1.98.1 re-drive, as in W7(e): the preset change must land pre-presentation to reach the forestall at all
+        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
+        Check(unfitW > 0, "W7(l): setup - a viable-but-unfit width exists for guide_quality");
+        winW = unfitW; Tick(1000);
         { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
         graphicsSel = 0; GraphicsAdjust(1); // the preset change moves quality; the forestall's save fails; everything rolls back
         { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
@@ -2732,6 +2751,7 @@ int main(int argc, char** argv) {
         Check(settings.autopreset == snapAuto && settings.rectier == snapTier, "W7(l): the derived state (autopreset, rectier) is restored too");
         Check(MapSizeOverrideActive() && MapSizeOverrideFileValue() == 1024 && settings.mapsize == 2048, "W7(l): the map-size override state is restored - still active, file value 1024, live value 2048");
         Check(PawnGuideCursor() == 7 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && g_Pawn.guideacc == 1, "W7(l): the guide record is untouched by the failed change");
+        winW = 700;
         MapSizeOverrideRestore(false, 0); settings.mapsize = 1024; // the block's own cleanup
         PawnDialogueStop();
     }
@@ -2749,18 +2769,27 @@ int main(int argc, char** argv) {
         Check(strcmp(DlgId(), "guide_quality") == 0 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT), "W7(j): after the restart the stop presents plainly - no accident, because the disposition said Already Low before the restart too");
         graphicsSel = 3; GraphicsAdjust(1); TickRange(1200, 9000, 200);
         Check(PawnGuideCursor() == 8, "W7(j): the change after the restart completes the stop plainly");
-        // (i2) no disposition anywhere (0): the first observer initializes it from the quality BEFORE the change
+        // (i2) no disposition anywhere (0): the first observer initializes it from the quality BEFORE the change.
+        // v1.98.1 re-drive: at a fitting size the presentation would observe stop 7 first (and, in the
+        // mirror, perform the accident), so both halves run at a viable-but-unfit width, where the
+        // ADJUSTMENT is still the first observer the pin names.
         GuideFixture(7);
         settings.quality = 0; // guideacc is 0 - nobody has observed stop 7 yet
         winW = 700; winH = 700;
-        ui = UI_GRAPHICS; Tick(1000);
+        ui = UI_GRAPHICS;
+        int unfitW = 0;
+        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
+        Check(unfitW > 0, "W7(i): setup - a viable-but-unfit width exists for guide_quality");
+        winW = unfitW; Tick(1000);
         graphicsSel = 3; GraphicsAdjust(1); // quality 0 -> 1, the line never presented
         Check(g_Pawn.guideacc == 2 && PawnGuideCursor() == 7 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT), "W7(i): the first adjustment initializes the disposition from qualityBefore (0 -> Already Low) and does NOT forestall - the stop is still pending");
         GuideFixture(7);
         settings.quality = 2;
+        winW = unfitW; winH = 700;
         ui = UI_GRAPHICS; Tick(1000);
         graphicsSel = 3; GraphicsAdjust(-1); // quality 2 -> 1
         Check(PawnGuideCursor() == 8 && (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT), "W7(i): the mirror - qualityBefore 2 initializes Eligible, and the same change forestalls");
+        winW = 700;
         PawnDialogueStop();
         // (j2) a restart with the accident standing: no second accident, the pair resumes
         GuideFixture(7);
@@ -2794,7 +2823,122 @@ int main(int argc, char** argv) {
         Check(strcmp(DlgId(), "walk_music") == 0 && !g_Dlg.complete, "carry-on: stop 0's line is mid-delivery");
         settingsSel = 0; SettingsAdjust(1); // the try, made under the typing line - no click follows
         TickRange(1200, 12000, 200);
-        Check(PawnGuideCursor() == 1 && !g_Dlg.active, "carry-on: the change under the typing line completes the stop and the line retires BY ITSELF - the law holds at the walk's stops exactly as at the tour's beats");
+        Check(PawnGuideCursor() == 1 && strcmp(DlgId(), "walk_effects") == 0, "carry-on: the change under the typing line completes the stop and the line retires BY ITSELF - and the next stop's line is already up (v1.98.1) - the law holds at the walk's stops exactly as at the tour's beats");
+    }
+
+    // ---------- v1.98.1 WALK-FOCUS: the walk leads - presentation never waits for focus ----------
+    {
+        // (a) a TRY stop presents with NO focus note after the
+        // walk starts: the recorded focus sits at its reset
+        // value, which does not name the stop's row.
+        GuideFixture(0);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUBBLE | PAWN_GUIDE_FLAG_JOKE_BUDGET; // both jokes pre-spent, as in W3 - the stop itself is under test
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS;
+        Check(g_GuideFocusRow != 0, "WALK-FOCUS(a): setup - the recorded focus does not name stop 0's row, and no focus note is sent in this block");
+        Tick(1000);
+        Check(strcmp(DlgId(), "walk_music") == 0 && g_GuideStopPresented[0], "WALK-FOCUS(a): stop 0 presents with NO focus note after the walk started - its line is active and its presented latch stands");
+        Check(PawnGuidePendingRow() == 0 && PawnGuidePendingRowPage() == UI_SETTINGS, "WALK-FOCUS(a): the marker export names (Settings, row 0) while focus sits elsewhere");
+        PawnDialogueStop();
+    }
+    {
+        // (b) a zero-focus multi-stop chain across the
+        // Settings -> Graphics hop: present -> change on the
+        // stop's own row -> carry-on -> the next stop presents
+        // by itself.
+        GuideFixture(4);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // spent: stop 6's own line is the one under test (the joke has pin (d))
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        Check(strcmp(DlgId(), "walk_theme") == 0, "WALK-FOCUS(b): stop 4 presents with zero focus notes");
+        settingsSel = 4; SettingsAdjust(1); TickRange(1200, 9000, 200);
+        Check(PawnGuideCursor() == 5 && strcmp(DlgId(), "guide_uianim") == 0, "WALK-FOCUS(b): the change carries the walk on - stop 5's line is up, still zero focus");
+        settingsSel = 5; SettingsAdjust(1); settingsSel = 5; SettingsAdjust(1); // the W3 double-toggle: off (the try) and back on, so the delivery can finish
+        TickRange(9200, 17000, 200);
+        Check(PawnGuideCursor() == 6, "WALK-FOCUS(b): stop 5 completes on its own row - the walk stands at the Graphics act");
+        settings.autopreset = 0; ApplyPreset(2); // a known tier standing, as in W3
+        ui = UI_GRAPHICS; Tick(17200);
+        Check(strcmp(DlgId(), "guide_preset") == 0, "WALK-FOCUS(b): across the page hop, stop 6 presents on Graphics with zero focus notes");
+        graphicsSel = 0; GraphicsAdjust(1); TickRange(17400, 25000, 200);
+        Check(PawnGuideCursor() == 7, "WALK-FOCUS(b): stop 6 completes on its own row - the chain carried itself across the hop");
+        PawnDialogueStop();
+    }
+    {
+        // (c) the whole walk with zero focus notes: if any stop
+        // still waited for the player's mouse, the chain stalls
+        // at it and the checks fail where it stopped.
+        GuideFixture(0);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUBBLE | PAWN_GUIDE_FLAG_JOKE_BUDGET; // both jokes pre-spent: the chain itself is under test (the budget joke has pin (d))
+        winW = 700; winH = 700;
+        int t = 1000;
+        auto step = [&]() { Tick(t); t += 200; };
+        auto range = [&](int span) { TickRange(t, t + span, 200); t += span + 200; };
+        ui = UI_SETTINGS; step();
+        Check(strcmp(DlgId(), "walk_music") == 0, "WALK-FOCUS(c): stop 0 presents with zero focus notes");
+        settingsSel = 0; SettingsAdjust(1); range(7000);
+        Check(PawnGuideCursor() == 1 && strcmp(DlgId(), "walk_effects") == 0, "WALK-FOCUS(c): stop 1 is up - the chain carried itself");
+        settingsSel = 1; SettingsAdjust(1); range(7000);
+        Check(PawnGuideCursor() == 2 && strcmp(DlgId(), "walk_camera") == 0, "WALK-FOCUS(c): stop 2 is up");
+        settingsSel = 2; SettingsAdjust(1); range(7000);
+        Check(PawnGuideCursor() == 3 && strcmp(DlgId(), "walk_scene") == 0, "WALK-FOCUS(c): stop 3 is up");
+        settingsSel = 3; SettingsAdjust(1); range(7000);
+        Check(PawnGuideCursor() == 4 && strcmp(DlgId(), "walk_theme") == 0, "WALK-FOCUS(c): stop 4 is up");
+        settingsSel = 4; SettingsAdjust(1); range(7000);
+        Check(PawnGuideCursor() == 5 && strcmp(DlgId(), "guide_uianim") == 0, "WALK-FOCUS(c): stop 5 is up");
+        settingsSel = 5; SettingsAdjust(1); settingsSel = 5; SettingsAdjust(1); range(7000); // off (the try) and back on, as in W3
+        Check(PawnGuideCursor() == 6, "WALK-FOCUS(c): stop 5 completes - the walk stands at the Graphics act");
+        settings.autopreset = 0; ApplyPreset(2); // a known tier standing: quality 2, as in W3
+        ui = UI_GRAPHICS; step();
+        Check(strcmp(DlgId(), "guide_preset") == 0, "WALK-FOCUS(c): stop 6 presents across the hop, still zero focus");
+        graphicsSel = 0; GraphicsAdjust(1); range(7000); step();
+        Check(PawnGuideCursor() == 7 && settings.quality == 0 && (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED), "WALK-FOCUS(c): stop 7 presented itself and the accident performed inside the chain");
+        range(10000);
+        Check(strcmp(DlgId(), "guide_potato_chapter") == 0 && PawnGuideCursor() == 7, "WALK-FOCUS(c): the fused potato follows by itself");
+        DismissViaClicks(); step();
+        Check(PawnGuideCursor() == 8, "WALK-FOCUS(c): the potato's dismissal completes stop 7");
+        step();
+        Check(strcmp(DlgId(), "guide_looks") == 0, "WALK-FOCUS(c): stop 8 is up");
+        graphicsSel = 10; GraphicsAdjust(1); range(7000);
+        Check(PawnGuideCursor() == 9 && strcmp(DlgId(), "walk_shadows_piece") == 0, "WALK-FOCUS(c): stop 9 is up");
+        graphicsSel = 1; GraphicsAdjust(1); range(7000);
+        Check(PawnGuideCursor() == 10 && strcmp(DlgId(), "walk_shadows_scene") == 0, "WALK-FOCUS(c): stop 10 is up");
+        graphicsSel = 2; GraphicsAdjust(1); range(7000);
+        Check(PawnGuideCursor() == 11, "WALK-FOCUS(c): stop 10 completes - the walk returns to Settings");
+        ui = UI_SETTINGS; step(); step();
+        Check(strcmp(DlgId(), "walk_reset") == 0, "WALK-FOCUS(c): stop 11 (a COMMENT stop) presents across the hop back");
+        DismissViaClicks(); step(); step();
+        Check(PawnGuideCursor() == 12 && strcmp(DlgId(), "walk_tour_row") == 0, "WALK-FOCUS(c): stop 12 is up");
+        DismissViaClicks(); step(); step();
+        Check(PawnGuideCursor() == 13 && strcmp(DlgId(), "guide_offswitch") == 0, "WALK-FOCUS(c): the chain REACHES stop 13 - the Guider stop presents with zero focus notes in the entire walk");
+        DismissViaClicks(); step(); step();
+        Check(strcmp(DlgId(), "walk_guider_ask") == 0 && PawnGuideCursor() == 13, "WALK-FOCUS(c): the ask follows the offswitch line - the beat's second line presents too");
+        DismissViaClicks(); step(); step();
+        Check(strcmp(DlgId(), "guide_done") == 0 && PawnGuideCursor() == 14 && (g_Pawn.guide & PAWN_GUIDE_FLAG_DONE), "WALK-FOCUS(c): dismissing the ask lands the mark - the walk closes itself");
+        PawnDialogueStop();
+    }
+    {
+        // (d) the budget joke's new occasion: stop 6's
+        // presentation, with zero focus notes.
+        GuideFixture(6); // the budget flag unset - the joke is the occasion under test
+        winW = 700; winH = 700;
+        ui = UI_GRAPHICS; Tick(1000);
+        Check(strcmp(DlgId(), "joke_budget") == 0 && (g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUDGET), "WALK-FOCUS(d): joke_budget presents at stop 6's presentation with zero focus notes - ahead of the stop's line, its flag set at presentation");
+        Check(!g_GuideStopPresented[6], "WALK-FOCUS(d): the stop's own presented latch is not yet armed - the joke is what presented");
+        DismissAndAdvance(1200); Tick(1400);
+        Check(strcmp(DlgId(), "guide_preset") == 0 && g_GuideStopPresented[6], "WALK-FOCUS(d): stop 6's line follows its joke");
+        PawnDialogueStop();
+    }
+    {
+        // (e) row equality intact: a change on a non-pending row
+        // completes nothing, exactly as before the gate fell.
+        GuideFixture(0);
+        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUBBLE | PAWN_GUIDE_FLAG_JOKE_BUDGET;
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        Check(strcmp(DlgId(), "walk_music") == 0 && g_GuideStopPresented[0], "WALK-FOCUS(e): setup - stop 0 presented itself");
+        settingsSel = 1; SettingsAdjust(1); TickRange(1200, 6000, 200);
+        Check(PawnGuideCursor() == 0 && !(g_Pawn.covered & 0x1) && !g_GuideStopLatched[0], "WALK-FOCUS(e): a change on a NON-pending row completes nothing - row equality intact with zero focus");
+        PawnDialogueStop();
     }
 
     // ---------- Phase 3 stage 2 fix round: the collapsed layout (P1) ----------
@@ -3059,7 +3203,7 @@ int main(int argc, char** argv) {
         Tick(1200);
         Check(g_Dlg.active && strcmp(DlgId(), "joke_bubble") == 0 && !g_Dlg.complete && PawnGuideCursor() == 0, "W6(i): on return the captured joke is restored - re-spoken from the start, cut mid-delivery as it was; flipping his switch is still never a guide event (the cursor is unmoved)");
         DismissViaClicks(); Tick(1400);
-        Check(!g_Dlg.active && PawnGuideCursor() == 0, "W6(i): dismissing the restored joke leaves the walk exactly where it was");
+        Check(strcmp(DlgId(), "walk_music") == 0 && PawnGuideCursor() == 0, "W6(i): dismissing the restored joke leaves the walk exactly where it was - stop 0's line follows on the guide's own initiative (v1.98.1)");
         // End guide stops a joke line (the old prefix test could not see it)
         GuideFixture(0);
         ui = UI_SETTINGS;
@@ -4153,7 +4297,7 @@ int main(int argc, char** argv) {
         PawnNoteGuideChanged(UI_SETTINGS, 0); // a change with no line up
         Check(!g_GuideStopLatched[0], "T4: a change before the stop's line was presented does NOT latch - completion is earned on the try, after presentation");
         PawnNoteSettingsFocus(UI_SETTINGS, 0); Tick(1000);
-        Check(strcmp(DlgId(), "joke_bubble") == 0, "T4: stop 0's joke still rides first at the stop's first focus");
+        Check(strcmp(DlgId(), "joke_bubble") == 0, "T4: stop 0's joke still rides first, ahead of the stop's presentation");
         DismissAndAdvance(1100);
         PawnNoteSettingsFocus(UI_SETTINGS, 0); Tick(1300);
         Check(strcmp(DlgId(), "walk_music") == 0, "T4: the stop still presents normally afterwards");
@@ -4167,7 +4311,7 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
         ui = UI_GRAPHICS;
         PawnNoteSettingsFocus(UI_GRAPHICS, 0); Tick(1000);
-        Check(strcmp(DlgId(), "joke_budget") == 0 && (g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUDGET), "T10: joke_budget presents BEFORE guide_preset at stop 6's first focus, its flag set at presentation");
+        Check(strcmp(DlgId(), "joke_budget") == 0 && (g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUDGET), "T10: joke_budget presents BEFORE guide_preset at stop 6's presentation, its flag set at presentation");
         DismissAndAdvance(1200);
         Tick(1300); Tick(1400);
         // BRIEF EXPECTATION - currently FAILING against the
@@ -5018,11 +5162,18 @@ int main(int argc, char** argv) {
         Check(fabsf(g_RingShown.x0 - SL.rowHitX0[0]) < 0.6f && fabsf(g_RingShown.x1 - SL.rowHitX1[0]) < 0.6f
               && fabsf(g_RingShown.y0 - SL.rowBandBot[0]) < 0.6f && fabsf(g_RingShown.y1 - SL.rowBandTop[0]) < 0.6f,
               "W4 [DRAWN]: the recorded rect is the ringed band itself - the row's hit rect and band, exactly what the three outset passes stroke around");
-        // stale control: the stop completes, the next is unpresented - the next frame's record is empty
+        // the record follows the walk (v1.98.1): stop 0 completes,
+        // stop 1 presents on the guide's own initiative inside the
+        // same tick range, and the next frame's record names ROW 1
+        // with row 1's own band - the completed stop's geometry
+        // does not survive into it
         settingsSel = 0; SettingsAdjust(1); TickRange(1200, 9000, 200);
-        Check(PawnGuideCursor() == 1, "W4 [DRAWN]: setup - stop 0 completed");
+        Check(PawnGuideCursor() == 1 && strcmp(DlgId(), "walk_effects") == 0, "W4 [DRAWN]: setup - stop 0 completed and stop 1's line is up, presented by the walk itself");
         DrawSettings();
-        Check(!g_RingShown.valid, "W4 [DRAWN]: a frame where no marker may draw leaves the record invalid - no stale ring geometry survives");
+        Check(g_RingShown.valid && g_RingShown.page == UI_SETTINGS && g_RingShown.row == 1, "W4 [DRAWN]: the marker record now names Settings row 1 - no stale ring geometry survives from the completed stop");
+        Check(fabsf(g_RingShown.x0 - SL.rowHitX0[1]) < 0.6f && fabsf(g_RingShown.x1 - SL.rowHitX1[1]) < 0.6f
+              && fabsf(g_RingShown.y0 - SL.rowBandBot[1]) < 0.6f && fabsf(g_RingShown.y1 - SL.rowBandTop[1]) < 0.6f,
+              "W4 [DRAWN]: the recorded rect is row 1's own band, exactly");
         PawnDialogueStop();
         winW = 700; winH = 700;
     }
@@ -5432,7 +5583,7 @@ int main(int argc, char** argv) {
         DismissViaClicks(); Tick(2400);
         Check(PawnGuideCursor() == 10, "W6(s): its dismissal retries the advance - the walk proceeds");
         Tick(2600);
-        Check(!g_Dlg.active && !g_GuideInterrupt.active, "W6(s): the show was served exactly once - nothing is served a second time");
+        Check(strcmp(DlgId(), "walk_shadows_scene") == 0 && !g_GuideInterrupt.active, "W6(s): the show was served exactly once - what stands now is stop 10's own line, presented by the walk itself (v1.98.1), not a second serving");
         winW = 700; winH = 700;
     }
 

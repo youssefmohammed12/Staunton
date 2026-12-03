@@ -1508,7 +1508,7 @@ static int g_GuideFocusRow = -1;              // ... and its raw row (the walk j
 static bool g_GuideLaterOwed = false;         // guide_later is owed presentation (the Later answer's acknowledgement)
 static bool g_GuidePotatoOwed = false;        // the potato line is owed (the quality accident's second half)
 static bool g_GuideAccidentTried = false;     // the quality accident was performed, failed, or forestalled for this run of stop 7
-static bool g_GuideAccidentLineDone = false;  // stop 7's line was delivered and dismissed with the accident standing: the stop now waits for the potato line's own dismissal and must not re-present its line at the standing focus
+static bool g_GuideAccidentLineDone = false;  // stop 7's line was delivered and dismissed with the accident standing: the stop now waits for the potato line's own dismissal and must not re-present its line
 static bool g_GuiderAskPresented = false;     // stop 13's second line (walk_guider_ask) has been presented in this run - the walk_guider_back reaction arms off it (§8.3)
 static bool g_GuiderAskOwed = false;          // walk_guider_ask is owed presentation (guide_offswitch was dismissed; the ask could not present at that tick)
 static bool g_GuiderBackOwed = false;         // the walk_guider_back reaction is armed and unpresented (§8.3): runtime-only, visit-independent; spent only by its presentation, dropped at its named exits
@@ -1581,7 +1581,9 @@ static void PawnGuideClearPendingRestore() {
 // the line retires by itself, no dismissal between explaining and
 // trying); a COMMENT stop completes on its line's dismissal; stop
 // 7 is the accident's own machinery (§9); stop 13 is the Guider
-// beat's two-line close (§8). The cursor is the NEXT pending
+// beat's two-line close (§8). A pending stop presents on the
+// guide's own initiative when its home page is up (v1.98.1: no
+// focus is consulted - the walk leads). The cursor is the NEXT pending
 // stop; past-the-end is 14 (the 4-bit field's headroom, no
 // packing change). Settings row 9 (the guide's own row) is not a
 // stop - the walk ends where it began, and the row that starts,
@@ -1613,8 +1615,8 @@ static const char* PawnGuideStopLineId(int stop) {
 // stop's line has been presented in this run), latched (a
 // qualifying change landed after presentation - the stop may
 // complete; the advance retries while this stands), dismissed
-// (the line was shown and dismissed - not re-presented at the
-// standing focus). Runtime-only: a restart before the cursor
+// (the line was shown and dismissed - not re-presented while
+// the dismissal stands). Runtime-only: a restart before the cursor
 // advances loses them and the stop's line presents again.
 static bool g_GuideStopPresented[14] = {};
 static bool g_GuideStopLatched[14] = {};
@@ -1896,7 +1898,7 @@ bool PawnGuidePendingLineActive() {
     return false;
 }
 
-// The quality accident (stop 7): at its stop's focus the guide
+// The quality accident (stop 7): at its stop's presentation the guide
 // sets Scene detail to Low itself, in ONE checked transaction
 // with the accident + restoration-owed flags - the music
 // accident's shape, on a setting instead of a toggle. Wave 2
@@ -2631,7 +2633,7 @@ static void PawnGuideService(int nowMs) {
         if (PawnGuideSpeakAs(GSHOW_POTATO, "guide_potato_chapter", nowMs)) g_GuidePotatoOwed = false; // stop 7's owed second half has its own line; the §4 potato REACTION keeps guide_potato
         return;
     }
-    if (cursor == 7 && g_GuideAccidentLineDone) return; // stop 7 has spoken and its potato has been presented: the stop completes at the potato's dismissal - the standing focus must not re-present its line
+    if (cursor == 7 && g_GuideAccidentLineDone) return; // stop 7 has spoken and its potato has been presented: the stop completes at the potato's dismissal - its line is not re-presented
     if ((kPawnStops[cursor].kind == STOP_TRY || cursor == 7) && g_GuideStopLatched[cursor]) { // stop 7's plain case latches and retries exactly like a TRY stop's
         // The latch stands with no dismissal pending (the change
         // landed after the line was dismissed) - the advance
@@ -2642,7 +2644,7 @@ static void PawnGuideService(int nowMs) {
         if (PawnGuideAdvanceStop()) { g_GuideStopLatched[cursor] = false; g_GuideStopDismissed[cursor] = false; }
         return;
     }
-    if ((kPawnStops[cursor].kind == STOP_TRY || cursor == 7) && g_GuideStopDismissed[cursor]) return; // shown-and-dismissed for this run - the standing focus does not re-present it; the stop waits for its change
+    if ((kPawnStops[cursor].kind == STOP_TRY || cursor == 7) && g_GuideStopDismissed[cursor]) return; // shown-and-dismissed for this run - it is not re-presented; the stop waits for its change
     if (cursor == 13 && g_GuideStopDismissed[13]) return; // guide_offswitch was dismissed: the ask owns the stop now (owed above, or already presented and answered)
     const PawnStopDef& st = kPawnStops[cursor];
     if (ui != st.page) return; // stops speak only on their home page; a stop whose page the player is not on waits
@@ -2655,19 +2657,30 @@ static void PawnGuideService(int nowMs) {
         g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUBBLE;
         if (PawnGuideSpeakAs(GSHOW_JOKE, "joke_bubble", nowMs)) return;
     }
-    if (g_GuideFocusPage != st.page || g_GuideFocusRow != st.row) return; // the stop waits for its focus: focus on its own row (row equality - the walk's one judgement, everywhere)
+    // v1.98.1: NO focus gate stands here. The walk leads (§5):
+    // a pending stop on its home page presents on the guide's
+    // own initiative - line and marker together - and the
+    // player's change on its row carries the walk on. The
+    // chapter-era rule that a stop waited for the player's
+    // focus (hover included) on its own row stalled the chain
+    // at every stop in real play: an unpresented stop cannot
+    // latch a change, so nothing carried on until the player
+    // pointed at each row in turn. Focus keeps its other jobs
+    // (the ambient reactions in PawnNoteSettingsFocus live
+    // outside the guide); the walk never consults it.
     if (cursor == 6 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUDGET)) {
-        // the budget joke rides stop 6's first focus, before its
-        // line (it moved from the old chapter 0 to the guide's
-        // Graphics act, so the opening is offer -> one joke ->
-        // guidance): the player's first walk to the Preset row
-        // is its occasion
+        // the budget joke rides stop 6's presentation, before
+        // its line (it moved from the old chapter 0 to the
+        // guide's Graphics act, so the opening is offer -> one
+        // joke -> guidance): stop 6's presentation is its
+        // occasion (v1.98.1 - it rode the stop's first focus
+        // while the walk had a focus gate)
         if (!PawnFamilyPresentationFits(UI_GRAPHICS, "joke_budget", PCHIPS_NONE)) return; // §6.4.7: unfit, the joke does not start - its flag is set only on a gated presentation attempt, so it stays presentable
         g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET;
         if (PawnGuideSpeakAs(GSHOW_JOKE, "joke_budget", nowMs)) return;
     }
     if (!PawnFamilyPresentationFits(st.page, PawnGuideStopLineId(cursor), PCHIPS_NONE)) return; // §6.4.7: unfit, the stop does not start - the pending state that produced it is untouched and it is re-attempted on later ticks. The gate stands BEFORE stop 7's accident below: a viable-but-unfit layout must not partially start the stop (no quality change, no accident transaction) while its instruction defers
-    if (cursor == 7) { PawnGuideEnsureStop7Disposition(settings.quality); PawnGuidePerformAccident(); } // the accident performs at its stop's focus, before the instruction line speaks - and only once the instruction is known to fit, and only when the persisted disposition says Eligible (§9.4)
+    if (cursor == 7) { PawnGuideEnsureStop7Disposition(settings.quality); PawnGuidePerformAccident(); } // the accident performs at its stop's presentation, before the instruction line speaks - and only once the instruction is known to fit, and only when the persisted disposition says Eligible (§9.4)
     if (PawnGuideSpeakStop(cursor, nowMs)) g_GuideStopPresented[cursor] = true; // presentation in this run is what arms the stop's latch (and the marker) - a change landing before this moment completes nothing
 }
 
