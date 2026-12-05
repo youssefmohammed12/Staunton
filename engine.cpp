@@ -76,7 +76,7 @@ int activeTc = 0;       // preset the current game's clocks came from
 bool clocksOn = true;
 
 const Theme THEMES[4] = {
-    {"Classic",    {0.62f, 0.59f, 0.54f}, {0.40f, 0.34f, 0.27f}, {0.45f, 0.30f, 0.16f}, {0.87f, 0.79f, 0.63f}}, // v1.99.0 (Contrast Brief v4 section 4, as amended by measurement): mid warm-grey light squares, lifted warm charcoal-brown dark squares - the pair pulled toward each other from pure white/black so both armies separate by value in the scene dim far field; frame/coords unchanged
+    {"Classic",    {1.0f, 1.0f, 1.0f}, {0.0f, 0.0f, 0.0f}, {0.45f, 0.30f, 0.16f}, {0.87f, 0.79f, 0.63f}}, // Classic theme: pure black and white squares, as the theme has always been. v1.99.0 pulled the pair toward each other chasing piece-separation ratios; the owner playthrough (C8) restored the identity - the rim and the warm black finish carry black-on-dark (measured: the amended floor still clears, see the v1.99.1 report). Frame/coords unchanged
     {"Walnut",     {0.93f, 0.85f, 0.71f}, {0.52f, 0.35f, 0.19f}, {0.30f, 0.19f, 0.10f}, {0.85f, 0.75f, 0.58f}},
     {"Tournament", {0.95f, 0.93f, 0.82f}, {0.24f, 0.44f, 0.29f}, {0.16f, 0.26f, 0.18f}, {0.80f, 0.85f, 0.75f}},
     {"Slate",      {0.78f, 0.83f, 0.88f}, {0.33f, 0.40f, 0.51f}, {0.20f, 0.22f, 0.26f}, {0.75f, 0.79f, 0.84f}}

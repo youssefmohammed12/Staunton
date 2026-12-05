@@ -54,11 +54,12 @@ void Lathe(const float pts[][2], int n) {
 }
 
 void PieceColor(int code) {
-    // v1.99.0 (Contrast Brief v4 section 5, as amended by measurement):
-    // the flat finishes follow the measured direction - white UP with
-    // the wood multiplier (the candidate downward pull measured
-    // harmful), black held dark and warm-shifted.
-    if (code > 0) glColor3f(1.15f, 1.12f, 1.06f);
+    // v1.99.0 (Contrast Brief v4 section 5, as amended by measurement),
+    // v1.99.1 (C8 fix round): the flat finishes track the wood multiplier's
+    // register - white up from the candidate at v1.99.0, then trimmed back
+    // with it (1.15 -> 0.98) after the owner playthrough showed the whites
+    // glowing at play angles; black held dark and warm-shifted.
+    if (code > 0) glColor3f(0.98f, 0.95f, 0.90f);
     else          glColor3f(0.10f, 0.085f, 0.075f);
 }
 
@@ -2524,7 +2525,7 @@ void DrawShadowCasters(const float m[16], bool includeTrays) {
 const float PIECE_RIM_POS[4] = {0.0f, 6.5f, -7.5f, 1.0f};
 void PieceRimBegin() {
     glLightfv(GL_LIGHT2, GL_POSITION, PIECE_RIM_POS);
-    { float spec[4] = {1.0f, 0.96f, 0.90f, 1.0f}; glLightfv(GL_LIGHT2, GL_SPECULAR, spec); } // warm white
+    { float spec[4] = {0.8f, 0.77f, 0.72f, 1.0f}; glLightfv(GL_LIGHT2, GL_SPECULAR, spec); } // warm white
     { float z[4] = {0.0f, 0.0f, 0.0f, 1.0f}; glLightfv(GL_LIGHT2, GL_DIFFUSE, z); glLightfv(GL_LIGHT2, GL_AMBIENT, z); }
     glEnable(GL_LIGHT2);
     RichRimBegin();

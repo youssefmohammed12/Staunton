@@ -379,8 +379,8 @@ void DrawShapeOnly(int code) {
             glColor3f(1.0f, 1.0f, 1.0f);
         } else {
             glBindTexture(GL_TEXTURE_2D, code > 0 ? woodLightTex : woodDarkTex);
-            if (code > 0) glColor3f(1.45f, 1.42f, 1.35f); // v1.99.0 (Contrast Brief v4 section 5, as amended by measurement): the procedural woods colour multipliers - white pushed UP (the candidate downward pull measured harmful), black held dark
-            else glColor3f(0.66f, 0.60f, 0.54f);
+            if (code > 0) glColor3f(1.20f, 1.17f, 1.11f); // v1.99.0 (Contrast Brief v4 section 5, as amended by measurement), v1.99.1 (C8 fix round): the procedural woods colour multipliers - white up from the candidate but trimmed back (1.45 -> 1.20) after the owner playthrough showed the whites glowing at play angles; black held dark
+            else glColor3f(0.78f, 0.72f, 0.64f);
         }
     } else {
         RichBindWhite();

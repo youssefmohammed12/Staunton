@@ -1053,7 +1053,7 @@ void ShaderLit() { if (RichActive()) pUniform1f(uLocFlat, 0.0f); }
 // Classic's GL_LIGHT2 are the same light. Strength is tuned per renderer
 // to the same measured outcome (T2), not shared with the fixed-function
 // path's specular colour.
-static const float RICH_RIM_STRENGTH = 0.55f;
+static const float RICH_RIM_STRENGTH = 0.35f;
 void RichRimBegin() {
     if (!RichActive() || uLocRim < 0) return;
     float m[16];
