@@ -54,8 +54,12 @@ void Lathe(const float pts[][2], int n) {
 }
 
 void PieceColor(int code) {
-    if (code > 0) glColor3f(0.96f, 0.94f, 0.90f);
-    else          glColor3f(0.09f, 0.08f, 0.085f);
+    // v1.99.0 (Contrast Brief v4 section 5, as amended by measurement):
+    // the flat finishes follow the measured direction - white UP with
+    // the wood multiplier (the candidate downward pull measured
+    // harmful), black held dark and warm-shifted.
+    if (code > 0) glColor3f(1.15f, 1.12f, 1.06f);
+    else          glColor3f(0.10f, 0.085f, 0.075f);
 }
 
 void SetPieceMaterial(int code) {
@@ -81,12 +85,12 @@ void SetPieceMaterial(int code) {
 static const float PAWN_PROF[][2] = {
     {0.315f, 0.00f}, {0.315f, 0.025f}, {0.29f, 0.045f}, {0.25f, 0.07f},
     {0.205f, 0.11f}, {0.165f, 0.20f}, {0.155f, 0.28f}, {0.175f, 0.315f},
-    {0.20f, 0.34f}, {0.20f, 0.375f}, {0.16f, 0.40f}, {0.125f, 0.42f}
+    {0.20f, 0.34f}, {0.20f, 0.39f}, {0.16f, 0.40f}, {0.125f, 0.42f} // v1.99.0 (Contrast Brief v4 section 7.1): collar break sharpened to a 0.01-run crease (0.39 -> 0.40)
 };
 static const float ROOK_PROF[][2] = {
     {0.335f, 0.00f}, {0.335f, 0.03f}, {0.305f, 0.055f}, {0.26f, 0.085f},
     {0.215f, 0.14f}, {0.20f, 0.24f}, {0.205f, 0.36f}, {0.235f, 0.42f},
-    {0.25f, 0.46f}, {0.25f, 0.58f}, {0.235f, 0.60f}, {0.10f, 0.615f}, {0.0f, 0.62f}
+    {0.25f, 0.46f}, {0.25f, 0.69f}, {0.235f, 0.70f}, {0.10f, 0.715f}, {0.0f, 0.72f} // v1.99.0 (Contrast Brief v4 section 7.1): battlement rework - the wall rises with the cubes (centres 0.75 in RookShape), lathe top 0.62 -> 0.72, complete height 0.700 -> 0.800; the shoulder step is a 0.01-run crease (0.69 -> 0.70)
 };
 static const float KNIGHT_PROF[][2] = {
     {0.325f, 0.00f}, {0.325f, 0.03f}, {0.295f, 0.055f}, {0.25f, 0.085f},
@@ -96,19 +100,19 @@ static const float KNIGHT_PROF[][2] = {
 static const float BISHOP_PROF[][2] = {
     {0.325f, 0.00f}, {0.325f, 0.03f}, {0.295f, 0.055f}, {0.25f, 0.085f},
     {0.20f, 0.15f}, {0.175f, 0.24f}, {0.165f, 0.30f}, {0.195f, 0.335f},
-    {0.21f, 0.36f}, {0.205f, 0.385f}, {0.19f, 0.41f}, {0.215f, 0.445f},
-    {0.22f, 0.47f}, {0.15f, 0.52f}
+    {0.21f, 0.36f}, {0.205f, 0.385f}, {0.19f, 0.41f}, {0.215f, 0.46f},
+    {0.22f, 0.47f}, {0.15f, 0.58f} // v1.99.0 (Contrast Brief v4 section 7.1): mitre shoulder a 0.01-run crease (0.46 -> 0.47); lathe top 0.52 -> 0.58 raises the collar under the mitre ball - silhouette only, the complete height stays the topper sphere's 0.893
 };
 static const float QUEEN_PROF[][2] = {
     {0.335f, 0.00f}, {0.335f, 0.03f}, {0.305f, 0.055f}, {0.26f, 0.085f},
     {0.21f, 0.15f}, {0.175f, 0.28f}, {0.17f, 0.38f}, {0.215f, 0.45f},
-    {0.23f, 0.49f}, {0.225f, 0.53f}, {0.165f, 0.59f}, {0.175f, 0.66f},
+    {0.23f, 0.49f}, {0.225f, 0.58f}, {0.165f, 0.59f}, {0.175f, 0.66f}, // v1.99.0 (Contrast Brief v4 section 7.1): collar break sharpened to a 0.01-run crease (0.58 -> 0.59)
     {0.205f, 0.72f}, {0.215f, 0.78f}, {0.14f, 0.795f}, {0.0f, 0.80f}
 };
 static const float KING_PROF[][2] = {
     {0.345f, 0.00f}, {0.345f, 0.03f}, {0.315f, 0.055f}, {0.27f, 0.085f},
     {0.22f, 0.15f}, {0.185f, 0.30f}, {0.18f, 0.42f}, {0.225f, 0.49f},
-    {0.24f, 0.53f}, {0.235f, 0.57f}, {0.175f, 0.63f}, {0.19f, 0.70f},
+    {0.24f, 0.53f}, {0.235f, 0.62f}, {0.175f, 0.63f}, {0.19f, 0.70f}, // v1.99.0 (Contrast Brief v4 section 7.1): collar break sharpened to a 0.01-run crease (0.62 -> 0.63)
     {0.215f, 0.76f}, {0.22f, 0.80f}, {0.12f, 0.815f}, {0.0f, 0.82f}
 };
 static const float KNIGHT_HEAD_PROF[][2] = {   // (z forward, y up)
@@ -130,7 +134,7 @@ void RookShape() {
         float sx = (i % 2 == 0) ? -0.155f : 0.155f;
         float sz = (i < 2) ? -0.155f : 0.155f;
         glPushMatrix();
-            glTranslatef(sx, 0.65f, sz);
+            glTranslatef(sx, 0.75f, sz); // v1.99.0: cube centres 0.65 -> 0.75 with the raised wall (spans 0.70-0.80, embedded as before); BuildFallbackSamples' DenseBox carries the same constant
             glScalef(0.12f, 0.10f, 0.12f);
             glutSolidCube(1.0);
         glPopMatrix();
@@ -1694,7 +1698,7 @@ void BuildFallbackSamples() {   // the BuildFallbackHulls inventory as continuou
         DenseLathe(s, PAWN_PROF, 12); DenseSphereV(s, 0, 0.505f, 0, 0.16f); gFallbackSamples[PAWN][1] = s; }
     {   vector<float>& s = gFallbackSamples[ROOK][0];
         DenseLathe(s, ROOK_PROF, 13);
-        for (int i = 0; i < 4; i++) { float sx = (i % 2 == 0) ? -0.155f : 0.155f, sz = (i < 2) ? -0.155f : 0.155f; DenseBox(s, sx, 0.65f, sz, 0.06f, 0.05f, 0.06f, 0.0f); }
+        for (int i = 0; i < 4; i++) { float sx = (i % 2 == 0) ? -0.155f : 0.155f, sz = (i < 2) ? -0.155f : 0.155f; DenseBox(s, sx, 0.75f, sz, 0.06f, 0.05f, 0.06f, 0.0f); } // v1.99.0: rook cube centre 0.65 -> 0.75, in step with RookShape (section 7.1 build note)
         gFallbackSamples[ROOK][1] = s; }
     for (int w = 0; w < 2; w++) {
         bool white = (w == 1); vector<float>& s = gFallbackSamples[KNIGHT][w];
@@ -2505,6 +2509,31 @@ void DrawShadowCasters(const float m[16], bool includeTrays) {
 // requirement is structural, not a convention - a future change to
 // easing, hop or flight height cannot update one pass and forget
 // the other.
+// v1.99.0 (Contrast Brief v4 section 6): the piece rim - a light, not an
+// outline. One world position for both renderers: behind-and-above the
+// board relative to the camera's home side, so turned surfaces catch a
+// back light exactly at their edges. Classic: GL_LIGHT2, specular-only
+// (diffuse and ambient zero), exploiting the pieces' existing specular
+// materials; it is enabled ONLY around the visible piece draw below and
+// disabled immediately afterwards, and OnDisplay zeroes its terms at
+// every frame's light setup (the A5 state audit: no other code in the
+// tree names LIGHT2). Rich: the uRim shader term, armed by the same
+// window through RichRimBegin/RichRimEnd. The shadow casters call
+// DrawVisiblePieceSet too and are never inside the window, so no shadow
+// pass ever sees the rim.
+const float PIECE_RIM_POS[4] = {0.0f, 6.5f, -7.5f, 1.0f};
+void PieceRimBegin() {
+    glLightfv(GL_LIGHT2, GL_POSITION, PIECE_RIM_POS);
+    { float spec[4] = {1.0f, 0.96f, 0.90f, 1.0f}; glLightfv(GL_LIGHT2, GL_SPECULAR, spec); } // warm white
+    { float z[4] = {0.0f, 0.0f, 0.0f, 1.0f}; glLightfv(GL_LIGHT2, GL_DIFFUSE, z); glLightfv(GL_LIGHT2, GL_AMBIENT, z); }
+    glEnable(GL_LIGHT2);
+    RichRimBegin();
+}
+void PieceRimEnd() {
+    glDisable(GL_LIGHT2);
+    RichRimEnd();
+}
+
 void DrawVisiblePieceSet() {
 for (int sq = 0; sq < 64; sq++) {
     if (state.b[sq] == 0) continue;

@@ -1297,6 +1297,8 @@ void OnDisplay() {
     glLightfv(GL_LIGHT0, GL_AMBIENT, lightAmb);
     glDisable(GL_LIGHT1); // off by default every frame; the Study's floor lamp enables it for itself
     { float z[4] = {0.0f, 0.0f, 0.0f, 1.0f}; glLightfv(GL_LIGHT1, GL_DIFFUSE, z); glLightfv(GL_LIGHT1, GL_SPECULAR, z); glLightfv(GL_LIGHT1, GL_AMBIENT, z); } // GLSL gl_LightSource[1] ignores glDisable(GL_LIGHT1), so zero its terms every frame before RichBegin()
+    glDisable(GL_LIGHT2); // v1.99.0: the piece rim's light - off by default every frame, terms zeroed on the same discipline as LIGHT1; PieceRimBegin arms it only around the visible piece draw
+    { float z[4] = {0.0f, 0.0f, 0.0f, 1.0f}; glLightfv(GL_LIGHT2, GL_DIFFUSE, z); glLightfv(GL_LIGHT2, GL_SPECULAR, z); glLightfv(GL_LIGHT2, GL_AMBIENT, z); }
     if (sc.fogDensity > 0.0f) {
         float fogCol[4] = {LS.fogCol[0], LS.fogCol[1], LS.fogCol[2], 1.0f};
         glEnable(GL_FOG);
@@ -1368,9 +1370,11 @@ void OnDisplay() {
     if (settings.shadows == 2 && !PiecesCastIntoMap()) DrawProjectedShadows(); //in Rich the pieces cast into the shadow map instead - never both, or every piece shadow doubles
 
     RichSetMaterial(0.38f, 0.5f); // the pieces keep the full lacquer
+    PieceRimBegin(); // v1.99.0: the rim window - the board, frame and shadows are already drawn; only the visible pieces catch it
     gMarkersArm = true; // record piece instances for the marker pass - ONLY around this visible draw; the shadow casters call the same function and must not record
     DrawVisiblePieceSet(); //the piece placement lives in ONE shared function (render.cpp) - the visible draw and the shadow-map casters both call it, so a shadow can never drift from its piece
     gMarkersArm = false;
+    PieceRimEnd();
     PerfTimerEnd(PT_POST); 
     RichEnd();
     glDisable(GL_TEXTURE_2D);

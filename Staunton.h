@@ -62,7 +62,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.98.5"
+#define STAUNTON_VERSION "v1.99.0"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -729,6 +729,8 @@ bool PostSkipPresentation();
 void ShaderFlat();
 void ShaderLit();
 void RichBindWhite();
+void RichRimBegin(); // v1.99.0 (Contrast Brief v4 section 6): the Rich side of the piece rim - arms the shader rim uniforms for the visible piece draw only
+void RichRimEnd();
 bool ParseObjFast(const char* path, vector<ObjCorner>& out);
 bool LoadObjCache(const char* path, vector<ObjCorner>& out);
 void SaveObjCache(const char* path, const vector<ObjCorner>& corners);
@@ -797,6 +799,9 @@ void BuildShadowMatrix(float m[16], float lx, float ly, float lz);
 void CastOneShadow(const float m[16], int code, float wx, float wz, float scale, float yOff);
 void DrawShadowCasters(const float m[16], bool includeTrays);
 void DrawVisiblePieceSet(); // the one shared piece-placement sequence - called by OnDisplay for the visible pieces and by the Rich shadow-map casters, so placement can never drift between a piece and its shadow
+extern const float PIECE_RIM_POS[4]; // v1.99.0 (Contrast Brief v4 section 6): the rim light's world position - behind-and-above the board relative to the camera's home side
+void PieceRimBegin(); // arms the piece-only rim around the visible piece draw: GL_LIGHT2 (specular-only) for the fixed-function path, the uRim uniform for Rich
+void PieceRimEnd();
 bool PiecesCastIntoMap(); // Rich + Projected piece shadows + a working map - the pieces cast into the map and the stencil piece pass stands down
 void DrawProjectedShadows();
 void OnDisplay();

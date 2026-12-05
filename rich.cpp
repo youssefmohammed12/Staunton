@@ -56,6 +56,7 @@ static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocFog = -1, uLocUp = -1, uLocLampDir = -1, uLocNorStr = -1,
              uLocEnvMap = -1, uLocEnvIrr = -1, uLocEnvOK = -1, uLocLampW = -1,
              uLocMatte = -1, uLocHasNor = -1, uLocExpo = -1, uLocPost = -1,
+             uLocRim = -1, uLocRimPos = -1, uLocRimCol = -1,
              uLocAmb = -1, uLocRough = -1, uLocEnvAmt = -1, uLocIblAmt = -1, uLocIblOK = -1,
              uLocAtten = -1, uLocEnvScale = -1, uLocEnvMaxLod = -1, uLocEnvSize = -1,
              uLocViewRot = -1, uLocViewT = -1,
@@ -105,6 +106,7 @@ static const char* RICH_FS_BODY = // the version line and the LOD extension are 
     "uniform float uIblAmt;\n" // diffuse image-based lighting gain
     "uniform float uIblOK;\n" // the irradiance texture's own availability - the two uploads can fail independently, so each env term is gated on its own texture
     "uniform float uPost;\n" // output mode - 0 = the original finish in-shader (ACES + gamma); 1 = linear HDR out, the composite applies the curve once at the end
+    "uniform float uRim; uniform vec3 uRimPos; uniform vec3 uRimCol;\n" // v1.99.0 (Contrast Brief v4 section 6): the piece rim - strength, eye-space position, linear colour; armed only around the visible piece draw
     "uniform float uAtten; uniform float uEnvScale;\n"
     "uniform float uEnvOK;\n"
     "uniform float uEnvMaxLod;\n" // the prefiltered env chain's LOD range (levels - 1)
@@ -321,6 +323,11 @@ static const char* RICH_FS_BODY = // the version line and the LOD extension are 
     "            vec3 Fv = F0 + (1.0 - F0) * pow(1.0 - ndvI, 5.0);\n"
     "            vec3 kDv = (vec3(1.0) - Fv) * (1.0 - metal);\n"
     "            col += alb * irr * ao * kDv * uIblAmt;\n"
+    "        }\n"
+    "        if (uRim > 0.0) {\n" // the rim: fresnel-weighted and gated by the rim light's own incidence, so a surface facing away from it receives none - a light, not a halo; added into the common linear col before the uPost split, so both output modes receive the identical treatment
+    "            vec3 Lr = normalize(uRimPos - vEyePos);\n"
+    "            float fr = pow(1.0 - max(dot(N, V), 0.0), 3.0);\n"
+    "            col += uRimCol * (uRim * fr * max(dot(N, Lr), 0.0));\n"
     "        }\n"
     "        if (uFogOn > 0.5) {\n"
     "            float f = 1.0 - exp(-gl_Fog.density * gl_Fog.density * vFogDepth * vFogDepth);\n"
@@ -886,6 +893,9 @@ void InitRichRenderer() {
     uLocEnvAmt = pGetUniformLocation(richProg, "uEnvAmt");
     uLocIblAmt = pGetUniformLocation(richProg, "uIblAmt");
     uLocIblOK = pGetUniformLocation(richProg, "uIblOK");
+    uLocRim = pGetUniformLocation(richProg, "uRim");
+    uLocRimPos = pGetUniformLocation(richProg, "uRimPos");
+    uLocRimCol = pGetUniformLocation(richProg, "uRimCol");
     uLocViewRot = pGetUniformLocation(richProg, "uViewInvRot");
     uLocViewT = pGetUniformLocation(richProg, "uViewT");
     uLocAtten = pGetUniformLocation(richProg, "uAtten");
@@ -944,6 +954,7 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
         if (ll > 0.001f) pUniform3f(uLocLampW, lampX / ll, lampY / ll, lampZ / ll);
     }
     pUniform1f(uLocFlat, 0.0f);
+    pUniform1f(uLocRim, 0.0f); // v1.99.0: the rim starts every frame off; PieceRimBegin arms it only around the visible piece draw
     pUniform1f(uLocFog, fogOn ? 1.0f : 0.0f);
     pUniform1f(uLocNorStr, 1.0f);
     pUniform1f(uLocMatte, 1.0f); // the world is matte by default; gloss is opt-in (the board and pieces ask for it)
@@ -1035,6 +1046,27 @@ void RichEnd() {
 // shader outputs glColor untouched, exactly like the fixed path
 void ShaderFlat() { if (RichActive()) pUniform1f(uLocFlat, 1.0f); }
 void ShaderLit() { if (RichActive()) pUniform1f(uLocFlat, 0.0f); }
+
+// v1.99.0 (Contrast Brief v4 section 6): the Rich rim's CPU side. The
+// eye-space position is PIECE_RIM_POS transformed by the modelview in
+// force at the window (the world camera), so the shader's rim light and
+// Classic's GL_LIGHT2 are the same light. Strength is tuned per renderer
+// to the same measured outcome (T2), not shared with the fixed-function
+// path's specular colour.
+static const float RICH_RIM_STRENGTH = 0.55f;
+void RichRimBegin() {
+    if (!RichActive() || uLocRim < 0) return;
+    float m[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, m);
+    float x = PIECE_RIM_POS[0], y = PIECE_RIM_POS[1], z = PIECE_RIM_POS[2];
+    float ex = m[0] * x + m[4] * y + m[8] * z + m[12];
+    float ey = m[1] * x + m[5] * y + m[9] * z + m[13];
+    float ez = m[2] * x + m[6] * y + m[10] * z + m[14];
+    pUniform3f(uLocRimPos, ex, ey, ez);
+    pUniform3f(uLocRimCol, 1.0f, 0.90f, 0.76f); // warm white, linear
+    pUniform1f(uLocRim, RICH_RIM_STRENGTH);
+}
+void RichRimEnd() { if (RichActive() && uLocRim >= 0) pUniform1f(uLocRim, 0.0f); }
 
 // per-surface terms for the lit path: matte = a mapless
 // flat-colour material (the furniture kit) - no normal perturbation,
