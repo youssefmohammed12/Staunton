@@ -939,6 +939,7 @@ void SettingsAdjust(int dir) {
 }
 
 void SettingsBack() {
+    if (PawnGuideLockedLeave(UI_SETTINGS)) return; // v1.98.5: the cut-off lock - leaving while he explains does not work; he finishes first
     ui = (settingsReturn == 1) ? UI_GAME : UI_MENU;
     glutPostRedisplay();
 }
@@ -1346,7 +1347,7 @@ static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
         int grow = 18;
         L.rowBase[grow] = gridTop - 8 * L.pitch - 12 * s;
         L.rowHitX0[grow] = colX0[0]; L.rowHitX1[grow] = colX0[1] + colW;
-        L.rowLabelX[grow] = cx; L.rowArrowL[grow] = cx - 132 * s; L.rowArrowR[grow] = cx + 132 * s; L.rowValueCx[grow] = cx;
+        L.rowLabelX[grow] = colX0[0] + 14 * s; L.rowArrowL[grow] = cx - 132 * s; L.rowArrowR[grow] = cx + 132 * s; L.rowValueCx[grow] = cx; // v1.98.5: the label anchor sits at the span's left margin, as at the column rows - it stood at cx, the value's own centre, so the adjustable draw (the guide In Progress) wrote the label over the value
         L.rowActL0[grow] = cx - 158 * s; L.rowActL1[grow] = cx - 106 * s;
         L.rowActR0[grow] = cx + 106 * s; L.rowActR1[grow] = cx + 158 * s;
         // Back: full-span centred target below the guide row
@@ -1677,6 +1678,7 @@ static void ValidateSettingsLayout() {
             if (!fail[0] && kind == 1 && L.mode == 1) {
                 float cx = w / 2.0f;
                 for (int i = 0; i < L.rows - 1 && !fail[0]; i++) {
+                    if (i == 18) continue; // the guide row is a full-span row by design (Separation §4.2), span-checked with Back below - not a column row (the validator's table predates it; its column expectation never matched the span the layout builds)
                     bool isLeft = (i == 10) || (i >= 1 && i <= 8);
                     float wantX0 = isLeft ? cx - 398 * s : cx + 14 * s;
                     float wantY;
@@ -1690,10 +1692,12 @@ static void ValidateSettingsLayout() {
                     else if (fabsf(L.rowBase[i] - wantY) > 0.6f)
                         snprintf(fail, sizeof(fail), "row %d baseline %.1f off the column stack (expected %.1f)", i, L.rowBase[i], wantY);
                 }
+                if (!fail[0] && (fabsf(L.rowHitX0[18] - (cx - 398 * s)) > 0.6f || fabsf(L.rowHitX1[18] - (cx + 398 * s)) > 0.6f))
+                    snprintf(fail, sizeof(fail), "guide row hit range is not the full two-column span");
                 if (!fail[0] && (fabsf(L.rowHitX0[L.rows - 1] - (cx - 398 * s)) > 0.6f || fabsf(L.rowHitX1[L.rows - 1] - (cx + 398 * s)) > 0.6f))
                     snprintf(fail, sizeof(fail), "Back hit range is not the full two-column span");
-                else if (!fail[0] && fabsf(L.rowBase[L.rows - 1] - (h - 498 * s)) > 0.6f)
-                    snprintf(fail, sizeof(fail), "Back baseline %.1f, expected %.1f", L.rowBase[L.rows - 1], h - 498 * s);
+                else if (!fail[0] && fabsf(L.rowBase[L.rows - 1] - (h - 534 * s)) > 0.6f)
+                    snprintf(fail, sizeof(fail), "Back baseline %.1f, expected %.1f", L.rowBase[L.rows - 1], h - 534 * s); // h - 534s: the guide row took Back's old slot in §4.2 and pushed Back one pitch lower - the h - 498s expectation predates it (masked until now by the row-18 column failure short-circuiting this section)
             }
             // the explicit action rects: inside the hit range,
             // arrow centres inside them, mutually disjoint
@@ -1710,7 +1714,8 @@ static void ValidateSettingsLayout() {
                     float wb = L.rowBase[i] + L.bandOff - L.washH / 2;
                     if (wb < minWash) minWash = wb;
                 }
-                if (minBand < L.regionBottom - 0.6f) snprintf(fail, sizeof(fail), "lowest band bottom %.0f above the detail reserve %.0f", minBand, L.regionBottom);
+                float bandFloor = (L.mode == 1) ? 153 * s : L.regionBottom; // the two-column stack is fixed-pitch: Back's band bottom sits at 153.4s by construction since §4.2 added the guide row above it - the 156s reserve is the single-column floor (where the pitch is derived from it); the description itself stays guarded by the wash check below, at both modes
+                if (minBand < bandFloor - 0.6f) snprintf(fail, sizeof(fail), "lowest band bottom %.0f above the detail reserve %.0f", minBand, bandFloor);
                 else if (minWash < L.descBase + 12 * s - 0.6f) snprintf(fail, sizeof(fail), "lowest wash crowds the description");
             }
         }
@@ -2160,6 +2165,7 @@ static void DrawMeter(const SettingsLayout& L, float cx, const char* label, int 
 }
 
 void GraphicsBack() {
+    if (PawnGuideLockedLeave(UI_GRAPHICS)) return; // v1.98.5: the cut-off lock - leaving while he explains does not work; he finishes first
     ui = (graphicsReturn == 1) ? UI_GAME : UI_MENU;
     glutPostRedisplay();
 }
@@ -3205,7 +3211,9 @@ void DrawGraphics() {
     for (int i = 0; i < GRAPHICS_ROWS; i++) {
         string label, value;
         SplitRowLabel(GraphicsRowLabel(i), label, value);
-        DrawPageRow(L, label, value, i < GRAPHICS_ROWS - 1, i == graphicsSel, i);
+        bool adjustable = i < GRAPHICS_ROWS - 1;
+        if (i == 18) adjustable = PawnGraphicsRowAdjustable(); // v1.98.5: the guide row draws as a value only when it truly adjusts, as the Settings Guider rows do - drawn adjustable in every state, its label and its value landed on each other in the wide layout's centred anchors (the owner's screenshot)
+        DrawPageRow(L, label, value, adjustable, i == graphicsSel, i);
     }
     DrawPawnAnchorMarkers(L, UI_GRAPHICS, GRAPHICS_ROWS); // §5.2 Use 1: after the row loop (chapter 6 marks BOTH shadow rows through the extended map)
     { // Inspector card: selected option description + visual/cost meters

@@ -62,7 +62,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.98.4"
+#define STAUNTON_VERSION "v1.98.5"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -555,6 +555,7 @@ const char* PawnGraphicsRowDesc(); // the Graphics guide row's description text
 bool PawnGraphicsRowAdjustable(); // the arrows flip Resume/End only while the Graphics guide is In progress (consent + enabled gated, as row 9)
 void PawnGraphicsRowAdjust(int dir); // flip the presented Resume/End choice (a presentation choice only - nothing is saved)
 void PawnGraphicsRowActivate(); // Start / Resume / End guide / Replay, each behind its checked save
+bool PawnGuideLockedLeave(int page); // v1.98.5: true while the page's guide is explaining - its Back/Esc is refused and answered on the page (the cut-off lock)
 // the Pawn's layout: pure geometry in the codebase's layout
 // idiom (draw, hit tests and the validator consume the same
 // record). Coordinates are overlay pixels, y up from the bottom.
