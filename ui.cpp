@@ -769,18 +769,18 @@ void MusicStepTrack(int dir) {
             PawnNoteManualSwitch(next); // the switch completed HERE (Stage 3's music counting keys off completions); a Deferred lands later and is credited by the poll's note instead
             // a successful switch + save clears any stale error an
             // earlier attempt left on the line
-            if (!SaveSettings()) menuStatus = "music choice could not be saved";
-            else menuStatus.clear();
+            if (!SaveSettings()) PawnStatusPost("music choice could not be saved");
+            else PawnStatusDismiss();
             break;
         case MusSwitchResult::Deferred:
             // accepted: the stream-age guard holds it for a few
             // hundred ms; the poll executes and persists it there
-            menuStatus.clear();
+            PawnStatusDismiss();
             break;
-        case MusSwitchResult::AbortedParse: menuStatus = "that track could not be read"; break;
-        case MusSwitchResult::AbortedBlocked: menuStatus = "music output is stuck - restart the game"; break;
-        case MusSwitchResult::FailedRestored: menuStatus = "switch failed - previous track restored"; break;
-        case MusSwitchResult::FailedSilent: menuStatus = "switch failed - music stopped"; break;
+        case MusSwitchResult::AbortedParse: PawnStatusPost("that track could not be read"); break;
+        case MusSwitchResult::AbortedBlocked: PawnStatusPost("music output is stuck - restart the game"); break;
+        case MusSwitchResult::FailedRestored: PawnStatusPost("switch failed - previous track restored"); break;
+        case MusSwitchResult::FailedSilent: PawnStatusPost("switch failed - music stopped"); break;
     }
     glutPostRedisplay();
 }
@@ -792,8 +792,8 @@ void MusicStepTrack(int dir) {
 void MusicAutoToggle() {
     settings.musicAuto = !settings.musicAuto;
     MusicAutoRearm(); // the toggle itself restarts the interval - enabling never fires late
-    if (!SaveSettings()) menuStatus = "auto-play choice could not be saved";
-    else if (menuStatus == "auto-play choice could not be saved") menuStatus.clear();
+    if (!SaveSettings()) PawnStatusPost("auto-play choice could not be saved");
+    else PawnStatusDismissIf("auto-play choice could not be saved");
     glutPostRedisplay();
 }
 
@@ -818,7 +818,7 @@ void StartGame(bool vsAI) {
     aiEnabled = vsAI;
     if (vsAI) aiPlaysWhite = playAsBlack;
     paused = false;
-    menuStatus.clear();
+    PawnStatusDismiss();
     Restart();
     ui = UI_GAME;
     PawnNoteGameStarted(); // the Guider's tutorial seam: a fresh game through here is the tour's "start a game" event - the Load-PGN path (MenuActivate) deliberately never calls this
@@ -832,8 +832,8 @@ void MenuActivate() {
             case 1: menuPage = MenuPage::NewGame; break;
             case 2:
                 aiEnabled = false;
-                if (LoadPGN()) { paused = false; menuStatus.clear(); ui = UI_GAME; }
-                else menuStatus = "game.pgn not found next to the game";
+                if (LoadPGN()) { paused = false; PawnStatusDismiss(); ui = UI_GAME; }
+                else PawnStatusPost("game.pgn not found next to the game");
                 break;
             case 3: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the page opens on row 0: the initial focus is a focus event (the guide's seam)
             case 4: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
@@ -920,8 +920,8 @@ void SettingsAdjust(int dir) {
         case 0: { // a refused volume reverts the row - displayed and saved stay what the device plays; DrawSettings renders the note, and a later accepted adjustment clears it
             int prevVol = settings.musicVol;
             settings.musicVol = max(0, min(100, settings.musicVol + dir * 5));
-            if (!MusicApplyVolume()) { settings.musicVol = prevVol; menuStatus = "music volume was refused by the device"; }
-            else if (menuStatus == "music volume was refused by the device") menuStatus.clear();
+            if (!MusicApplyVolume()) { settings.musicVol = prevVol; PawnStatusPost("music volume was refused by the device"); }
+            else PawnStatusDismissIf("music volume was refused by the device");
             break; }
         case 1: settings.sfxVol = max(0, min(100, settings.sfxVol + dir * 5)); break;
         case 2: settings.camSpeed = (settings.camSpeed + dir + 3) % 3; break;
@@ -944,7 +944,7 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab -----------------------------
-const int GRAPHICS_ROWS = 19; // the row pitch is computed by ComputeSettingsLayout so all 19 rows still clear the explanation text at the default window height; draw and hit-testing share that pitch
+const int GRAPHICS_ROWS = 20; // the row pitch is computed by ComputeSettingsLayout so all 20 rows still clear the explanation text at the default window height; draw and hit-testing share that pitch (row 18 is the Guider's guide row, Separation §4.2; row 19 is Back)
 
 // The preset architecture: a preset is a named bundle of the
 // NINE graphics options under it - every quality option the page
@@ -1098,7 +1098,8 @@ string GraphicsRowLabel(int i) {
             return string(buf);
         }
         case 17: return string("Board detail: ") + (settings.boarddetail ? "On" : "Off"); // the generated wood relief on the board only (Rich only; the frame keeps the ARM grain, which this switch does not toggle)
-        case 18: return "Back";
+        case 18: return PawnGraphicsRowLabel(); // the Guider's guide row is the Pawn's own (pawn.cpp), like the Settings Guider rows
+        case 19: return "Back";
     }
     return "";
 }
@@ -1251,7 +1252,10 @@ static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const
             else if (settings.boarddetail) { text = "A faint wood relief on the board, made from the game's own grain - it catches the light as the camera moves."; vis = 1; cost = 1; note = "Board only"; } // cost 1 - enabling it binds the board normal texture and enables the Rich surface path; no measurement ever proved zero
             else { text = "The board shades from flat normals - no relief."; vis = 0; cost = 0; note = "Rich only"; }
             break;
-        case 18: // the Back row carries the meters' legend - the one row with nothing of its own to rate
+        case 18: // the Guider's guide row: its description is the Pawn's own text (pawn.cpp), with no meters to rate
+            text = PawnGraphicsRowDesc();
+            break;
+        case 19: // the Back row carries the meters' legend - the one row with nothing of its own to rate
             text = "Meters: Visual impact is how much an option changes the picture; Performance cost is the rendering work it adds.";
             break;
     }
@@ -1277,15 +1281,15 @@ struct SettingsLayout {
     int rows = 0;
     float titleBase = 0, pitch = 0;
     float textSize = 19; // 17 in two-column Graphics, 19 elsewhere
-    float rowBase[19] = { 0 };
+    float rowBase[20] = { 0 }; // 20: GRAPHICS_ROWS grew by the guide row (Separation section 4.2) - the arrays must cover row 19 (Back) or its writes land on the neighbouring fields
     // the complete per-row record - baseline, hit band, hit
     // x-range, label/arrow/value anchors and the explicit arrow
     // action rects. Draw and hit-testing consume the record only;
     // neither reconstructs column placement from the row index.
-    float rowHitX0[19] = { 0 }, rowHitX1[19] = { 0 };
-    float rowBandBot[19] = { 0 }, rowBandTop[19] = { 0 };
-    float rowLabelX[19] = { 0 }, rowArrowL[19] = { 0 }, rowArrowR[19] = { 0 }, rowValueCx[19] = { 0 };
-    float rowActL0[19] = { 0 }, rowActL1[19] = { 0 }, rowActR0[19] = { 0 }, rowActR1[19] = { 0 };
+    float rowHitX0[20] = { 0 }, rowHitX1[20] = { 0 };
+    float rowBandBot[20] = { 0 }, rowBandTop[20] = { 0 };
+    float rowLabelX[20] = { 0 }, rowArrowL[20] = { 0 }, rowArrowR[20] = { 0 }, rowValueCx[20] = { 0 };
+    float rowActL0[20] = { 0 }, rowActL1[20] = { 0 }, rowActR0[20] = { 0 }, rowActR1[20] = { 0 };
     float descBase = 0, descLineH = 0;
     float regionBottom = 0, bandOff = 0, washH = 0; // hit bands centre on bandOff (the wash centre), washes clamp to the pitch
     float meterLabelBase = 0, meterBlockY = 0, meterBlockW = 0, meterBlockH = 0, meterBlockPitch = 0, meterNoteBase = 0, meterOff = 0;
@@ -1337,9 +1341,17 @@ static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
         // Right column: 8 rows (9, 11..17)
         const int rightIds[8] = {9, 11, 12, 13, 14, 15, 16, 17};
         for (int r = 0; r < 8; r++) setColRow(rightIds[r], 1, gridTop - r * L.pitch);
-        // Back: full-span centred target below both columns
+        // The guide row (18): full-span centred target below both
+        // columns - Back's old slot (Separation §4.2)
+        int grow = 18;
+        L.rowBase[grow] = gridTop - 8 * L.pitch - 12 * s;
+        L.rowHitX0[grow] = colX0[0]; L.rowHitX1[grow] = colX0[1] + colW;
+        L.rowLabelX[grow] = cx; L.rowArrowL[grow] = cx - 132 * s; L.rowArrowR[grow] = cx + 132 * s; L.rowValueCx[grow] = cx;
+        L.rowActL0[grow] = cx - 158 * s; L.rowActL1[grow] = cx - 106 * s;
+        L.rowActR0[grow] = cx + 106 * s; L.rowActR1[grow] = cx + 158 * s;
+        // Back: full-span centred target below the guide row
         int back = L.rows - 1;
-        L.rowBase[back] = gridTop - 8 * L.pitch - 12 * s;
+        L.rowBase[back] = gridTop - 9 * L.pitch - 12 * s;
         L.rowHitX0[back] = colX0[0]; L.rowHitX1[back] = colX0[1] + colW;
         L.rowLabelX[back] = cx; L.rowArrowL[back] = cx; L.rowArrowR[back] = cx; L.rowValueCx[back] = cx;
         L.rowActL0[back] = L.rowActL1[back] = L.rowActR0[back] = L.rowActR1[back] = cx;
@@ -1360,7 +1372,7 @@ static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
     float hx0 = cx - 310 * s, hx1 = cx + 310 * s;
     float lx = cx - 296 * s, al = cx - 40 * s, ar = cx + 276 * s, vcx = (al + ar) / 2;
     float tol = 26 * s;
-    static const int gfxOrder[19] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18};
+    static const int gfxOrder[20] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19};
     for (int slot = 0; slot < L.rows; slot++) {
         int i = (kind == 1) ? gfxOrder[slot] : slot;
         L.rowBase[i] = firstRow - slot * L.pitch;
@@ -1657,7 +1669,7 @@ static void ValidateSettingsLayout() {
                     for (int i = 1; i < L.rows && !fail[0]; i++)
                         if (fabsf(L.rowBandBot[i - 1] - L.rowBandTop[i]) > 0.6f) snprintf(fail, sizeof(fail), "kind %d hit bands do not tile exactly at row %d", kind, i);
                 } else {
-                    static const int gfxOrder[19] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18};
+                    static const int gfxOrder[20] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19};
                     for (int k = 1; k < L.rows && !fail[0]; k++)
                         if (fabsf(L.rowBandBot[gfxOrder[k - 1]] - L.rowBandTop[gfxOrder[k]]) > 0.6f) snprintf(fail, sizeof(fail), "kind %d hit bands do not tile exactly at slot %d", kind, k);
                 }
@@ -2153,6 +2165,19 @@ void GraphicsBack() {
 }
 
 void GraphicsAdjust(int dir) {
+    if (graphicsSel == 18) {
+        // Separation §4.2: the guide row is not a value - its
+        // arrows flip the presented Resume/End choice through
+        // pawn.cpp's row API, with the arrow-pop bookkeeping the
+        // value rows get, and it never enters the value path
+        // below: no settings mutation, no save, no observer notes
+        if (PawnGraphicsRowAdjustable()) {
+            arrowPopRow = graphicsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
+            PawnGraphicsRowAdjust(dir);
+        }
+        glutPostRedisplay();
+        return;
+    }
     int qualityBefore = settings.quality; // the guide's observer (below) judges the completed adjustment by value: a preset change counts when it moves quality
     bool richBefore = settings.rich; // Stage 3's Rich reaction reads the same before/after pair at the same call site
     // Wave 2 (§9.4): the forestall's whole-settings snapshot -
@@ -2277,7 +2302,8 @@ void GraphicsAdjust(int dir) {
 }
 
 void GraphicsActivate() {
-    if (graphicsSel == GRAPHICS_ROWS - 1) GraphicsBack();
+    if (graphicsSel == 18) { PawnGraphicsRowActivate(); glutPostRedisplay(); } // the guide row: Start / Resume / End guide / Replay (each state-gated inside pawn.cpp)
+    else if (graphicsSel == GRAPHICS_ROWS - 1) GraphicsBack();
     else GraphicsAdjust(1);
 }
 
@@ -2904,8 +2930,8 @@ void DrawMenu() {
     }
     // the fixed footer slot: the status line replaces the hint
     // in the same slot; the panel never resizes
-    if (!menuStatus.empty())
-        UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
+    if (PawnStatusView()[0])
+        UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, PawnStatusView());
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
     UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton " STAUNTON_VERSION);
@@ -2920,7 +2946,7 @@ void DrawControls() {
     ControlsLayout L = ComputeControlsLayout(winW, winH);
     ValidatePhase4();
     float cx = winW / 2.0f;
-    UIRoundPlate(cx - 348 * L.s, L.footBase - (!menuStatus.empty() ? 36 : 20) * L.s, cx + 348 * L.s, L.titleBase + 48 * L.s, 12.0f * L.s, 0.80f, 0.18f, L.s);
+    UIRoundPlate(cx - 348 * L.s, L.footBase - (PawnStatusView()[0] ? 36 : 20) * L.s, cx + 348 * L.s, L.titleBase + 48 * L.s, 12.0f * L.s, 0.80f, 0.18f, L.s);
     UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "CONTROLS");
     for (int c = 0; c < 2; c++) {
         const ControlsRow* rows = (c == 0) ? CONTROLS_LEFT : CONTROLS_RIGHT;
@@ -2934,8 +2960,8 @@ void DrawControls() {
         }
     }
     UITextDrawCentered(winW / 2.0f, L.footBase, 12, 0, 0.60f, 0.62f, 0.58f, 1.0f, "Esc or click to go back");
-    if (!menuStatus.empty()) // the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
-        UITextDrawCentered(winW / 2.0f, L.footBase - 24 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
+    if (PawnStatusView()[0]) // the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
+        UITextDrawCentered(winW / 2.0f, L.footBase - 24 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, PawnStatusView());
     EndOverlay();
 }
 
@@ -3011,8 +3037,8 @@ void DrawSettings() {
             }
         }
     }
-    if (!menuStatus.empty()) // the page carries its own feedback (a refused music volume) - DrawMenu's status line is not on this screen
-        UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
+    if (PawnStatusView()[0]) // the page carries its own feedback (a refused music volume) - DrawMenu's status line is not on this screen
+        UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, PawnStatusView());
     UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Left / Right to change a setting - saved automatically");
     UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Esc to go back");
     EndOverlay();
@@ -3209,8 +3235,8 @@ void DrawGraphics() {
             DrawMeter(L, winW / 2.0f + L.meterOff, "PERFORMANCE COST", dcost, dnote, true);
         }
     }
-    if (!menuStatus.empty()) // the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
-        UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, menuStatus.c_str());
+    if (PawnStatusView()[0]) // the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
+        UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, PawnStatusView());
     UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Left / Right to change a setting - saved automatically");
     UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Esc to go back");
     EndOverlay();
@@ -3584,8 +3610,8 @@ void DrawTests() {
     float backY = TestsBackY();
     if (!g_testRunning && testsSel == 2) { RowBar(winW / 2.0f, backY); TextCentered(winW / 2.0f, backY, "Back", big, 1.0f, 0.98f, 0.92f); }
     else TextCentered(winW / 2.0f, backY, "Back", big, 0.72f, 0.74f, 0.70f);
-    if (!menuStatus.empty())
-        TextCentered(winW / 2.0f, 58, menuStatus, small, 0.95f, 0.55f, 0.45f); // the auto-save report shows here too (the poll runs behind this page); 58 sits between the footer (28) and the Back row
+    if (PawnStatusView()[0])
+        TextCentered(winW / 2.0f, 58, PawnStatusView(), small, 0.95f, 0.55f, 0.45f); // the auto-save report shows here too (the poll runs behind this page); 58 sits between the footer (28) and the Back row
     TextCentered(winW / 2.0f, 28, g_testRunning ? "The game is playing itself behind this panel - please wait" : "Enter to choose - Esc to go back", small, 0.55f, 0.57f, 0.53f);
     EndOverlay();
 }
@@ -3792,6 +3818,12 @@ void OnMouse(int button, int state_, int x, int y) {
                     graphicsSel = r;
                     PawnNoteSettingsFocus(UI_GRAPHICS, r); // a click selects before it acts: the focus lands first
                     if (r == GRAPHICS_ROWS - 1) GraphicsBack();
+                    else if (r == 18) {
+                        // the guide row is a button (Start / Resume / End guide / Replay), with the Settings guide row's arrow twist while a guide is in progress
+                        if (PawnGraphicsRowAdjustable() && (float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) GraphicsAdjust(-1);
+                        else if (PawnGraphicsRowAdjustable() && (float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) GraphicsAdjust(1);
+                        else PawnGraphicsRowActivate();
+                    }
                     else {
                         // the layout's explicit arrow action rects
                         if ((float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) GraphicsAdjust(-1);
@@ -3930,7 +3962,7 @@ void OnKeyboard(unsigned char key, int, int) {
     if (ui == UI_MENU) {
         if (key == 27 && menuPage == MenuPage::NewGame) { menuPage = MenuPage::Main; glutPostRedisplay(); } // this handler returns before the generic Escape handling, so the New Game page's Esc-to-main lives here explicitly
         else if (key == 13 || key == ' ') MenuActivate();
-        else if (tolower(key) == 'm') { if (!MusicToggle()) menuStatus = "music output did not respond"; else { if (menuStatus == "music output did not respond") menuStatus.clear(); PawnNoteMusicToggled(PAWN_SRC_PLAYER); } } // the note is reported here too, for one uniform seam - pawn.cpp itself decides that a menu toggle never completes the tour's music beat (that one is the in-game toggle only)
+        else if (tolower(key) == 'm') { if (!MusicToggle()) PawnStatusPost("music output did not respond"); else { PawnStatusDismissIf("music output did not respond"); PawnNoteMusicToggled(PAWN_SRC_PLAYER); } } // the note is reported here too, for one uniform seam - pawn.cpp itself decides that a menu toggle never completes the tour's music beat (that one is the in-game toggle only)
         else if (tolower(key) == 'a' && menuPage == MenuPage::Main && mainMenuSel == MAIN_MUSIC_STOP) MusicAutoToggle(); // A toggles auto-play while the switcher is focused
         return;
     }
@@ -3958,7 +3990,7 @@ void OnKeyboard(unsigned char key, int, int) {
         if (key == 13 || key == ' ') PauseActivate();
         return;
     }
-    if (tolower(key) == 'm') { if (!MusicToggle()) statusText = "Music output did not respond"; else PawnNoteMusicToggled(PAWN_SRC_PLAYER); return; } // statusText is the HUD's line - menuStatus is never drawn in game; the Guider's note fires only on a toggle that actually happened
+    if (tolower(key) == 'm') { if (!MusicToggle()) statusText = "Music output did not respond"; else PawnNoteMusicToggled(PAWN_SRC_PLAYER); return; } // statusText is the HUD's line - the menu status is never drawn in game; the Guider's note fires only on a toggle that actually happened
     if (key == '\t') { settings.panel = !settings.panel; SaveSettings(); glutPostRedisplay(); return; }
     if (tolower(key) == 'v') { settings.cine = !settings.cine; ApplyCinematic(); SaveSettings(); glutPostRedisplay(); return; }
     if (promoPending) {
@@ -4051,7 +4083,7 @@ void OnSpecial(int key, int, int) {
         return;
     }
     if (ui == UI_GRAPHICS) {
-        static const int gfxOrder[19] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18};
+        static const int gfxOrder[20] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19};
         int pos = 0;
         for (int k = 0; k < GRAPHICS_ROWS; k++) if (gfxOrder[k] == graphicsSel) { pos = k; break; }
         if (key == GLUT_KEY_UP) { graphicsSel = gfxOrder[(pos + GRAPHICS_ROWS - 1) % GRAPHICS_ROWS]; PawnNoteSettingsFocus(UI_GRAPHICS, graphicsSel); }

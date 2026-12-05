@@ -117,7 +117,8 @@ int testsSel = 0;       // Tests screen state (functions in ui.cpp)
 int testsReturn = 0;    // 0 = main menu, 1 = pause
 int arrowPopRow = -1, arrowPopDir = 0, arrowPopStartMs = 0;
 bool playAsBlack = false;
-string menuStatus;
+// (menuStatus lived here until v1.98.4: the status line is a
+// mechanism owned by pawn.cpp now - see Staunton.h's status API.)
 
 string SquareName(int sq) {
     string s;

@@ -53,7 +53,15 @@ static bool g_saveOk = true;
 bool SaveSettings() { g_saveCalls++; return g_saveOk; } // v1.91: MusicAutoPoll persists a rotation through this
 float PawnDuckGain() { return 1.0f; } // the Pawn's duck gain, doubled at unity: MusicVolPacked multiplies by it, and this suite tests the unducked funnel
 UiState ui = UI_MENU; // v1.91: the poll's failure feedback lands on the current screen's status line
-string menuStatus;
+// v1.98.4: the section-10 status seam, doubled at its surface -
+// the suite reads the current status through PawnStatusView()
+// exactly as the draw sites do (the lifecycle itself - stamps,
+// generations, conditions - is the pawn suite's territory)
+static string g_MenuStatusStub;
+void PawnStatusPost(const char* text) { g_MenuStatusStub = text ? text : ""; }
+void PawnStatusDismiss() { g_MenuStatusStub.clear(); }
+void PawnStatusDismissIf(const char* text) { if (text && g_MenuStatusStub == text) g_MenuStatusStub.clear(); }
+const char* PawnStatusView() { return g_MenuStatusStub.c_str(); }
 string statusText;
 
 #include "audio.cpp"
@@ -431,8 +439,8 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     g_saveOk = false;
     MusicAutoPoll(1180000);
     Check(MusicActiveTrack() == 2, "auto/save: the rotation itself still happens");
-    Check(menuStatus == "music choice could not be saved", "auto/save: the menu status line reports the failed save");
-    ui = UI_GAME; menuStatus.clear();
+    Check(string(PawnStatusView()) == "music choice could not be saved", "auto/save: the menu status line reports the failed save");
+    ui = UI_GAME; PawnStatusDismiss();
     MusicAutoPoll(1360000); // the next interval's fire, seen from the game screen
     Check(MusicActiveTrack() == 3 && statusText == "Music choice could not be saved", "auto/save: the HUD line reports it in game");
     g_saveOk = true; ui = UI_MENU; statusText.clear();
@@ -486,11 +494,11 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     MusicAutoPoll(3000000); // arm -> due 3180000
     g_saveOk = false;
     MusicAutoPoll(3180000);
-    Check(MusicActiveTrack() == 1 && menuStatus == "music choice could not be saved", "auto/clear: a failed save sets the message");
+    Check(MusicActiveTrack() == 1 && string(PawnStatusView()) == "music choice could not be saved", "auto/clear: a failed save sets the message");
     MusicAutoPoll(3180000); // arm -> due 3360000
     g_saveOk = true;
     MusicAutoPoll(3360000);
-    Check(MusicActiveTrack() == 2 && menuStatus.empty(), "auto/clear: the next successful save clears it");
+    Check(MusicActiveTrack() == 2 && string(PawnStatusView()).empty(), "auto/clear: the next successful save clears it");
     ui = UI_GAME;
     MusicAutoPoll(3360000); // arm -> due 3540000
     g_saveOk = false;
@@ -526,13 +534,13 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     rename("sounds/music5.wav", "sounds/music5.away");
     Check(MusicSwitchTrack(4) == MusSwitchResult::Deferred, "guard: the failing switch defers first");
     AdvanceClock(1100);
-    menuStatus.clear();
+    PawnStatusDismiss();
     MusicAutoPoll(t1 + 1100);
-    Check(MusicActiveTrack() == 3 && menuStatus == "that track could not be read", "guard: a deferred switch's failure is reported on execution");
+    Check(MusicActiveTrack() == 3 && string(PawnStatusView()) == "that track could not be read", "guard: a deferred switch's failure is reported on execution");
     rename("sounds/music5.away", "sounds/music5.wav");
     // the same deferred failure, but the player has entered a
     // game before the poll services it: the message must land
-    // on the HUD line - the game never draws menuStatus
+    // on the HUD line - the game never draws the menu status
     // (v1.91.1 regression test for the post-push review's P2)
     AdvanceClock(1000);
     Sleep(600); // real settle before an executed switch
@@ -542,9 +550,9 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     Check(MusicSwitchTrack(4) == MusSwitchResult::Deferred, "guard: the game-case failing switch defers first");
     ui = UI_GAME; // the player enters a game before the poll runs
     AdvanceClock(1100);
-    menuStatus.clear(); statusText.clear();
+    PawnStatusDismiss(); statusText.clear();
     MusicAutoPoll(t3 + 1100);
-    Check(MusicActiveTrack() == 2 && statusText == "That track could not be read" && menuStatus.empty(), "guard: a deferred failure in game is reported on the HUD, not the menu line");
+    Check(MusicActiveTrack() == 2 && statusText == "That track could not be read" && string(PawnStatusView()).empty(), "guard: a deferred failure in game is reported on the HUD, not the menu line");
     ui = UI_MENU;
     rename("sounds/music5.away", "sounds/music5.wav");
     // the burst pattern from the isolation probe: switch, switch

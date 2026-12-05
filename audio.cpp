@@ -651,9 +651,9 @@ bool MusicApplyVolume() {
 static void MusSaveAfterSwitch() {
     if (!SaveSettings()) {
         if (ui == UI_GAME) statusText = "Music choice could not be saved";
-        else menuStatus = "music choice could not be saved";
+        else PawnStatusPost("music choice could not be saved"); // the menu branch posts through the §10 seam - stamped at landing, on the page visit the player is actually on
     } else {
-        if (menuStatus == "music choice could not be saved") menuStatus.clear();
+        PawnStatusDismissIf("music choice could not be saved"); // a later success clears this function's own note only (exact-string), never an unrelated one
         if (statusText == "Music choice could not be saved") statusText.clear();
     }
 }
@@ -665,7 +665,7 @@ static void MusSaveAfterSwitch() {
 // reported with the manual path's own strings, on the status
 // line of the screen active when it lands - the request came
 // from the menu, but the player may have entered a game since,
-// and the game HUD never draws menuStatus.
+// and the game HUD never draws the menu status line.
 // Returns the track a deferred switch completed to in this call,
 // or -1; wasManual (out) says whether that completion was a manual
 // request or a deferred rotation - the Stage 3 music reactions
@@ -692,7 +692,7 @@ static int MusServicePending(int nowMs, bool& wasManual) {
         }
         if (menuMsg) {
             if (ui == UI_GAME) statusText = gameMsg;
-            else menuStatus = menuMsg;
+            else PawnStatusPost(menuMsg); // the menu branch posts through the §10 seam, stamped as it lands
         }
     }
     return -1;

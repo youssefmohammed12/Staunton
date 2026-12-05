@@ -44,11 +44,19 @@ PawnState& PawnStateRef() { return g_Pawn; }
 // each of the two new keys was seen during this load. The flags
 // are consumed (and cleared) by PawnSettingsLoaded, which
 // LoadSettings calls once after every load's parse loop.
+// v1.98.4 (Separation §8.1): the schema is MARKED, not inferred -
+// a pawnfmt key, written FIRST, names the pawn-block schema (2 =
+// the separated two-guide schema). The parse records the marker's
+// presence and value the same way; PawnSettingsLoaded's detection
+// precedence consumes all of it.
 static bool g_PawnSawCovered = false;
 static bool g_PawnSawGuideacc = false;
+static bool g_PawnSawFmt = false;
+static int g_PawnFmtValue = 0;
 
 bool PawnSettingsParse(const char* line) {
     int v;
+    if (sscanf(line, "pawnfmt=%d", &v) == 1) { g_PawnSawFmt = true; g_PawnFmtValue = v; return true; }
     if (sscanf(line, "pawnconsent=%d", &v) == 1) { g_Pawn.consent = v < 0 ? 0 : v > 2 ? 2 : v; return true; }
     if (sscanf(line, "pawnenabled=%d", &v) == 1) { g_Pawn.enabled = v ? 1 : 0; return true; }
     if (sscanf(line, "pawndefer=%d", &v) == 1) { g_Pawn.defer = v ? 1 : 0; return true; }
@@ -58,19 +66,25 @@ bool PawnSettingsParse(const char* line) {
     if (sscanf(line, "pawnreset=%d", &v) == 1) { g_Pawn.resetArmed = v ? 1 : 0; return true; }
     if (sscanf(line, "pawnguide=%d", &v) == 1) { g_Pawn.guide = v < 0 ? 0 : v; return true; }
     if (sscanf(line, "pawnstats=%d", &v) == 1) { g_Pawn.stats = v < 0 ? 0 : v; return true; }
-    if (sscanf(line, "pawncovered=%d", &v) == 1) { g_Pawn.covered = v < 0 ? 0 : (v & 0x3FFF); g_PawnSawCovered = true; return true; } // Wave 2 (§7.1): the mask applies at parse - no instant, in memory or on disk, holds a bit above 13
+    if (sscanf(line, "pawncovered=%d", &v) == 1) { g_Pawn.covered = v < 0 ? 0 : (v & 0x3FFF); g_PawnSawCovered = true; return true; } // Wave 2 (§7.1) held at FULL UNIFIED WIDTH (0x3FFF) through the load (Separation §6.1/§8.1): the separation migration must read bits 6-10 before any narrowing - the 0x1FF Settings mask applies only after it has consumed the record (PawnSettingsLoaded)
+    if (sscanf(line, "pawnguidegfx=%d", &v) == 1) { g_Pawn.guidegfx = v < 0 ? 0 : v; return true; } // v1.98.4: the Graphics guide's record (Separation §6.1); in a marker-less file this key is a stray and its field is re-defaulted by the legacy path (PawnSettingsLoaded)
+    if (sscanf(line, "pawncoveredgfx=%d", &v) == 1) { g_Pawn.coveredgfx = v < 0 ? 0 : (v & 0x1F); return true; } // v1.98.4: the Graphics guide's covered record, mask 0x1F at parse (§6.1); the same stray-key rule applies without the marker
     if (sscanf(line, "guideacc=%d", &v) == 1) { g_Pawn.guideacc = v < 0 ? 0 : v; g_PawnSawGuideacc = true; return true; } // Wave 2 (§9.4): negative clamps to 0 at parse; a value above 2 is normalized to 0 in PawnSettingsLoaded, never clamped
     return false;
 }
 
 int PawnSettingsWrite(FILE* f) {
-    // Wave 2 (§7.1/§9.4): pawncovered and guideacc append AFTER
-    // pawnstats, in this order, guideacc LAST - §9.5's truncation
-    // argument (a truncated new-build file lacks guideacc, so the
-    // migration runs and the walk restarts rather than trusting a
-    // half-written disposition) depends on this key order.
-    return fprintf(f, "pawnconsent=%d\npawnenabled=%d\npawndefer=%d\npawnlang=%d\npawntour=%d\npawnbeat=%d\npawnreset=%d\npawnguide=%d\npawnstats=%d\npawncovered=%d\nguideacc=%d\n",
-                   g_Pawn.consent, g_Pawn.enabled, g_Pawn.defer, g_Pawn.lang, g_Pawn.tour, g_Pawn.beat, g_Pawn.resetArmed, g_Pawn.guide, g_Pawn.stats, g_Pawn.covered, g_Pawn.guideacc);
+    // v1.98.4 (Separation §8.2): FOURTEEN pawn keys in fixed order.
+    // pawnfmt FIRST - the schema marker (§8.1): a tail truncation
+    // can never remove a key written first, so a marker-less file's
+    // pawnguide is unified-or-older by construction. guideacc stays
+    // LAST - Wave 2 §9.5's truncation argument (a truncated
+    // new-build file lacks guideacc, so the migration runs and the
+    // walk restarts rather than trusting a half-written
+    // disposition) depends on that order. The two new guide keys
+    // sit between pawncovered and guideacc.
+    return fprintf(f, "pawnfmt=%d\npawnconsent=%d\npawnenabled=%d\npawndefer=%d\npawnlang=%d\npawntour=%d\npawnbeat=%d\npawnreset=%d\npawnguide=%d\npawnstats=%d\npawncovered=%d\npawnguidegfx=%d\npawncoveredgfx=%d\nguideacc=%d\n",
+                   2, g_Pawn.consent, g_Pawn.enabled, g_Pawn.defer, g_Pawn.lang, g_Pawn.tour, g_Pawn.beat, g_Pawn.resetArmed, g_Pawn.guide, g_Pawn.stats, g_Pawn.covered, g_Pawn.guidegfx, g_Pawn.coveredgfx, g_Pawn.guideacc);
 }
 
 // Post-parse normalization (ChatGPT's Phase 3 implementation
@@ -83,6 +97,7 @@ int PawnSettingsWrite(FILE* f) {
 // a pre-split record that proves neither outcome, and loads as
 // Ended (3) - the reading that grants nothing unearned.
 static void PawnGuideMigrateLoaded(); // Wave 2 (§9.5): defined with the guide record's helpers below; PawnSettingsLoaded calls it once per load
+static void PawnGuideSeparateLoaded(); // v1.98.4 (Separation §8.3): the separation migration, defined with the guide record's helpers below; runs on the legacy path only, after the Wave-2 migration has normalized the record to the unified format
 
 void PawnSettingsLoaded() {
     if (g_Pawn.tour == 2 && !(g_Pawn.beat & (1 << 15))) g_Pawn.tour = 3;
@@ -90,7 +105,38 @@ void PawnSettingsLoaded() {
     // disposition - it normalizes to 0 (never clamped to 2, which
     // would invent an Already-Low reading the file never earned).
     if (g_Pawn.guideacc > 2) g_Pawn.guideacc = 0;
+    // v1.98.4 (Separation §8.1): schema detection, in precedence
+    // order. (1) The marker stands at >= 2: the file IS the
+    // separated schema - NEITHER migration runs, pawnguide is the
+    // Settings guide's record full stop, and any missing key has
+    // already defaulted its own field at parse (a missing guideacc
+    // reads 0 and the disposition self-heals at its named first
+    // observers). Only the separated schema's own normalizations
+    // apply: the covered masks (§6.1 - the parse held the unified
+    // width), and the stale-owner defence (the implementation
+    // review's carry item P2-3: a separated record whose SUSPENDED
+    // is clear can carry no owner - Park/Bind/Release keep them
+    // paired, so owner bits standing over a clear suspension are
+    // stale by construction and normalize to NONE here; the
+    // status helper ALSO treats that combination as the residual
+    // case, so the helper is total even if a record reaches it
+    // unnormalized).
+    if (g_PawnSawFmt && g_PawnFmtValue >= 2) {
+        g_Pawn.covered &= 0x1FF;
+        g_Pawn.coveredgfx &= 0x1F;
+        if (!(g_Pawn.beat & (1 << 3)) && ((g_Pawn.beat >> 4) & 0x3) != 0) g_Pawn.beat &= ~(0x3 << 4); // SUSPENDED is bit 3 (PAWN_BEAT_FLAG_SUSPENDED, defined below); the owner bits are 4-5 (§7.1)
+        g_PawnSawCovered = false; g_PawnSawGuideacc = false; g_PawnSawFmt = false; g_PawnFmtValue = 0; // consumed either way - the next load's parse starts clean
+        return;
+    }
+    // (2) No marker: the file is legacy. Stray new keys in a
+    // marker-less file are IGNORED (§8.1 case (b)): no build
+    // writes them without the marker ahead of them, so their
+    // fields default here and the migrations below own the rest.
+    g_Pawn.guidegfx = 0;
+    g_Pawn.coveredgfx = 0;
+    g_PawnSawFmt = false; g_PawnFmtValue = 0;
     PawnGuideMigrateLoaded(); // §9.5: runs when the loaded file lacked either new key; consumes the parse's seen-flags either way
+    PawnGuideSeparateLoaded(); // §8.3: consumes the resulting UNIFIED record (the composition of §8.1 case (e) - idempotent, and neither migration writes anything itself)
 }
 
 // ----------------------------- the line table -----------------------------
@@ -159,6 +205,9 @@ static const PawnLineDef kPawnLines[] = {
     { "walk_guider_ask", MOOD_WOUNDED, "So here is my one request of the whole walk: do not press it. I have asked for nothing else. I am asking for this." },
     { "walk_guider_back", MOOD_WOUNDED, "You pressed it. Everything went quiet, and then you brought me back. I am choosing to remember the second part." },
     { "guide_done",      MOOD_SMUG,    "And that is every setting worth a guided tour. The rest you can poke on your own time. You drive, I comment. It has always been the arrangement. Now it is official." },
+    { "guide_done_gfx",  MOOD_SMUG,    "And that is every pixel worth a guided tour. The rest you can poke on your own time. You drive, I comment. Same arrangement, glossier room." },
+    { "guide_recommend_gfx", MOOD_SMUG, "That is this page done. The Graphics page has a tour of its own, if you ever fancy it - the big lever, the shadows, my two wardrobes. It starts from its own row over there. No rush. I will be here, being patient, professionally." },
+    { "guide_recommend_settings", MOOD_SMUG, "That is the graphics done. The Settings page has a tour of its own - the sounds, the room, and a few rows of mine I would rather not describe without blushing. It starts from my row over there. Whenever you like." },
     { "joke_bubble",     MOOD_WOUNDED, "He spent three hours moving my speech bubble. Three. Hours. I could have learned to fly." },
     { "joke_budget",     MOOD_FLAT,    "I was supposed to have a real voice. Then the developer saw the budget. The budget was zero. So: blips." },
     { "joke_complaints", MOOD_WOUNDED, "The developer made the chess engine smarter than me on purpose. I filed a complaint. He is also the complaints department." },
@@ -199,7 +248,12 @@ static const PawnLineDef kPawnLines[] = {
     { "react_offswitch",      MOOD_WOUNDED, "You are looking at my off switch. I can see you looking. I am not nervous. Pawns do not sweat." },
     { "crossroads_tour",      MOOD_SMUG,    "A scheduling problem. The tour is still running, and this page is guide country. Finish the tour first - or park it, and I guide you here?" },
     { "crossroads_stay",      MOOD_WOUNDED, "Good. Tour first. I respect a priority. Even one that is not me." },
-    { "crossroads_to_guide",  MOOD_SMUG,    "Parked. The tour waits where it stands. The guide starts from Settings - its first chapters live there. I will meet you there." },
+    { "crossroads_to_guide_gfx",  MOOD_SMUG,    "Parked. The tour waits where it stands. This page has a guide of its own, and it starts here - first stop is the big lever. Stay put." },
+    { "crossroads_to_guide_gfx_offer",  MOOD_SMUG,    "Parked. The tour waits where it stands. But no guiding yet - I have a question waiting for you on the Settings page. Answer it 'now' and my Settings tour begins; answer 'later' and this page's tour is yours to start, from its own row, right here." },
+    // (crossroads_to_guide is RETIRED with v1.98.4: under the
+    // per-page crossroads (Separation §7.2) no path speaks it -
+    // the Settings answer owes no acknowledgement, and the
+    // Graphics answer speaks one of the two lines above.)
     { "tut_ended",            MOOD_WOUNDED, "Oh - ending it there? Fine. The tour lives in Settings, if you ever want it back. I will be here. Standing. It is a whole thing." },
 };
 static const int kPawnLineCount = (int)(sizeof(kPawnLines) / sizeof(kPawnLines[0]));
@@ -785,47 +839,118 @@ static const int PAWN_BEAT_FLAG_PAYOFF_REMUTE = 1 << 13; // the owed payoff is t
 static const int PAWN_BEAT_FLAG_PAYOFF_SEEN = 1 << 14;   // the payoff's presentation has begun - recorded before delivery, so a process that dies during it restores a finished bubble
 static const int PAWN_BEAT_FLAG_NATURAL = 1 << 15;       // natural_ever (Phase 3): the tour was NATURALLY completed at least once - history, not current state; set only inside the completion transaction, cleared by neither Replay nor End, read only by the developer-joke gate
 
-// ------------------------- the guide record (Phase 3) -------------------------
-// pawnguide's packing, beside pawnbeat's: bits 0-1 the guide's
-// current state (0 Not started / 1 In progress / 2 Naturally
-// Completed / 3 Ended), bits 2-5 the chapter cursor (the NEXT
-// pending chapter, 0-10), bits 6-7 the offer resolution
-// (0 unresolved / 1 Now / 2 Later / 3 suppressed), bit 8 the
-// quality accident HANDLED - performed, or forestalled by the
-// player's own earlier change (bit 9 distinguishes them: it
+// ------------------------- the guide records (Phase 3; separated v1.98.4) -------------------------
+// TWO packed records since the Separation round, one per guide,
+// in the same packing style (Separation §6.1). Shared layout:
+// bits 0-1 the guide's current state (0 Not started / 1 In
+// progress / 2 Naturally Completed / 3 Ended), bits 2-5 the stop
+// cursor (the NEXT pending stop), bit 10 the done-line
+// presentation marker, bit 11 guide_natural_ever (the guide's
+// sticky natural-completion HISTORY: set inside the completion
+// transaction, cleared by Reset, never by Replay).
+// pawnguide (the Settings guide) additionally carries: bits 6-7
+// the SHARED offer resolution (0 unresolved / 1 Now / 2 Later /
+// 3 suppressed - the one offer lives in this record, §5), bit 12
+// joke_bubble's flag, bit 14 joke_complaints' flag, bit 15 the
+// bug-chapters joke's consumed flag (storage only, §6.2). Its
+// bits 8, 9, 13 are reserved-zero after the separation migration.
+// pawnguidegfx (the Graphics guide) additionally carries: bit 8
+// the quality accident HANDLED - performed, or forestalled by
+// the player's own earlier change (bit 9 distinguishes them: it
 // stands only when the accident actually performed), bit 9
-// restoration owed, bit 10 the
-// guide_done presentation marker, bit 11 guide_natural_ever (the
-// guide's sticky natural-completion HISTORY: set inside the
-// completion transaction, cleared by Reset, never by Replay),
-// bits 12-14 the one-shot joke flags, bit 15 the bug-chapters
-// joke's consumed flag.
+// restoration owed, bit 13 joke_budget's flag. Its bits 6-7 and
+// 12, 14, 15 are reserved-zero.
 static const int PAWN_GUIDE_STATE_MASK = 0x3;
 static const int PAWN_GUIDE_CURSOR_SHIFT = 2;
 static const int PAWN_GUIDE_CURSOR_MASK = 0xF;
 static const int PAWN_GUIDE_OFFER_SHIFT = 6;
 static const int PAWN_GUIDE_OFFER_MASK = 0x3;
-static const int PAWN_GUIDE_FLAG_ACCIDENT = 1 << 8;
-static const int PAWN_GUIDE_FLAG_OWED = 1 << 9;
-static const int PAWN_GUIDE_FLAG_DONE = 1 << 10;
-static const int PAWN_GUIDE_FLAG_NATURAL = 1 << 11;
-static const int PAWN_GUIDE_FLAG_JOKE_BUBBLE = 1 << 12;
-static const int PAWN_GUIDE_FLAG_JOKE_BUDGET = 1 << 13;
-static const int PAWN_GUIDE_FLAG_JOKE_COMPLAINTS = 1 << 14;
-static const int PAWN_GUIDE_FLAG_BUGS_SPENT = 1 << 15;
+static const int PAWN_GUIDE_FLAG_ACCIDENT = 1 << 8;   // the Graphics record's (reserved-zero in the Settings record)
+static const int PAWN_GUIDE_FLAG_OWED = 1 << 9;       // the Graphics record's (reserved-zero in the Settings record)
+static const int PAWN_GUIDE_FLAG_DONE = 1 << 10;      // both records
+static const int PAWN_GUIDE_FLAG_NATURAL = 1 << 11;   // both records
+static const int PAWN_GUIDE_FLAG_JOKE_BUBBLE = 1 << 12;    // the Settings record's
+static const int PAWN_GUIDE_FLAG_JOKE_BUDGET = 1 << 13;    // the Graphics record's (reserved-zero in the Settings record)
+static const int PAWN_GUIDE_FLAG_JOKE_COMPLAINTS = 1 << 14; // the Settings record's
+static const int PAWN_GUIDE_FLAG_BUGS_SPENT = 1 << 15;      // the Settings record's (storage only)
 
-static void PawnGuideWrite(int state, int cursor, bool clearAccident) {
-    int g = g_Pawn.guide;
+static bool PawnBeatFlag(int f) { return (g_Pawn.beat & f) != 0; }
+
+
+
+// The record primitives, parameterised by record: the two guides
+// share every rule that touches the packed shape, so the shape
+// lives here once. clearAccident clears ACCIDENT | OWED | DONE -
+// on the Settings record the first two are reserved-zero and
+// never stand, so the one primitive serves both records exactly.
+static void PawnGuideRecWrite(int& rec, int state, int cursor, bool clearAccident) {
+    int g = rec;
     g = (g & ~PAWN_GUIDE_STATE_MASK) | (state & PAWN_GUIDE_STATE_MASK);
     g = (g & ~(PAWN_GUIDE_CURSOR_MASK << PAWN_GUIDE_CURSOR_SHIFT)) | ((cursor & PAWN_GUIDE_CURSOR_MASK) << PAWN_GUIDE_CURSOR_SHIFT);
     if (clearAccident) g &= ~(PAWN_GUIDE_FLAG_ACCIDENT | PAWN_GUIDE_FLAG_OWED | PAWN_GUIDE_FLAG_DONE);
-    g_Pawn.guide = g;
+    rec = g;
 }
+static int PawnGuideRecState(int rec) { return rec & PAWN_GUIDE_STATE_MASK; }
+static int PawnGuideRecCursor(int rec) { return (rec >> PAWN_GUIDE_CURSOR_SHIFT) & PAWN_GUIDE_CURSOR_MASK; }
 
-static int PawnGuideState() { return g_Pawn.guide & PAWN_GUIDE_STATE_MASK; }
-static int PawnGuideCursor() { return (g_Pawn.guide >> PAWN_GUIDE_CURSOR_SHIFT) & PAWN_GUIDE_CURSOR_MASK; }
+// The Settings guide's accessors keep their Phase 3 names - the
+// tour, the reactions and the rows read the Settings guide
+// through them, exactly as they read the unified guide before.
+static void PawnGuideWrite(int state, int cursor, bool clearAccident) { PawnGuideRecWrite(g_Pawn.guide, state, cursor, clearAccident); }
+static int PawnGuideState() { return PawnGuideRecState(g_Pawn.guide); }
+static int PawnGuideCursor() { return PawnGuideRecCursor(g_Pawn.guide); }
 static int PawnGuideOffer() { return (g_Pawn.guide >> PAWN_GUIDE_OFFER_SHIFT) & PAWN_GUIDE_OFFER_MASK; }
-static bool PawnGuideNaturalEver() { return (g_Pawn.guide & PAWN_GUIDE_FLAG_NATURAL) != 0; }
+static void PawnGuideSetOffer(int v) { g_Pawn.guide = (g_Pawn.guide & ~(PAWN_GUIDE_OFFER_MASK << PAWN_GUIDE_OFFER_SHIFT)) | ((v & PAWN_GUIDE_OFFER_MASK) << PAWN_GUIDE_OFFER_SHIFT); }
+// The Graphics guide's accessors, the mirror set.
+static void PawnGuideGfxWrite(int state, int cursor, bool clearAccident) { PawnGuideRecWrite(g_Pawn.guidegfx, state, cursor, clearAccident); }
+static int PawnGuideGfxState() { return PawnGuideRecState(g_Pawn.guidegfx); }
+static int PawnGuideGfxCursor() { return PawnGuideRecCursor(g_Pawn.guidegfx); }
+// D9 (Separation §6.4): the natural-history reader keeps its old
+// meaning - the complete walk was naturally completed at least
+// once - so it reads BOTH guides' NATURAL bits.
+static bool PawnGuideNaturalEver() { return (g_Pawn.guide & PAWN_GUIDE_FLAG_NATURAL) != 0 && (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_NATURAL) != 0; }
+
+// ------------------- Separation §7.1: the parking owner -------------------
+// The tour's SUSPENDED bit has exactly one guide that parked it,
+// and only that guide's closing may release it. The owner lives
+// in pawnbeat's free bits 4-5: 0 NONE (no owner - no suspension,
+// or a foreign record), 1 SETTINGS, 2 GRAPHICS, 3 PENDING (the
+// crossroads parked the tour and no guide has started yet).
+// After load, the owner changes ONLY through Park (the
+// crossroads' guide answer, with the SUSPENDED set), Bind (a
+// PENDING owner rebinds at a guide's actual start, under the
+// standing suspension), Release (a completion/End transaction
+// clears SUSPENDED and resets the owner together) and the Reset
+// full-state restore - and through no other write. The §8.4
+// migration is schema translation at load, not a fifth operation.
+static const int PAWN_BEAT_OWNER_SHIFT = 4;
+static const int PAWN_BEAT_OWNER_MASK = 0x3;
+enum { PAWN_OWNER_NONE = 0, PAWN_OWNER_SETTINGS = 1, PAWN_OWNER_GRAPHICS = 2, PAWN_OWNER_PENDING = 3 };
+static int PawnBeatOwner() { return (g_Pawn.beat >> PAWN_BEAT_OWNER_SHIFT) & PAWN_BEAT_OWNER_MASK; }
+static void PawnBeatSetOwner(int owner) { g_Pawn.beat = (g_Pawn.beat & ~(PAWN_BEAT_OWNER_MASK << PAWN_BEAT_OWNER_SHIFT)) | ((owner & PAWN_BEAT_OWNER_MASK) << PAWN_BEAT_OWNER_SHIFT); }
+// Bind: a guide actually starting takes a PENDING parking over.
+// Any other owner (SETTINGS / GRAPHICS / NONE) is untouched by a
+// start - starting the non-parking guide changes nothing about
+// the suspension (I1). Runtime mutation only; the caller folds
+// it into the start's own checked transaction.
+static void PawnGuideBindPending(int ownerOfGuide) {
+    if (PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED) && PawnBeatOwner() == PAWN_OWNER_PENDING) PawnBeatSetOwner(ownerOfGuide);
+}
+// Release: the closing guide's half of its completion/End
+// transaction. SUSPENDED clears - and the owner resets to NONE
+// in the same write - ONLY when the stored owner is this guide,
+// or under the NONE fallback (a foreign unbound suspension names
+// no parking guide, so the first closing of either guide clears
+// it). A non-matching closing leaves both bit-for-bit untouched.
+// Runtime mutation only; the caller saves.
+static void PawnGuideReleaseSuspension(int ownerOfGuide) {
+    if (!PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED)) return;
+    int owner = PawnBeatOwner();
+    if (owner == ownerOfGuide || owner == PAWN_OWNER_NONE) {
+        g_Pawn.beat &= ~PAWN_BEAT_FLAG_SUSPENDED;
+        PawnBeatSetOwner(PAWN_OWNER_NONE);
+    }
+}
 
 // Wave 2 (§9.5): the settings migration. The trigger is the
 // loaded FILE's key set, never the record's values: a file
@@ -869,6 +994,114 @@ static void PawnGuideMigrateLoaded() {
     g_Pawn.covered = 0; // every case: the covered record starts empty - a value a one-key file carried is untrusted and discarded
     g_Pawn.guideacc = 0; // every case: no disposition exists until the new walk's own advance writes one
 }
+
+// v1.98.4 (Separation §8.3/§8.4): the separation migration. Runs
+// on the legacy path only (PawnSettingsLoaded's precedence rule
+// 2), after any Wave-2 migration has normalized the record to
+// the unified format. A pure function of the loaded unified
+// record; it writes nothing itself (the migrated state persists
+// at the next ordinary save). The unified record splits by home
+// page: Settings stops {0-5, 11-13} become S0-S8, Graphics stops
+// {6-10} become G0-G4 - the covered split, the cursor mapping and
+// the joke-flag transplants all follow that one split. It never
+// touches pawntour or pawnstats, and touches pawnbeat ONLY for
+// §8.4's parking-owner binding (owner bits, only when SUSPENDED
+// stands).
+static void PawnGuideSeparateLoaded() {
+    int state = PawnGuideState();
+    int cursor = PawnGuideCursor();
+    int flags = g_Pawn.guide;
+    int offer = PawnGuideOffer();
+    bool natural = (flags & PAWN_GUIDE_FLAG_NATURAL) != 0;
+    // Covered split (all cases): Settings takes unified bits
+    // {0,1,2,3,4,5,11,12,13} -> positions {0..8}; Graphics takes
+    // {6,7,8,9,10} -> {0..4}. The parse held the loaded value at
+    // full unified width (0x3FFF) for exactly this read.
+    int uni = g_Pawn.covered;
+    int sCov = 0, gCov = 0;
+    static const int kSCovFrom[9] = { 0, 1, 2, 3, 4, 5, 11, 12, 13 };
+    for (int i = 0; i < 9; i++) if (uni & (1 << kSCovFrom[i])) sCov |= (1 << i);
+    for (int i = 0; i < 5; i++) if (uni & (1 << (6 + i))) gCov |= (1 << i);
+    // D6 (as amended): ACCIDENT is legitimate history at ANY
+    // cursor and is preserved always; only the genuinely stale
+    // residue normalizes - with the unified cursor BEYOND stop 7,
+    // a standing OWED or a nonzero guideacc is residue stop 7's
+    // completion should have cleared. At cursor 7 itself (M5)
+    // nothing is normalized: the in-flight combination
+    // transplants intact.
+    int accident = flags & PAWN_GUIDE_FLAG_ACCIDENT;
+    int owed = flags & PAWN_GUIDE_FLAG_OWED;
+    if (cursor > 7) { owed = 0; g_Pawn.guideacc = 0; }
+    // The state/cursor mapping (M1-M8). A guide that does not
+    // receive the state takes state 0 with its mapped covered
+    // standing as history.
+    int sState = 0, sCursor = 0, gState = 0, gCursor = 0;
+    bool sDone = false; // DONE transplants verbatim in the two cursor-14 closing shapes only (M7/M8) - the closing mark is its only honest writer
+    if (state == 2) {
+        // M1 - unified Completed: both guides Completed, cursors
+        // past-end. (NATURAL lands per D7 below, never from the
+        // state alone.)
+        sState = 2; sCursor = 9; gState = 2; gCursor = 5;
+    } else if (state == 1 && cursor == 14) {
+        // M7 - the closing mark: the Settings guide receives the
+        // closing state at ITS past-end cursor, DONE standing;
+        // the Graphics guide takes state 0 with its mapped
+        // covered, NOT Completed.
+        sState = 1; sCursor = 9; sDone = (flags & PAWN_GUIDE_FLAG_DONE) != 0;
+    } else if (state == 3 && cursor == 14) {
+        // M8 - the closing mark, ended before completion: M7's
+        // shape at state 3.
+        sState = 3; sCursor = 9; sDone = (flags & PAWN_GUIDE_FLAG_DONE) != 0;
+    } else if (cursor <= 5) {
+        // M2 (state 1) / M6 (state 3): the pending stop is a
+        // Settings stop - the Settings guide takes the state at
+        // the same cursor.
+        if (state == 1 || state == 3) { sState = state; sCursor = cursor; }
+    } else if (cursor <= 10) {
+        // M3/M5 (state 1) / M6 (state 3): a Graphics stop - the
+        // Graphics guide takes the state at cursor - 6.
+        if (state == 1 || state == 3) { gState = state; gCursor = cursor - 6; }
+    } else {
+        // M4 (state 1) / M6 (state 3): a Settings closing stop -
+        // the Settings guide takes the state at cursor - 5.
+        if (state == 1 || state == 3) { sState = state; sCursor = cursor - 5; }
+    }
+    // Assemble the two records. The offer stays in the Settings
+    // record (its home, §5/§6.1); the Settings jokes and
+    // BUGS_SPENT stay with it; the accident pair and the budget
+    // joke move to the Graphics record with their bit numbers
+    // kept (§6.1/§6.2). D7 (generalized): a standing legacy
+    // NATURAL sets NATURAL on BOTH records, in every case.
+    int sRec = (sState & PAWN_GUIDE_STATE_MASK) | ((sCursor & PAWN_GUIDE_CURSOR_MASK) << PAWN_GUIDE_CURSOR_SHIFT)
+             | ((offer & PAWN_GUIDE_OFFER_MASK) << PAWN_GUIDE_OFFER_SHIFT)
+             | (flags & (PAWN_GUIDE_FLAG_JOKE_BUBBLE | PAWN_GUIDE_FLAG_JOKE_COMPLAINTS | PAWN_GUIDE_FLAG_BUGS_SPENT))
+             | (sDone ? PAWN_GUIDE_FLAG_DONE : 0)
+             | (natural ? PAWN_GUIDE_FLAG_NATURAL : 0);
+    int gRec = (gState & PAWN_GUIDE_STATE_MASK) | ((gCursor & PAWN_GUIDE_CURSOR_MASK) << PAWN_GUIDE_CURSOR_SHIFT)
+             | accident | owed
+             | (flags & PAWN_GUIDE_FLAG_JOKE_BUDGET)
+             | (natural ? PAWN_GUIDE_FLAG_NATURAL : 0);
+    g_Pawn.guide = sRec;
+    g_Pawn.guidegfx = gRec;
+    g_Pawn.covered = sCov;
+    g_Pawn.coveredgfx = gCov;
+    // §8.4's parking-owner binding: for EVERY SUSPENDED-standing
+    // legacy record, by the unified record's state and offer.
+    // State 1 binds the guide that receives the In-Progress
+    // state; state 0 binds PENDING (the crossroads parked and
+    // nothing started - at offer 0, 2 or 3 alike); state 0 at
+    // offer 1 and states 2/3 are the named FOREIGN combinations
+    // and bind NONE (§7.1's fallback governs them). A record with
+    // SUSPENDED clear takes NONE trivially.
+    if (PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED)) {
+        int owner = PAWN_OWNER_NONE;
+        if (state == 1) owner = (gState == 1) ? PAWN_OWNER_GRAPHICS : PAWN_OWNER_SETTINGS;
+        else if (state == 0 && offer != 1) owner = PAWN_OWNER_PENDING;
+        PawnBeatSetOwner(owner);
+    } else {
+        PawnBeatSetOwner(PAWN_OWNER_NONE);
+    }
+}
 static bool PawnTourNaturalEver() { return (g_Pawn.beat & PAWN_BEAT_FLAG_NATURAL) != 0; }
 
 // ------------------- Stage 3: the day stamp (pawnstats) -------------------
@@ -903,7 +1136,7 @@ static int PawnTodayStamp() {
 }
 
 static int PawnBeatCursor() { return g_Pawn.beat & PAWN_BEAT_CURSOR_MASK; }
-static bool PawnBeatFlag(int f) { return (g_Pawn.beat & f) != 0; }
+
 static const char* PawnBeatLineId(int cursor) {
     switch (cursor) {
         case 0: return "tut_start_game";
@@ -912,6 +1145,134 @@ static const char* PawnBeatLineId(int cursor) {
         case 4: return "tut_hint";
     }
     return nullptr; // beat 2's line depends on the accident's direction; cursor 5 is tut_done, owned by the completion path
+}
+
+// ------------------- v1.98.4: the status mechanism (Separation §10) -------------------
+// The status line stops being a string that sites write and
+// forget (the old menuStatus global, whose reset-done string
+// stood on every page indefinitely - the owner's re-play catch).
+// It is a small mechanism with one invariant: NO STORED STATUS
+// CAN OUTLIVE ITS MOMENT - a transient dies by the clock or by a
+// page change; a condition lives exactly as long as its state
+// lives, because it is never stored at all.
+//
+// (a) TRANSIENTS: every post goes through PawnStatusPost, which
+// stamps the text with the current tick clock and the current
+// page-visit generation. A transient expires 6000 ms after its
+// post (D5 - a chosen readability interval; the longest transient
+// in the census is 105 characters), centrally, in PawnTick. Any
+// change of page identity DELETES the transient immediately and
+// bumps the generation - page identity is the top-level ui value
+// PLUS, inside UI_MENU, the menu sub-page (menuPage), so a Main
+// <-> New Game change is a page change. The view helper honours
+// only a transient stamped with the current generation, so a
+// status cleared by leaving cannot reappear on return even if
+// some path failed to delete it. A DEFERRED post (the music
+// machinery's landing-time reports, audio.cpp) stamps at LANDING
+// with the then-current generation - the generation rule retires
+// posts made before a change, never posts that arrive after it.
+// (b) CONDITIONS: two statuses state a standing condition and are
+// never stored - the status-view helper derives them from live
+// state: the reset-arm confirm (its window stands AND the
+// current page is Settings) and the tour-paused note (selected
+// by the §10.1b matrix below). A standing condition draws
+// INSTEAD of any live transient (the transient's clock runs
+// regardless); the reset-arm condition outranks the paused note.
+// (c) DISMISS: several baseline clears fire on the SAME page, at
+// the moment of a success - expiry and the page rule cannot
+// reproduce them, so the mechanism carries the two explicit
+// operations of §10.1c: an unconditional dismiss, and a
+// dismiss-if-own (the baseline's exact-string own-note
+// discipline).
+// (d) THE SEAM IS TOTAL: no direct assignment to a status string
+// remains outside this section, and no read outside the view
+// helper - the build report proves both by grep sweep.
+static const int PAWN_STATUS_TRANSIENT_MS = 6000; // D5
+static string g_StatusText;          // the live transient's text ("" = none stored)
+static int g_StatusPostMs = 0;       // the tick clock at its post
+static int g_StatusPostGen = -1;     // the page-visit generation at its post
+static int g_StatusGeneration = 0;   // bumped at every page-identity change
+static int g_StatusPageUi = -1;      // the page identity the generation belongs to (ui ...)
+static int g_StatusPageMenu = -1;    // ... plus menuPage inside UI_MENU (-1 elsewhere)
+
+static int PawnStatusMenuPart() { return ui == UI_MENU ? (int)menuPage : -1; }
+
+void PawnStatusPost(const char* text) {
+    if (!text) return;
+    g_StatusText = text; // a post of the same string is a fresh post: the stamp refreshes
+    g_StatusPostMs = g_LastTickMs;
+    g_StatusPostGen = g_StatusGeneration;
+}
+void PawnStatusDismiss() { g_StatusText.clear(); }
+void PawnStatusDismissIf(const char* own) { if (own && g_StatusText == own) g_StatusText.clear(); }
+
+// The tour-paused condition's text (§10.1b's matrix, stated
+// completely there - this selection implements it cell for
+// cell): the condition is tour == 1 && (SUSPENDED || the
+// Settings guide is In Progress || the Graphics guide is In
+// Progress). Nine strings; the baseline paused string is retired
+// - no cell selects it. Rows: owner SETTINGS + Settings running
+// (rows 1-2) -> (i-S); owner SETTINGS + Settings not running
+// (rows 3-4, foreign) -> (iv-S); owner GRAPHICS mirrors (rows
+// 5-6 -> (i-G), rows 7-8 foreign -> (iv-G)); owner PENDING +
+// nothing running splits on the offer (row 9 -> (iii-a), rows
+// 10-11 -> (iii-b)); owner PENDING + a guide running (row 12,
+// foreign) -> (iv-P); owner NONE + SUSPENDED + nothing running
+// (row 13, foreign) -> (iv); owner NONE + a guide running -
+// SUSPENDED standing (row 14, foreign) or clear (row 15, the
+// residual wait) -> (ii). Carry item P2-3's helper half: with
+// SUSPENDED clear the owner is read as NONE whatever bits stand
+// (load normalizes them too), so the helper is total over any
+// record that can load.
+static const char* PawnStatusPausedText() {
+    if (g_Pawn.tour != 1) return nullptr;
+    bool susp = PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED);
+    bool sIP = PawnGuideState() == 1;
+    bool gIP = PawnGuideGfxState() == 1;
+    if (!susp && !sIP && !gIP) return nullptr; // row 16: the condition itself is false
+    int owner = susp ? PawnBeatOwner() : PAWN_OWNER_NONE;
+    if (owner == PAWN_OWNER_SETTINGS) return sIP ? "the tour is parked for the Settings guide - finish or end that guide first"   // (i-S)
+                                                  : "the tour is parked for the Settings guide - start that guide and finish or end it"; // (iv-S)
+    if (owner == PAWN_OWNER_GRAPHICS) return gIP ? "the tour is parked for the Graphics guide - finish or end that guide first"   // (i-G)
+                                                  : "the tour is parked for the Graphics guide - start that guide and finish or end it"; // (iv-G)
+    if (owner == PAWN_OWNER_PENDING) {
+        if (sIP || gIP) return "the tour is paused - the running guide has not taken it over; when it stops, start a guide from its own row - if his question is still unanswered, answer it first"; // (iv-P)
+        return PawnGuideOffer() == 0 ? "the tour is paused - it waits on the Guider's question on the Settings page"  // (iii-a)
+                                     : "the tour is paused - it waits on you to start a guide from its own row";          // (iii-b) - offer 1 lands here too (row 11): a resolved offer waits on the row start that Binds
+    }
+    // owner NONE: a guide running draws the residual (ii) -
+    // SUSPENDED standing (row 14) or clear (row 15) alike; with
+    // nothing running, SUSPENDED stands by elimination (the
+    // condition check above), and the generic (iv) is its text
+    // (row 13).
+    if (sIP || gIP) return "the tour is paused - it resumes when no guide is in progress"; // (ii)
+    return "the tour is paused - it resumes once a guide has been started and finished or ended"; // (iv)
+}
+
+// The one status-view helper: every reader - the five draw sites
+// and DrawControls' plate geometry alike - goes through here, so
+// layout and text can never disagree about whether a status
+// stands.
+const char* PawnStatusView() {
+    if (g_ResetConfirmUntilMs != 0) return "reset the Guider? activate again to confirm"; // the reset-arm condition outranks the paused note: it carries a live action window (the brief defines the condition as the variable itself standing; the tick's state lapse - off the Settings page or past the window - is what clears it, not the read)
+    if (const char* paused = PawnStatusPausedText()) return paused;
+    if (!g_StatusText.empty() && g_StatusPostGen == g_StatusGeneration) return g_StatusText.c_str();
+    return "";
+}
+
+// The mechanism's tick half, in PawnTick - the exact home of the
+// two per-string policing blocks it replaces: page-identity
+// changes delete the transient and bump the generation; the
+// 6000 ms expiry deletes it by the clock.
+static void PawnStatusTick(int nowMs) {
+    int mp = PawnStatusMenuPart();
+    if (g_StatusPageUi != (int)ui || g_StatusPageMenu != mp) {
+        g_StatusPageUi = (int)ui;
+        g_StatusPageMenu = mp;
+        g_StatusGeneration++;
+        g_StatusText.clear(); // a page change deletes the transient immediately - a deletion, not a hiding
+    }
+    if (!g_StatusText.empty() && nowMs - g_StatusPostMs >= PAWN_STATUS_TRANSIENT_MS) g_StatusText.clear();
 }
 
 // session runtime - never persisted directly; the persisted
@@ -957,9 +1318,8 @@ static bool g_TutDonePresented = false; // tut_done has been presented since the
 static bool g_TutDoneHandled = false;  // the completion transaction's final step has run (or the tour moved on without it)
 static bool g_TourRowEndArmed = false; // the Settings tour row currently presents End tour instead of Resume
 static bool g_TutEndedOwed = false; // §5.4 (v1.97.0): tut_ended is owed presentation - runtime-only, visit-scoped: set by the tour row's End-tour completion (never while suspended), presented by the family service on Settings, dropped unpresented at family exit, cleared by PawnSilence
-static bool g_GuideRowEndArmed = false; // the same presentation flip on the guide row (Phase 3)
-static bool g_GuideOfferUp = false;     // the guide's offer question is currently presented on a family page (Phase 3; the offer itself is Stage 2's service)
-static bool g_WasInFamily = false;      // the previous tick's page was inside the Settings/Graphics family
+static bool g_WasInFamily = false;
+static int g_PrevFamilyPage = 0;        // the family page the previous tick stood on (0 = outside the family) - the §3.3 coordinator's hop edge reads it      // the previous tick's page was inside the Settings/Graphics family
 static int g_FamilyVisit = 0;           // counts family visits (a continuous family presence); Stage 3's focus budgets key off it
 static int g_Visit = 0;                 // increments on each arrival at the Main page (declared here: Stage 3's music note, above the presence section, keys a budget off it)
 static bool g_WasOnMain = false;        // the previous tick ended on the Main page (declared here with g_Visit: the music note reads it to tell a pending arrival from a settled visit - Stage 3 fix round)
@@ -1488,73 +1848,60 @@ void PawnNoteHintDisplayed() {
     g_TutDoneHandled = false;
 }
 
-// ----------------------------- the Settings guide (Phase 3) -----------------------------
-// The tour's sibling: a focus-driven walk of the Settings and
-// Graphics pages. The persisted model is pawnguide (its packing
-// sits beside pawnbeat's above); the chapters are comments keyed
-// to semantic TARGETS - the player's focus, reported through
-// PawnNoteSettingsFocus by every path that can set a family
-// page's selection, is the only trigger, and chapter k speaks
-// when the focus first lands on chapter k's target while k is
-// the pending chapter. There is no next button and no forced
-// order of VISITING: the cursor is the order, and a chapter
-// whose page the player is not on simply waits. Dismissal of a
-// chapter line is its completion, behind the same checked-save
-// discipline as the tour's beats; jokes are one-shots whose
-// flags are set at presentation and persisted by the next
-// checked save (the tour's accepted one-shot pattern).
+// ----------------------------- the two guides (Phase 3; separated v1.98.4) -----------------------------
+// The tour's siblings: TWO focus-driven walks, one per family
+// page (Separation §3). The Settings guide walks the Settings
+// page's rows (stops S0-S8); the Graphics guide walks the
+// Graphics page's rows (G0-G4). Each guide's persisted model is
+// its own packed record (pawnguide / pawnguidegfx - the packing
+// sits beside pawnbeat's above); the stops are comments keyed to
+// rows - a stop speaks when its page is up, completes by its
+// kind's rule (a verified change on its own row for TRY stops,
+// its line's dismissal for COMMENT stops), and the two guides
+// share nothing but the one dialogue stage, arbitrated by the
+// §3.3 coordinator in the tick. Starting, running, completing,
+// ending or replaying one guide writes NO field of the other's
+// record, covered record, or runtime (invariant I1); both may
+// stand In progress at once (I2); neither service reads the
+// other's state to gate its own presentations (I4 - the only
+// both-guides readers are the tour's arbitration, the closing
+// recommendation, and the coordinator, §3.3/§7.3/§9).
 //
 // The show machine mirrors PawnTourService's: it watches the
 // line it has up for dismissal, processes the dismissal, then
 // presents whatever the state calls for - dismissal processing
 // BEFORE new presentations in the same tick, and only ever into
 // a free stage. Leaving the family suspends a show where it
-// stands (the tick's family edge stops its line): a line cut
+// stands (the coordinator banks its hold): a line cut
 // mid-delivery is re-spoken on return, a completed one is
 // restored as a finished bubble - the no-repeat rule, on the
 // family pages. The offer's dismissal processing is the one
 // exception to page-binding: it runs on whichever family page
-// the service next ticks on, because a dismissed question must
-// record its suppression even if the player has already moved.
-// Every other show's dismissal processing is home-bound like
-// its presentation (fix round 3): a dismissal taken on the
+// the Settings guide's shadow pass ticks on, because a dismissed
+// question must record its suppression even if the player has
+// already moved. Every other show's dismissal processing is
+// home-bound like its presentation: a dismissal taken on the
 // home page but not yet processed waits there, unprocessed,
 // until the player returns to that page.
-enum { GSHOW_NONE = 0, GSHOW_OFFER, GSHOW_LATER, GSHOW_JOKE, GSHOW_CHAPTER, GSHOW_POTATO, GSHOW_DONE, GSHOW_DONE_JOKE, GSHOW_ASK, GSHOW_BACK, GSHOW_RESET_TRIED };
-static int g_GuideShow = GSHOW_NONE;          // what the guide currently has on screen
-static const char* g_GuideShowId = nullptr;   // its line id - a dismissal is matched against the live dialogue
-static bool g_GuideShowSeen = false;          // the shown line was observed active; its disappearance is a dismissal
-static int g_GuideShowChapter = -1;           // the stop a GSHOW_CHAPTER line was presented for (Wave 2: stops, not chapters - the identifier keeps its name)
-static bool g_GuideSuspended = false;         // the show was up when the player left the family; it resumes on return
-static bool g_GuideSuspendedMid = false;      // ... and its line was still delivering (re-speak, not reshow)
-static int g_GuideFocusPage = 0;              // the last family focus note: page (UI_SETTINGS / UI_GRAPHICS) ...
-static int g_GuideFocusRow = -1;              // ... and its raw row (the walk judges stops by page + row directly)
-static bool g_GuideLaterOwed = false;         // guide_later is owed presentation (the Later answer's acknowledgement)
-static bool g_GuidePotatoOwed = false;        // the potato line is owed (the quality accident's second half)
-static bool g_GuideBudgetJokeOwed = false;    // the budget joke is owed presentation (v1.98.2: stop 6 COMPLETED with its one-shot flag unset - the joke rides the completion, ahead of stop 7)
-static bool g_GuideResetTriedOwed = false;    // stop 11's tried line is owed presentation (v1.98.2: the guided press landed at an unfit layout)
-static bool g_GuideAccidentTried = false;     // the quality accident was performed, failed, or forestalled for this run of stop 7
-static bool g_GuideAccidentLineDone = false;  // stop 7's line was delivered and dismissed with the accident standing: the stop now waits for the potato line's own dismissal and must not re-present its line
-static bool g_GuiderAskPresented = false;     // stop 13's second line (walk_guider_ask) has been presented in this run - the walk_guider_back reaction arms off it (§8.3)
-static bool g_GuiderAskOwed = false;          // walk_guider_ask is owed presentation (guide_offswitch was dismissed; the ask could not present at that tick)
-static bool g_GuiderBackOwed = false;         // the walk_guider_back reaction is armed and unpresented (§8.3): runtime-only, visit-independent; spent only by its presentation, dropped at its named exits
+enum { GSHOW_NONE = 0, GSHOW_OFFER, GSHOW_LATER, GSHOW_JOKE, GSHOW_CHAPTER, GSHOW_POTATO, GSHOW_DONE, GSHOW_DONE_JOKE, GSHOW_ASK, GSHOW_BACK, GSHOW_RESET_TRIED, GSHOW_RECOMMEND };
 
 // Wave 2 (§8.5): the switch-off interruption record. Captured as
 // the FIRST destructive-state operation of PawnSilence() - before
 // the silence path's own stops - so nothing the switch-off is
 // about to destroy is lost. Runtime-only, never persisted. It
 // holds up to three INDEPENDENT components, each consumed at its
-// own handoff in PawnGuideService's return order and at no other
-// moment: the interrupted SHOW (with its four-state delivery
-// field), the adopted PENDING RESTORATION, and the adopted
-// OWED-ACKNOWLEDGEMENT flag. A later switch-off re-captures per
-// component: a component the new silence actually interrupted
-// replaces its slot; a component it did not touch is retained
-// verbatim. The record clears only at its named call sites (its
-// own service once fully served, Reset's runtime clear, the
-// guide row's End, a fresh guide start, guide completion) -
-// never inside PawnGuideStopPresentation(), which End and Reset
-// also call.
+// own handoff in the owning guide's service return order and at
+// no other moment: the interrupted SHOW (with its four-state
+// delivery field), the adopted PENDING RESTORATION, and (the
+// Settings guide's) the adopted OWED-ACKNOWLEDGEMENT flag. A
+// later switch-off re-captures per component: a component the new
+// silence actually interrupted replaces its slot; a component it
+// did not touch is retained verbatim. The record clears only at
+// its named call sites (its own service once fully served,
+// Reset's runtime clear, the guide row's End, a fresh guide
+// start, guide completion) - never inside
+// PawnGuideStopPresentation(), which End and Reset also call.
+// Per-guide since v1.98.4: each guide carries its OWN record.
 enum { GINT_DELIVERY_NONE = 0, GINT_DELIVERY_MID, GINT_DELIVERY_COMPLETED, GINT_DELIVERY_SUSPENDED, GINT_DELIVERY_DISMISSED };
 struct PawnGuideInterrupt {
     bool active = false;             // the record stands (at least one component held)
@@ -1568,184 +1915,212 @@ struct PawnGuideInterrupt {
     int restoreKind = GSHOW_NONE;
     const char* restoreId = nullptr;
     int restoreStop = -1;
-    bool hasLater = false;           // the owed-acknowledgement component
+    bool hasLater = false;           // the owed-acknowledgement component (the Settings guide's)
 };
-static PawnGuideInterrupt g_GuideInterrupt;
-static void PawnGuideClearInterrupt() { g_GuideInterrupt = PawnGuideInterrupt(); }
-static void PawnGuideInterruptSyncActive() { g_GuideInterrupt.active = g_GuideInterrupt.hasShow || g_GuideInterrupt.hasRestore || g_GuideInterrupt.hasLater; }
 
-// §6.4.8 (v1.97.0): the pending restoration. A dismissal-seam reshow
-// that fails - the §6.4.7 fit gate's refusal, or the reshow itself
-// returning false - arms this record from the dismissed show's
-// (kind, id, chapter) instead of dropping the show (the dismissal
-// processing has already run PawnGuideClearShow() at that seam, so
-// nothing else retains it). RUNTIME-ONLY, never persisted: the
-// failure being recovered from is a save failure, and recovery
-// state that itself needs a checked write cannot be armed at the
-// moment checked writes are failing. PawnGuideService retries it
-// in the show's own position, ahead of the presentations cascade;
-// while it stands the cascade does not run and family reactions
-// are refused (§6.4.7). Cleared by PawnGuideStopPresentation()
-// and PawnGuideRuntimeReset() - NOT by PawnGuideClearShow(),
-// which the dismissal seam itself calls before the reshow attempt
-// that may arm it - and not by leaving the family.
-static bool g_GuidePendingRestore = false;    // a dismissed show's completed line is owed re-presentation
-static int g_GuidePendingKind = GSHOW_NONE;   // ... its kind
-static const char* g_GuidePendingId = nullptr; // ... its line id
-static int g_GuidePendingChapter = -1;        // ... and its chapter (GSHOW_CHAPTER only)
-static void PawnGuideArmPendingRestore(int kind, const char* id, int chapter) {
-    g_GuidePendingRestore = true; g_GuidePendingKind = kind; g_GuidePendingId = id; g_GuidePendingChapter = chapter;
+// One guide's whole session runtime. The semantics are per
+// guide; the fields a guide does not own simply never move for
+// it (the Settings guide has no potato; the Graphics guide has
+// no ask). Runtime-only: a restart before the cursor advances
+// loses the per-stop flags and the stop's line presents again.
+struct PawnGuideRt {
+    int show = GSHOW_NONE;           // what this guide currently has on screen
+    const char* showId = nullptr;    // its line id - a dismissal is matched against the live dialogue
+    bool showSeen = false;           // the shown line was observed active; its disappearance is a dismissal
+    int showStop = -1;               // the stop a GSHOW_CHAPTER line was presented for (this guide's own index)
+    bool suspended = false;          // the show was up when the player left its page; it resumes on return
+    bool suspendedMid = false;       // ... and its line was still delivering (re-speak, not reshow)
+    PawnGuideInterrupt interrupt;    // the §8.5 switch-off record
+    // §6.4.8's pending restoration: a dismissal-seam reshow that
+    // fails arms this record from the dismissed show's (kind, id,
+    // stop) instead of dropping the show. RUNTIME-ONLY, never
+    // persisted. Retried by the service in the show's own
+    // position, ahead of the presentations cascade; while it
+    // stands the cascade does not run and family reactions are
+    // refused (§6.4.7). Cleared by PawnGuideStopPresentation()
+    // and the runtime reset - NOT by PawnGuideClearShow().
+    bool pendingRestore = false;
+    int pendingKind = GSHOW_NONE;
+    const char* pendingId = nullptr;
+    int pendingStop = -1;
+    // The per-stop runtime (the B1 pattern): presented (the
+    // stop's line has been presented in this run), latched (a
+    // qualifying change landed while the stop was PENDING - the
+    // stop may complete once its line has delivered; the advance
+    // retries while this stands), dismissed (the line was shown
+    // and dismissed - not re-presented while the dismissal
+    // stands), and the carry-on hold budget (v1.98.3 fix rounds
+    // 1-2: a REMAINING presented-time budget, banked at every
+    // interruption seam - the line must be PRESENTED for its
+    // typing time in total before a banked latch retires it).
+    // Sized to the larger guide; only the first stopCount
+    // entries are live for a guide.
+    bool stopPresented[9] = {};
+    bool stopLatched[9] = {};
+    bool stopDismissed[9] = {};
+    int stopHoldLeftMs[9] = {};      // presented ms the carry-on still owes the stop's line; 0 = no hold stands
+    int stopHoldStampMs[9] = {};     // when the current presented stretch began
+    bool stopHoldTicking[9] = {};    // a presented stretch is accumulating against the budget
+    bool rowEndArmed = false;        // this guide's row currently presents End guide instead of Resume
+    // The Settings guide's own owed/session flags.
+    bool offerUp = false;            // the offer question is currently presented on a family page
+    bool laterOwed = false;          // guide_later is owed presentation (the Later answer's acknowledgement)
+    bool askPresented = false;       // S8's second line (walk_guider_ask) has been presented in this run - the walk_guider_back reaction arms off it (§8.3)
+    bool askOwed = false;            // walk_guider_ask is owed presentation
+    bool backOwed = false;           // the walk_guider_back reaction is armed and unpresented (§8.3): runtime-only, visit-independent; spent only by its presentation, dropped at its named exits
+    bool resetTriedOwed = false;     // S6's tried line is owed presentation (the guided press landed at an unfit layout)
+    // The Graphics guide's own owed/session flags.
+    bool potatoOwed = false;         // the potato line is owed (the quality accident's second half)
+    bool budgetJokeOwed = false;     // the budget joke is owed presentation (G0 COMPLETED with its one-shot flag unset - the joke rides the completion, ahead of G1)
+    bool accidentTried = false;      // the quality accident was performed, failed, or forestalled for this run of G1
+    bool accidentLineDone = false;   // G1's line was delivered and dismissed with the accident standing: the stop now waits for the potato line's own dismissal and must not re-present its line
+    bool doneSpoken = false;         // the Graphics closing: guide_done_gfx has had its fresh delivery in this closing sequence (the Settings guide speaks its done line from the ask's dismissal processing instead, and never reads this)
+};
+static PawnGuideRt g_GuideRtS;       // the Settings guide's runtime
+static PawnGuideRt g_GuideRtG;       // the Graphics guide's runtime
+static int g_GuideFocusPage = 0;     // the last family focus note: page (UI_SETTINGS / UI_GRAPHICS) ...
+static int g_GuideFocusRow = -1;     // ... and its raw row (family-level: the reactions read it, not the walks)
+
+static void PawnGuideClearInterrupt(PawnGuideRt& R) { R.interrupt = PawnGuideInterrupt(); }
+static void PawnGuideInterruptSyncActive(PawnGuideRt& R) { R.interrupt.active = R.interrupt.hasShow || R.interrupt.hasRestore || R.interrupt.hasLater; }
+static void PawnGuideArmPendingRestore(PawnGuideRt& R, int kind, const char* id, int stop) {
+    R.pendingRestore = true; R.pendingKind = kind; R.pendingId = id; R.pendingStop = stop;
 }
-static void PawnGuideClearPendingRestore() {
-    g_GuidePendingRestore = false; g_GuidePendingKind = GSHOW_NONE; g_GuidePendingId = nullptr; g_GuidePendingChapter = -1;
+static void PawnGuideClearPendingRestore(PawnGuideRt& R) {
+    R.pendingRestore = false; R.pendingKind = GSHOW_NONE; R.pendingId = nullptr; R.pendingStop = -1;
 }
 
-// Wave 2 (§5.1): the walk's stop table - fourteen stops, one per
-// ROW, in visit order. A stop's line explains its row; a TRY stop
-// completes when a verified change lands on its own row after its
-// line has been presented (the change itself carries the walk on:
-// the line retires by itself, no dismissal between explaining and
-// trying); a COMMENT stop completes on its line's dismissal; stop
-// 7 is the accident's own machinery (§9); stop 13 is the Guider
-// beat's two-line close (§8). A pending stop presents on the
-// guide's own initiative when its home page is up (v1.98.1: no
-// focus is consulted - the walk leads). The cursor is the NEXT pending
-// stop; past-the-end is 14 (the 4-bit field's headroom, no
-// packing change). Settings row 9 (the guide's own row) is not a
-// stop - the walk ends where it began, and the row that starts,
-// resumes and ends it is the frame, not a station.
+// Separation §3.1: the stop tables - grouping changes, nothing
+// else. No stop changes its line, its row, or its relative
+// order; the unified table splits by home page. A stop's line
+// explains its row; a TRY stop completes when a verified change
+// lands on its own row after its line has been presented (the
+// change itself carries the walk on: the line retires by
+// itself, no dismissal between explaining and trying); a COMMENT
+// stop completes on its line's dismissal; G1 is the accident's
+// own machinery; S8 is the Guider beat's two-line close. A
+// pending stop presents on its guide's own initiative when its
+// home page is up (v1.98.1: no focus is consulted - the guide
+// leads). The cursor is the NEXT pending stop; past-the-end is
+// the guide's own stop count. A guide's own row is not a stop -
+// the walk ends where it began, and the row that starts, resumes
+// and ends it is the frame, not a station.
 enum { STOP_TRY = 0, STOP_COMMENT, STOP_ACCIDENT };
 struct PawnStopDef { const char* lineId; int page; int row; int kind; };
-static const PawnStopDef kPawnStops[14] = {
-    { "walk_music",         UI_SETTINGS, 0, STOP_TRY },      // 0: Music volume
-    { "walk_effects",       UI_SETTINGS, 1, STOP_TRY },      // 1: Effects volume
-    { "walk_camera",        UI_SETTINGS, 2, STOP_TRY },      // 2: Camera speed
-    { "walk_scene",         UI_SETTINGS, 3, STOP_TRY },      // 3: Scene (variant walk_scene_again when the tour already earned it - §7.3)
-    { "walk_theme",         UI_SETTINGS, 4, STOP_TRY },      // 4: Board theme
-    { "guide_uianim",       UI_SETTINGS, 5, STOP_TRY },      // 5: UI animations (the baseline's line, unedited)
-    { "guide_preset",       UI_GRAPHICS, 0, STOP_TRY },      // 6: Preset - the Graphics act opens here
-    { "guide_quality",      UI_GRAPHICS, 3, STOP_ACCIDENT }, // 7: Scene detail - the accident's stop (§9)
-    { "guide_looks",        UI_GRAPHICS, 10, STOP_TRY },     // 8: Renderer (the two Looks)
-    { "walk_shadows_piece", UI_GRAPHICS, 1, STOP_TRY },      // 9: Piece shadows
-    { "walk_shadows_scene", UI_GRAPHICS, 2, STOP_TRY },      // 10: Scene shadows
-    { "walk_reset",         UI_SETTINGS, 7, STOP_COMMENT },  // 11: the Reset row - the safe try-press stop (v1.98.2): a guided press lands walk_reset_tried instead of a reset; a plain dismissal still completes it
-    { "walk_tour_row",      UI_SETTINGS, 8, STOP_COMMENT },  // 12: his tour row
-    { "guide_offswitch",    UI_SETTINGS, 6, STOP_COMMENT },  // 13: his own On/Off switch - the two-line beat (§8); completes only through walk_guider_ask's dismissal
+static const PawnStopDef kPawnStopsS[9] = {
+    { "walk_music",         UI_SETTINGS, 0, STOP_TRY },      // S0: Music volume (was stop 0)
+    { "walk_effects",       UI_SETTINGS, 1, STOP_TRY },      // S1: Effects volume (was stop 1)
+    { "walk_camera",        UI_SETTINGS, 2, STOP_TRY },      // S2: Camera speed (was stop 2)
+    { "walk_scene",         UI_SETTINGS, 3, STOP_TRY },      // S3: Scene (was stop 3; variant walk_scene_again when the tour already earned it)
+    { "walk_theme",         UI_SETTINGS, 4, STOP_TRY },      // S4: Board theme (was stop 4)
+    { "guide_uianim",       UI_SETTINGS, 5, STOP_TRY },      // S5: UI animations (was stop 5)
+    { "walk_reset",         UI_SETTINGS, 7, STOP_COMMENT },  // S6: the Reset row (was stop 11) - the safe try-press stop: a guided press lands walk_reset_tried instead of a reset; a plain dismissal still completes it
+    { "walk_tour_row",      UI_SETTINGS, 8, STOP_COMMENT },  // S7: his tour row (was stop 12)
+    { "guide_offswitch",    UI_SETTINGS, 6, STOP_COMMENT },  // S8: his own On/Off switch (was stop 13) - the two-line beat; completes only through walk_guider_ask's dismissal
 };
-static const char* PawnGuideStopLineId(int stop) {
-    if (stop == 3 && (g_Pawn.covered & (1 << 3))) return "walk_scene_again"; // §7.3: the covered record chooses the scene stop's variant; the bit is stable while stop 3 pends (tour and walk never run at once)
-    return kPawnStops[stop].lineId;
+static const PawnStopDef kPawnStopsG[5] = {
+    { "guide_preset",       UI_GRAPHICS, 0, STOP_TRY },      // G0: Preset (was stop 6) - the Graphics guide opens here
+    { "guide_quality",      UI_GRAPHICS, 3, STOP_ACCIDENT }, // G1: Scene detail (was stop 7) - the accident's stop
+    { "guide_looks",        UI_GRAPHICS, 10, STOP_TRY },     // G2: Renderer (was stop 8)
+    { "walk_shadows_piece", UI_GRAPHICS, 1, STOP_TRY },      // G3: Piece shadows (was stop 9)
+    { "walk_shadows_scene", UI_GRAPHICS, 2, STOP_TRY },      // G4: Scene shadows (was stop 10)
+};
+
+// A guide's static description: everything the shared machinery
+// needs to run either guide without knowing which it is holding.
+struct PawnGuideDef {
+    int homePage;         // UI_SETTINGS / UI_GRAPHICS - every show of this guide homes here (§3.2)
+    int owner;            // this guide's §7.1 parking-owner value (PAWN_OWNER_SETTINGS / PAWN_OWNER_GRAPHICS)
+    int stopCount;        // 9 / 5
+    int pastEnd;          // the past-end cursor (== stopCount)
+    const PawnStopDef* stops;
+    int* rec;             // the guide's packed record (&g_Pawn.guide / &g_Pawn.guidegfx)
+    int* covered;         // the guide's covered record (&g_Pawn.covered / &g_Pawn.coveredgfx)
+    const char* doneLine; // this guide's closing line ("guide_done" / "guide_done_gfx")
+    const char* recommendLine; // the line THIS guide's close speaks to recommend the OTHER guide (§9)
+    bool isSettings;
+};
+static PawnGuideDef kGuideS = { UI_SETTINGS, PAWN_OWNER_SETTINGS, 9, 9, kPawnStopsS, &g_Pawn.guide, &g_Pawn.covered, "guide_done", "guide_recommend_gfx", true };
+static PawnGuideDef kGuideG = { UI_GRAPHICS, PAWN_OWNER_GRAPHICS, 5, 5, kPawnStopsG, &g_Pawn.guidegfx, &g_Pawn.coveredgfx, "guide_done_gfx", "guide_recommend_settings", false };
+static const PawnGuideDef& PawnGuideForPage(int page) { return page == UI_GRAPHICS ? kGuideG : kGuideS; }
+static PawnGuideRt& PawnGuideRtFor(const PawnGuideDef& G) { return G.isSettings ? g_GuideRtS : g_GuideRtG; }
+static int PawnGuideDefState(const PawnGuideDef& G) { return PawnGuideRecState(*G.rec); }
+static int PawnGuideDefCursor(const PawnGuideDef& G) { return PawnGuideRecCursor(*G.rec); }
+
+static const char* PawnGuideStopLineId(const PawnGuideDef& G, int stop) {
+    if (G.isSettings && stop == 3 && (g_Pawn.covered & (1 << 3))) return "walk_scene_again"; // the covered record chooses the scene stop's variant; the bit is stable while S3 pends (tour and guide never run at once)
+    return G.stops[stop].lineId;
 }
 
-// The per-stop runtime (the B1 pattern, re-keyed): presented (the
-// stop's line has been presented in this run), latched (a
-// qualifying change landed while the stop was PENDING - the stop
-// may complete once its line has delivered; the advance retries
-// while this stands), dismissed (the line was shown and
-// dismissed - not re-presented while the dismissal stands).
-// Runtime-only: a restart before the cursor advances loses them
-// and the stop's line presents again. v1.98.3: the latch arms at
-// pending, not at presentation - the owner's re-play flipped a
-// stop's setting before its line appeared and the change was
-// discarded into an indefinite, signal-less wait (see
-// PawnNoteGuideChanged). The carry-on hold (fix round 1): the
-// stop's line was FIRST-presented with its latch already
-// standing and born complete (animations off at presentation)
-// - the carry-on owes that line its full typing duration
-// before retiring it (the owner's rule: "hold it for its
-// typing time, click skips sooner"). Fix round 2: the hold is
-// a REMAINING presented-time budget, not a boolean - round 1
-// cleared it at every suspension, capture and reshow on the
-// assumption a restored line was already read, but an
-// interruption landing BEFORE the interval elapsed left the
-// restored line one tick from retirement, the same unread
-// grave through another door. The budget now banks the
-// presented stretch at every interruption seam and resumes
-// accumulating at the restore: the line must be PRESENTED for
-// its typing time in total - no more, no less; wall-clock time
-// spent away spends nothing. It clears only when the budget
-// is exhausted in the line's presence (the carry-on then
-// proceeds), when the player dismisses the line, or with the
-// run's per-stop runtime here.
-static bool g_GuideStopPresented[14] = {};
-static bool g_GuideStopLatched[14] = {};
-static bool g_GuideStopDismissed[14] = {};
-static int g_GuideStopHoldLeftMs[14] = {};   // presented ms the carry-on still owes the stop's line; 0 = no hold stands
-static int g_GuideStopHoldStampMs[14] = {};  // when the current presented stretch began; read only while the stretch is ticking
-static bool g_GuideStopHoldTicking[14] = {}; // a presented stretch is accumulating against the budget
-static void PawnGuideHoldSet(int stop, int totalMs, int nowMs) {
-    g_GuideStopHoldLeftMs[stop] = totalMs;
-    g_GuideStopHoldStampMs[stop] = nowMs;
-    g_GuideStopHoldTicking[stop] = true;
+// The carry-on hold helpers, per guide (the budget semantics are
+// §-unchanged: banked at every interruption seam, resumed at the
+// restore, cleared by exhaustion in the line's presence, by the
+// player's dismissal, or with the run's per-stop runtime).
+static void PawnGuideHoldSet(PawnGuideRt& R, int stop, int totalMs, int nowMs) {
+    R.stopHoldLeftMs[stop] = totalMs;
+    R.stopHoldStampMs[stop] = nowMs;
+    R.stopHoldTicking[stop] = true;
 }
-// an interruption takes the stop's line down: fold the stretch
-// it was presented for into the budget and stop the clock. A
-// second bank without an intervening presentation is a no-op
-// (the seams can stack - a capture can find a show already
-// suspended and banked).
-static void PawnGuideHoldBank(int stop, int nowMs) {
-    if (stop < 0 || stop >= 14) return;
-    if (g_GuideStopHoldLeftMs[stop] > 0 && g_GuideStopHoldTicking[stop]) {
-        int elapsed = nowMs - g_GuideStopHoldStampMs[stop];
+static void PawnGuideHoldBank(PawnGuideRt& R, int stop, int nowMs) {
+    if (stop < 0 || stop >= 9) return;
+    if (R.stopHoldLeftMs[stop] > 0 && R.stopHoldTicking[stop]) {
+        int elapsed = nowMs - R.stopHoldStampMs[stop];
         if (elapsed < 0) elapsed = 0;
-        g_GuideStopHoldLeftMs[stop] -= elapsed;
-        if (g_GuideStopHoldLeftMs[stop] < 0) g_GuideStopHoldLeftMs[stop] = 0;
+        R.stopHoldLeftMs[stop] -= elapsed;
+        if (R.stopHoldLeftMs[stop] < 0) R.stopHoldLeftMs[stop] = 0;
     }
-    g_GuideStopHoldTicking[stop] = false;
+    R.stopHoldTicking[stop] = false;
 }
-// a (re)presentation of the stop's line: the remaining budget
-// starts accumulating from this moment - never a fresh
-// interval, never the reshow's own reset startMs.
-static void PawnGuideHoldRearm(int stop, int nowMs) {
-    if (stop < 0 || stop >= 14) return;
-    if (g_GuideStopHoldLeftMs[stop] <= 0) return; // no hold stands: nothing to accumulate against
-    g_GuideStopHoldStampMs[stop] = nowMs;
-    g_GuideStopHoldTicking[stop] = true;
+static void PawnGuideHoldRearm(PawnGuideRt& R, int stop, int nowMs) {
+    if (stop < 0 || stop >= 9) return;
+    if (R.stopHoldLeftMs[stop] <= 0) return; // no hold stands: nothing to accumulate against
+    R.stopHoldStampMs[stop] = nowMs;
+    R.stopHoldTicking[stop] = true;
 }
-static void PawnGuideHoldClear(int stop) {
-    if (stop < 0 || stop >= 14) return;
-    g_GuideStopHoldLeftMs[stop] = 0;
-    g_GuideStopHoldTicking[stop] = false;
+static void PawnGuideHoldClear(PawnGuideRt& R, int stop) {
+    if (stop < 0 || stop >= 9) return;
+    R.stopHoldLeftMs[stop] = 0;
+    R.stopHoldTicking[stop] = false;
 }
-static bool PawnGuideHoldSatisfied(int stop, int nowMs) {
-    if (g_GuideStopHoldLeftMs[stop] <= 0) return true;
-    if (!g_GuideStopHoldTicking[stop]) return false; // a standing budget with no presented stretch never ripens on its own
-    return nowMs - g_GuideStopHoldStampMs[stop] >= g_GuideStopHoldLeftMs[stop];
+static bool PawnGuideHoldSatisfied(PawnGuideRt& R, int stop, int nowMs) {
+    if (R.stopHoldLeftMs[stop] <= 0) return true;
+    if (!R.stopHoldTicking[stop]) return false; // a standing budget with no presented stretch never ripens on its own
+    return nowMs - R.stopHoldStampMs[stop] >= R.stopHoldLeftMs[stop];
 }
-static void PawnGuideResetStopRuntime() {
-    for (int i = 0; i < 14; i++) { g_GuideStopPresented[i] = false; g_GuideStopLatched[i] = false; g_GuideStopDismissed[i] = false; g_GuideStopHoldLeftMs[i] = 0; g_GuideStopHoldStampMs[i] = 0; g_GuideStopHoldTicking[i] = false; }
-    g_GuiderAskPresented = false; g_GuiderAskOwed = false; g_GuiderBackOwed = false;
-    g_GuideBudgetJokeOwed = false; g_GuideResetTriedOwed = false; // v1.98.2: a fresh run holds neither completion-owed line
-    PawnGuideClearInterrupt(); // a fresh run holds no interrupted show (§8.5's named clears: a fresh start is one)
+static void PawnGuideResetStopRuntime(const PawnGuideDef& G, PawnGuideRt& R) {
+    for (int i = 0; i < 9; i++) { R.stopPresented[i] = false; R.stopLatched[i] = false; R.stopDismissed[i] = false; R.stopHoldLeftMs[i] = 0; R.stopHoldStampMs[i] = 0; R.stopHoldTicking[i] = false; }
+    if (G.isSettings) { R.askPresented = false; R.askOwed = false; R.backOwed = false; R.resetTriedOwed = false; } // a fresh run holds neither the ask's bookkeeping nor a completion-owed line
+    else R.budgetJokeOwed = false;
+    PawnGuideClearInterrupt(R); // a fresh run holds no interrupted show (§8.5's named clears: a fresh start is one)
 }
 
-static void PawnGuideClearShow() {
-    g_GuideShow = GSHOW_NONE; g_GuideShowId = nullptr; g_GuideShowSeen = false; g_GuideShowChapter = -1;
-    g_GuideSuspended = false; g_GuideSuspendedMid = false;
+static void PawnGuideClearShow(PawnGuideRt& R) {
+    R.show = GSHOW_NONE; R.showId = nullptr; R.showSeen = false; R.showStop = -1;
+    R.suspended = false; R.suspendedMid = false;
 }
 
-static bool PawnGuideSpeakAs(int kind, const char* id, int nowMs) {
+static bool PawnGuideSpeakAs(PawnGuideRt& R, int kind, const char* id, int nowMs) {
     if (!PawnSpeak(id, PRIO_TOUR, nowMs)) return false;
-    g_GuideShow = kind; g_GuideShowId = id; g_GuideShowSeen = true;
-    if (kind == GSHOW_ASK) g_GuiderAskPresented = true; // §8.3: the ask has been presented in this run - the reaction may arm off it
+    R.show = kind; R.showId = id; R.showSeen = true;
+    if (kind == GSHOW_ASK) R.askPresented = true; // §8.3: the ask has been presented in this run - the reaction may arm off it
     return true;
 }
-static bool PawnGuideReshowAs(int kind, const char* id, int nowMs) {
+static bool PawnGuideReshowAs(PawnGuideRt& R, int kind, const char* id, int nowMs) {
     if (!PawnReshowCompleted(id, PRIO_TOUR, nowMs)) return false;
-    g_GuideShow = kind; g_GuideShowId = id; g_GuideShowSeen = true;
-    if (kind == GSHOW_ASK) g_GuiderAskPresented = true;
+    R.show = kind; R.showId = id; R.showSeen = true;
+    if (kind == GSHOW_ASK) R.askPresented = true;
     return true;
 }
-static bool PawnGuideSpeakStop(int stop, int nowMs) {
-    if (!PawnGuideSpeakAs(GSHOW_CHAPTER, PawnGuideStopLineId(stop), nowMs)) return false;
-    g_GuideShowChapter = stop;
+static bool PawnGuideSpeakStop(const PawnGuideDef& G, PawnGuideRt& R, int stop, int nowMs) {
+    if (!PawnGuideSpeakAs(R, GSHOW_CHAPTER, PawnGuideStopLineId(G, stop), nowMs)) return false;
+    R.showStop = stop;
     return true;
 }
-static bool PawnGuideReshowStop(int stop, int nowMs) {
-    if (!PawnGuideReshowAs(GSHOW_CHAPTER, PawnGuideStopLineId(stop), nowMs)) return false;
-    g_GuideShowChapter = stop;
-    PawnGuideHoldBank(stop, nowMs); // fix round 2: a reshow folds whatever stretch was presented into the hold's remaining budget - in the known paths the dismissal already cleared the hold (the bank is then a no-op); any path that restores a held line without a dismissal keeps the budget honest instead of dropping it (fix round 1 cleared it here)
-    PawnGuideHoldRearm(stop, nowMs); // and the restored stretch starts accumulating against what remains
+static bool PawnGuideReshowStop(const PawnGuideDef& G, PawnGuideRt& R, int stop, int nowMs) {
+    if (!PawnGuideReshowAs(R, GSHOW_CHAPTER, PawnGuideStopLineId(G, stop), nowMs)) return false;
+    R.showStop = stop;
+    PawnGuideHoldBank(R, stop, nowMs); // a reshow folds whatever stretch was presented into the hold's remaining budget - in the known paths the dismissal already cleared the hold (the bank is then a no-op); any path that restores a held line without a dismissal keeps the budget honest instead of dropping it
+    PawnGuideHoldRearm(R, stop, nowMs); // and the restored stretch starts accumulating against what remains
     return true;
 }
 
@@ -1753,14 +2128,13 @@ static bool PawnGuideReshowStop(int stop, int nowMs) {
 // defined with the family layout section below (it consumes
 // ComputePawnLayoutFamily and the bubble's wrap). Consulted by
 // every family presenter BEFORE it speaks: the crossroads, the
-// guide (fresh, resumed and restored presentations), tut_ended
+// guides (fresh, resumed and restored presentations), tut_ended
 // and the family reactions. Chip sets are named here so the
 // presenters and the draw share one chip table (PawnChipDefsFor,
 // with the predicate): the gate's stacking decision and the
 // draw's stacked geometry come from the same source.
 enum { PCHIPS_NONE = 0, PCHIPS_LANGUAGE, PCHIPS_DEFER, PCHIPS_OPTIN, PCHIPS_CROSSROADS, PCHIPS_OFFER };
 static bool PawnFamilyPresentationFits(int homePage, const char* lineId, int chipSet);
-static int PawnGuideShowHome(int kind, int chapter); // below - the gated reshows consult it for the gate's home page
 static bool PawnCrossroadsStageFree(); // the crossroads section, below - the guide service's pending-restoration retry (§6.4.8) consults it for a free stage
 
 // §6.4.7: the restoration paths present without PawnSpeak(), so
@@ -1768,95 +2142,171 @@ static bool PawnCrossroadsStageFree(); // the crossroads section, below - the gu
 // fit predicate refuses never reaches PawnReshowCompleted; the
 // caller's seam decides what the failure means (the resume seam
 // keeps the show suspended; the dismissal seam arms §6.4.8).
-static bool PawnGuideReshowAsGated(int kind, const char* id, int nowMs) {
-    if (!PawnFamilyPresentationFits(PawnGuideShowHome(kind, -1), id, kind == GSHOW_OFFER ? PCHIPS_OFFER : PCHIPS_NONE)) return false;
-    return PawnGuideReshowAs(kind, id, nowMs);
+// Every show of a guide homes on that guide's page (§3.2 - the
+// per-stop page lookup and the joke_budget special case of the
+// unified build are subsumed: each joke's home is its guide's
+// page, §6.2).
+static bool PawnGuideReshowAsGated(const PawnGuideDef& G, PawnGuideRt& R, int kind, const char* id, int nowMs) {
+    if (!PawnFamilyPresentationFits(G.homePage, id, kind == GSHOW_OFFER ? PCHIPS_OFFER : PCHIPS_NONE)) return false;
+    return PawnGuideReshowAs(R, kind, id, nowMs);
 }
-static bool PawnGuideReshowStopGated(int stop, int nowMs) {
-    if (!PawnFamilyPresentationFits(PawnGuideShowHome(GSHOW_CHAPTER, stop), PawnGuideStopLineId(stop), PCHIPS_NONE)) return false;
-    return PawnGuideReshowStop(stop, nowMs);
+static bool PawnGuideReshowStopGated(const PawnGuideDef& G, PawnGuideRt& R, int stop, int nowMs) {
+    if (!PawnFamilyPresentationFits(G.homePage, PawnGuideStopLineId(G, stop), PCHIPS_NONE)) return false;
+    return PawnGuideReshowStop(G, R, stop, nowMs);
 }
 
-static bool PawnFamilyLayoutViable(int w, int h, int kind); // the family layout section, below - the guide service consults it (fix round, P1)
+static bool PawnFamilyLayoutViable(int w, int h, int kind); // the family layout section, below - the guide services consult it
 static void PawnFamilyReactionPresent(const char* lineId, int homePage, int nowMs); // the Stage 3 family-reaction path (§9.6), with the family layout section below - the observation notes up here deliver through it
 static void PawnFamilyAmbientPresent(const char* lineId, int homePage, int nowMs); // the fiddle pair's ambient-governed sibling of the above
 static void PawnFamilyReactionStop(); // stops a presenting family reaction by its own state - silence and Reset call it before any generic stop
 
-static int PawnGuideShowHome(int kind, int chapter) {
-    switch (kind) {
-        case GSHOW_CHAPTER: return (chapter >= 0 && chapter < 14) ? kPawnStops[chapter].page : UI_SETTINGS;
-        case GSHOW_POTATO: return UI_GRAPHICS; // stop 7's second half lives where the accident happened
-        case GSHOW_JOKE: return (g_GuideShowId && strcmp(g_GuideShowId, "joke_budget") == 0) ? UI_GRAPHICS : UI_SETTINGS; // joke_budget rides stop 6 on Graphics; joke_bubble stays Settings-side
-        default: return UI_SETTINGS;           // the offer, its Later line, the ask, the reaction and the done sequence are Settings-side
-    }
-}
-
-// The show-home boundary (fix round 2, P2): the service
-// suspends a show that wakes on the wrong family page, but
-// suspension runs on a tick - and drawing and clicking happen
-// between ticks. A hop from Settings to Graphics that no tick
-// observed leaves the show standing and unsuspended, and the
-// presence clauses alone would let its bubble be drawn and its
-// chips answered on the wrong page in the gap. So the boundary
-// enforces home itself, at the draw and the click: while the
-// current page is not the active show's home, the show's
-// bubble and chips are neither drawn nor clickable here. The
-// FIGURE's presence is not this gate's business - he may stand
-// on both family pages while the guide runs; he may not speak,
-// or be answered, from a page that does not own the show. With
-// no show up there is nothing to gate. This composes with the
-// service's suspension (the state cleanup, unchanged) and with
-// the presence rules: presence decides whether he stands here
-// at all, this decides whether his show may surface here.
+// The show-home boundary (fix round 2, P2): a show carried to the
+// wrong family page by a hop no tick has observed yet must not
+// surface there - drawing and clicking happen between ticks, and
+// the coordinator's suspension runs on a tick. With per-guide
+// show state the question becomes: does the LIVE dialogue belong
+// to the OTHER guide's show? If it does, this page is not its
+// home and neither its bubble nor its chips answer here. This
+// page's own guide's show is home by construction. The FIGURE's
+// presence is not this gate's business - he may stand on both
+// family pages while a guide runs; he may not speak, or be
+// answered, from a page that does not own the show. With no
+// foreign show live there is nothing to gate. This composes with
+// the coordinator's suspension (the state cleanup) and with the
+// presence rules.
 static bool PawnGuideShowAtHome() {
-    if (g_GuideShow == GSHOW_NONE) return true;
-    return PawnGuideShowHome(g_GuideShow, g_GuideShowChapter) == ui;
+    const PawnGuideRt& other = (ui == UI_GRAPHICS) ? g_GuideRtS : g_GuideRtG;
+    if (other.show != GSHOW_NONE && g_Dlg.active && g_Dlg.line && other.showId && strcmp(g_Dlg.line->id, other.showId) == 0) return false;
+    return true;
 }
 
 static bool PawnIsGuideLine(const char* id) {
     return id && (strncmp(id, "guide_", 6) == 0 || strncmp(id, "joke_", 5) == 0 || strncmp(id, "walk_", 5) == 0);
 }
 
-// His guide presentation dies; his guide PROGRESS is untouched.
-// Shared by silence (the switch-off), the guide row's End and
-// the reset's runtime clear - the row's old prefix test could
-// not see the joke lines; the show machine can.
+// One guide's presentation dies; its PROGRESS is untouched.
+// Shared by silence (the switch-off, both guides), that guide
+// row's End and the reset's runtime clear. The stop is by the
+// guide's OWN show state: the live dialogue is stopped only when
+// it is this guide's show line - never the other guide's (the
+// unified build's line-prefix test could not tell the two
+// guides' lines apart; the show machine can, and I1 requires it).
+static void PawnGuideStopPresentationFor(const PawnGuideDef& G, PawnGuideRt& R) {
+    if (g_Dlg.active && g_Dlg.line && R.showId && strcmp(g_Dlg.line->id, R.showId) == 0) PawnDialogueStop();
+    PawnGuideClearShow(R);
+    PawnGuideClearPendingRestore(R); // §6.4.8: the pending restoration is presentation state - silence and the guide row's End clear it (PawnGuideClearShow above deliberately does not)
+    if (G.isSettings) { R.offerUp = false; R.laterOwed = false; }
+}
 static void PawnGuideStopPresentation() {
-    if (g_Dlg.active && g_Dlg.line && (PawnIsGuideLine(g_Dlg.line->id) ||
-        (g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0))) PawnDialogueStop();
-    PawnGuideClearShow();
-    PawnGuideClearPendingRestore(); // §6.4.8: the pending restoration is presentation state - silence and the guide row's End clear it (PawnGuideClearShow above deliberately does not)
-    g_GuideOfferUp = false;
-    g_GuideLaterOwed = false;
+    PawnGuideStopPresentationFor(kGuideS, g_GuideRtS);
+    PawnGuideStopPresentationFor(kGuideG, g_GuideRtG);
 }
 
+static void PawnGuideRuntimeResetFor(const PawnGuideDef& G, PawnGuideRt& R) {
+    PawnGuideClearShow(R);
+    PawnGuideClearPendingRestore(R); // §6.4.8: Reset clears the pending restoration with the rest of the runtime
+    PawnGuideResetStopRuntime(G, R); // a fresh run forgets which stops were presented, latched or dismissed (and clears the §8 runtime with it)
+    PawnGuideClearInterrupt(R); // §8.5: Reset's runtime clear is one of the record's named clearing call sites
+    R.backOwed = false; // §8.3: Reset is one of the reaction's named exits (the Settings guide's field; inert on the Graphics guide's)
+    R.offerUp = false;
+    R.laterOwed = false;
+    R.potatoOwed = false;
+    R.accidentTried = false;
+    R.accidentLineDone = false;
+    R.doneSpoken = false;
+    R.rowEndArmed = false;
+}
 static void PawnGuideRuntimeReset() {
-    PawnGuideClearShow();
-    PawnGuideClearPendingRestore(); // §6.4.8: Reset clears the pending restoration with the rest of the runtime
-    PawnGuideResetStopRuntime(); // a fresh run forgets which stops were presented, latched or dismissed (and clears the §8 runtime with it)
-    PawnGuideClearInterrupt(); // §8.5: Reset's runtime clear is one of the record's named clearing call sites
-    g_GuiderBackOwed = false; // §8.3: Reset is one of the reaction's named exits
-    g_GuideOfferUp = false;
-    g_GuideLaterOwed = false;
-    g_GuidePotatoOwed = false;
-    g_GuideAccidentTried = false;
-    g_GuideAccidentLineDone = false;
+    PawnGuideRuntimeResetFor(kGuideS, g_GuideRtS);
+    PawnGuideRuntimeResetFor(kGuideG, g_GuideRtG);
     g_GuideFocusPage = 0;
     g_GuideFocusRow = -1;
 }
 
-// Wave 2 (§9.4): stop 7's disposition snapshot - the quality the
-// player had at the moment stop 7 became pending decides the
-// stop's case: above the minimum is Eligible, at it is Already
-// Low. Written ONLY inside the checked transaction that lands
-// the cursor on 7 (PawnGuideAdvanceStop), read at the stop, and
-// cleared inside the stop's completion transactions - so no
-// instant, in memory or on disk, has stop 7 pending without its
-// disposition.
+// §3.3's boundary operation, shared by the page-hop and
+// family-exit seams in the tick: suspend THIS guide's live show
+// where it stands - bank its hold, record the mid-delivery
+// verdict, stop the dialogue. A show whose line was already
+// dismissed is NOT suspended: its dismissal processing simply
+// waits for the return to its home page. The owning guide's
+// PERSISTED state is never written here - suspension is
+// runtime-only, as today.
+static void PawnGuideSuspendLiveShow(const PawnGuideDef& G, PawnGuideRt& R, int nowMs) {
+    if (R.show == GSHOW_NONE) return;
+    if (!g_Dlg.active || !g_Dlg.line || !R.showId || strcmp(g_Dlg.line->id, R.showId) != 0) return;
+    if (R.show == GSHOW_CHAPTER && R.showStop >= 0 && R.showStop < G.stopCount) PawnGuideHoldBank(R, R.showStop, nowMs);
+    R.suspendedMid = !g_Dlg.complete;
+    R.suspended = true;
+    PawnDialogueStop();
+}
+
+// Wave 2 (§8.5): the switch-off capture for ONE guide - reads
+// that guide's live presentation state exactly as the switch-off
+// finds it and (re)captures the components it actually
+// interrupts. PawnSilence runs it for both guides (the §3.3
+// coordinator's capture event); components a silence does not
+// touch are retained verbatim.
+static void PawnGuideCaptureInterruptFor(const PawnGuideDef& G, PawnGuideRt& R, int nowMs) {
+    if (R.show != GSHOW_NONE) {
+        // the show component - with its delivery state read from
+        // the LIVE state, never inferred from a stopped dialogue:
+        // a suspended show's verdict comes from the suspension
+        // state itself (silence is about to stop the dialogue,
+        // and a stopped dialogue reads as neither active nor
+        // complete)
+        R.interrupt.hasShow = true;
+        R.interrupt.showKind = R.show;
+        R.interrupt.showId = R.showId;
+        R.interrupt.showStop = R.showStop;
+        if (R.show == GSHOW_CHAPTER && R.showStop >= 0 && R.showStop < G.stopCount) PawnGuideHoldBank(R, R.showStop, nowMs); // the capture banks the presented stretch into the hold's remaining budget - the §8.5 restore owes what is left (a show captured already-suspended was banked at its suspension; the bank is then a no-op)
+        if (R.suspended) {
+            R.interrupt.delivery = GINT_DELIVERY_SUSPENDED;
+            R.interrupt.suspendedMid = R.suspendedMid;
+        } else if (g_Dlg.active && g_Dlg.line && R.showId && strcmp(g_Dlg.line->id, R.showId) == 0) {
+            R.interrupt.delivery = g_Dlg.complete ? GINT_DELIVERY_COMPLETED : GINT_DELIVERY_MID;
+            R.interrupt.suspendedMid = false;
+        } else {
+            R.interrupt.delivery = GINT_DELIVERY_DISMISSED; // the show stands dismissed, its processing not yet run: it returns to that processing, never to a re-presentation
+            R.interrupt.suspendedMid = false;
+        }
+    }
+    if (R.pendingRestore) {
+        // the pending-restoration component: adopted whole - the
+        // record, not the §6.4.8 slot the silence path is about
+        // to clear, carries it across the disabled interval
+        R.interrupt.hasRestore = true;
+        R.interrupt.restoreKind = R.pendingKind;
+        R.interrupt.restoreId = R.pendingId;
+        R.interrupt.restoreStop = R.pendingStop;
+    }
+    if (G.isSettings && R.laterOwed) R.interrupt.hasLater = true; // the owed-acknowledgement component, adopted before the stop clears the flag (the Settings guide's - guide_later is its line)
+    PawnGuideInterruptSyncActive(R); // no show, no restoration, no owed acknowledgement: no record
+}
+
+// §9's recommendation condition, judged live at the closing
+// slot: the OTHER guide is UNVISITED - state 0 (Not started)
+// AND covered == 0. Started-and-ended (3), In progress (1),
+// Completed (2) are all visited; so is state 0 with covered
+// standing (the migration can produce it, and the player did
+// cover those stops). Pure read: the recommendation writes
+// nothing to the other guide, ever.
+static bool PawnGuideRecommendOwed(const PawnGuideDef& G) {
+    const PawnGuideDef& O = G.isSettings ? kGuideG : kGuideS;
+    return PawnGuideRecState(*O.rec) == 0 && *O.covered == 0;
+}
+
+// Wave 2 (§9.4), the Graphics guide's: G1's disposition snapshot
+// - the quality the player had at the moment G1 became pending
+// decides the stop's case: above the minimum is Eligible, at it
+// is Already Low. Written ONLY inside the checked transaction
+// that lands the Graphics cursor on G1 (PawnGuideAdvanceStop),
+// read at the stop, and cleared inside the stop's completion
+// transactions - so no instant, in memory or on disk, has G1
+// pending without its disposition.
 static int PawnGuideStop7DispositionFor(int quality) { return quality > 0 ? 1 : 2; }
 
-// The legacy initialization (§9.4): a record with stop 7 pending
-// and NO disposition (guideacc 0 - a state only a file the walk
+// The legacy initialization (§9.4): a record with G1 pending and
+// NO disposition (guideacc 0 - a state only a file the guide
 // never wrote can produce) is initialized by its first observer,
 // from the quality that observer legitimately holds: the service
 // from the current setting, the graphics note (and ui.cpp's
@@ -1864,7 +2314,7 @@ static int PawnGuideStop7DispositionFor(int quality) { return quality > 0 ? 1 : 
 // value a change has already mutated. Runtime-only until the
 // next checked save writes it.
 static void PawnGuideEnsureStop7Disposition(int qualityHint) {
-    if (PawnGuideState() != 1 || PawnGuideCursor() != 7) return;
+    if (PawnGuideGfxState() != 1 || PawnGuideGfxCursor() != 1) return;
     if (g_Pawn.guideacc != 0) return;
     g_Pawn.guideacc = PawnGuideStop7DispositionFor(qualityHint);
 }
@@ -1872,92 +2322,104 @@ static void PawnGuideEnsureStop7Disposition(int qualityHint) {
 // The stop cursor's advance, one checked transaction (§5.2.2):
 // the cursor advance and the completed stop's covered bit commit
 // together or not at all - and the same transaction carries
-// §9.4's disposition write when it lands the cursor on stop 7,
-// and the disposition's clearing when it completes stop 7. A
+// §9.4's disposition write when it lands the Graphics cursor on
+// G1, and the disposition's clearing when it completes G1. A
 // failed save rolls all three records back and the caller
 // restores the dismissed line as a finished bubble, so the
 // completion can be retried - a failed save never silently
-// advances the guide.
-static bool PawnGuideAdvanceStop() {
-    int prevGuide = g_Pawn.guide;
-    int prevCovered = g_Pawn.covered;
+// advances a guide. Landing on a guide's past-end cursor by
+// advancing its LAST stop also sets the DONE marker in the same
+// write (the closing mark's shape): only the Graphics guide can
+// reach its past-end this way - the Settings guide's past-end
+// comes through PawnGuideMarkClosing alone, its last stop never
+// advancing through here.
+static bool PawnGuideAdvanceStop(const PawnGuideDef& G, PawnGuideRt& R) {
+    int prevRec = *G.rec;
+    int prevCovered = *G.covered;
     int prevAcc = g_Pawn.guideacc;
-    int stop = PawnGuideCursor();
-    PawnGuideWrite(1, stop + 1, false);
-    g_Pawn.covered |= (1 << stop);
-    if (stop == 7) { g_Pawn.guideacc = 0; g_Pawn.guide &= ~PAWN_GUIDE_FLAG_OWED; } // stop 7 completes: its disposition clears inside its completion transactions - and OWED clears with it (the potato has been delivered and dismissed; nothing is owed any more). ACCIDENT itself stands: it is the history the closing lines read
-    else if (stop + 1 == 7) g_Pawn.guideacc = PawnGuideStop7DispositionFor(settings.quality); // stop 7 becomes pending: its disposition is written in this same transaction, from the quality at this moment
-    if (!SaveSettings()) { g_Pawn.guide = prevGuide; g_Pawn.covered = prevCovered; g_Pawn.guideacc = prevAcc; return false; }
-    if (stop == 6 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUDGET)) g_GuideBudgetJokeOwed = true; // v1.98.2: stop 6's completion owes the budget joke (its flag unset) - the presentations serve it ahead of stop 7. Set only on the committed advance: a failed save completes nothing and owes nothing
+    int stop = PawnGuideDefCursor(G);
+    PawnGuideRecWrite(*G.rec, 1, stop + 1, false);
+    *G.covered |= (1 << stop);
+    if (!G.isSettings) {
+        if (stop == 1) { g_Pawn.guideacc = 0; *G.rec &= ~PAWN_GUIDE_FLAG_OWED; } // G1 completes: its disposition clears inside its completion transactions - and OWED clears with it (the potato has been delivered and dismissed; nothing is owed any more). ACCIDENT itself stands: it is the history the closing lines read
+        else if (stop + 1 == 1) g_Pawn.guideacc = PawnGuideStop7DispositionFor(settings.quality); // G1 becomes pending: its disposition is written in this same transaction, from the quality at this moment
+    }
+    if (stop + 1 == G.pastEnd) *G.rec |= PAWN_GUIDE_FLAG_DONE; // the closing mark, folded into the last stop's advance (see the header comment)
+    if (!SaveSettings()) { *G.rec = prevRec; *G.covered = prevCovered; g_Pawn.guideacc = prevAcc; return false; }
+    if (!G.isSettings && stop == 0 && !(*G.rec & PAWN_GUIDE_FLAG_JOKE_BUDGET)) R.budgetJokeOwed = true; // the budget joke rides G0's completion (its flag unset) - the presentations serve it ahead of G1. Set only on the committed advance: a failed save completes nothing and owes nothing
     return true;
 }
 
-// v1.98.2: stop 11's guided press (the owner's design). While
-// the walk stands at the Reset stop and its line has
-// presented, activating the Reset row is HIS experiment, not
-// the player's reset: the whole Pawn record is left untouched,
-// no confirm window opens, no status is written - the tried
-// line takes the stage (stop 13's two-line beat is the model:
-// the second line replaces the first) and the stop completes
-// at the tried line's dismissal, through the ordinary
-// dismissal processing. Returns true when the press was the
-// guide's; outside the gate (guide not running EFFECTIVELY,
-// another stop, stop 11 not yet presented) the row is exactly
-// itself - a press in the not-yet-presented gap is a REAL
-// press, an accepted edge, recorded rather than silently
-// extended. The gate reads the effective running state (fix
-// round 1, P1): the persisted record stays In Progress while
-// he is switched off and the per-stop presented flags survive
-// silence, so consent + enabled are required here exactly as
-// PawnGuideService requires them at its own head - without
-// them the interception stayed live while he was off and
-// swallowed a real Reset.
+// v1.98.2: S6's guided press (the owner's design). While the
+// Settings guide stands at the Reset stop and its line has
+// presented, activating the Reset row is HIS experiment, not the
+// player's reset: the whole Pawn record is left untouched, no
+// confirm window opens, no status is written - the tried line
+// takes the stage (S8's two-line beat is the model: the second
+// line replaces the first) and the stop completes at the tried
+// line's dismissal, through the ordinary dismissal processing.
+// Returns true when the press was the guide's; outside the gate
+// (guide not running EFFECTIVELY, another stop, S6 not yet
+// presented) the row is exactly itself - a press in the
+// not-yet-presented gap is a REAL press, an accepted edge,
+// recorded rather than silently extended. The gate reads the
+// effective running state (fix round 1, P1): the persisted
+// record stays In Progress while he is switched off and the
+// per-stop presented flags survive silence, so consent + enabled
+// are required here exactly as the guide service requires them
+// at its own head - without them the interception stayed live
+// while he was off and swallowed a real Reset.
 static bool PawnGuideResetTriedPress() {
-    if (PawnGuideState() != 1 || g_Pawn.consent != 1 || !g_Pawn.enabled || PawnGuideCursor() != 11 || !g_GuideStopPresented[11]) return false;
+    PawnGuideRt& R = g_GuideRtS;
+    if (PawnGuideState() != 1 || g_Pawn.consent != 1 || !g_Pawn.enabled || PawnGuideCursor() != 6 || !R.stopPresented[6]) return false;
     // fix round 1 (P2): a standing REAL arm dies at the
     // interception. The gap sequence - a real press arms the
     // window before the stop presents, the guided press lands
-    // after - must not leave the old window live underneath
-    // the experiment, where a later activation would read as
-    // its confirmation. The note clears by the own-note
-    // discipline (the ARM chapter): only while it still holds
-    // the exact confirm string.
+    // after - must not leave the old window live underneath the
+    // experiment, where a later activation would read as its
+    // confirmation. The note clears by the own-note discipline:
+    // only while it still holds the exact confirm string (under
+    // §10 the string is the derived condition's - dismiss-if-own
+    // reaches the live transient, and the arm's STATE clear above
+    // is what retires the condition itself).
     if (g_ResetConfirmUntilMs != 0) {
         g_ResetConfirmUntilMs = 0;
-        if (menuStatus == "reset the Guider? activate again to confirm") menuStatus.clear();
+        PawnStatusDismissIf("reset the Guider? activate again to confirm");
     }
-    if (g_GuideShow == GSHOW_RESET_TRIED || g_GuideResetTriedOwed) return true; // his answer already stands (or is owed): a second press is not a new experiment - and never an arm
-    if (g_GuideInterrupt.hasShow && g_GuideInterrupt.showKind == GSHOW_RESET_TRIED) return true; // fix round 1 (P2): the answer stands in the interruption record too - a switch-off captured the tried line before the return order could serve it; the press is consumed the same way, and the held component is left standing for its own resumption
-    // the stop's own restoration machinery is superseded by
-    // the press: the player has answered the stop another way,
-    // so a pending restoration or a captured show naming THIS
-    // stop must not resurrect its line over the tried line
-    if (g_GuidePendingRestore && g_GuidePendingKind == GSHOW_CHAPTER && g_GuidePendingChapter == 11) PawnGuideClearPendingRestore();
-    if (g_GuideInterrupt.hasShow && g_GuideInterrupt.showKind == GSHOW_CHAPTER && g_GuideInterrupt.showStop == 11) { g_GuideInterrupt.hasShow = false; PawnGuideInterruptSyncActive(); }
-    if (g_GuideInterrupt.hasRestore && g_GuideInterrupt.restoreKind == GSHOW_CHAPTER && g_GuideInterrupt.restoreStop == 11) { g_GuideInterrupt.hasRestore = false; PawnGuideInterruptSyncActive(); } // fix round 1 (P2): the record's RESTORE component can name this stop the same way - a silence adopts a standing pending restoration into it, and on return it would re-arm (service step 1) and compete with the tried line. Components naming anything else - another stop's restoration, the owed acknowledgement - are not this stop's to clear and stand untouched
+    if (R.show == GSHOW_RESET_TRIED || R.resetTriedOwed) return true; // his answer already stands (or is owed): a second press is not a new experiment - and never an arm
+    if (R.interrupt.hasShow && R.interrupt.showKind == GSHOW_RESET_TRIED) return true; // fix round 1 (P2): the answer stands in the interruption record too - a switch-off captured the tried line before the return order could serve it; the press is consumed the same way, and the held component is left standing for its own resumption
+    // the stop's own restoration machinery is superseded by the
+    // press: the player has answered the stop another way, so a
+    // pending restoration or a captured show naming THIS stop
+    // must not resurrect its line over the tried line
+    if (R.pendingRestore && R.pendingKind == GSHOW_CHAPTER && R.pendingStop == 6) PawnGuideClearPendingRestore(R);
+    if (R.interrupt.hasShow && R.interrupt.showKind == GSHOW_CHAPTER && R.interrupt.showStop == 6) { R.interrupt.hasShow = false; PawnGuideInterruptSyncActive(R); }
+    if (R.interrupt.hasRestore && R.interrupt.restoreKind == GSHOW_CHAPTER && R.interrupt.restoreStop == 6) { R.interrupt.hasRestore = false; PawnGuideInterruptSyncActive(R); } // fix round 1 (P2): the record's RESTORE component can name this stop the same way - a silence adopts a standing pending restoration into it, and on return it would re-arm (service step 1) and compete with the tried line. Components naming anything else - another stop's restoration, the owed acknowledgement - are not this stop's to clear and stand untouched
     PawnDialogueStop();
-    PawnGuideClearShow(); // the stop's show - up, suspended or dismissed-unprocessed - is replaced whole
+    PawnGuideClearShow(R); // the stop's show - up, suspended or dismissed-unprocessed - is replaced whole
     if (PawnFamilyPresentationFits(UI_SETTINGS, "walk_reset_tried", PCHIPS_NONE)
-        && PawnGuideSpeakAs(GSHOW_RESET_TRIED, "walk_reset_tried", g_LastTickMs)) {
-        g_GuideShowChapter = 11;
+        && PawnGuideSpeakAs(R, GSHOW_RESET_TRIED, "walk_reset_tried", g_LastTickMs)) {
+        R.showStop = 6;
         return true;
     }
-    g_GuideResetTriedOwed = true; // unfit (or the stage refused): the answer is owed, and the presentations retry it ahead of stop 12
+    R.resetTriedOwed = true; // unfit (or the stage refused): the answer is owed, and the presentations retry it ahead of S7
     return true;
 }
 
-// Wave 2 (§5.2.5 stage 1): stop 13's mark - the checked
-// transaction behind walk_guider_ask's dismissal: the cursor
-// moves past-the-end, stop 13's covered bit sets, and FLAG_DONE
-// is established BEFORE guide_done is delivered, in the one
-// write. A failed save rolls all three back; the caller restores
-// the ask as a finished bubble so the dismissal can be retried.
+// Wave 2 (§5.2.5 stage 1): S8's mark - the checked transaction
+// behind walk_guider_ask's dismissal: the cursor moves
+// past-the-end, S8's covered bit sets, and FLAG_DONE is
+// established BEFORE guide_done is delivered, in the one write.
+// A failed save rolls all three back; the caller restores the
+// ask as a finished bubble so the dismissal can be retried. (The
+// Settings guide's closing mark is its own - the Graphics guide
+// folds the same mark into its last stop's advance, above.)
 static bool PawnGuideMarkClosing() {
     int prevGuide = g_Pawn.guide;
     int prevCovered = g_Pawn.covered;
-    PawnGuideWrite(1, 14, false);
+    PawnGuideWrite(1, 9, false);
     g_Pawn.guide |= PAWN_GUIDE_FLAG_DONE;
-    g_Pawn.covered |= (1 << 13);
+    g_Pawn.covered |= (1 << 8);
     if (!SaveSettings()) { g_Pawn.guide = prevGuide; g_Pawn.covered = prevCovered; return false; }
     return true;
 }
@@ -1966,124 +2428,150 @@ static bool PawnGuideMarkClosing() {
 // before the line is delivered, tut_done's discipline - is set
 // inside PawnGuideMarkClosing above: Wave 2's stage-1 mark
 // carries it in the same checked transaction as the cursor and
-// stop 13's covered bit, so no separate marker write remains.)
+// S8's covered bit, so no separate marker write remains.)
 
-// The completion transaction: state Naturally Completed, cursor
-// at its end, the accident flags cleared and natural_ever set -
-// all in the one checked write (the tour's completion shape).
-// §5.3.2.6 (v1.97.0): a standing SUSPENDED bit clears in this same
-// transaction - the tour resumes as the guide completes - and a
-// failed save rolls BOTH records back whole.
-static bool PawnGuideComplete() {
-    int prev = g_Pawn.guide;
+// The completion transaction, per guide: state Naturally
+// Completed, cursor at its past-end, the accident flags cleared
+// and natural_ever set - all in the one checked write (the
+// tour's completion shape). §7.1's Release rides in the same
+// transaction: a standing SUSPENDED clears - and the parking
+// owner resets to NONE - ONLY when the stored owner is THIS
+// guide (or the NONE fallback); a non-matching completion leaves
+// both bit-for-bit untouched, including when the non-parking
+// guide completes first. A failed save rolls BOTH records back
+// whole.
+static bool PawnGuideComplete(const PawnGuideDef& G, PawnGuideRt& R) {
+    int prev = *G.rec;
     int prevBeat = g_Pawn.beat;
-    PawnGuideWrite(2, 14, true); // Wave 2: the cursor REMAINS at its past-the-end value (14 stops) - §5.2.5 stage 3
-    g_Pawn.guide |= PAWN_GUIDE_FLAG_NATURAL;
-    g_Pawn.beat &= ~PAWN_BEAT_FLAG_SUSPENDED;
-    if (!SaveSettings()) { g_Pawn.guide = prev; g_Pawn.beat = prevBeat; return false; }
-    PawnGuideClearInterrupt(); // §8.5: the guide leaves In progress - the record's named exit clear
-    g_GuiderBackOwed = false; // §8.3: the walk's completion is one of the reaction's named exits
+    PawnGuideRecWrite(*G.rec, 2, G.pastEnd, true); // the cursor REMAINS at its past-the-end value - §5.2.5 stage 3
+    *G.rec |= PAWN_GUIDE_FLAG_NATURAL;
+    PawnGuideReleaseSuspension(G.owner);
+    if (!SaveSettings()) { *G.rec = prev; g_Pawn.beat = prevBeat; return false; }
+    PawnGuideClearInterrupt(R); // §8.5: the guide leaves In progress - the record's named exit clear
+    R.backOwed = false; // §8.3: the walk's completion is one of the reaction's named exits (the Settings guide's field; inert on the Graphics guide's)
     return true;
+}
+
+// A guide's fresh start, shared by its row's Start/Replay, the
+// offer's Now answer (the Settings guide) and the crossroads'
+// guide answer: the fresh-run write (state In progress at stop
+// 0, accident/done flags reset; the offer, the joke flags and
+// natural_ever are history and stay) plus §7.1's Bind - a
+// PENDING parking owner rebinds to this guide in the start's own
+// transaction. The caller saves (each start site folds the write
+// into its own checked transaction and rolls back on failure);
+// this helper performs the record writes and the new run's
+// session resets, which the caller runs only on success where
+// the baseline did.
+static void PawnGuideFreshStartWrite(const PawnGuideDef& G) {
+    PawnGuideRecWrite(*G.rec, 1, 0, true);
+    PawnGuideBindPending(G.owner);
+}
+static void PawnGuideFreshStartRuntime(const PawnGuideDef& G, PawnGuideRt& R) {
+    PawnGuideResetStopRuntime(G, R); // the new run's per-stop bookkeeping starts clean
+    R.accidentTried = false; R.potatoOwed = false; R.accidentLineDone = false; // the accident's session bookkeeping belongs to the run that just ended (the Graphics guide's fields; inert on the Settings guide's)
+    R.doneSpoken = false;
+    R.rowEndArmed = false;
 }
 
 // The guide's change note: ui.cpp calls it from exactly the
 // PawnNoteFamilyAdjusted call sites (plus, through
 // PawnNoteResolutionCommitted, the resolution-commit sites), with
-// the raw page/row of the verified change. Wave 2 (§5.2.2): the
-// judgement is ROW EQUALITY - the change completes a TRY stop
-// when its (page, row) IS the pending stop's own (page, row); the
-// service then completes the stop behind the same checked advance
-// a dismissal performs for COMMENT stops. Row equality is what
-// closes the v1.97.0 pairing defect for good: a change on any
-// other row of the old target group - even one sharing the stop's
-// semantic target - completes nothing. Stop 7 is the named
-// exception: it is not judged here at all (its Scene detail row
-// reaches this note too, through the same call site) - it is
-// judged by value through PawnNoteGraphicsAdjusted (§9).
-// v1.98.3: the latch arms when the stop becomes PENDING (the
-// cursor's arrival), NOT when its line presents. The Wave 2 rule
-// discarded a change landing before first presentation ("he
-// still gets to say his line") - and in the owner's re-play that
-// discard was a stall: he flipped UI animations off and back on
-// before stop 5's line appeared, both flips were thrown away,
-// and the walk waited forever for a change he had already made,
-// with no signal anything was wrong. Read-first survives the
-// change of arming: the carry-on still requires the line FULLY
-// DELIVERED before the stop completes (the service's gate), so
-// he always gets to say his line - the change is banked against
-// it, never a skip past it. The marker keeps the old arming
-// (§5.3.2: it points at what the player was just told to try).
-// The gates below are the service's own: a change landing before
-// the guide starts, while he is switched off, or while the show
-// stands suspended counts for nothing - and row equality already
-// confines the latch to the pending stop, so a change aimed at a
-// FUTURE stop's row banks nothing for it either.
+// the raw page/row of the verified change. The note routes BY
+// PAGE (§3.2): a Settings change notes the Settings guide's
+// pending stop, a Graphics change the Graphics guide's. Wave 2
+// (§5.2.2): the judgement is ROW EQUALITY - the change completes
+// a TRY stop when its (page, row) IS the pending stop's own
+// (page, row); the service then completes the stop behind the
+// same checked advance a dismissal performs for COMMENT stops.
+// G1 is the named exception: it is not judged here at all (its
+// Scene detail row reaches this note too, through the same call
+// site) - it is judged by value through PawnNoteGraphicsAdjusted
+// (§9). v1.98.3: the latch arms when the stop becomes PENDING
+// (the cursor's arrival), NOT when its line presents - the
+// change is banked against the line, never a skip past it; the
+// carry-on still requires the line FULLY DELIVERED before the
+// stop completes (the service's gate). The gates below are the
+// service's own: a change landing before the guide starts, while
+// he is switched off, or while the show stands suspended counts
+// for nothing - and row equality already confines the latch to
+// the pending stop, so a change aimed at a FUTURE stop's row
+// banks nothing for it either.
 void PawnNoteGuideChanged(int page, int row) {
-    if (PawnGuideState() != 1) return;
-    if (g_Pawn.consent != 1 || !g_Pawn.enabled || g_GuideSuspended) return; // the service's gates, as at PawnGuideResetTriedPress: off or suspended, the change is not the walk's to count
-    int cursor = PawnGuideCursor();
-    if (cursor < 0 || cursor >= 14) return;
-    if (kPawnStops[cursor].kind != STOP_TRY) return; // COMMENT stops complete on dismissal; stop 7 is value-judged elsewhere
-    if (kPawnStops[cursor].page != page || kPawnStops[cursor].row != row) return; // only the pending stop's own row counts
-    g_GuideStopLatched[cursor] = true; // v1.98.3: armed at pending - no presented gate stands here any more
+    const PawnGuideDef& G = PawnGuideForPage(page);
+    PawnGuideRt& R = PawnGuideRtFor(G);
+    if (PawnGuideDefState(G) != 1) return;
+    if (g_Pawn.consent != 1 || !g_Pawn.enabled || R.suspended) return; // the service's gates, as at PawnGuideResetTriedPress: off or suspended, the change is not the guide's to count
+    int cursor = PawnGuideDefCursor(G);
+    if (cursor < 0 || cursor >= G.stopCount) return;
+    if (G.stops[cursor].kind != STOP_TRY) return; // COMMENT stops complete on dismissal; G1 is value-judged elsewhere
+    if (G.stops[cursor].page != page || G.stops[cursor].row != row) return; // only the pending stop's own row counts
+    R.stopLatched[cursor] = true; // v1.98.3: armed at pending - no presented gate stands here any more
 }
 
 // Wave 2 (§5.3): the anchor marker's exports, and no more: the
-// pending stop's (page, row) - the row reads -1 when no stop is
-// pending, the guide is not running, the show is suspended, or
-// the stop's line has not been presented in this run yet (§5.3.2:
-// the marker exists to point at what the player was just told to
-// try; before the first presentation there is nothing to point
-// at) - and whether the pending stop's line is currently the
-// active dialogue (the marker's full-alpha condition; for stop
-// 13, either of its two lines).
+// CURRENT page's guide's pending stop (page, row) - the row reads
+// -1 when no stop is pending, that guide is not running, its
+// show is suspended, or the stop's line has not been presented in
+// this run yet (§5.3.2: the marker exists to point at what the
+// player was just told to try; before the first presentation
+// there is nothing to point at) - and whether the pending stop's
+// line is currently the active dialogue (the marker's full-alpha
+// condition; for S8, either of its two lines).
 int PawnGuidePendingRow() {
-    if (PawnGuideState() != 1 || g_GuideSuspended) return -1;
-    int cursor = PawnGuideCursor();
-    if (cursor < 0 || cursor >= 14) return -1;
-    if (!g_GuideStopPresented[cursor]) return -1;
-    return kPawnStops[cursor].row;
+    const PawnGuideDef& G = PawnGuideForPage(ui);
+    const PawnGuideRt& R = PawnGuideRtFor(G);
+    if (PawnGuideDefState(G) != 1 || R.suspended) return -1;
+    int cursor = PawnGuideDefCursor(G);
+    if (cursor < 0 || cursor >= G.stopCount) return -1;
+    if (!R.stopPresented[cursor]) return -1;
+    return G.stops[cursor].row;
 }
 int PawnGuidePendingRowPage() {
-    if (PawnGuideState() != 1 || g_GuideSuspended) return 0;
-    int cursor = PawnGuideCursor();
-    if (cursor < 0 || cursor >= 14) return 0;
-    if (!g_GuideStopPresented[cursor]) return 0;
-    return kPawnStops[cursor].page;
+    const PawnGuideDef& G = PawnGuideForPage(ui);
+    const PawnGuideRt& R = PawnGuideRtFor(G);
+    if (PawnGuideDefState(G) != 1 || R.suspended) return 0;
+    int cursor = PawnGuideDefCursor(G);
+    if (cursor < 0 || cursor >= G.stopCount) return 0;
+    if (!R.stopPresented[cursor]) return 0;
+    return G.homePage;
 }
 bool PawnGuidePendingLineActive() {
-    if (PawnGuideState() != 1) return false;
-    int cursor = PawnGuideCursor();
-    if (cursor < 0 || cursor >= 14) return false;
+    const PawnGuideDef& G = PawnGuideForPage(ui);
+    const PawnGuideRt& R = PawnGuideRtFor(G);
+    if (PawnGuideDefState(G) != 1) return false;
+    int cursor = PawnGuideDefCursor(G);
+    if (cursor < 0 || cursor >= G.stopCount) return false;
     if (!g_Dlg.active || !g_Dlg.line) return false;
-    if (g_GuideShow == GSHOW_CHAPTER && g_GuideShowChapter == cursor
-        && strcmp(g_Dlg.line->id, PawnGuideStopLineId(cursor)) == 0) return true;
-    if (cursor == 13 && g_GuideShow == GSHOW_ASK && strcmp(g_Dlg.line->id, "walk_guider_ask") == 0) return true; // stop 13's second line is the stop's line too
+    if (R.show == GSHOW_CHAPTER && R.showStop == cursor
+        && strcmp(g_Dlg.line->id, PawnGuideStopLineId(G, cursor)) == 0) return true;
+    if (G.isSettings && cursor == 8 && R.show == GSHOW_ASK && strcmp(g_Dlg.line->id, "walk_guider_ask") == 0) return true; // S8's second line is the stop's line too
     return false;
 }
 
-// The quality accident (stop 7): at its stop's presentation the guide
-// sets Scene detail to Low itself, in ONE checked transaction
-// with the accident + restoration-owed flags - the music
-// accident's shape, on a setting instead of a toggle. Wave 2
-// (§9.4): whether it may perform at all is decided ONLY by the
+// The quality accident (G1): at its stop's presentation the
+// Graphics guide sets Scene detail to Low itself, in ONE checked
+// transaction with the accident + restoration-owed flags - the
+// music accident's shape, on a setting instead of a toggle. Wave
+// 2 (§9.4): whether it may perform at all is decided ONLY by the
 // persisted disposition snapshot, never by the quality at
 // presentation time - the disposition said Eligible when the
 // stop became pending, or the accident never performs. A failed
 // save rolls both the record and the setting back and the stop
 // proceeds as a plain TRY stop.
 static void PawnGuidePerformAccident() {
-    if (g_GuideAccidentTried) return;
-    g_GuideAccidentTried = true;
-    if (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) return; // already handled (a restart found the flag standing): performed, and the setting on disk is already Low - or forestalled, and the player's own value stands. Either way it must not perform now
+    PawnGuideRt& R = g_GuideRtG;
+    if (R.accidentTried) return;
+    R.accidentTried = true;
+    if (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_ACCIDENT) return; // already handled (a restart found the flag standing): performed, and the setting on disk is already Low - or forestalled, and the player's own value stands. Either way it must not perform now
     PawnGuideEnsureStop7Disposition(settings.quality); // the legacy initialization: the service is an observer too (§9.4)
     if (g_Pawn.guideacc != 1) return; // not Eligible: the Already-Low case never performs, whatever the current quality reads
     if (settings.quality <= 0) return; // the snapshot said Eligible but the setting already sits at the bottom (a change since would have forestalled, so honest play cannot reach this): nothing to perform, nothing owed - the stop proceeds plain
-    int prevGuide = g_Pawn.guide;
+    int prevGuide = g_Pawn.guidegfx;
     int prevQuality = settings.quality;
-    g_Pawn.guide |= PAWN_GUIDE_FLAG_ACCIDENT | PAWN_GUIDE_FLAG_OWED;
+    g_Pawn.guidegfx |= PAWN_GUIDE_FLAG_ACCIDENT | PAWN_GUIDE_FLAG_OWED;
     settings.quality = 0;
-    if (!SaveSettings()) { g_Pawn.guide = prevGuide; settings.quality = prevQuality; return; }
+    if (!SaveSettings()) { g_Pawn.guidegfx = prevGuide; settings.quality = prevQuality; return; }
     g_LastEventSource = PAWN_SRC_TUTORIAL; // provenance: this change is his, not the player's - the notes below key off exactly that distinction
 }
 
@@ -2092,10 +2580,11 @@ static void PawnGuidePerformAccident() {
 // consult also performs the legacy disposition initialization
 // from the adjustment's qualityBefore where the record lacks
 // one - the adjustment seam is one of the disposition's named
-// first observers.
+// first observers. (The consult's NAME keeps its Wave 2 form;
+// its stop is the Graphics guide's G1 now.)
 int PawnGuideStop7Case(int qualityBefore) {
-    if (PawnGuideState() != 1 || PawnGuideCursor() != 7) return 0;
-    if (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) return 0; // the accident already performed (or a forestall already committed): changes are just play
+    if (PawnGuideGfxState() != 1 || PawnGuideGfxCursor() != 1) return 0;
+    if (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_ACCIDENT) return 0; // the accident already performed (or a forestall already committed): changes are just play
     PawnGuideEnsureStop7Disposition(qualityBefore);
     if (g_Pawn.guideacc == 1) return 1; // Eligible, accident not yet performed: a quality move forestalls the stop
     if (g_Pawn.guideacc == 2) return 2; // the plain Already-Low case: the ordinary save stands; PawnNoteGraphicsAdjusted judges the change
@@ -2104,23 +2593,23 @@ int PawnGuideStop7Case(int qualityBefore) {
 
 // Wave 2 (§9.4): the forestall's ONE checked transaction - the
 // forestall disposition (ACCIDENT set, OWED clear: the accident
-// never performed), the cursor advance, stop 7's covered bit and
-// the disposition's clearing commit together or not at all, in
-// the single save ui.cpp substitutes for its plain one. The new
+// never performed), the cursor advance, G1's covered bit and the
+// disposition's clearing commit together or not at all, in the
+// single save ui.cpp substitutes for its plain one. The new
 // quality is NOT persisted independently first: on failure the
 // caller restores the whole pre-adjustment settings state and
 // the adjustment is refused whole.
 bool PawnGuideForestallCommit() {
-    if (PawnGuideState() != 1 || PawnGuideCursor() != 7) return false;
-    int prevGuide = g_Pawn.guide;
-    int prevCovered = g_Pawn.covered;
+    if (PawnGuideGfxState() != 1 || PawnGuideGfxCursor() != 1) return false;
+    int prevGuide = g_Pawn.guidegfx;
+    int prevCovered = g_Pawn.coveredgfx;
     int prevAcc = g_Pawn.guideacc;
-    PawnGuideWrite(1, 8, false);
-    g_Pawn.guide |= PAWN_GUIDE_FLAG_ACCIDENT; // OWED stays clear - the distinguisher: the accident was handled without performing
-    g_Pawn.covered |= (1 << 7);
-    g_Pawn.guideacc = 0; // the disposition clears inside stop 7's completion transactions - this is one
-    if (!SaveSettings()) { g_Pawn.guide = prevGuide; g_Pawn.covered = prevCovered; g_Pawn.guideacc = prevAcc; return false; }
-    g_GuideAccidentTried = true; // the latch is set only once the transaction has COMMITTED (fix round, HOLD P1): set before the save, it survived a failed save as an uncommitted runtime outcome - the record rolled back but the latch did not, and the Eligible accident stayed suppressed for the rest of the process
+    PawnGuideGfxWrite(1, 2, false);
+    g_Pawn.guidegfx |= PAWN_GUIDE_FLAG_ACCIDENT; // OWED stays clear - the distinguisher: the accident was handled without performing
+    g_Pawn.coveredgfx |= (1 << 1);
+    g_Pawn.guideacc = 0; // the disposition clears inside G1's completion transactions - this is one
+    if (!SaveSettings()) { g_Pawn.guidegfx = prevGuide; g_Pawn.coveredgfx = prevCovered; g_Pawn.guideacc = prevAcc; return false; }
+    g_GuideRtG.accidentTried = true; // the latch is set only once the transaction has COMMITTED (fix round, HOLD P1): set before the save, it survived a failed save as an uncommitted runtime outcome - the record rolled back but the latch did not, and the Eligible accident stayed suppressed for the rest of the process
     return true;
 }
 
@@ -2165,22 +2654,22 @@ void PawnNoteGraphicsAdjusted(int source, int qualityBefore, int qualityAfter) {
     if (source != PAWN_SRC_PLAYER) return;
     // Stage 3's potato reaction (§4): the player set quality to
     // its minimum - observed by VALUE, so a preset landing on the
-    // minimum counts, judged outside the guide only (chapter 4
-    // owns this ground while it runs; the accident's own write
+    // minimum counts, judged outside the Graphics guide only (its
+    // habitat now, Separation §6.2; the accident's own write the accident's own write
     // never reaches this note at all). Once per session.
-    if (PawnGuideState() != 1 && !PawnTourStateOn() && PawnAmbientGate()
+    if (PawnGuideGfxState() != 1 && !PawnTourStateOn() && PawnAmbientGate()
         && qualityAfter == 0 && qualityBefore != qualityAfter && !g_PotatoSeen) {
         g_PotatoSeen = true; // consumed at observation, delivery or not
         PawnFamilyReactionPresent("guide_potato", UI_GRAPHICS, g_LastTickMs); // the reaction REUSES the chapter's line ID (§7); its identity is the reaction state, never the ID
     }
-    if (PawnGuideState() != 1 || PawnGuideCursor() != 7) return;
+    if (PawnGuideGfxState() != 1 || PawnGuideGfxCursor() != 1) return; // G1 pends (the unified build's stop 7)
     if (qualityBefore == qualityAfter) return;
     // Wave 2 (§9): stop 7 is judged by VALUE here, and its cases
     // are read off the persisted disposition, never off the
     // quality's current value alone.
     PawnGuideEnsureStop7Disposition(qualityBefore); // §9.4: this note is one of the disposition's named first observers - a legacy record initializes from THIS adjustment's before-value, never from the value the change already wrote
-    if (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) return; // the accident performed (or a forestall already committed and advanced the stop): every later change is just play (§9.2.2) - with the accident standing, completion rides the potato line's dismissal alone (§9.2), never a restoration latch
-    if (g_Pawn.guideacc == 1 && !g_GuideAccidentTried) return; // Eligible and unperformed: this change is the forestall, and its unified commit inside GraphicsAdjust owns it - it either already advanced the stop (the cursor check above) or refused the adjustment whole (in which case this note never ran)
+    if (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_ACCIDENT) return; // the accident performed (or a forestall already committed and advanced the stop): every later change is just play (§9.2.2) - with the accident standing, completion rides the potato line's dismissal alone (§9.2), never a restoration latch
+    if (g_Pawn.guideacc == 1 && !g_GuideRtG.accidentTried) return; // Eligible and unperformed: this change is the forestall, and its unified commit inside GraphicsAdjust owns it - it either already advanced the stop (the cursor check above) or refused the adjustment whole (in which case this note never ran)
     // The plain case: the disposition reads Already Low, or the
     // accident was tried and declined. A change while the stop
     // is pending completes it under §5.2.2 exactly as at any
@@ -2191,8 +2680,8 @@ void PawnNoteGraphicsAdjusted(int source, int qualityBefore, int qualityAfter) {
     // PawnNoteGuideChanged (a change while he is off or the
     // show suspended counts for nothing); the disposition and
     // accident machinery above is untouched.
-    if (g_Pawn.consent != 1 || !g_Pawn.enabled || g_GuideSuspended) return;
-    g_GuideStopLatched[7] = true;
+    if (g_Pawn.consent != 1 || !g_Pawn.enabled || g_GuideRtG.suspended) return;
+    g_GuideRtG.stopLatched[1] = true; // G1's latch (the unified build's stop 7)
 }
 
 // Stage 3's Rich reaction (§4): the player switched TO Rich and
@@ -2201,7 +2690,7 @@ void PawnNoteGraphicsAdjusted(int source, int qualityBefore, int qualityAfter) {
 // above (ui.cpp's GraphicsAdjust), outside the guide only.
 void PawnNoteGraphicsRich(int source, bool richBefore, bool richAfter) {
     if (source != PAWN_SRC_PLAYER) return;
-    if (PawnGuideState() == 1 || PawnTourStateOn()) return; // §8.8: the tour exclusion reads EFFECTIVE
+    if (PawnGuideGfxState() == 1 || PawnTourStateOn()) return; // §8.8: the tour exclusion reads EFFECTIVE; the guide limb is the GRAPHICS guide's now (Separation §6.2: react_rich re-homes with the guide that owns the Graphics page)
     if (!PawnAmbientGate()) return;
     if (!richAfter || richBefore) return; // a switch TO Rich, not away, not a no-op
     if (!RichActive()) return; // requested is not active: nothing to admire
@@ -2220,7 +2709,7 @@ void PawnNoteGraphicsRich(int source, bool richBefore, bool richAfter) {
 // ambient: the global cooldown governs its delivery.
 void PawnNoteFamilyAdjusted() {
     if (!PawnAmbientGate()) return; // while he is off, no family observation is taken (§3's gate paragraph)
-    if (PawnGuideState() == 1 || PawnTourStateOn()) return; // the guide's habitat is its own: chapter-driven changes are not fiddling (§8.8: the tour limb reads EFFECTIVE)
+    if (PawnGuideState() == 1 || PawnGuideGfxState() == 1 || PawnTourStateOn()) return; // EITHER guide's habitat is its own: chapter-driven changes are not fiddling (Separation §6.3 - the fiddle reads either guide; §8.8: the tour limb reads EFFECTIVE)
     if (g_FiddleVisitSeen != g_FamilyVisit) { g_FiddleCount = 0; g_FiddleThisQualified = false; g_FiddleVisitSeen = g_FamilyVisit; } // safety alignment; the tick's family edge normally maintains this
     g_FiddleCount++;
     if (g_FiddleCount != PAWN_FIDDLE_THRESHOLD) return; // the event is REACHING five; further changes in the visit are not new events
@@ -2404,36 +2893,90 @@ void PawnRecorderImportEnd(bool success) {
 // dismissed, so a close at any later moment resumes inside the
 // guide rather than at a half-started one. If the save fails,
 // the whole guide record rolls back and the question stays up.
+
 static void PawnAnswerGuideOffer(bool now, int nowMs) {
-    if (g_GuideShow != GSHOW_OFFER) return;
-    int prev = g_Pawn.guide;
+    PawnGuideRt& R = g_GuideRtS;
+    if (R.show != GSHOW_OFFER) return;
     if (now) {
-        g_Pawn.guide = (prev & ~(PAWN_GUIDE_OFFER_MASK << PAWN_GUIDE_OFFER_SHIFT)) | (1 << PAWN_GUIDE_OFFER_SHIFT);
-        PawnGuideWrite(1, 0, true); // a fresh run: accident and done flags reset; the joke flags and natural_ever are history and stay
-        if (!SaveSettings()) { g_Pawn.guide = prev; return; }
-        PawnGuideResetStopRuntime(); // the new run's stops have presented, latched and dismissed nothing yet
-        PawnGuideClearShow();
-        g_GuideOfferUp = false;
-        PawnDismissLine(nowMs);
-    } else {
-        g_Pawn.guide = (prev & ~(PAWN_GUIDE_OFFER_MASK << PAWN_GUIDE_OFFER_SHIFT)) | (2 << PAWN_GUIDE_OFFER_SHIFT);
-        if (!SaveSettings()) { g_Pawn.guide = prev; return; }
-        PawnGuideClearShow();
-        g_GuideOfferUp = false;
-        PawnDismissLine(nowMs);
-        g_GuideLaterOwed = true; // his acknowledgement presents at the next service tick
+        // §3.2: resolve + start, ONE transaction - the offer
+        // resolves (Now: value 1 - the encoding is the baseline's:
+        // 0 unanswered, 1 Now, 2 Later, 3 suppressed), the
+        // Settings guide starts at S0, and §7.1's Bind rides in
+        // the same write (a PENDING parking owner rebinds to
+        // SETTINGS; any other owner value is untouched). A failed
+        // save rolls the whole answer back: the question stands
+        // unanswered, exactly as at baseline.
+        int prevGuide = g_Pawn.guide;
+        int prevBeat = g_Pawn.beat;
+        PawnGuideSetOffer(1);
+        PawnGuideFreshStartWrite(kGuideS);
+        if (!SaveSettings()) { g_Pawn.guide = prevGuide; g_Pawn.beat = prevBeat; return; }
+        PawnGuideFreshStartRuntime(kGuideS, R);
+        PawnGuideClearShow(R);
+        R.offerUp = false;
+        PawnDismissLine(nowMs); // the question goes; the presentations speak the opening joke, then S0
+        return;
     }
+    // Later (value 2): the offer RESOLVES and nothing else
+    // happens - no guide starts, no owner moves (§3.2). The
+    // acknowledgement presents at the next service tick.
+    int prev = g_Pawn.guide;
+    PawnGuideSetOffer(2);
+    if (!SaveSettings()) { g_Pawn.guide = prev; return; } // a failed save loses nothing: the question stands unanswered and the chips stay up
+    PawnGuideClearShow(R);
+    R.offerUp = false;
+    PawnDismissLine(nowMs);
+    R.laterOwed = true; // his acknowledgement presents at the next service tick
 }
 
-static void PawnGuideService(int nowMs) {
+// One guide's service (Separation §3/§7.3): dismissal processing
+// first, then presentations, dismissal processing BEFORE new
+// presentations in the same tick, and only ever into a free
+// stage. The head guard is consent + enabled + onboarding ONLY -
+// §7.3: no tour term stands here any more. The exclusion is
+// one-way and lives at the transitions (a guide start refuses an
+// unsuspended running tour; the tour's starts and service read
+// both guides): a guide the tour suspended resumes the moment
+// the tour itself suspends, and neither guide's service is ever
+// gated by the other's state (I4).
+//
+// The service runs on the guide's HOME page. The single
+// exception is the Settings guide's SHADOW pass (shadow=true),
+// ticked from the Graphics page for exactly one job: the offer's
+// dismissal processing, which is page-independent by design (a
+// dismissed question records its suppression even if the player
+// has already moved). Every other dismissal, and every
+// presentation, is home-bound: a dismissal taken on the home page
+// but not yet processed waits there, unprocessed, until the
+// player returns.
+static void PawnGuideServiceFor(const PawnGuideDef& G, PawnGuideRt& R, int nowMs, bool shadow) {
     if (g_Pawn.consent != 1 || !g_Pawn.enabled) return;
     if (g_Flow != FLOW_NONE) return; // onboarding outranks him everywhere (the tour's own rule)
-    if (PawnTourStateOn()) return;    // the exclusion guard, guide side (§8.8: EFFECTIVE): while the tour RUNS the guide presents nothing - a suspended tour must not refuse the guide it suspended for. The transitions already refuse the unsuspended pair; a restored pair must not make both speak
-    bool onSettings = (ui == UI_SETTINGS);
-    bool onGraphics = (ui == UI_GRAPHICS);
-    if (!onSettings && !onGraphics) return; // the tick calls this only inside the family; the guard keeps the contract honest
+    bool atHome = (ui == G.homePage);
+    if (!atHome && !shadow) return;
 
-    if (!PawnFamilyLayoutViable(winW, winH, onGraphics ? 1 : 0)) {
+    if (shadow) {
+        // the shadow pass: the offer's dismissal processing, and
+        // nothing else. The offer's line was dismissed on the
+        // Settings page and the player has already moved; the
+        // suppression lands here, checked, exactly as it would
+        // have at home. A failed save records nothing and speaks
+        // nothing from here (fix round, review P2-2): the record
+        // rolls back, the question stands unanswered, and the
+        // home pass re-presents it fresh when the player returns
+        // to Settings. The shadow pass never presents.
+        if (R.show == GSHOW_OFFER && R.showSeen && !R.suspended
+            && !(g_Dlg.active && g_Dlg.line && R.showId && strcmp(g_Dlg.line->id, R.showId) == 0)) {
+            R.show = GSHOW_NONE; R.showId = nullptr; R.showSeen = false; R.showStop = -1;
+            int prev = g_Pawn.guide;
+            PawnGuideSetOffer(3);
+            if (!SaveSettings()) { g_Pawn.guide = prev; R.offerUp = false; return; } // fix round (review P2-2): no re-speak from here - a Settings-owned show started on Graphics would occupy the shared stage invisibly; the rolled-back offer re-presents at home instead
+            R.offerUp = false;
+        }
+        return;
+    }
+
+    if (!PawnFamilyLayoutViable(winW, winH, G.isSettings ? 0 : 1)) {
         // no placement: no presence AND no guide activity (fix
         // round, P1). The presence gate has always refused to
         // draw him at a collapsed size; the service now refuses
@@ -2446,90 +2989,54 @@ static void PawnGuideService(int nowMs) {
         // nothing invisible left to advance. A dismissal
         // already taken is not processed here either: like a
         // departure, it waits for his return to a viable size.
-        if (g_GuideShow != GSHOW_NONE && !g_GuideSuspended && g_Dlg.active && g_Dlg.line && g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0) {
-            if (g_GuideShow == GSHOW_CHAPTER && g_GuideShowChapter >= 0 && g_GuideShowChapter < 14) PawnGuideHoldBank(g_GuideShowChapter, nowMs); // fix round 2: the suspension banks the presented stretch into the hold's remaining budget - the resume owes what is left, not a fresh interval and not none (fix round 1 cleared it here)
-            g_GuideSuspendedMid = !g_Dlg.complete;
-            g_GuideSuspended = true;
-            PawnDialogueStop();
-        }
+        PawnGuideSuspendLiveShow(G, R, nowMs);
         return;
     }
 
-    if (g_GuideInterrupt.hasRestore && !g_GuidePendingRestore) {
-        // Wave 2 (§8.5) step 1 of the switch-off return order:
-        // the record's pending-restoration component is re-armed
-        // in its §6.4.8 position - ahead of the cascade, the stage
-        // reserved - and consumed at the handoff; the retry below
-        // serves it. It precedes everything: it completes a
-        // dismissal the player already made.
-        PawnGuideArmPendingRestore(g_GuideInterrupt.restoreKind, g_GuideInterrupt.restoreId, g_GuideInterrupt.restoreStop);
-        g_GuideInterrupt.hasRestore = false; PawnGuideInterruptSyncActive();
-    }
-
-    if (g_GuidePendingRestore) {
+    if (R.pendingRestore) {
         // §6.4.8: the pending restoration is the guide's next
         // presentation - retried here, in the show's own position
         // (after the layout-viability gate, ahead of the
         // presentations cascade), under the suspended show's
-        // discipline: its home page (the wrong page waits, and
-        // the service returns), a free stage, and the §6.4.7 fit
-        // predicate at the current layout. While it stands, the
-        // cascade does not run - no fresh presentation overtakes
-        // it. Success restores through the reshows exactly as a
-        // baseline reshow does and clears the record; any failure
-        // leaves it pending for a later tick.
-        if (PawnGuideShowHome(g_GuidePendingKind, g_GuidePendingChapter) != ui) return;
+        // discipline: its home page (this service only runs at
+        // home), a free stage, and the §6.4.7 fit predicate at
+        // the current layout. While it stands, the cascade does
+        // not run - no fresh presentation overtakes it. Success
+        // restores through the reshows exactly as a baseline
+        // reshow does and clears the record; any failure leaves
+        // it pending for a later tick.
         if (!PawnCrossroadsStageFree()) return;
-        bool ok = g_GuidePendingKind == GSHOW_CHAPTER
-            ? PawnGuideReshowStopGated(g_GuidePendingChapter, nowMs)
-            : PawnGuideReshowAsGated(g_GuidePendingKind, g_GuidePendingId, nowMs);
-        if (ok) PawnGuideClearPendingRestore();
+        bool ok = R.pendingKind == GSHOW_CHAPTER
+            ? PawnGuideReshowStopGated(G, R, R.pendingStop, nowMs)
+            : PawnGuideReshowAsGated(G, R, R.pendingKind, R.pendingId, nowMs);
+        if (ok) PawnGuideClearPendingRestore(R);
         return;
     }
 
-    if (g_GuideShow != GSHOW_NONE) {
-        if (g_GuideSuspended) {
-            // back in the family after a suspension: the show
-            // resumes where the page change cut it - re-spoken
-            // if it was mid-delivery, restored finished if it
-            // had completed. A show whose home is the other
-            // family page stays suspended until that page.
-            if (PawnGuideShowHome(g_GuideShow, g_GuideShowChapter) != ui) return;
-            if (!PawnFamilyPresentationFits(ui, g_GuideShowId, g_GuideShow == GSHOW_OFFER ? PCHIPS_OFFER : PCHIPS_NONE)) return; // §6.4.7: a restored finished bubble is a NEW presentation at the current layout and is gated like one - unfit, the show stays suspended and retries; nothing is consumed, nothing advances
-            bool mid = g_GuideSuspendedMid;
-            int kind = g_GuideShow; const char* id = g_GuideShowId; int chapter = g_GuideShowChapter;
-            g_GuideSuspended = false; g_GuideSuspendedMid = false;
-            bool ok = mid ? PawnGuideSpeakAs(kind, id, nowMs) : PawnGuideReshowAs(kind, id, nowMs);
-            if (ok && kind == GSHOW_CHAPTER) { g_GuideShowChapter = chapter; PawnGuideHoldRearm(chapter, nowMs); } // fix round 2: the resumed presentation accumulates against the hold's remaining budget again (a no-op when no hold stands)
-            if (!ok) g_GuideSuspended = true; // could not resume (a higher line holds the stage): stay suspended and retry
+    if (R.show != GSHOW_NONE) {
+        if (R.suspended) {
+            // back home after a suspension: the show resumes
+            // where the page change cut it - re-spoken if it was
+            // mid-delivery, restored finished if it had
+            // completed. (The wrong-page case cannot arise here:
+            // the coordinator suspends a live show at the hop,
+            // and this service only runs at home.)
+            if (!PawnFamilyPresentationFits(ui, R.showId, R.show == GSHOW_OFFER ? PCHIPS_OFFER : PCHIPS_NONE)) return; // §6.4.7: a restored finished bubble is a NEW presentation at the current layout and is gated like one - unfit, the show stays suspended and retries; nothing is consumed, nothing advances
+            bool mid = R.suspendedMid;
+            int kind = R.show; const char* id = R.showId; int stop = R.showStop;
+            R.suspended = false; R.suspendedMid = false;
+            bool ok = mid ? PawnGuideSpeakAs(R, kind, id, nowMs) : PawnGuideReshowAs(R, kind, id, nowMs);
+            if (ok && kind == GSHOW_CHAPTER) { R.showStop = stop; PawnGuideHoldRearm(R, stop, nowMs); } // fix round 2: the resumed presentation accumulates against the hold's remaining budget again (a no-op when no hold stands)
+            if (!ok) R.suspended = true; // could not resume (a higher line holds the stage): stay suspended and retry
             return;
         }
-        if (g_Dlg.active && g_Dlg.line && g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0
-            && PawnGuideShowHome(g_GuideShow, g_GuideShowChapter) != ui) {
-            // the show is up on the WRONG family page (fix
-            // round, P2): a hop the tick's family edge never
-            // observed - Settings to Graphics between ticks,
-            // through Main or not - left it standing here, and
-            // the suspension branch above only ever runs for a
-            // show already marked. Home is enforced every tick:
-            // suspend it with the departure discipline and let
-            // it wait for its page. A show whose line was
-            // already dismissed is not this - its processing
-            // below is page-independent by design (the offer's
-            // suppression above all).
-            if (g_GuideShow == GSHOW_CHAPTER && g_GuideShowChapter >= 0 && g_GuideShowChapter < 14) PawnGuideHoldBank(g_GuideShowChapter, nowMs); // fix round 2: the suspension banks the presented stretch into the hold's remaining budget - the resume owes what is left, not a fresh interval and not none (fix round 1 cleared it here)
-            g_GuideSuspendedMid = !g_Dlg.complete;
-            g_GuideSuspended = true;
-            PawnDialogueStop();
-            return;
-        }
-        if (g_Dlg.active && g_Dlg.line && g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0) {
+        if (g_Dlg.active && g_Dlg.line && R.showId && strcmp(g_Dlg.line->id, R.showId) == 0) {
             // The carry-on (the LAW): a qualifying change landed
             // while the stop's line was still up - once the line
             // has finished delivering, it retires by itself and
             // its dismissal is processed below, with no click on
             // him. Pure comments never do this. Wave 2 (§9.1):
-            // stop 7's fused pair is the same law with its own
+            // G1's fused pair is the same law with its own
             // trigger - when the accident stands, the finished
             // instruction retires by itself and the potato line
             // presents in the same beat; while the potato does
@@ -2537,57 +3044,38 @@ static void PawnGuideService(int nowMs) {
             // potato stays owed (and that wait is click-proof -
             // §9.1.2, at PawnClickAt).
             bool carryOn = false;
-            if (g_GuideShow == GSHOW_CHAPTER && g_Dlg.complete && g_GuideShowChapter >= 0 && g_GuideShowChapter < 14) {
-                if (g_GuideShowChapter == 7 && (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED)) {
+            if (R.show == GSHOW_CHAPTER && g_Dlg.complete && R.showStop >= 0 && R.showStop < G.stopCount) {
+                if (!G.isSettings && R.showStop == 1 && (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_OWED)) {
                     carryOn = PawnFamilyPresentationFits(UI_GRAPHICS, "guide_potato_chapter", PCHIPS_NONE);
-                } else if (g_GuideStopLatched[g_GuideShowChapter]) {
-                    // a TRY stop's latch (stop 7's plain case
-                    // latches the same way) - with the carry-on
-                    // hold: a stop whose latch stood BEFORE its
-                    // line presented, the line itself born
-                    // complete (animations off), is owed the
-                    // delivery interval it never had. The
-                    // carry-on waits out the hold's remaining
-                    // presented-time budget (fix round 2: the
-                    // budget banks across interruptions, so the
-                    // wait is the line's own typing duration in
-                    // total presented time, however many sittings
-                    // it takes) - so the instruction stands
-                    // readable first (the owner's rule: "hold it
-                    // for its typing time, click skips sooner"; a
-                    // click reaches the dismissal processing
-                    // below, which this gate never touches).
-                    carryOn = PawnGuideHoldSatisfied(g_GuideShowChapter, nowMs);
-                    if (carryOn && g_GuideStopHoldLeftMs[g_GuideShowChapter] > 0) PawnGuideHoldClear(g_GuideShowChapter); // the budget stands exhausted in the line's presence: the record's work is done
+                } else if (R.stopLatched[R.showStop]) {
+                    // a TRY stop's latch (G1's plain case latches
+                    // the same way) - with the carry-on hold: a
+                    // stop whose latch stood BEFORE its line
+                    // presented, the line itself born complete
+                    // (animations off), is owed the delivery
+                    // interval it never had. The carry-on waits
+                    // out the hold's remaining presented-time
+                    // budget (fix round 2: the budget banks
+                    // across interruptions, so the wait is the
+                    // line's own typing duration in total
+                    // presented time, however many sittings it
+                    // takes) - so the instruction stands readable
+                    // first (the owner's rule: "hold it for its
+                    // typing time, click skips sooner"; a click
+                    // reaches the dismissal processing below,
+                    // which this gate never touches).
+                    carryOn = PawnGuideHoldSatisfied(R, R.showStop, nowMs);
+                    if (carryOn && R.stopHoldLeftMs[R.showStop] > 0) PawnGuideHoldClear(R, R.showStop); // the budget stands exhausted in the line's presence: the record's work is done
                 }
             }
             if (carryOn) PawnDialogueStop();
-            else { g_GuideShowSeen = true; return; }
+            else { R.showSeen = true; return; }
         }
         if (g_Dlg.active) return; // a different line holds the stage: wait
         // ---- the dismissal processing ----
-        int kind = g_GuideShow; const char* id = g_GuideShowId; int chapter = g_GuideShowChapter; bool seen = g_GuideShowSeen;
-        if (kind != GSHOW_OFFER && PawnGuideShowHome(kind, chapter) != ui) {
-            // a dismissed show's PROCESSING is home-bound too
-            // (fix round 3, P2): the boundary predicate guards
-            // the bubble while the line is up, but the follow-ups
-            // a dismissal triggers are durable facts - chapter
-            // 9's processing writes the done marker and starts
-            // guide_done; guide_done's processing consumes the
-            // complaints one-shot. Processed on the wrong page,
-            // those facts persist for a delivery the boundary
-            // rightly hides - and an exit before the next tick
-            // would restore guide_done as a finished bubble the
-            // player never received. So the show simply stays
-            // pending here: nothing is cleared, nothing is
-            // consumed, and the return to its home page
-            // processes the same dismissal - the player is never
-            // asked to dismiss twice. The offer is the standing
-            // exception: its suppression is page-independent by
-            // design (below).
-            return;
-        }
-        PawnGuideClearShow();
+        int kind = R.show; const char* id = R.showId; int chapter = R.showStop; bool seen = R.showSeen;
+        (void)id;
+        PawnGuideClearShow(R);
         if (seen) {
             switch (kind) {
                 case GSHOW_OFFER: {
@@ -2595,110 +3083,126 @@ static void PawnGuideService(int nowMs) {
                     // suppression, recorded checked - and
                     // page-independent within the family, so it
                     // lands even if the player has already moved
-                    // to Graphics. A failed save re-presents the
-                    // question fresh rather than losing the
-                    // answer or suppressing on a guess.
+                    // to Graphics (the shadow pass runs this same
+                    // processing from there). A failed save
+                    // re-presents the question fresh rather than
+                    // losing the answer or suppressing on a guess.
                     int prev = g_Pawn.guide;
-                    g_Pawn.guide = (prev & ~(PAWN_GUIDE_OFFER_MASK << PAWN_GUIDE_OFFER_SHIFT)) | (3 << PAWN_GUIDE_OFFER_SHIFT);
-                    if (!SaveSettings()) { g_Pawn.guide = prev; if (PawnFamilyPresentationFits(UI_SETTINGS, "guide_offer", PCHIPS_OFFER)) PawnGuideSpeakAs(GSHOW_OFFER, "guide_offer", nowMs); return; } // §6.4.7/§6.4.8 audited non-branch: the re-speak is FRESH by design, so a gate refusal arms no pending state - the presentations cascade re-offers while the offer stands unanswered
-                    g_GuideOfferUp = false;
+                    PawnGuideSetOffer(3);
+                    if (!SaveSettings()) { g_Pawn.guide = prev; if (PawnFamilyPresentationFits(UI_SETTINGS, "guide_offer", PCHIPS_OFFER)) PawnGuideSpeakAs(R, GSHOW_OFFER, "guide_offer", nowMs); return; } // §6.4.7/§6.4.8 audited non-branch: the re-speak is FRESH by design, so a gate refusal arms no pending state - the presentations cascade re-offers while the offer stands unanswered
+                    R.offerUp = false;
                     break;
                 }
                 case GSHOW_LATER: break; // a comment: nothing follows it
                 case GSHOW_JOKE: break;  // one-shots: their flags were set at presentation
                 case GSHOW_CHAPTER: {
-                    if (chapter >= 0 && chapter < 14) PawnGuideHoldClear(chapter); // fix round 2: a dismissal of the stop's line ends the hold outright - the player's click above all: the reading requirement is satisfied by his explicit act, never carried past it (the carry-on's own dismissal lands here too, its budget already exhausted at the gate)
-                    if (chapter == 7 && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED)) {
-                        g_GuidePotatoOwed = true; // the accident's second half is owed before the cursor moves; the presentations below speak it (the fused pair reaches this same seam through the carry-on, with no dismissal between the two lines)
-                        g_GuideAccidentLineDone = true; // and stop 7 has spoken: from here it waits for the potato line's own dismissal (§9.2)
+                    if (chapter < 0 || chapter >= G.stopCount) break; // a chapter show always carries its stop; the guard keeps the table reads below total
+                    PawnGuideHoldClear(R, chapter); // fix round 2: a dismissal of the stop's line ends the hold outright - the player's click above all: the reading requirement is satisfied by his explicit act, never carried past it (the carry-on's own dismissal lands here too, its budget already exhausted at the gate)
+                    if (!G.isSettings && chapter == 1 && (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_OWED)) {
+                        R.potatoOwed = true; // the accident's second half is owed before the cursor moves; the presentations below speak it (the fused pair reaches this same seam through the carry-on, with no dismissal between the two lines)
+                        R.accidentLineDone = true; // and G1 has spoken: from here it waits for the potato line's own dismissal (§9.2)
                         break;
                     }
-                    if (chapter == 13) {
+                    if (G.isSettings && chapter == 8) {
                         // Wave 2 (§8.1/§5.2.3): dismissing
                         // guide_offswitch completes NOTHING - the
-                        // cursor and stop 13's covered bit stand
+                        // cursor and S8's covered bit stand
                         // exactly as they were; the dismissal asks
                         // the beat's question instead. The ask
                         // presents now if it fits, and is owed
                         // otherwise (the presentations retry it);
                         // only the ASK's dismissal completes the
                         // stop, through the closing mark.
-                        g_GuideStopDismissed[13] = true;
+                        R.stopDismissed[8] = true;
                         if (PawnFamilyPresentationFits(UI_SETTINGS, "walk_guider_ask", PCHIPS_NONE)
-                            && PawnGuideSpeakAs(GSHOW_ASK, "walk_guider_ask", nowMs)) return;
-                        g_GuiderAskOwed = true;
+                            && PawnGuideSpeakAs(R, GSHOW_ASK, "walk_guider_ask", nowMs)) return;
+                        R.askOwed = true;
                         break;
                     }
-                    if (kPawnStops[chapter].kind == STOP_TRY || chapter == 7) {
+                    if (G.stops[chapter].kind == STOP_TRY || (!G.isSettings && chapter == 1)) {
                         // A TRY stop's dismissal no longer
                         // advances - it marks the line
                         // shown-and-dismissed for this run. The
                         // stop completes only when its latch
-                        // stands (a qualifying change after
-                        // presentation), behind the same checked
-                        // advance: a failed save restores the
-                        // line finished and its next dismissal
+                        // stands (a qualifying change after the
+                        // line armed at pending), behind the same
+                        // checked advance: a failed save restores
+                        // the line finished and its next dismissal
                         // retries; with the latch standing and no
                         // line up, the presentations below retry
                         // the advance each tick instead - and the
-                        // line never reappears either way. Stop 7
+                        // line never reappears either way. G1
                         // reaches this branch only in its plain
                         // case (the accident standing took the
                         // branch above; the Eligible case
                         // forestalls inside GraphicsAdjust).
-                        g_GuideStopDismissed[chapter] = true;
-                        if (g_GuideStopLatched[chapter]) {
-                            if (!PawnGuideAdvanceStop()) { if (!PawnGuideReshowStopGated(chapter, nowMs)) PawnGuideArmPendingRestore(GSHOW_CHAPTER, PawnGuideStopLineId(chapter), chapter); return; } // §6.4.8: a refused or failed reshow arms the pending restoration
-                            g_GuideStopLatched[chapter] = false; g_GuideStopDismissed[chapter] = false;
-                            if (chapter == 7) g_GuideAccidentTried = false;
+                        R.stopDismissed[chapter] = true;
+                        if (R.stopLatched[chapter]) {
+                            if (!PawnGuideAdvanceStop(G, R)) { if (!PawnGuideReshowStopGated(G, R, chapter, nowMs)) PawnGuideArmPendingRestore(R, GSHOW_CHAPTER, PawnGuideStopLineId(G, chapter), chapter); return; } // §6.4.8: a refused or failed reshow arms the pending restoration
+                            R.stopLatched[chapter] = false; R.stopDismissed[chapter] = false;
+                            if (!G.isSettings && chapter == 1) R.accidentTried = false;
                         }
                         break;
                     }
-                    // COMMENT stops (11, 12): the dismissal itself
+                    // COMMENT stops (S6, S7): the dismissal itself
                     // completes the stop, behind the same checked
                     // advance.
-                    if (!PawnGuideAdvanceStop()) { if (!PawnGuideReshowStopGated(chapter, nowMs)) PawnGuideArmPendingRestore(GSHOW_CHAPTER, PawnGuideStopLineId(chapter), chapter); return; } // save failed: the line returns finished, its next dismissal retries - §6.4.8: a refused or failed reshow arms the pending restoration instead of dropping the show
+                    if (!PawnGuideAdvanceStop(G, R)) { if (!PawnGuideReshowStopGated(G, R, chapter, nowMs)) PawnGuideArmPendingRestore(R, GSHOW_CHAPTER, PawnGuideStopLineId(G, chapter), chapter); return; } // save failed: the line returns finished, its next dismissal retries - §6.4.8: a refused or failed reshow arms the pending restoration instead of dropping the show
                     break;
                 }
                 case GSHOW_RESET_TRIED: {
                     // v1.98.2: the tried line's dismissal
-                    // completes stop 11, behind the same checked
+                    // completes S6, behind the same checked
                     // advance as a COMMENT stop's dismissal - a
                     // failed save restores the tried line
                     // finished (or arms its restoration) and its
                     // next dismissal retries.
-                    if (!PawnGuideAdvanceStop()) { if (!PawnGuideReshowAsGated(GSHOW_RESET_TRIED, "walk_reset_tried", nowMs)) PawnGuideArmPendingRestore(GSHOW_RESET_TRIED, "walk_reset_tried", chapter); return; }
+                    if (!PawnGuideAdvanceStop(G, R)) { if (!PawnGuideReshowAsGated(G, R, GSHOW_RESET_TRIED, "walk_reset_tried", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_RESET_TRIED, "walk_reset_tried", chapter); return; }
                     break;
                 }
                 case GSHOW_ASK: {
                     // Wave 2 (§5.2.5 stage 1): the mark comes
-                    // FIRST - cursor past-the-end, stop 13's
-                    // covered bit, FLAG_DONE - in the one checked
+                    // FIRST - cursor past-the-end, S8's covered
+                    // bit, FLAG_DONE - in the one checked
                     // transaction, before guide_done is delivered.
-                    if (!PawnGuideMarkClosing()) { if (!PawnGuideReshowAsGated(GSHOW_ASK, "walk_guider_ask", nowMs)) PawnGuideArmPendingRestore(GSHOW_ASK, "walk_guider_ask", chapter); return; } // a failed save restores the ask finished (or arms its restoration); the next dismissal retries the mark - and neither of stop 13's lines is ever repeated once the mark stands
+                    if (!PawnGuideMarkClosing()) { if (!PawnGuideReshowAsGated(G, R, GSHOW_ASK, "walk_guider_ask", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_ASK, "walk_guider_ask", chapter); return; } // a failed save restores the ask finished (or arms its restoration); the next dismissal retries the mark - and neither of S8's lines is ever repeated once the mark stands
                     // §8.5 step 2's insertion: an owed reaction
                     // presents ahead of guide_done, the next fresh
                     // line - the one seam where the closing
                     // sequence would otherwise always outrun it.
                     // guide_done is restored finished behind the
                     // reaction (the presentations' closing branch).
-                    if (g_GuiderBackOwed && PawnFamilyPresentationFits(UI_SETTINGS, "walk_guider_back", PCHIPS_NONE)
-                        && PawnGuideSpeakAs(GSHOW_BACK, "walk_guider_back", nowMs)) { g_GuiderBackOwed = false; return; }
-                    if (PawnFamilyPresentationFits(PawnGuideShowHome(GSHOW_DONE, -1), "guide_done", PCHIPS_NONE) && PawnGuideSpeakAs(GSHOW_DONE, "guide_done", nowMs)) return;
+                    if (R.backOwed && PawnFamilyPresentationFits(UI_SETTINGS, "walk_guider_back", PCHIPS_NONE)
+                        && PawnGuideSpeakAs(R, GSHOW_BACK, "walk_guider_back", nowMs)) { R.backOwed = false; return; }
+                    if (PawnFamilyPresentationFits(UI_SETTINGS, "guide_done", PCHIPS_NONE) && PawnGuideSpeakAs(R, GSHOW_DONE, "guide_done", nowMs)) return;
                     break; // could not speak (or §6.4.7-unfit): FLAG_DONE stands, and the presentations below restore it finished
                 }
                 case GSHOW_BACK: break; // the reaction is a comment (§8.3): its dismissal hands the stage back to the walk exactly where it froze
                 case GSHOW_POTATO: {
                     // Wave 2 (§9.2): the potato line's dismissal
-                    // completes stop 7 - latch or no latch, quality
+                    // completes G1 - latch or no latch, quality
                     // restored or not. Chapter completion IS the
                     // joke's whole demand now; the player's quality
                     // is their own business from here.
-                    if (!PawnGuideAdvanceStop()) { if (!PawnGuideReshowAsGated(GSHOW_POTATO, "guide_potato_chapter", nowMs)) PawnGuideArmPendingRestore(GSHOW_POTATO, "guide_potato_chapter", chapter); return; } // the reshow restores the GSHOW_POTATO presentation's own line, finished, as it was presented - §6.4.8: a refused or failed reshow arms the pending restoration
-                    g_GuideAccidentTried = false; g_GuideAccidentLineDone = false;
+                    if (!PawnGuideAdvanceStop(G, R)) { if (!PawnGuideReshowAsGated(G, R, GSHOW_POTATO, "guide_potato_chapter", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_POTATO, "guide_potato_chapter", chapter); return; } // the reshow restores the GSHOW_POTATO presentation's own line, finished, as it was presented - §6.4.8: a refused or failed reshow arms the pending restoration
+                    R.accidentTried = false; R.accidentLineDone = false;
                     break;
                 }
                 case GSHOW_DONE: {
+                    if (!G.isSettings) {
+                        // the Graphics closing (§5.2.5/§9): no
+                        // complaints slot stands here - the joke
+                        // is the Settings closing's (§6.2). The
+                        // recommendation, when owed, is the
+                        // closing sequence's last beat before the
+                        // completion transaction.
+                        if (PawnGuideRecommendOwed(G)) {
+                            if (PawnFamilyPresentationFits(UI_GRAPHICS, "guide_recommend_settings", PCHIPS_NONE) && PawnGuideSpeakAs(R, GSHOW_RECOMMEND, "guide_recommend_settings", nowMs)) return;
+                            break; // unfit or refused: the recommendation stands owed in the derivation itself (the other guide still unvisited, this guide still In progress at its past-end) - guide_done_gfx restores finished and its next dismissal retries
+                        }
+                        if (!PawnGuideComplete(G, R)) { if (!PawnGuideReshowAsGated(G, R, GSHOW_DONE, "guide_done_gfx", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_DONE, "guide_done_gfx", chapter); return; } // §6.4.8: a refused or failed reshow arms the pending restoration
+                        break;
+                    }
                     if (!(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_COMPLAINTS)) {
                         // §8.5 step 2's insertion, mirrored: an
                         // owed reaction presents ahead of the
@@ -2707,68 +3211,107 @@ static void PawnGuideService(int nowMs) {
                         // untouched; guide_done is restored
                         // finished behind the reaction and its
                         // next dismissal retries the joke.
-                        if (g_GuiderBackOwed && PawnFamilyPresentationFits(UI_SETTINGS, "walk_guider_back", PCHIPS_NONE)
-                            && PawnGuideSpeakAs(GSHOW_BACK, "walk_guider_back", nowMs)) { g_GuiderBackOwed = false; return; }
-                        if (!PawnFamilyPresentationFits(PawnGuideShowHome(GSHOW_DONE_JOKE, -1), "joke_complaints", PCHIPS_NONE)) return; // fix round (diff review P2): the fit check runs BEFORE the flag - the joke_bubble/joke_budget ordering. An unfit joke is NOT consumed: its flag stays clear and the completion below does not run; FLAG_DONE already stands, so the presentations cascade restores guide_done finished at a fitting layout and its dismissal retries the joke - the ask branch's own retry shape
+                        if (R.backOwed && PawnFamilyPresentationFits(UI_SETTINGS, "walk_guider_back", PCHIPS_NONE)
+                            && PawnGuideSpeakAs(R, GSHOW_BACK, "walk_guider_back", nowMs)) { R.backOwed = false; return; }
+                        if (!PawnFamilyPresentationFits(UI_SETTINGS, "joke_complaints", PCHIPS_NONE)) return; // fix round (diff review P2): the fit check runs BEFORE the flag - the joke_bubble/joke_budget ordering. An unfit joke is NOT consumed: its flag stays clear and the completion below does not run; FLAG_DONE already stands, so the presentations cascade restores guide_done finished at a fitting layout and its dismissal retries the joke - the ask branch's own retry shape
                         g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_COMPLAINTS; // set at presentation, persisted by the completion transaction below or the next checked save
-                        if (PawnGuideSpeakAs(GSHOW_DONE_JOKE, "joke_complaints", nowMs)) return; // fit passed but the speak itself failed: the baseline speak-failure path below runs
+                        if (PawnGuideSpeakAs(R, GSHOW_DONE_JOKE, "joke_complaints", nowMs)) return; // fit passed but the speak itself failed: the baseline speak-failure path below runs
                     }
-                    if (!PawnGuideComplete()) { if (!PawnGuideReshowAsGated(GSHOW_DONE, "guide_done", nowMs)) PawnGuideArmPendingRestore(GSHOW_DONE, "guide_done", chapter); return; } // §6.4.8: a refused or failed reshow arms the pending restoration
+                    // §9: the recommendation is the closing
+                    // sequence's LAST beat - behind the complaints
+                    // slot, ahead of the completion transaction.
+                    if (PawnGuideRecommendOwed(G)) {
+                        if (PawnFamilyPresentationFits(UI_SETTINGS, "guide_recommend_gfx", PCHIPS_NONE) && PawnGuideSpeakAs(R, GSHOW_RECOMMEND, "guide_recommend_gfx", nowMs)) return;
+                        return; // unfit or refused: the completion does NOT run - the recommendation stands owed in the derivation itself, guide_done restores finished, and its next dismissal retries the recommendation (the joke slot's own retry shape)
+                    }
+                    if (!PawnGuideComplete(G, R)) { if (!PawnGuideReshowAsGated(G, R, GSHOW_DONE, "guide_done", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_DONE, "guide_done", chapter); return; } // §6.4.8: a refused or failed reshow arms the pending restoration
                     break;
                 }
                 case GSHOW_DONE_JOKE: {
-                    if (!PawnGuideComplete()) { if (!PawnGuideReshowAsGated(GSHOW_DONE_JOKE, "joke_complaints", nowMs)) PawnGuideArmPendingRestore(GSHOW_DONE_JOKE, "joke_complaints", chapter); return; } // §6.4.8: a refused or failed reshow arms the pending restoration
+                    // §9 again: behind the complaints joke, the
+                    // recommendation - or the completion.
+                    if (PawnGuideRecommendOwed(G)) {
+                        if (PawnFamilyPresentationFits(UI_SETTINGS, "guide_recommend_gfx", PCHIPS_NONE) && PawnGuideSpeakAs(R, GSHOW_RECOMMEND, "guide_recommend_gfx", nowMs)) return;
+                        if (!PawnGuideReshowAsGated(G, R, GSHOW_DONE_JOKE, "joke_complaints", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_DONE_JOKE, "joke_complaints", chapter); // unfit: the joke restores finished and its next dismissal retries the recommendation
+                        return;
+                    }
+                    if (!PawnGuideComplete(G, R)) { if (!PawnGuideReshowAsGated(G, R, GSHOW_DONE_JOKE, "joke_complaints", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_DONE_JOKE, "joke_complaints", chapter); return; } // §6.4.8: a refused or failed reshow arms the pending restoration
+                    break;
+                }
+                case GSHOW_RECOMMEND: {
+                    // §9: the recommendation is a pure comment -
+                    // its dismissal runs the completion
+                    // transaction, and nothing else follows it.
+                    if (!PawnGuideComplete(G, R)) { if (!PawnGuideReshowAsGated(G, R, GSHOW_RECOMMEND, G.recommendLine, nowMs)) PawnGuideArmPendingRestore(R, GSHOW_RECOMMEND, G.recommendLine, chapter); return; } // §6.4.8: a refused or failed reshow arms the pending restoration
                     break;
                 }
                 default: break;
             }
         }
         if (g_Dlg.active) return; // the processing put a line up (a reshow, the done sequence): done for this tick
+        if (!G.isSettings && !R.doneSpoken && PawnGuideDefState(G) == 1 && PawnGuideDefCursor(G) == G.pastEnd && (*G.rec & PAWN_GUIDE_FLAG_DONE)) {
+            // the Graphics guide just closed inside this
+            // processing (its last stop's advance set the mark):
+            // guide_done_gfx is delivered FRESH here, at the
+            // completing seam - the Settings guide's ask seam is
+            // the model. Unfit or refused, the presentations'
+            // closing branch restores it finished. The fresh
+            // delivery happens ONCE per closing sequence
+            // (doneSpoken, fix round - review P2-1): a dismissal
+            // that could not land the recommendation falls
+            // through to that restore instead of re-delivering
+            // the done line fresh, and its next dismissal
+            // retries the recommendation.
+            if (PawnFamilyPresentationFits(UI_GRAPHICS, "guide_done_gfx", PCHIPS_NONE) && PawnGuideSpeakAs(R, GSHOW_DONE, "guide_done_gfx", nowMs)) R.doneSpoken = true;
+            return;
+        }
     }
 
     // ---- Wave 2 (§8.5): the return order's later steps ----
     // (Step 1 - the record's pending-restoration component -
     // was re-armed ahead of the pending-restoration retry above.)
-    if (g_GuiderBackOwed && PawnGuideState() != 1) g_GuiderBackOwed = false; // the walk left In progress while he was off (an End the row allowed in his absence): the reaction dies with it - §8.3's named exit
-    if (g_GuiderBackOwed && !g_GuideInterrupt.hasShow && PawnGuideState() == 1 && onSettings && !g_Dlg.active && PawnCrossroadsStageFree()) {
-        // Step 2: the reaction - owed presentation class (the
-        // tut_ended class, NOT an invariant-9 reaction). It
-        // presents ahead of the show restoration and of any fresh
-        // stop line; a fit refusal defers it unconsumed to the
-        // next free stage. The held-show deferral (v8): while the
-        // record holds an unserved show component this step does
-        // not run at all - the reaction is a guide show, and the
-        // no-new-show discipline binds it like any other.
-        if (PawnFamilyPresentationFits(UI_SETTINGS, "walk_guider_back", PCHIPS_NONE)
-            && PawnGuideSpeakAs(GSHOW_BACK, "walk_guider_back", nowMs)) { g_GuiderBackOwed = false; return; } // spent only by its presentation
+    if (G.isSettings) {
+        if (R.backOwed && PawnGuideState() != 1) R.backOwed = false; // the walk left In progress while he was off (an End the row allowed in his absence): the reaction dies with it - §8.3's named exit
+        if (R.backOwed && !R.interrupt.hasShow && PawnGuideState() == 1 && !g_Dlg.active && PawnCrossroadsStageFree()) {
+            // Step 2: the reaction - owed presentation class (the
+            // tut_ended class, NOT an invariant-9 reaction). It
+            // presents ahead of the show restoration and of any
+            // fresh stop line; a fit refusal defers it unconsumed
+            // to the next free stage. The held-show deferral
+            // (v8): while the record holds an unserved show
+            // component this step does not run at all - the
+            // reaction is a guide show, and the no-new-show
+            // discipline binds it like any other.
+            if (PawnFamilyPresentationFits(UI_SETTINGS, "walk_guider_back", PCHIPS_NONE)
+                && PawnGuideSpeakAs(R, GSHOW_BACK, "walk_guider_back", nowMs)) { R.backOwed = false; return; } // spent only by its presentation
+        }
     }
-    if (g_GuideInterrupt.hasShow) {
+    if (R.interrupt.hasShow) {
         // Step 3: the interrupted show's own resumption, by its
         // captured delivery state. While the component stands,
         // no new guide show begins (the cascade below is never
         // reached): deferrals here are permitted only because
         // this step retries when the block clears (§9.3).
-        int kind = g_GuideInterrupt.showKind; const char* id = g_GuideInterrupt.showId; int stop = g_GuideInterrupt.showStop;
-        if (PawnGuideShowHome(kind, stop) != ui) return; // it waits for its home page
-        if (g_GuideInterrupt.delivery == GINT_DELIVERY_MID) {
+        int kind = R.interrupt.showKind; const char* id = R.interrupt.showId; int stop = R.interrupt.showStop;
+        if (R.interrupt.delivery == GINT_DELIVERY_MID) {
             if (!PawnCrossroadsStageFree()) return;
             if (!PawnFamilyPresentationFits(ui, id, kind == GSHOW_OFFER ? PCHIPS_OFFER : PCHIPS_NONE)) return; // unfit: the component stands unconsumed and retries
-            if (PawnGuideSpeakAs(kind, id, nowMs)) { // a fresh delivery of the captured line - the typewriter starts over
-                if (kind == GSHOW_CHAPTER) { g_GuideShowChapter = stop; PawnGuideHoldRearm(stop, nowMs); } // fix round 2: the restored presentation accumulates against the hold's remaining budget (a no-op when no hold stands)
-                g_GuideInterrupt.hasShow = false; PawnGuideInterruptSyncActive();
+            if (PawnGuideSpeakAs(R, kind, id, nowMs)) { // a fresh delivery of the captured line - the typewriter starts over
+                if (kind == GSHOW_CHAPTER) { R.showStop = stop; PawnGuideHoldRearm(R, stop, nowMs); } // fix round 2: the restored presentation accumulates against the hold's remaining budget (a no-op when no hold stands)
+                R.interrupt.hasShow = false; PawnGuideInterruptSyncActive(R);
             }
             return;
         }
-        if (g_GuideInterrupt.delivery == GINT_DELIVERY_COMPLETED) {
+        if (R.interrupt.delivery == GINT_DELIVERY_COMPLETED) {
             if (!PawnCrossroadsStageFree()) return;
             if (!PawnFamilyPresentationFits(ui, id, kind == GSHOW_OFFER ? PCHIPS_OFFER : PCHIPS_NONE)) return; // unfit: the component stands unconsumed and retries
-            if (PawnGuideReshowAs(kind, id, nowMs)) { // a finished reshow of the captured line
-                if (kind == GSHOW_CHAPTER) { g_GuideShowChapter = stop; PawnGuideHoldRearm(stop, nowMs); } // fix round 2: the restored presentation accumulates against the hold's remaining budget - from THIS moment, not the reshow's reset startMs plus a fresh duration (a no-op when no hold stands)
-                g_GuideInterrupt.hasShow = false; PawnGuideInterruptSyncActive();
+            if (PawnGuideReshowAs(R, kind, id, nowMs)) { // a finished reshow of the captured line
+                if (kind == GSHOW_CHAPTER) { R.showStop = stop; PawnGuideHoldRearm(R, stop, nowMs); } // fix round 2: the restored presentation accumulates against the hold's remaining budget - from THIS moment, not the reshow's reset startMs plus a fresh duration (a no-op when no hold stands)
+                R.interrupt.hasShow = false; PawnGuideInterruptSyncActive(R);
             }
             return;
         }
-        if (g_GuideInterrupt.delivery == GINT_DELIVERY_SUSPENDED || g_GuideInterrupt.delivery == GINT_DELIVERY_DISMISSED) {
+        if (R.interrupt.delivery == GINT_DELIVERY_SUSPENDED || R.interrupt.delivery == GINT_DELIVERY_DISMISSED) {
             // Hand the show back to the live show state, exactly
             // as the switch-off found it: a suspended show
             // re-enters the suspension discipline with its
@@ -2777,14 +3320,14 @@ static void PawnGuideService(int nowMs) {
             // processing and is NEVER re-presented (the show
             // block above runs it). Either handoff lands on the
             // next tick.
-            g_GuideShow = kind; g_GuideShowId = id; g_GuideShowChapter = stop; g_GuideShowSeen = true;
-            if (g_GuideInterrupt.delivery == GINT_DELIVERY_SUSPENDED) { g_GuideSuspended = true; g_GuideSuspendedMid = g_GuideInterrupt.suspendedMid; }
-            g_GuideInterrupt.hasShow = false; PawnGuideInterruptSyncActive();
+            R.show = kind; R.showId = id; R.showStop = stop; R.showSeen = true;
+            if (R.interrupt.delivery == GINT_DELIVERY_SUSPENDED) { R.suspended = true; R.suspendedMid = R.interrupt.suspendedMid; }
+            R.interrupt.hasShow = false; PawnGuideInterruptSyncActive(R);
             return;
         }
         return; // a held component with no delivery state: stand (unreachable by construction)
     }
-    if (g_GuideInterrupt.hasLater && !g_GuideLaterOwed) {
+    if (G.isSettings && R.interrupt.hasLater && !R.laterOwed) {
         // Step 4: the record's owed-acknowledgement component
         // rejoins HERE, as the flag itself - the cascade below
         // serves guide_later in its baseline position. (The flag
@@ -2792,101 +3335,110 @@ static void PawnGuideService(int nowMs) {
         // presentation is a show, and waits in the flag until the
         // stage frees, exactly as an ordinary owed guide_later
         // does.)
-        g_GuideLaterOwed = true;
-        g_GuideInterrupt.hasLater = false; PawnGuideInterruptSyncActive();
+        R.laterOwed = true;
+        R.interrupt.hasLater = false; PawnGuideInterruptSyncActive(R);
     }
 
     // ---- the presentations ----
     if (g_Dlg.active) return;
-    if (PawnGuideState() == 0 && PawnGuideOffer() == 0) {
+    int state = PawnGuideDefState(G);
+    int cursor = PawnGuideDefCursor(G);
+    if (G.isSettings && state != 1 && PawnGuideOffer() == 0 && !PawnTourStateOn()) {
         // the offer: asked on the Settings page only, and only
-        // while the tour is not running (the guard above has
-        // already returned for that pair)
-        if (!onSettings) return;
+        // while the tour is not running - its own presentation
+        // rule, kept from baseline: the crossroads owns a
+        // tour-running family entry (its question must win the
+        // stage over the offer, and an unfit question deferred
+        // for the visit must not be pre-empted by the offer
+        // slipping in underneath). Section 7.3(b)'s ungating
+        // covers an In-Progress guide's service. Fix round
+        // (review P2-3): the gate is "not In Progress", not
+        // "state 0" - a foreign Completed or Ended record with
+        // the offer still unanswered (STA-F12's construction)
+        // must still be able to ask its question, or the
+        // (iii-a) status promises a question that can never
+        // appear while both guide rows refuse on it. Honest
+        // play cannot tell the difference: a guide that really
+        // ran has its offer answered (1, 2 or 3) long before
+        // it can complete or end, so states 2/3 at offer 0
+        // arise only from foreign or migrated records.
         if (!PawnFamilyPresentationFits(UI_SETTINGS, "guide_offer", PCHIPS_OFFER)) return; // §6.4.7: unfit, the offer does not start - it stays due and is re-attempted on later ticks
-        if (PawnGuideSpeakAs(GSHOW_OFFER, "guide_offer", nowMs)) g_GuideOfferUp = true;
+        if (PawnGuideSpeakAs(R, GSHOW_OFFER, "guide_offer", nowMs)) R.offerUp = true;
         return;
     }
-    if (g_GuideLaterOwed) {
-        if (!onSettings) return; // its home is the Settings page where the question was asked
+    if (G.isSettings && R.laterOwed) {
         if (!PawnFamilyPresentationFits(UI_SETTINGS, "guide_later", PCHIPS_NONE)) return; // §6.4.7: unfit, it stays owed
-        if (PawnGuideSpeakAs(GSHOW_LATER, "guide_later", nowMs)) g_GuideLaterOwed = false;
+        if (PawnGuideSpeakAs(R, GSHOW_LATER, "guide_later", nowMs)) R.laterOwed = false;
         return;
     }
-    if (PawnGuideState() != 1) return;
-    int cursor = PawnGuideCursor();
-    if (cursor == 14 && (g_Pawn.guide & PAWN_GUIDE_FLAG_DONE)) {
-        // §5.2.5 stage 2: the mark stands (stop 13 completed)
-        // with the closing sequence unfinished: guide_done is
-        // restored as a finished bubble, never re-delivered.
-        // This branch stands AHEAD of the past-the-end return
-        // below - the baseline's restore discipline, re-keyed.
-        PawnGuideReshowAsGated(GSHOW_DONE, "guide_done", nowMs); // §6.4.7: the restoration paths are gated like fresh presentations - unfit, this standing per-tick retry (§6.4.8's audited non-branch: no pending state) simply retries next tick
+    if (state != 1) return;
+    if (cursor == G.pastEnd && (*G.rec & PAWN_GUIDE_FLAG_DONE)) {
+        // §5.2.5 stage 2: the mark stands (the last stop
+        // completed) with the closing sequence unfinished:
+        // the done line is restored as a finished bubble, never
+        // re-delivered. This branch stands AHEAD of the
+        // past-the-end return below - the baseline's restore
+        // discipline, per guide.
+        PawnGuideReshowAsGated(G, R, GSHOW_DONE, G.doneLine, nowMs); // §6.4.7: the restoration paths are gated like fresh presentations - unfit, this standing per-tick retry (§6.4.8's audited non-branch: no pending state) simply retries next tick
         return;
     }
-    if (cursor >= 14) return;
-    if (g_GuiderAskOwed) {
-        // stop 13's second line is owed (guide_offswitch was
+    if (cursor >= G.pastEnd) return;
+    if (G.isSettings && R.askOwed) {
+        // S8's second line is owed (guide_offswitch was
         // dismissed at an unfit layout): it retries here, ahead
         // of everything else at the stop - the ask is the stop's
         // own pending business, not a fresh presentation
-        if (!onSettings) return;
         if (!PawnFamilyPresentationFits(UI_SETTINGS, "walk_guider_ask", PCHIPS_NONE)) return; // unfit, it stays owed
-        if (PawnGuideSpeakAs(GSHOW_ASK, "walk_guider_ask", nowMs)) g_GuiderAskOwed = false;
+        if (PawnGuideSpeakAs(R, GSHOW_ASK, "walk_guider_ask", nowMs)) R.askOwed = false;
         return;
     }
-    if (g_GuidePotatoOwed) {
-        if (!onGraphics) return; // the potato speaks where the accident happened
+    if (!G.isSettings && R.potatoOwed) {
         if (!PawnFamilyPresentationFits(UI_GRAPHICS, "guide_potato_chapter", PCHIPS_NONE)) return; // §6.4.7: unfit, it stays owed
-        if (PawnGuideSpeakAs(GSHOW_POTATO, "guide_potato_chapter", nowMs)) g_GuidePotatoOwed = false; // stop 7's owed second half has its own line; the §4 potato REACTION keeps guide_potato
+        if (PawnGuideSpeakAs(R, GSHOW_POTATO, "guide_potato_chapter", nowMs)) R.potatoOwed = false; // G1's owed second half has its own line; the §4 potato REACTION keeps guide_potato
         return;
     }
-    // fix round 1 (P2): the stop-6 obligation is DERIVED here,
-    // not only remembered in the runtime flag above: the flag
-    // is set after stop 6's durable advance (in
-    // PawnGuideAdvanceStop), so a restart in that interval
-    // starts with it false, the cursor already at 7 and the
-    // persisted joke flag unset - and the joke would be lost
-    // for good. The persisted record proves the obligation on
-    // its own: the cursor only passes stop 6 by completing
-    // it, and a presented joke sets its flag - so a running
-    // guide (this section stands behind the state gate, and
-    // the service behind its consent/enabled gate) at cursor
-    // >= 7 with the flag unset holds an unspent joke, owed
-    // exactly as the no-restart path owes it, and the branch
-    // below serves it ahead of the pending stop. A completed
-    // record never reaches this section (state 2 is gated
-    // above), and the flag keeps a presented joke from being
-    // re-owed.
-    if (cursor >= 7 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUDGET)) g_GuideBudgetJokeOwed = true;
-    if (g_GuideBudgetJokeOwed) {
-        // v1.98.2: the budget joke rides stop 6's COMPLETION -
-        // guide_preset led, the player pulled the lever, and
-        // the aside lands behind the change, ahead of stop 7's
-        // presentation (the v1.98.1 shape cold-opened the
-        // Graphics act with it, in front of the instruction it
-        // blocked, and the owner found it did not land). The
-        // §6.4.7 fit gate stands BEFORE the one-shot flag is
-        // set, the existing joke discipline; unfit, it stays
-        // owed and stop 7 does not present behind it.
-        if (!onGraphics) return; // the joke lives where stop 6 completed
-        if (!PawnFamilyPresentationFits(UI_GRAPHICS, "joke_budget", PCHIPS_NONE)) return; // unfit, it stays owed
-        g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // set at presentation, the accepted one-shot pattern
-        if (PawnGuideSpeakAs(GSHOW_JOKE, "joke_budget", nowMs)) g_GuideBudgetJokeOwed = false;
-        return;
+    if (!G.isSettings) {
+        // fix round 1 (P2), re-keyed: the budget joke's
+        // obligation is DERIVED here, not only remembered in the
+        // runtime flag: the flag is set after G0's durable
+        // advance (in PawnGuideAdvanceStop), so a restart in
+        // that interval starts with it false, the cursor already
+        // at G1 and the persisted joke flag unset - and the joke
+        // would be lost for good. The persisted record proves
+        // the obligation on its own: the cursor only passes G0
+        // by completing it, and a presented joke sets its flag -
+        // so a running Graphics guide at cursor >= 1 with the
+        // flag unset holds an unspent joke, owed exactly as the
+        // no-restart path owes it, and the branch below serves
+        // it ahead of the pending stop.
+        if (cursor >= 1 && !(g_Pawn.guidegfx & PAWN_GUIDE_FLAG_JOKE_BUDGET)) R.budgetJokeOwed = true;
+        if (R.budgetJokeOwed) {
+            // v1.98.2: the budget joke rides G0's COMPLETION -
+            // guide_preset led, the player pulled the lever, and
+            // the aside lands behind the change, ahead of G1's
+            // presentation (the v1.98.1 shape cold-opened the
+            // Graphics act with it, in front of the instruction
+            // it blocked, and the owner found it did not land).
+            // The §6.4.7 fit gate stands BEFORE the one-shot flag
+            // is set, the existing joke discipline; unfit, it
+            // stays owed and G1 does not present behind it.
+            if (!PawnFamilyPresentationFits(UI_GRAPHICS, "joke_budget", PCHIPS_NONE)) return; // unfit, it stays owed
+            g_Pawn.guidegfx |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // set at presentation, the accepted one-shot pattern
+            if (PawnGuideSpeakAs(R, GSHOW_JOKE, "joke_budget", nowMs)) R.budgetJokeOwed = false;
+            return;
+        }
     }
-    if (g_GuideResetTriedOwed) {
-        // v1.98.2: stop 11's tried line is owed (the guided
-        // press landed at an unfit layout): it retries here,
-        // ahead of the stop presentations - stop 12 does not
-        // present while the Reset stop's own business stands
-        if (!onSettings) return;
+    if (G.isSettings && R.resetTriedOwed) {
+        // v1.98.2: S6's tried line is owed (the guided press
+        // landed at an unfit layout): it retries here, ahead of
+        // the stop presentations - S7 does not present while the
+        // Reset stop's own business stands
         if (!PawnFamilyPresentationFits(UI_SETTINGS, "walk_reset_tried", PCHIPS_NONE)) return; // unfit, it stays owed
-        if (PawnGuideSpeakAs(GSHOW_RESET_TRIED, "walk_reset_tried", nowMs)) { g_GuideResetTriedOwed = false; g_GuideShowChapter = 11; }
+        if (PawnGuideSpeakAs(R, GSHOW_RESET_TRIED, "walk_reset_tried", nowMs)) { R.resetTriedOwed = false; R.showStop = 6; }
         return;
     }
-    if (cursor == 7 && g_GuideAccidentLineDone) return; // stop 7 has spoken and its potato has been presented: the stop completes at the potato's dismissal - its line is not re-presented
-    if ((kPawnStops[cursor].kind == STOP_TRY || cursor == 7) && g_GuideStopLatched[cursor] && g_GuideStopPresented[cursor]) { // stop 7's plain case latches and retries exactly like a TRY stop's
+    if (!G.isSettings && cursor == 1 && R.accidentLineDone) return; // G1 has spoken and its potato has been presented: the stop completes at the potato's dismissal - its line is not re-presented
+    if ((G.stops[cursor].kind == STOP_TRY || (!G.isSettings && cursor == 1)) && R.stopLatched[cursor] && R.stopPresented[cursor]) { // G1's plain case latches and retries exactly like a TRY stop's
         // The latch stands with no dismissal pending (the change
         // landed after the line was dismissed) - the advance
         // retries here, at the guide's next tick, behind the same
@@ -2899,21 +3451,29 @@ static void PawnGuideService(int nowMs) {
         // whose line HAS been shown. An unpresented stop falls
         // through to its presentation below, and the carry-on
         // completes it once the line has delivered in full.
-        if (PawnGuideAdvanceStop()) { g_GuideStopLatched[cursor] = false; g_GuideStopDismissed[cursor] = false; }
+        if (PawnGuideAdvanceStop(G, R)) {
+            R.stopLatched[cursor] = false; R.stopDismissed[cursor] = false;
+            if (!G.isSettings && !R.doneSpoken && PawnGuideDefCursor(G) == G.pastEnd && (*G.rec & PAWN_GUIDE_FLAG_DONE)) {
+                // the latch-retry closed the Graphics guide:
+                // its done line is delivered fresh at this seam
+                // too (the dismissal seam's twin) - and, like
+                // the twin, only once per closing sequence
+                if (PawnFamilyPresentationFits(UI_GRAPHICS, "guide_done_gfx", PCHIPS_NONE) && PawnGuideSpeakAs(R, GSHOW_DONE, "guide_done_gfx", nowMs)) R.doneSpoken = true;
+            }
+        }
         return;
     }
-    if ((kPawnStops[cursor].kind == STOP_TRY || cursor == 7) && g_GuideStopDismissed[cursor]) return; // shown-and-dismissed for this run - it is not re-presented; the stop waits for its change
-    if (cursor == 13 && g_GuideStopDismissed[13]) return; // guide_offswitch was dismissed: the ask owns the stop now (owed above, or already presented and answered)
-    const PawnStopDef& st = kPawnStops[cursor];
-    if (ui != st.page) return; // stops speak only on their home page; a stop whose page the player is not on waits
-    if (cursor == 0 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUBBLE)) {
-        // the opening joke: the guide's first breath on the
-        // Settings page, ahead of the first stop's line - it
-        // needs no focus (his presence is the occasion). Its flag
-        // is set at presentation, the accepted one-shot pattern.
+    if ((G.stops[cursor].kind == STOP_TRY || (!G.isSettings && cursor == 1)) && R.stopDismissed[cursor]) return; // shown-and-dismissed for this run - it is not re-presented; the stop waits for its change
+    if (G.isSettings && cursor == 8 && R.stopDismissed[8]) return; // guide_offswitch was dismissed: the ask owns the stop now (owed above, or already presented and answered)
+    const PawnStopDef& st = G.stops[cursor];
+    if (G.isSettings && cursor == 0 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUBBLE)) {
+        // the opening joke: the Settings guide's first breath,
+        // ahead of its first stop's line - it needs no focus
+        // (his presence is the occasion). Its flag is set at
+        // presentation, the accepted one-shot pattern.
         if (!PawnFamilyPresentationFits(UI_SETTINGS, "joke_bubble", PCHIPS_NONE)) return; // §6.4.7: unfit, the joke does not start - its flag is set only on a gated presentation attempt, so it stays presentable
         g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUBBLE;
-        if (PawnGuideSpeakAs(GSHOW_JOKE, "joke_bubble", nowMs)) return;
+        if (PawnGuideSpeakAs(R, GSHOW_JOKE, "joke_bubble", nowMs)) return;
     }
     // v1.98.1: NO focus gate stands here. The walk leads (§5):
     // a pending stop on its home page presents on the guide's
@@ -2926,17 +3486,43 @@ static void PawnGuideService(int nowMs) {
     // pointed at each row in turn. Focus keeps its other jobs
     // (the ambient reactions in PawnNoteSettingsFocus live
     // outside the guide); the walk never consults it.
-    // v1.98.2: no joke block stands here any more - the
-    // budget joke no longer rides stop 6's presentation (it
-    // cold-opened the Graphics act and blocked the instruction;
-    // the owner's re-play). It rides the stop's COMPLETION:
-    // PawnGuideAdvanceStop owes it, and the owed presentations
-    // above serve it ahead of stop 7.
-    if (!PawnFamilyPresentationFits(st.page, PawnGuideStopLineId(cursor), PCHIPS_NONE)) return; // §6.4.7: unfit, the stop does not start - the pending state that produced it is untouched and it is re-attempted on later ticks. The gate stands BEFORE stop 7's accident below: a viable-but-unfit layout must not partially start the stop (no quality change, no accident transaction) while its instruction defers
-    if (cursor == 7) { PawnGuideEnsureStop7Disposition(settings.quality); PawnGuidePerformAccident(); } // the accident performs at its stop's presentation, before the instruction line speaks - and only once the instruction is known to fit, and only when the persisted disposition says Eligible (§9.4)
-    if (PawnGuideSpeakStop(cursor, nowMs)) {
-        g_GuideStopPresented[cursor] = true; // presentation in this run is what arms the stop's MARKER (§5.3.2) - the latch has armed at pending since v1.98.3, so a change landing before this moment is banked, and the carry-on spends it once this line has delivered in full
-        if (g_GuideStopLatched[cursor] && g_Dlg.complete) PawnGuideHoldSet(cursor, g_Dlg.totalChars * PAWN_TYPE_MS, nowMs); // fix round 1: the latch stood at this presentation AND the line was born complete (animations off - complete in the same instant it is spoken): the carry-on owes it its typing duration, or the banked latch would retire it unread on the next tick. Fix round 2: the debt is recorded as a remaining presented-time budget, banked across any interruption, so the interval survives the doors round 1 left open
+    if (!PawnFamilyPresentationFits(st.page, PawnGuideStopLineId(G, cursor), PCHIPS_NONE)) return; // §6.4.7: unfit, the stop does not start - the pending state that produced it is untouched and it is re-attempted on later ticks. The gate stands BEFORE G1's accident below: a viable-but-unfit layout must not partially start the stop (no quality change, no accident transaction) while its instruction defers
+    if (!G.isSettings && cursor == 1) { PawnGuideEnsureStop7Disposition(settings.quality); PawnGuidePerformAccident(); } // the accident performs at its stop's presentation, before the instruction line speaks - and only once the instruction is known to fit, and only when the persisted disposition says Eligible (§9.4)
+    if (PawnGuideSpeakStop(G, R, cursor, nowMs)) {
+        R.stopPresented[cursor] = true; // presentation in this run is what arms the stop's MARKER (§5.3.2) - the latch has armed at pending since v1.98.3, so a change landing before this moment is banked, and the carry-on spends it once this line has delivered in full
+        if (R.stopLatched[cursor] && g_Dlg.complete) PawnGuideHoldSet(R, cursor, g_Dlg.totalChars * PAWN_TYPE_MS, nowMs); // fix round 1: the latch stood at this presentation AND the line was born complete (animations off - complete in the same instant it is spoken): the carry-on owes it its typing duration, or the banked latch would retire it unread on the next tick. Fix round 2: the debt is recorded as a remaining presented-time budget, banked across any interruption, so the interval survives the doors round 1 left open
+    }
+}
+
+// The tick's guide entry: the page's own guide runs its full
+// service; on the Graphics page the Settings guide additionally
+// runs its shadow pass (the offer's page-independent dismissal
+// processing, §3.2). Neither service reads the tour's state
+// (§7.3) and neither reads the other's (§3, I4).
+static void PawnGuideService(int nowMs) {
+    // Wave 2 (section 8.5) step 1 of the switch-off return order,
+    // hoisted to the tick entry and run for BOTH guides on any
+    // family tick (separation): the record's pending-restoration
+    // component is re-armed in its section 6.4.8 position -
+    // ahead of the cascade, the stage reserved - and consumed at
+    // the handoff. It is page-blind by the W6(o)/(s) pins: the
+    // flip lives on Settings, the restoration may belong to the
+    // Graphics guide, and the re-arm lands on the Settings tick;
+    // the retry itself still waits for the owning guide's own
+    // service on its home page. It precedes everything: it
+    // completes a dismissal the player already made.
+    for (int gi = 0; gi < 2; gi++) {
+        PawnGuideRt& R = gi == 0 ? g_GuideRtS : g_GuideRtG;
+        if (R.interrupt.hasRestore && !R.pendingRestore) {
+            PawnGuideArmPendingRestore(R, R.interrupt.restoreKind, R.interrupt.restoreId, R.interrupt.restoreStop);
+            R.interrupt.hasRestore = false; PawnGuideInterruptSyncActive(R);
+        }
+    }
+    if (ui == UI_SETTINGS) {
+        PawnGuideServiceFor(kGuideS, g_GuideRtS, nowMs, false);
+    } else if (ui == UI_GRAPHICS) {
+        PawnGuideServiceFor(kGuideS, g_GuideRtS, nowMs, true);
+        PawnGuideServiceFor(kGuideG, g_GuideRtG, nowMs, false);
     }
 }
 
@@ -2961,6 +3547,7 @@ static int g_XRoadHome = 0;                   // the page that asked (UI_SETTING
 static bool g_XRoadPending = false;           // the question is owed presentation at home (the entry edge fired; the stage has not freed yet)
 static bool g_XRoadStayOwed = false;          // the stay acknowledgement is owed presentation at home
 static bool g_XRoadToGuideOwed = false;      // the to-guide acknowledgement is owed presentation at home (Graphics only)
+static const char* g_XRoadToGuideId = "crossroads_to_guide_gfx"; // which acknowledgement line is owed (§7.2: the resolved and unresolved Graphics answers speak different lines; the answer stores its line here and the owed retry speaks the same one)
 static int g_XRoadDeclinedVisit = -1;         // the family visit whose stay/question dismissal ended his presence for the rest of that visit (§5.3.1), keyed to g_FamilyVisit in the fiddle counter's pattern
 
 static void PawnCrossroadsClearShow() {
@@ -2978,7 +3565,12 @@ static bool PawnCrossroadsReshowAs(int kind, const char* id, int nowMs) {
     return true;
 }
 static bool PawnCrossroadsAtHome() { return g_XRoadShow != XSHOW_NONE && g_XRoadHome == ui; } // §8.9's own home predicate
-static bool PawnCrossroadsStageFree() { return !g_Dlg.active && g_Flow == FLOW_NONE && g_GuideShow == GSHOW_NONE && !g_FamReact.active && g_XRoadShow == XSHOW_NONE; }
+static bool PawnCrossroadsStageFree() { return !g_Dlg.active && g_Flow == FLOW_NONE && g_GuideRtS.show == GSHOW_NONE && g_GuideRtG.show == GSHOW_NONE && !g_FamReact.active && g_XRoadShow == XSHOW_NONE; }
+// §6.4.8's reservation, re-keyed: a family presentation on a page
+// waits while THAT page's guide holds a pending restoration (the
+// reaction rule's shape - the reservation reads the home page's
+// guide, never the other page's).
+static bool PawnGuideRestorePends() { return g_GuideRtS.pendingRestore || g_GuideRtG.pendingRestore; } // section 6.4.8's reservation is a STAGE reservation, stage-wide and page-blind exactly as at baseline (one shared stage; the brief splits the pending-restore STATE per guide but names no change to the reservation's scope - the T9 pending svc chapter pins the cross-page case: an acknowledgement owed on Graphics refused while a restoration pends on Settings)
 
 // Silence and Reset stop the crossroads' PRESENTATION by its own
 // state; the tour record (SUSPENDED included) is untouched (§5.3.2.7:
@@ -3000,7 +3592,7 @@ static void PawnCrossroadsNoteEntry() {
     if (g_XRoadShow != XSHOW_NONE || g_XRoadPending) return;
     if (g_Pawn.consent != 1 || !g_Pawn.enabled) return;
     if (!PawnTourStateOn()) return; // running and unsuspended - StateOn IS that predicate now
-    if (PawnGuideState() == 1) return;
+    if (PawnGuideDefState(PawnGuideForPage(ui)) == 1) return; // Separation §7.2: the trigger gates on the CURRENT page's guide only - the other page's guide running is no bar (and no trigger either)
     if (g_Flow != FLOW_NONE) return; // no onboarding flow
     if (!PawnFamilyLayoutViable(winW, winH, ui == UI_GRAPHICS ? 1 : 0)) return;
     g_XRoadHome = ui;
@@ -3023,31 +3615,43 @@ static void PawnAnswerCrossroads(bool guideHere, int nowMs) {
         PawnCrossroadsClearShow();
         PawnDismissLine(nowMs); // the question goes; the acknowledgement follows into the freed stage
         g_XRoadStayOwed = true;
-        if (!g_GuidePendingRestore && PawnCrossroadsStageFree() && PawnFamilyPresentationFits(g_XRoadHome, "crossroads_stay", PCHIPS_NONE) && PawnCrossroadsSpeakAs(XSHOW_STAY, "crossroads_stay", nowMs)) g_XRoadStayOwed = false; // §6.4.7: an unfit acknowledgement is not spoken - it stays owed and the service retries it; fix round: §6.4.8's reservation also refuses this immediate attempt - it stays owed the same way
+        if (!PawnGuideRestorePends() && PawnCrossroadsStageFree() && PawnFamilyPresentationFits(g_XRoadHome, "crossroads_stay", PCHIPS_NONE) && PawnCrossroadsSpeakAs(XSHOW_STAY, "crossroads_stay", nowMs)) g_XRoadStayOwed = false; // §6.4.7: an unfit acknowledgement is not spoken - it stays owed and the service retries it; fix round: §6.4.8's reservation also refuses this immediate attempt - it stays owed the same way
         return;
     }
-    int prevGuide = g_Pawn.guide, prevBeat = g_Pawn.beat;
+    // Separation §7.2: the answer PARKS the tour in its own
+    // transaction - SUSPENDED sets and the owner is written with
+    // it: the page's guide, when the offer stands resolved and
+    // that guide starts in this same transaction; PENDING, when
+    // the offer is unresolved (the offer then presents under its
+    // own rules, and its Now answer - or the guide row's Start -
+    // binds the owner to the guide that actually starts).
+    const PawnGuideDef& G = PawnGuideForPage(g_XRoadHome);
+    PawnGuideRt& R = PawnGuideRtFor(G);
+    int prevGuide = g_Pawn.guide, prevGuideGfx = g_Pawn.guidegfx, prevBeat = g_Pawn.beat;
     bool offerUnresolved = (PawnGuideOffer() == 0);
     g_Pawn.beat |= PAWN_BEAT_FLAG_SUSPENDED;
-    if (!offerUnresolved) PawnGuideWrite(1, 0, true); // the guide row's Start write: fresh run at chapter 0, accident/done flags reset; offer, joke flags and natural history preserved
-    if (!SaveSettings()) { g_Pawn.guide = prevGuide; g_Pawn.beat = prevBeat; return; } // rollback of both records; the arm was never cleared, so it stands as it stood - and the question stays up
+    PawnBeatSetOwner(offerUnresolved ? PAWN_OWNER_PENDING : G.owner);
+    if (!offerUnresolved) PawnGuideFreshStartWrite(G); // the guide row's Start write: fresh run at stop 0, accident/done flags reset; offer, joke flags and natural history preserved
+    if (!SaveSettings()) { g_Pawn.guide = prevGuide; g_Pawn.guidegfx = prevGuideGfx; g_Pawn.beat = prevBeat; return; } // rollback of every record the answer touched; the arm was never cleared, so it stands as it stood - and the question stays up
     g_TourRowEndArmed = false; // the arm is cleared by the SUSPENSION, on success only - on both successful shapes (guide started, or offer still to come)
-    if (!offerUnresolved) {
-        PawnGuideResetStopRuntime(); // the new run's per-stop bookkeeping
-        g_GuideAccidentTried = false; g_GuidePotatoOwed = false; g_GuideAccidentLineDone = false; // the guide row Start's session resets, mirrored
-        g_GuideRowEndArmed = false;
-    }
+    if (!offerUnresolved) PawnGuideFreshStartRuntime(G, R); // the new run's session resets, the guide row Start's mirrored
     int home = g_XRoadHome;
     PawnCrossroadsClearShow();
     PawnDismissLine(nowMs);
     if (home == UI_GRAPHICS) {
-        // §5.3.2.4: on Graphics he acknowledges - a plain comment,
-        // click-to-dismiss, discarded if the player leaves the
-        // family first, never re-presented. On Settings there is
+        // §5.3.2.4/§7.2: on Graphics he acknowledges - a plain
+        // comment, click-to-dismiss, discarded if the player
+        // leaves the family first, never re-presented. The line
+        // splits by the offer's state: resolved, the Graphics
+        // guide has just begun behind the suspension
+        // (crossroads_to_guide_gfx); unresolved, the suspension
+        // stands with its question still to come
+        // (crossroads_to_guide_gfx_offer). On Settings there is
         // no acknowledgement: the offer or joke_bubble follows.
         g_XRoadHome = home;
+        g_XRoadToGuideId = offerUnresolved ? "crossroads_to_guide_gfx_offer" : "crossroads_to_guide_gfx";
         g_XRoadToGuideOwed = true;
-        if (!g_GuidePendingRestore && PawnCrossroadsStageFree() && PawnFamilyPresentationFits(home, "crossroads_to_guide", PCHIPS_NONE) && PawnCrossroadsSpeakAs(XSHOW_TOGUIDE, "crossroads_to_guide", nowMs)) g_XRoadToGuideOwed = false; // §6.4.7: an unfit acknowledgement is not spoken - it stays owed and the service retries it; fix round: §6.4.8's reservation also refuses this immediate attempt - it stays owed the same way
+        if (!PawnGuideRestorePends() && PawnCrossroadsStageFree() && PawnFamilyPresentationFits(home, g_XRoadToGuideId, PCHIPS_NONE) && PawnCrossroadsSpeakAs(XSHOW_TOGUIDE, g_XRoadToGuideId, nowMs)) g_XRoadToGuideOwed = false; // §6.4.7: an unfit acknowledgement is not spoken - it stays owed and the service retries it; fix round: §6.4.8's reservation also refuses this immediate attempt - it stays owed the same way
     }
 }
 
@@ -3060,7 +3664,7 @@ static void PawnCrossroadsService(int nowMs) {
     if (g_XRoadShow != XSHOW_NONE) {
         if (g_XRoadSuspended) {
             if (g_XRoadHome != ui) return; // still away from home: the show waits
-            if (g_GuidePendingRestore) return; // fix round (diff review P2): §6.4.8's reservation binds this service too - while a dismissal restoration pends, no crossroads presentation takes the stage; the show stays suspended and retries on a later tick
+            if (PawnGuideRestorePends()) return; // fix round (diff review P2): §6.4.8's reservation binds this service too - while a dismissal restoration pends, no crossroads presentation takes the stage; the show stays suspended and retries on a later tick
             if (!PawnFamilyPresentationFits(g_XRoadHome, g_XRoadShowId, g_XRoadShow == XSHOW_QUESTION ? PCHIPS_CROSSROADS : PCHIPS_NONE)) return; // fix round (diff review P2): the resume is a NEW presentation at the current layout and is fit-gated like one (the question with its chip set) - a resize during the suspension can make it unfit; unfit, the show stays suspended and retries on a later tick, nothing consumed
             bool mid = g_XRoadSuspendedMid;
             int kind = g_XRoadShow; const char* id = g_XRoadShowId;
@@ -3097,23 +3701,23 @@ static void PawnCrossroadsService(int nowMs) {
     // owed acknowledgements (their answer path already attempted an
     // immediate presentation; this retries into a freed stage)
     if (g_XRoadStayOwed) {
-        if (g_GuidePendingRestore) return; // fix round (diff review P2): §6.4.8's reservation - the owed acknowledgement waits while a dismissal restoration pends; it stays owed
+        if (PawnGuideRestorePends()) return; // fix round (diff review P2): §6.4.8's reservation - the owed acknowledgement waits while a dismissal restoration pends; it stays owed
         if (ui != g_XRoadHome || !PawnCrossroadsStageFree()) return;
         if (!PawnFamilyPresentationFits(g_XRoadHome, "crossroads_stay", PCHIPS_NONE)) return; // §6.4.7 fit gate: unfit, the acknowledgement stays owed and is re-attempted on later ticks
         if (PawnCrossroadsSpeakAs(XSHOW_STAY, "crossroads_stay", nowMs)) g_XRoadStayOwed = false;
         return;
     }
     if (g_XRoadToGuideOwed) {
-        if (g_GuidePendingRestore) return; // fix round (diff review P2): §6.4.8's reservation - the owed acknowledgement waits while a dismissal restoration pends (the review's case: owed on Graphics, restoration pending on Settings); it stays owed
+        if (PawnGuideRestorePends()) return; // fix round (diff review P2): §6.4.8's reservation - the owed acknowledgement waits while a dismissal restoration pends on the acknowledgement's own page; it stays owed
         if (ui != g_XRoadHome || !PawnCrossroadsStageFree()) return;
-        if (!PawnFamilyPresentationFits(g_XRoadHome, "crossroads_to_guide", PCHIPS_NONE)) return; // §6.4.7 fit gate: unfit, the acknowledgement stays owed and is re-attempted on later ticks
-        if (PawnCrossroadsSpeakAs(XSHOW_TOGUIDE, "crossroads_to_guide", nowMs)) g_XRoadToGuideOwed = false;
+        if (!PawnFamilyPresentationFits(g_XRoadHome, g_XRoadToGuideId, PCHIPS_NONE)) return; // §6.4.7 fit gate: unfit, the acknowledgement stays owed and is re-attempted on later ticks
+        if (PawnCrossroadsSpeakAs(XSHOW_TOGUIDE, g_XRoadToGuideId, nowMs)) g_XRoadToGuideOwed = false;
         return;
     }
     if (g_XRoadPending) {
-        if (g_GuidePendingRestore) return; // fix round (diff review P2): §6.4.8's reservation - the question waits while a dismissal restoration pends; it stays pending for the visit
+        if (PawnGuideRestorePends()) return; // fix round (diff review P2): §6.4.8's reservation - the question waits while a dismissal restoration pends; it stays pending for the visit
         if (ui != g_XRoadHome) return; // the question presents only on the page that asked
-        if (!PawnTourStateOn() || PawnGuideState() == 1 || g_Flow != FLOW_NONE) { g_XRoadPending = false; return; } // the trigger state dissolved before the stage freed
+        if (!PawnTourStateOn() || PawnGuideDefState(PawnGuideForPage(g_XRoadHome)) == 1 || g_Flow != FLOW_NONE) { g_XRoadPending = false; return; } // the trigger state dissolved before the stage freed (the asking page's guide started meanwhile - §7.2's per-page gate)
         if (!PawnCrossroadsStageFree()) return; // a busy stage retries on later ticks within the visit
         if (!PawnFamilyPresentationFits(g_XRoadHome, "crossroads_tour", PCHIPS_CROSSROADS)) return; // §6.4.7 fit gate: the question WITH its chips - unfit, it stays owed for the visit and is re-attempted on later ticks
         if (PawnCrossroadsSpeakAs(XSHOW_QUESTION, "crossroads_tour", nowMs)) g_XRoadPending = false;
@@ -3139,7 +3743,7 @@ static void PawnTutEndedService(int nowMs) {
         return;
     }
     if (!g_TutEndedOwed) return;
-    if (g_GuidePendingRestore) return; // fix round (diff review P2): §6.4.8's reservation binds this service too (it runs ahead of the guide service, where the retry lives) - tut_ended waits while a dismissal restoration pends; it stays owed within the visit
+    if (PawnGuideRestorePends()) return; // fix round (diff review P2): §6.4.8's reservation binds this service too (it runs ahead of the guide service, where the retry lives) - tut_ended waits while a dismissal restoration pends in EITHER guide (the stage is one, the reservation stage-wide); it stays owed within the visit
     if (ui != UI_SETTINGS) return; // it lands on Settings only; Graphics neither presents it nor gains presence from it
     if (!PawnCrossroadsStageFree()) return; // a busy stage retries on later ticks within the visit
     if (!PawnFamilyPresentationFits(UI_SETTINGS, "tut_ended", PCHIPS_NONE)) return; // §6.4.7 fit gate: unfit, tut_ended stays owed within the visit and is retried on later ticks (§5.4's discipline)
@@ -3156,7 +3760,7 @@ static void PawnFamilyExitPresentations() {
     if (g_TutEndedShow && g_Dlg.active && g_Dlg.line && strcmp(g_Dlg.line->id, "tut_ended") == 0) PawnDialogueStop();
     g_TutEndedShow = false; g_TutEndedShowSeen = false;
     g_TutEndedOwed = false; // §5.4.2: dropped, unpresented or not, at family exit
-    g_GuiderBackOwed = false; // §8.3: the walk_guider_back reaction dies unpresented at family exit
+    g_GuideRtS.backOwed = false; // §8.3: the walk_guider_back reaction dies unpresented at family exit
 }
 
 // ----------------------------- presence + the frame tick -----------------------------
@@ -3203,41 +3807,10 @@ static void PawnGuideCaptureInterrupt(int nowMs) {
     // switch-off after the ask has been presented in this run
     // arms a fresh instance - recomputed at every capture, so a
     // spent or never-armed instance is exactly as the rule reads
-    g_GuiderBackOwed = g_GuiderAskPresented && PawnGuideState() == 1;
-    if (g_GuideShow != GSHOW_NONE) {
-        // the show component - with its delivery state read from
-        // the LIVE state, never inferred from a stopped dialogue:
-        // a suspended show's verdict comes from the suspension
-        // state itself (silence is about to stop the dialogue,
-        // and a stopped dialogue reads as neither active nor
-        // complete)
-        g_GuideInterrupt.hasShow = true;
-        g_GuideInterrupt.showKind = g_GuideShow;
-        g_GuideInterrupt.showId = g_GuideShowId;
-        g_GuideInterrupt.showStop = g_GuideShowChapter;
-        if (g_GuideShow == GSHOW_CHAPTER && g_GuideShowChapter >= 0 && g_GuideShowChapter < 14) PawnGuideHoldBank(g_GuideShowChapter, nowMs); // fix round 2: the capture banks the presented stretch into the hold's remaining budget - the §8.5 restore owes what is left (a show captured already-suspended was banked at its suspension; the bank is then a no-op. Fix round 1 cleared it here)
-        if (g_GuideSuspended) {
-            g_GuideInterrupt.delivery = GINT_DELIVERY_SUSPENDED;
-            g_GuideInterrupt.suspendedMid = g_GuideSuspendedMid;
-        } else if (g_Dlg.active && g_Dlg.line && g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0) {
-            g_GuideInterrupt.delivery = g_Dlg.complete ? GINT_DELIVERY_COMPLETED : GINT_DELIVERY_MID;
-            g_GuideInterrupt.suspendedMid = false;
-        } else {
-            g_GuideInterrupt.delivery = GINT_DELIVERY_DISMISSED; // the show stands dismissed, its processing not yet run: it returns to that processing, never to a re-presentation
-            g_GuideInterrupt.suspendedMid = false;
-        }
-    }
-    if (g_GuidePendingRestore) {
-        // the pending-restoration component: adopted whole - the
-        // record, not the §6.4.8 slot the silence path is about
-        // to clear, carries it across the disabled interval
-        g_GuideInterrupt.hasRestore = true;
-        g_GuideInterrupt.restoreKind = g_GuidePendingKind;
-        g_GuideInterrupt.restoreId = g_GuidePendingId;
-        g_GuideInterrupt.restoreStop = g_GuidePendingChapter;
-    }
-    if (g_GuideLaterOwed) g_GuideInterrupt.hasLater = true; // the owed-acknowledgement component, adopted before the stop clears the flag
-    PawnGuideInterruptSyncActive(); // no show, no restoration, no owed acknowledgement: no record
+    // (the Settings guide's - the ask is its line)
+    g_GuideRtS.backOwed = g_GuideRtS.askPresented && PawnGuideState() == 1;
+    PawnGuideCaptureInterruptFor(kGuideS, g_GuideRtS, nowMs);
+    PawnGuideCaptureInterruptFor(kGuideG, g_GuideRtG, nowMs);
 }
 
 static void PawnSilence(int nowMs) {
@@ -3248,7 +3821,7 @@ static void PawnSilence(int nowMs) {
     PawnDialogueStop();
     PawnTourOnSilence();
     PawnGuideStopPresentation(); // the guide's presentation dies with the rest of him; its PROGRESS is untouched (the brief's family rule) - the stop helper also sees the joke lines the old flag clear could not
-    g_GuideRowEndArmed = false; // the guide row's armed End is presentation too (fix round, P2): PawnRuntimeClear already cleared it - silence must not leave a stale End armed for his return
+    g_GuideRtS.rowEndArmed = false; g_GuideRtG.rowEndArmed = false; // the guide rows' armed Ends are presentation too (fix round, P2): PawnRuntimeClear already cleared them - silence must not leave a stale End armed for his return
     PawnDuckForceRelease(nowMs);
 }
 
@@ -3400,38 +3973,25 @@ void PawnTick(int nowMs) {
     g_WasOnMain = onMain;
 
     // v1.98.2: the Reset row's quick-confirmation window is a
-    // Settings-page, here-and-now state, and the tick owns its
+    // Settings-page, here-and-now STATE, and the tick owns its
     // lifetime: the window dies when it lapses unconsumed, and
-    // it dies when the player is anywhere but Settings - the
-    // shared family footer draws menuStatus on Graphics too, so
-    // an orphaned confirm string (and a still-live arm) would
-    // follow the player to the wrong page (the owner's
-    // screenshot). The string is cleared only while it still
-    // holds this row's OWN note - the codebase's own-note
-    // pattern - never an unrelated one. A press inside the
-    // window on Settings is untouched by this: it reaches the
-    // row action between ticks and confirms there.
+    // it dies when the player is anywhere but Settings. Under
+    // Separation §10 the arm's TEXT is no longer stored or
+    // policed anywhere: it is the status footer's top derived
+    // condition, read live from this very state - the window
+    // standing on the Settings page IS the text, and the moment
+    // the state lapses or the page changes the derivation falls
+    // through on its own. (The v1.98.2/v1.98.3 per-string
+    // policing blocks that stood here - the reset arm's and the
+    // tour row's suspended note - are deleted with the seam:
+    // both strings were conditions wearing a transient's
+    // clothes, and §10 derives conditions instead of storing
+    // them. The suspended note's condition is SUSPENDED itself,
+    // derived by PawnStatusPausedText.)
     if (g_ResetConfirmUntilMs != 0 && (ui != UI_SETTINGS || nowMs >= g_ResetConfirmUntilMs)) {
         g_ResetConfirmUntilMs = 0;
-        if (menuStatus == "reset the Guider? activate again to confirm") menuStatus.clear();
     }
-
-    // v1.98.3: the tour row's suspended note gets the same
-    // policing, in the same own-note discipline. The string is
-    // posted by the tour row's suspended arm and, unlike the
-    // arm above, it had no lifetime at all: the guide's
-    // completion clears SUSPENDED inside its transaction and
-    // never touches menuStatus, so the note outlived the
-    // condition it described and stood on the page after the
-    // tour had resumed (the owner's re-play). While SUSPENDED
-    // does not stand, the note's condition is gone - the tick
-    // clears it, but only while it still holds this row's OWN
-    // string, never an unrelated one. While the suspension
-    // stands the note is the truth and is left alone. (No
-    // general menuStatus timer: this condition-string only,
-    // the reset-arm precedent's scope exactly.)
-    if (!PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED)
-        && menuStatus == "the tour is paused for the guide - finish or end the guide and it resumes") menuStatus.clear();
+    PawnStatusTick(nowMs); // §10: the transient store's own lifetime - page-visit generation + the 6000 ms expiry
 
     // the family visit counter (Phase 3): a continuous presence
     // inside Settings/Graphics is one visit - moving between the
@@ -3461,20 +4021,28 @@ void PawnTick(int nowMs) {
         else if (!PawnFamilyLayoutViable(winW, winH, ui == UI_GRAPHICS ? 1 : 0)) PawnFamilyReactionStop();
         else if (!g_Dlg.active || !g_Dlg.line || g_Dlg.line->id != g_FamReact.lineId) g_FamReact = PawnFamilyReactionState();
     }
-    if (!inFamily && g_WasInFamily && g_GuideShow != GSHOW_NONE && g_Dlg.active && g_Dlg.line && g_GuideShowId && strcmp(g_Dlg.line->id, g_GuideShowId) == 0) {
-        // leaving the family suspends the guide's show where it
-        // stands: its line dies with the page, and the service
-        // resumes it on return - re-spoken if it was cut
-        // mid-delivery, restored finished if it had completed
-        // (the no-repeat rule, on the family pages). A show
-        // whose line was already dismissed is not suspended:
-        // its dismissal is simply processed on the return to
-        // its home page (fix round 3).
-        if (g_GuideShow == GSHOW_CHAPTER && g_GuideShowChapter >= 0 && g_GuideShowChapter < 14) PawnGuideHoldBank(g_GuideShowChapter, nowMs); // fix round 2: the suspension banks the presented stretch into the hold's remaining budget - the resume owes what is left, not a fresh interval and not none (fix round 1 cleared it here)
-        g_GuideSuspendedMid = !g_Dlg.complete;
-        g_GuideSuspended = true;
-        PawnDialogueStop();
+    // Separation §3.3: the coordinator. Two boundary events,
+    // one operation (PawnGuideSuspendLiveShow): an intra-family
+    // hop suspends the DEPARTED page's guide's live show; leaving
+    // the family suspends BOTH guides' live shows. The hold is
+    // banked at the suspension, the mid-delivery verdict is
+    // recorded, and the owning service resumes the show on the
+    // return to its home page - re-spoken if it was cut
+    // mid-delivery, restored finished if it had completed (the
+    // no-repeat rule, on the family pages). A show whose line
+    // was already dismissed is not suspended: its dismissal is
+    // simply processed on the return to its home page (fix
+    // round 3). The switch-off's capture is the third boundary
+    // event and lives in PawnSilence (§8.5, unchanged in shape).
+    if (inFamily && g_WasInFamily && g_PrevFamilyPage != 0 && g_PrevFamilyPage != ui) {
+        const PawnGuideDef& DG = PawnGuideForPage(g_PrevFamilyPage);
+        PawnGuideSuspendLiveShow(DG, PawnGuideRtFor(DG), nowMs);
     }
+    if (!inFamily && g_WasInFamily) {
+        PawnGuideSuspendLiveShow(kGuideS, g_GuideRtS, nowMs);
+        PawnGuideSuspendLiveShow(kGuideG, g_GuideRtG, nowMs);
+    }
+    g_PrevFamilyPage = inFamily ? ui : 0;
     if (!inFamily && g_WasInFamily) PawnFamilyExitPresentations(); // §5.3/§5.4: leaving the family ends the crossroads' visit and drops an unpresented tut_ended
     g_WasInFamily = inFamily;
     if (inFamily) { PawnCrossroadsService(nowMs); PawnTutEndedService(nowMs); PawnGuideService(nowMs); } // the crossroads first: its question must win the stage over the guide's offer, and tut_ended's moment is attempted before the guide's presentations
@@ -3652,7 +4220,7 @@ static void PawnRuntimeClear() {
     g_StepInterrupted = false;
     g_StepWasComplete = false;
     g_OffBackPending = false;
-    g_GuideRowEndArmed = false;
+    g_GuideRtS.rowEndArmed = false; g_GuideRtG.rowEndArmed = false; // both guide rows' End arms are the guides' runtime (cleared per guide by PawnGuideRuntimeReset above; stated here for the record)
     PawnCrossroadsStopPresentation(); // §5.3: the crossroads' session state clears with the rest of him (Reset restores the whole state object - SUSPENDED goes with everything else)
     g_TutEndedOwed = false; g_TutEndedShow = false; g_TutEndedShowSeen = false; // §5.4: the owed moment is runtime; Reset clears it
     PawnGuideRuntimeReset(); // the guide's whole session runtime clears with the rest of him (show, suspension, focus, accident bookkeeping)
@@ -3701,18 +4269,20 @@ static void PawnRuntimeClear() {
 // pawn key present, at its initial value. A key that is missing
 // is a failed verification, never a pass.
 static bool PawnResetVerifySaved() {
-    static const struct { const char* key; int want; } kWant[11] = {
+    static const struct { const char* key; int want; } kWant[14] = {
         { "pawnconsent", 0 }, { "pawnenabled", 1 }, { "pawndefer", 0 }, { "pawnlang", -1 },
         { "pawntour", 0 }, { "pawnbeat", 0 }, { "pawnreset", 0 },
         { "pawnguide", 0 }, { "pawnstats", 0 }, // Phase 3: Reset covers the new records too - it cannot report success while guide or stats state survives
         { "pawncovered", 0 }, { "guideacc", 0 }, // Wave 2 (§7.1): the covered record and the disposition are Reset-covered too - a missing or nonzero value for either fails verification like any other key
+        { "pawnguidegfx", 0 }, { "pawncoveredgfx", 0 }, // Separation (§8.2): the Graphics guide's two records are Reset-covered the same way
+        { "pawnfmt", 2 }, // ... and the schema marker must stand at the CURRENT version: a reset file is a separated file
     };
     FILE* f = fopen("settings.txt", "r");
     if (!f) return false;
-    bool found[11] = { false, false, false, false, false, false, false, false, false, false, false };
+    bool found[14] = { false, false, false, false, false, false, false, false, false, false, false, false, false, false };
     char line[64];
     while (fgets(line, sizeof(line), f)) {
-        for (int i = 0; i < 11; i++) {
+        for (int i = 0; i < 14; i++) {
             char pat[24];
             snprintf(pat, sizeof(pat), "%s=%%d", kWant[i].key);
             int v;
@@ -3725,7 +4295,7 @@ static bool PawnResetVerifySaved() {
     bool readErr = ferror(f) != 0;
     bool closeErr = fclose(f) != 0;
     if (readErr || closeErr) return false;
-    for (int i = 0; i < 11; i++) if (!found[i]) return false;
+    for (int i = 0; i < 14; i++) if (!found[i]) return false;
     return true;
 }
 
@@ -3820,7 +4390,7 @@ string PawnSettingsRowLabel(int i) {
         if (PawnGuideOffer() == 0) return "Guider's guide: he will ask you here";
         int gs = PawnGuideState();
         if (gs == 1) {
-            if (g_GuideRowEndArmed) return "Guider's guide: End guide";
+            if (g_GuideRtS.rowEndArmed) return "Guider's guide: End guide";
             if (PawnGuideCursor() == 0) return "Guider's guide: Start";
             return "Guider's guide: Resume";
         }
@@ -3833,7 +4403,7 @@ string PawnSettingsRowLabel(int i) {
 const char* PawnSettingsRowDesc(int i) {
     if (i == 6) return "The Guider. When off, he disappears completely - no comments, no tutorial, no appearances - until you turn him back on. His progress and memory are kept.";
     if (i == 8) return "His guided tour of the game: starting a game, your first move, and the keys that matter - M for the music, B for the room, H for a hint. It goes at your pace and resumes where you left it.";
-    if (i == 9) return "His guided tour of these very settings: the sounds, the room, the graphics - and his own rows at the end. He talks, you drive.";
+    if (i == 9) return "His guided tour of these very settings: the sounds, the room, the board's clothes - and his own rows at the end. He talks, you drive."; // Separation §4.1 (DRAFT - the owner's copy veto at re-play stands)
     return "";
 }
 
@@ -3853,7 +4423,7 @@ void PawnSettingsRowAdjust(int i, int dir) {
         return;
     }
     if (i == 9) {
-        if (dir != 0 && PawnSettingsRowAdjustable(9)) g_GuideRowEndArmed = !g_GuideRowEndArmed;
+        if (dir != 0 && PawnSettingsRowAdjustable(9)) g_GuideRtS.rowEndArmed = !g_GuideRtS.rowEndArmed;
         return;
     }
     if (i != 6 || dir == 0) return;
@@ -3877,15 +4447,27 @@ void PawnSettingsRowAdjust(int i, int dir) {
         // with it: a failed switch-off keeps its payoff owed
         g_Pawn.enabled = was ? 1 : 0;
         g_Pawn.beat = prevBeat;
-        menuStatus = "the Guider choice could not be saved";
+        PawnStatusPost("the Guider choice could not be saved");
         return;
     }
-    if (menuStatus == "the Guider choice could not be saved") menuStatus.clear(); // a later success clears this row's own note, never an unrelated one
+    PawnStatusDismissIf("the Guider choice could not be saved"); // a later success clears this row's own note, never an unrelated one (§10: exact-string own-note semantics)
     if (!g_Pawn.enabled) {
         PawnSilence(g_LastTickMs); // off means total, immediate disappearance - no goodbye line, no final blip
     } else if (!was) {
         g_OffBackPending = true; // delivered at the next safe Main-menu visit, never over the Settings screen
     }
+}
+
+// The tour row's guide refusal, shared by its Start, Resume and
+// Replay arms (Separation §7.3): the tour's transitions read BOTH
+// guides - the only both-guides readers besides the closing
+// recommendation and the coordinator. The wording names the
+// Settings guide when it is the one running (including when both
+// run), the Graphics guide when it alone runs.
+static bool PawnTourGuideRefusal() {
+    if (PawnGuideState() == 1) { PawnStatusPost("his Settings guide is in progress - finish it or end it first"); return true; }
+    if (PawnGuideGfxState() == 1) { PawnStatusPost("his Graphics guide is in progress - finish it or end it first"); return true; }
+    return false;
 }
 
 void PawnSettingsRowActivate(int i) {
@@ -3896,39 +4478,49 @@ void PawnSettingsRowActivate(int i) {
         // toggle - and the offer comes first: there is no
         // bypass around his question (it is asked on this page)
         if (g_Pawn.consent != 1 || !g_Pawn.enabled) return; // Unasked / Declined / off: inert
-        if (PawnGuideOffer() == 0) { menuStatus = "he has a question for you first - it appears on this page"; return; }
+        if (PawnGuideOffer() == 0) { PawnStatusPost("he has a question for you first - it appears on this page"); return; }
         int gs = PawnGuideState();
         if (gs == 1) {
-            if (!g_GuideRowEndArmed) { menuStatus = "the guide continues here - walk the rows and he will talk"; return; } // Resume: the guide lives on this page; there is nowhere to go back TO
+            if (!g_GuideRtS.rowEndArmed) { PawnStatusPost("the guide continues here - walk the rows and he will talk"); return; } // Resume: the guide lives on this page; there is nowhere to go back TO
             // End guide: quiet and immediate; the state is
-            // Ended (3), never Completed
+            // Ended (3), never Completed. §7.1's Release rides
+            // in the same checked transaction: a standing
+            // suspension whose owner is THIS guide (or NONE)
+            // releases with the End; a suspension owned by the
+            // Graphics guide or PENDING is not this row's to
+            // release and stands untouched.
             int prevGuide = g_Pawn.guide;
             int prevBeat = g_Pawn.beat;
             PawnGuideWrite(3, PawnGuideCursor(), false);
-            g_Pawn.beat &= ~PAWN_BEAT_FLAG_SUSPENDED; // §5.3.2.6: SUSPENDED clears in this same checked transaction - the tour resumes as the guide ends; a failed save rolls BOTH records back whole
-            if (!SaveSettings()) { g_Pawn.guide = prevGuide; g_Pawn.beat = prevBeat; menuStatus = "the guide choice could not be saved"; return; }
-            PawnFamilyReactionStop(); // a presenting family reaction is stopped by its own state FIRST (fix round, P2): one reaction still reuses a guide line ID (guide_potato, the one remaining shared ID), and the generic stop below judges by line-ID prefix - it must never be the path that catches a reaction
-            PawnGuideStopPresentation(); // his current line dies with the guide - chapter, joke or the done sequence; the prefix test this replaces could not see the joke lines
-            PawnGuideClearInterrupt(); // §8.5: the guide row's End is one of the record's named clearing call sites (the clear lives HERE, never inside the shared stop helper above)
-            g_GuiderBackOwed = false; // §8.3: the walk's end is one of the reaction's named exits
-            g_GuideRowEndArmed = false;
-            if (menuStatus == "the guide choice could not be saved") menuStatus.clear();
-            menuStatus = "the guide has ended";
+            PawnGuideReleaseSuspension(PAWN_OWNER_SETTINGS);
+            if (!SaveSettings()) { g_Pawn.guide = prevGuide; g_Pawn.beat = prevBeat; PawnStatusPost("the guide choice could not be saved"); return; }
+            PawnFamilyReactionStop(); // a presenting family reaction is stopped by its own state FIRST (fix round, P2): one reaction still reuses a guide line ID (guide_potato, the one remaining shared ID), and the generic stop below judges by its own show state - it must never be the path that catches a reaction
+            PawnGuideStopPresentationFor(kGuideS, g_GuideRtS); // THIS guide's current line dies with it - chapter, joke or the done sequence; the other guide's presentation is untouched (I1)
+            PawnGuideClearInterrupt(g_GuideRtS); // §8.5: the guide row's End is one of the record's named clearing call sites (the clear lives HERE, never inside the shared stop helper above)
+            g_GuideRtS.backOwed = false; // §8.3: the walk's end is one of the reaction's named exits
+            g_GuideRtS.rowEndArmed = false;
+            PawnStatusDismissIf("the guide choice could not be saved");
+            PawnStatusPost("the guide has ended");
             return;
         }
         // Start (Not started with the offer answered, or Ended)
         // and Replay (naturally Completed) both begin a fresh
-        // run at chapter 0 - and both respect the exclusion:
-        // the two guides never run at once
-        if (PawnTourStateOn()) { menuStatus = "his tour is in progress - finish it or end it first"; return; } // §8.8/§5.3.3: the refusal reads EFFECTIVE - it is the UNSUSPENDED collision's answer; while suspended the row's own guide semantics apply
+        // run at stop 0 - and both respect the exclusion: a guide
+        // start refuses an unsuspended running tour (§7.3 - the
+        // one-way exclusion, at the transition). §7.1's Bind
+        // rides in the start's own transaction: a PENDING
+        // parking owner rebinds to this guide as it starts -
+        // including from a one-guide-running row-12 state, where
+        // the OTHER guide keeps running untouched (carry item
+        // P2-1: the start does not stop it first).
+        if (PawnTourStateOn()) { PawnStatusPost("his tour is in progress - finish it or end it first"); return; } // §8.8/§5.3.3: the refusal reads EFFECTIVE - it is the UNSUSPENDED collision's answer; while suspended the row's own guide semantics apply
         int prevGuide = g_Pawn.guide;
-        PawnGuideWrite(1, 0, true); // a fresh run: accident and done flags reset; the offer, the joke flags and natural_ever are history and stay
-        if (!SaveSettings()) { g_Pawn.guide = prevGuide; menuStatus = "the guide choice could not be saved"; return; }
-        PawnGuideResetStopRuntime(); // the new run's per-stop bookkeeping starts clean
-        g_GuideAccidentTried = false; g_GuidePotatoOwed = false; g_GuideAccidentLineDone = false; // the accident's session bookkeeping belongs to the run that just ended
-        g_GuideRowEndArmed = false;
-        if (menuStatus == "the guide choice could not be saved") menuStatus.clear();
-        menuStatus = gs == 2 ? "the guide will begin again here in Settings" : "the guide will begin here in Settings";
+        int prevBeat = g_Pawn.beat;
+        PawnGuideFreshStartWrite(kGuideS); // a fresh run: accident and done flags reset; the offer, the joke flags and natural_ever are history and stay - and Bind rides in the same write
+        if (!SaveSettings()) { g_Pawn.guide = prevGuide; g_Pawn.beat = prevBeat; PawnStatusPost("the guide choice could not be saved"); return; }
+        PawnGuideFreshStartRuntime(kGuideS, g_GuideRtS); // the new run's per-stop bookkeeping starts clean, the accident's session bookkeeping with it
+        PawnStatusDismissIf("the guide choice could not be saved");
+        PawnStatusPost(gs == 2 ? "the guide will begin again here in Settings" : "the guide will begin here in Settings");
         return;
     }
     if (i == 8) {
@@ -3938,21 +4530,21 @@ void PawnSettingsRowActivate(int i) {
         // defer question comes first: there is no Settings
         // bypass around it
         if (g_Pawn.consent != 1 || !g_Pawn.enabled) return; // Unasked / Declined / off: inert
-        if (g_Pawn.defer == 0) { menuStatus = "he is waiting with a question at the Main menu"; return; }
-        if (g_Pawn.tour == 1 && PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED)) { menuStatus = "the tour is paused for the guide - finish or end the guide and it resumes"; return; } // §8.8/§5.3.2.5: the suspended arm FIRST - posts its status text and changes nothing; the arms below apply only unsuspended
+        if (g_Pawn.defer == 0) { PawnStatusPost("he is waiting with a question at the Main menu"); return; }
+        if (g_Pawn.tour == 1 && PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED)) return; // §8.8/§5.3.2.5: the suspended arm FIRST - changes nothing and posts NOTHING: under §10 the paused text is a derived condition, read live from SUSPENDED + owner while they stand; the arms below apply only unsuspended
         if (g_Pawn.tour == 0 || g_Pawn.tour == 3) { // Start - fresh, or after an End: the tour begins at the next Main-menu visit
-            if (PawnGuideState() == 1) { menuStatus = "his Settings guide is in progress - finish it or end it first"; return; } // mutual exclusion, enforced at the transition itself, not just the row (Phase 3)
+            if (PawnTourGuideRefusal()) return; // §7.3: the tour's transitions refuse while EITHER guide runs - the refusal enforced at the transition itself, not just the row
             int prevTour = g_Pawn.tour, prevBeat = g_Pawn.beat;
             g_Pawn.tour = 1; g_Pawn.beat = prevBeat & PAWN_BEAT_FLAG_NATURAL; // a fresh run resets the record - except the history bit, which is not the run's to clear
-            if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; menuStatus = "the tour choice could not be saved"; return; }
+            if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; PawnStatusPost("the tour choice could not be saved"); return; }
             PawnTourRuntimeReset();
-            if (menuStatus == "the tour choice could not be saved") menuStatus.clear();
-            menuStatus = "the tour will begin at the Main menu";
+            PawnStatusDismissIf("the tour choice could not be saved");
+            PawnStatusPost("the tour will begin at the Main menu");
             return;
         }
         if (g_Pawn.tour == 1) {
             if (!g_TourRowEndArmed) { // Resume: back to wherever Settings was opened from - the tour continues from the persisted beat
-                if (PawnGuideState() == 1) { menuStatus = "his Settings guide is in progress - finish it or end it first"; return; } // mutual exclusion on Resume too (fix round): Start and Replay checked the guide; a restored pair of In-progress records must not let Resume walk past it
+                if (PawnTourGuideRefusal()) return; // mutual exclusion on Resume too (fix round): Start and Replay checked the guides; a restored pair of In-progress records must not let Resume walk past it - §7.3: EITHER guide refuses it now
                 SettingsBack(); return;
             }
             // End tour: a quiet ending - no tut_done, no
@@ -3962,7 +4554,7 @@ void PawnSettingsRowActivate(int i) {
             // whole vocabulary now (Phase 3)
             int prevTour = g_Pawn.tour;
             g_Pawn.tour = 3;
-            if (!SaveSettings()) { g_Pawn.tour = prevTour; menuStatus = "the tour choice could not be saved"; return; }
+            if (!SaveSettings()) { g_Pawn.tour = prevTour; PawnStatusPost("the tour choice could not be saved"); return; }
             g_TutEndedOwed = true; // §5.4: the End-tour action completed and the tour was not suspended (the suspended arm above never reaches here) - tut_ended is owed; the family service presents it on Settings within this visit
             if (g_Dlg.active && g_Dlg.line && strncmp(g_Dlg.line->id, "tut_", 4) == 0) PawnDialogueStop();
             PawnTourClearShow();
@@ -3973,21 +4565,21 @@ void PawnSettingsRowActivate(int i) {
             // (their persisted bits were never set)
             g_AccidentOut = false; PawnOneShotQueueClear(); g_TourPayoffLine = nullptr; g_TourDetourLine = nullptr; g_TourRowEndArmed = false;
             g_Pawn.beat &= ~(PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN); // the tour is over: its owed payoff dies with it - the history bit is NOT among these; ending a run does not rewrite history
-            if (menuStatus == "the tour choice could not be saved") menuStatus.clear();
-            menuStatus = "the tour has ended";
+            PawnStatusDismissIf("the tour choice could not be saved");
+            PawnStatusPost("the tour has ended");
             return;
         }
         // Completed: Replay - an immediate restart of the whole
         // tour. Consent, language and the defer answer are
         // preserved; the beat record returns to its start -
         // except the history bit, which Replay never clears
-        if (PawnGuideState() == 1) { menuStatus = "his Settings guide is in progress - finish it or end it first"; return; } // mutual exclusion (Phase 3)
+        if (PawnTourGuideRefusal()) return; // §7.3: either guide refuses it
         int prevTour = g_Pawn.tour, prevBeat = g_Pawn.beat;
         g_Pawn.tour = 1; g_Pawn.beat = prevBeat & PAWN_BEAT_FLAG_NATURAL;
-        if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; menuStatus = "the tour choice could not be saved"; return; }
+        if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; PawnStatusPost("the tour choice could not be saved"); return; }
         PawnTourRuntimeReset();
-        if (menuStatus == "the tour choice could not be saved") menuStatus.clear();
-        menuStatus = "the tour will begin again at the Main menu";
+        PawnStatusDismissIf("the tour choice could not be saved");
+        PawnStatusPost("the tour will begin again at the Main menu");
         return;
     }
     if (i != 7) return;
@@ -4001,29 +4593,100 @@ void PawnSettingsRowActivate(int i) {
         g_ResetConfirmUntilMs = 0;
         switch (PawnRequestReset()) {
             case PAWN_RESET_DONE:
-                menuStatus = "the Guider has been reset";
+                PawnStatusPost("the Guider has been reset");
                 break;
             case PAWN_RESET_ARM_FAILED:
-                menuStatus = "the reset could not be saved - nothing was changed"; // true of this stage only: the reset never began
+                PawnStatusPost("the reset could not be saved - nothing was changed"); // true of this stage only: the reset never began
                 break;
             case PAWN_RESET_SAVE_FAILED:
-                menuStatus = "the Guider was reset, but the reset could not be saved - it will be retried at startup";
+                PawnStatusPost("the Guider was reset, but the reset could not be saved - it will be retried at startup");
                 break;
             case PAWN_RESET_VERIFY_REARMED:
                 // the re-armed request is persisted, so the
                 // retry promise is true of this case
-                menuStatus = "the Guider was reset, but the saved settings could not be verified - the reset will be retried at startup";
+                PawnStatusPost("the Guider was reset, but the saved settings could not be verified - the reset will be retried at startup");
                 break;
             default: // PAWN_RESET_VERIFY_UNCERTAIN
                 // no retry promise here: whether any reset
                 // request survived is genuinely unknown
-                menuStatus = "the Guider was reset, but the saved settings could not be verified and the retry could not be saved";
+                PawnStatusPost("the Guider was reset, but the saved settings could not be verified and the retry could not be saved");
                 break;
         }
     } else {
-        g_ResetConfirmUntilMs = now + PAWN_RESET_CONFIRM_MS;
-        menuStatus = "reset the Guider? activate again to confirm";
+        g_ResetConfirmUntilMs = now + PAWN_RESET_CONFIRM_MS; // the arm is STATE only under §10: its text is the derived condition the footer reads from this window - no post is made
     }
+}
+
+// ------------------- the Graphics guide row (Separation §4.2) -------------------
+// The Graphics page's own guide row (its last content row): the
+// Settings guide row's exact discipline, mirrored onto the
+// Graphics guide - state-gated labels, the Resume/End arrow flip,
+// checked transactions with full rollback, §7.1 Bind on Start and
+// Release on End, and the one asymmetry the separation demands:
+// the offer lives on Settings, so an unanswered offer refuses
+// from here with a pointer across the pages instead of a question
+// that could be answered in place.
+string PawnGraphicsRowLabel() {
+    if (g_Pawn.consent == 0) return "Guider's guide: not set up yet";
+    if (g_Pawn.consent == 2) return "Guider's guide: declined";
+    if (!g_Pawn.enabled) return "Guider's guide: he is switched off";
+    if (PawnGuideOffer() == 0) return "Guider's guide: he has a question for you on Settings first";
+    int gs = PawnGuideGfxState();
+    if (gs == 1) {
+        if (g_GuideRtG.rowEndArmed) return "Guider's guide: End guide";
+        if (PawnGuideGfxCursor() == 0) return "Guider's guide: Start";
+        return "Guider's guide: Resume";
+    }
+    if (gs == 2) return "Guider's guide: Completed - Replay";
+    return "Guider's guide: Start"; // Not started (offer answered), or Ended: a fresh run
+}
+
+const char* PawnGraphicsRowDesc() {
+    return "His guided tour of the graphics: the big lever, the detail, the shadows, the two wardrobes. He talks, you drive."; // Separation §4.2 (DRAFT - the owner's copy veto at re-play stands)
+}
+
+bool PawnGraphicsRowAdjustable() {
+    return g_Pawn.consent == 1 && g_Pawn.enabled != 0 && PawnGuideGfxState() == 1; // the guide row's arrows flip Resume/End guide, as on Settings
+}
+
+void PawnGraphicsRowAdjust(int dir) {
+    if (dir != 0 && PawnGraphicsRowAdjustable()) g_GuideRtG.rowEndArmed = !g_GuideRtG.rowEndArmed;
+}
+
+void PawnGraphicsRowActivate() {
+    if (g_Pawn.consent != 1 || !g_Pawn.enabled) return; // Unasked / Declined / off: inert
+    if (PawnGuideOffer() == 0) { PawnStatusPost("he has a question for you first - it is on the Settings page"); return; } // §4.2: the offer is Settings' - the refusal points across the pages, and nothing else happens
+    int gs = PawnGuideGfxState();
+    if (gs == 1) {
+        if (!g_GuideRtG.rowEndArmed) { PawnStatusPost("the guide continues here - walk the rows and he will talk"); return; } // Resume: the guide lives on this page; there is nowhere to go back TO (the Settings row's text, mirrored)
+        // End guide: quiet and immediate; the state is Ended
+        // (3), never Completed. §7.1's Release rides in the same
+        // checked transaction, for THIS guide's owner value.
+        int prevGuide = g_Pawn.guidegfx;
+        int prevBeat = g_Pawn.beat;
+        PawnGuideGfxWrite(3, PawnGuideGfxCursor(), false);
+        PawnGuideReleaseSuspension(PAWN_OWNER_GRAPHICS);
+        if (!SaveSettings()) { g_Pawn.guidegfx = prevGuide; g_Pawn.beat = prevBeat; PawnStatusPost("the guide choice could not be saved"); return; }
+        PawnFamilyReactionStop(); // a presenting family reaction is stopped by its own state FIRST, as on Settings
+        PawnGuideStopPresentationFor(kGuideG, g_GuideRtG); // THIS guide's line dies with it; the Settings guide's presentation is untouched (I1)
+        PawnGuideClearInterrupt(g_GuideRtG); // §8.5: the guide row's End is one of the record's named clearing call sites
+        g_GuideRtG.rowEndArmed = false;
+        PawnStatusDismissIf("the guide choice could not be saved");
+        PawnStatusPost("the guide has ended");
+        return;
+    }
+    // Start / Replay, with the one-way exclusion and §7.1's Bind
+    // in the start's own transaction - exactly as the Settings
+    // row's Start (the Graphics-first route of §3.2 lands here:
+    // Later at the offer, then this row's Start binds GRAPHICS).
+    if (PawnTourStateOn()) { PawnStatusPost("his tour is in progress - finish it or end it first"); return; }
+    int prevGuide = g_Pawn.guidegfx;
+    int prevBeat = g_Pawn.beat;
+    PawnGuideFreshStartWrite(kGuideG);
+    if (!SaveSettings()) { g_Pawn.guidegfx = prevGuide; g_Pawn.beat = prevBeat; PawnStatusPost("the guide choice could not be saved"); return; }
+    PawnGuideFreshStartRuntime(kGuideG, g_GuideRtG);
+    PawnStatusDismissIf("the guide choice could not be saved");
+    PawnStatusPost(gs == 2 ? "the guide will begin again here in Graphics" : "the guide will begin here in Graphics"); // the Settings texts with the page name changed (§4.2)
 }
 
 // ----------------------------- layout -----------------------------
@@ -4196,15 +4859,16 @@ static bool PawnFamilyLayoutViable(int w, int h, int kind) {
 // ID (guide_potato, the one remaining shared ID), and no guide consumer may
 // ever mistake one for a chapter. (The audit behind that claim:
 // guide suspension, resumption and dismissal processing all key
-// off g_GuideShow / g_GuideShowId / g_GuideSuspended - state,
-// never line IDs. The one line-ID consumer in the file,
-// PawnIsGuideLine() inside PawnGuideStopPresentation(), only
-// ever stops presentations - and every call path into that stop
-// runs PawnFamilyReactionStop() FIRST, so a reaction is always
-// stopped by its own state before the prefix test can see its
-// line: silence (PawnSilence), the guide row's End
-// (PawnSettingsRowActivate - the state-first call there is the
-// Stage 3 fix round's addition; the original build reached the
+// off the per-guide show state (g_GuideRtS / g_GuideRtG) -
+// state, never line IDs. Since the separation, the presentation
+// stop is by a guide's OWN show state too (PawnGuideStopPresentationFor
+// matches the live dialogue against that guide's showId only),
+// so no line-ID test judges a reaction anywhere - and every
+// call path into the stop still runs PawnFamilyReactionStop()
+// FIRST, so a reaction is always stopped by its own state
+// before anything else can see its line: silence (PawnSilence),
+// the guide rows' End (the state-first call there is the Stage
+// 3 fix round's addition; the original build reached the
 // generic stop directly), and Reset (PawnRuntimeClear).)
 static void PawnFamilyReactionStop() {
     if (!g_FamReact.active) return;
@@ -4214,14 +4878,14 @@ static void PawnFamilyReactionStop() {
 // The family stage is busy while anything else owns it: a line,
 // a flow, a guide show, or another reaction.
 static bool PawnFamilyStageBusy() {
-    return g_Dlg.active || g_Flow != FLOW_NONE || g_GuideShow != GSHOW_NONE || g_FamReact.active;
+    return g_Dlg.active || g_Flow != FLOW_NONE || g_GuideRtS.show != GSHOW_NONE || g_GuideRtG.show != GSHOW_NONE || g_FamReact.active;
 }
 // Present a consumed family event. Delivery only: viability and
 // the free stage decide, and a failed delivery is discarded with
 // the budget already spent (the caller consumed it).
 static void PawnFamilyReactionPresent(const char* lineId, int homePage, int nowMs) {
     if (!PawnFamilyLayoutViable(winW, winH, homePage == UI_GRAPHICS ? 1 : 0)) return; // collapsed: consumed, never delivered (§9 constraint 4's discipline)
-    if (g_GuidePendingRestore) return; // §6.4.7 (v7) / §6.4.8 stage reservation: while a pending restoration stands, the stage is reserved for it against transient reactions - an explicit pendency check HERE, in the presenter, as part of the stage-ownership sequence, BEFORE the fit predicate (ownership before geometry), and page-blind. The refused reaction is discarded with its budget spent, never queued or retried; the pending restoration is untouched. (Decision §11 item 24: pendency is a reservation policy of this path, NOT a fifth PawnFamilyStageBusy condition.)
+    if (PawnGuideRestorePends()) return; // §6.4.7 (v7) / §6.4.8 stage reservation: while a pending restoration stands in EITHER guide, the stage is reserved for it against transient reactions - an explicit pendency check HERE, in the presenter, as part of the stage-ownership sequence, BEFORE the fit predicate (ownership before geometry), and page-blind (the baseline's own word). The brief splits the pending-restore state per guide but names no change to the reservation's scope, so the stage-wide reading stands (section 11's fence; the T9 pending (6.4.8 v7) chapter pins the cross-page refusal). The refused reaction is discarded with its budget spent, never queued or retried; the pending restoration is untouched. (Decision §11 item 24: pendency is a reservation policy of this path, NOT a fifth PawnFamilyStageBusy condition.)
     if (PawnFamilyStageBusy()) return;
     if (!PawnFamilyPresentationFits(homePage, lineId, PCHIPS_NONE)) return; // §6.4.7 fit gate: reactions are chipless - an unfit reaction is discarded with its budget spent, never queued, never retried (the opposite semantics from the crossroads/guide/tut_ended obligations)
     if (!PawnSpeak(lineId, PRIO_IDLE, nowMs)) return;
@@ -4251,12 +4915,25 @@ static bool PawnFamilyPresent() {
     if (!PawnFamilyLayoutViable(winW, winH, ui == UI_GRAPHICS ? 1 : 0)) return false;
     if (g_XRoadShow != XSHOW_NONE && g_XRoadHome == ui) return true; // §5.3/§8.8: the CROSSROADS EXCEPTION, ahead of the tour gate - while one of the three crossroads presentations (question, stay acknowledgement, to-guide acknowledgement) is active on its home page, presence holds even while the tour runs unsuspended. It grants nothing else, and the moment no crossroads presentation is active the refusal below applies in full
     if ((g_XRoadStayOwed || g_XRoadToGuideOwed) && g_XRoadHome == ui) return true; // an owed crossroads acknowledgement holds its home page's presence until it lands (the to-guide acknowledgement's only ground on Graphics in the unresolved-offer window)
-    if (PawnTourStateOn()) return false; // the exclusion contract, stated for presence as for dialogue (fix round, P2; §8.8: EFFECTIVE): while the tour RUNS, the family pages are not his at all - a suspended tour refuses nothing here, and the guide-side grounds below decide. A restored pair of running records yields no Settings-guide presence, not merely no speech; the transitions refuse the pair, so in honest play this gate never bites beyond its purpose
-    if (PawnGuideState() == 1 || g_GuideLaterOwed || (g_TutEndedOwed && ui == UI_SETTINGS)) return true; // running, or owing his Later acknowledgement - or (§5.4) owing tut_ended, whose presence ground is Settings only, added to this enumeration beside the Later precedent
-    if (g_GuideOfferUp && !g_GuideSuspended && ui == UI_SETTINGS) return true; // the offer's presence is its own page's, and only while the question is actually up: a suspended offer waiting out a trip to Graphics is present nowhere (fix round, P2)
-    if (g_GuideShow != GSHOW_NONE && !g_GuideSuspended) return true; // a live guide line is up (the Later line above all: the answer cleared the offer flag, but its acknowledgement still needs his page to be drawn and clicked on)
+    if (PawnTourStateOn()) return false; // the exclusion contract, stated for presence as for dialogue (fix round, P2; §8.8: EFFECTIVE): while the tour RUNS, the family pages are not his at all - a suspended tour refuses nothing here, and the guide-side grounds below decide
+    // Separation: the guide grounds keep the baseline's
+    // one-family shape - EITHER guide running, and either guide's
+    // live (unsuspended) show, grant presence on both family
+    // pages: the figure is his, and the brief names no presence
+    // change (section 11's fence). The Settings-only grounds
+    // below stay on the Settings page, as baseline pinned them.
+    const PawnGuideDef& G = PawnGuideForPage(ui);
+    const PawnGuideRt& R = PawnGuideRtFor(G);
+    if (PawnGuideState() == 1 || PawnGuideGfxState() == 1) return true; // a guide is running
+    if ((g_GuideRtS.show != GSHOW_NONE && !g_GuideRtS.suspended) || (g_GuideRtG.show != GSHOW_NONE && !g_GuideRtG.suspended)) return true; // a guide has a live show up (an owed acknowledgement's line above all: the answer cleared the offer flag, but its line still needs his page to be drawn and clicked on)
+    if (G.isSettings) {
+        if (R.laterOwed) return true; // owing his Later acknowledgement
+        if (g_TutEndedOwed) return true; // (§5.4) owing tut_ended, whose presence ground is Settings only
+        if (R.offerUp && !R.suspended) return true; // the offer's presence is its own page's, and only while the question is actually up: a suspended offer waiting out a trip to Graphics is present nowhere (fix round, P2)
+        if (PawnGuideState() != 1 && PawnGuideOffer() == 0) return true; // the offer is due here (the tour gate above has already deferred it while the tour runs; fix round: due at any not-In-Progress state, matching the presentation gate - review P2-3)
+    }
     if (g_FamReact.active && g_FamReact.homePage == ui) return true; // a Stage 3 reaction presenting on its home page (§9.6 rule 3)
-    return ui == UI_SETTINGS && PawnGuideState() == 0 && PawnGuideOffer() == 0; // the offer is due here (the tour gate above has already deferred it while the tour runs)
+    return false;
 }
 
 // The bubble's word wrap: greedy, at most four lines, measured
@@ -4318,7 +4995,7 @@ static int PawnCurrentChipSet() {
     if (g_Flow == FLOW_LANGUAGE) return PCHIPS_LANGUAGE;
     if (g_Flow == FLOW_DEFER) return PCHIPS_DEFER;
     if (g_XRoadShow == XSHOW_QUESTION) return PCHIPS_CROSSROADS;
-    if (g_GuideShow == GSHOW_OFFER) return PCHIPS_OFFER;
+    if (g_GuideRtS.show == GSHOW_OFFER) return PCHIPS_OFFER;
     return PCHIPS_OPTIN;
 }
 // The chips' geometry against one layout span (§6.4.1/§6.4.5):
@@ -4453,7 +5130,7 @@ struct PawnChipRect { float x0 = 0, y0 = 0, x1 = 0, y1 = 0; int id = -1; bool en
 static PawnChipRect g_Chips[4];
 static int g_ChipCount = 0;
 
-bool PawnChipsVisible() { return g_Flow == FLOW_LANGUAGE || g_Flow == FLOW_OPTIN || g_Flow == FLOW_DEFER || (g_GuideShow == GSHOW_OFFER && !g_GuideSuspended) || (g_XRoadShow == XSHOW_QUESTION && !g_XRoadSuspended); } // the guide's offer question carries its own Now/Later chips (Phase 3) - but not while the show is suspended off its page: a suspended offer shows nothing, on Main least of all. §8.9: the crossroads question likewise carries its chips only while it is up and unanswered
+bool PawnChipsVisible() { return g_Flow == FLOW_LANGUAGE || g_Flow == FLOW_OPTIN || g_Flow == FLOW_DEFER || (g_GuideRtS.show == GSHOW_OFFER && !g_GuideRtS.suspended) || (g_XRoadShow == XSHOW_QUESTION && !g_XRoadSuspended); } // the guide's offer question carries its own Now/Later chips (Phase 3) - but not while the show is suspended off its page: a suspended offer shows nothing, on Main least of all. §8.9: the crossroads question likewise carries its chips only while it is up and unanswered
 
 // A chip label's baseline, chosen so the label's INK box - not
 // its line box - sits centred in the 24s pill. Manrope's cap
@@ -4913,8 +5590,8 @@ bool PawnClickAt(float mx, float gy) {
         if (!onBubbleF && !onPawnF) return false;
         if (showHere && g_Dlg.active) {
             if (!g_Dlg.complete) PawnCompleteLine(nowF);
-            else if (g_GuideShow == GSHOW_CHAPTER && g_GuideShowChapter == 7
-                     && (g_Pawn.guide & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guide & PAWN_GUIDE_FLAG_OWED)
+            else if (g_GuideRtG.show == GSHOW_CHAPTER && g_GuideRtG.showStop == 1
+                     && (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_OWED)
                      && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_potato_chapter", PCHIPS_NONE)) {
                 // Wave 2 (§9.1.2): the fused pair's unfit wait is
                 // click-proof - while the potato line is owed but

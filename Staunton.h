@@ -62,7 +62,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v1.98.3"
+#define STAUNTON_VERSION "v1.98.4"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -269,7 +269,18 @@ extern int arrowPopRow;
 extern int arrowPopDir;
 extern int arrowPopStartMs;
 extern bool playAsBlack;
-extern string menuStatus;
+// v1.98.4 (Separation §10): menuStatus is no longer a global
+// string sites write and forget. The status line is a mechanism
+// owned by pawn.cpp: posts go through the seam (stamped with the
+// tick clock and the page-visit generation, expiring after
+// 6000 ms or at any page change), and every reader goes through
+// the view helper, which derives the two standing conditions
+// (the reset-arm confirm, the tour-paused note) from live state
+// instead of stored text. See pawn.cpp's status section.
+void PawnStatusPost(const char* text); // post a transient status (a repost of the same string refreshes its stamp)
+void PawnStatusDismiss(); // dismiss the live transient now (the success-path clears of §10.1c)
+void PawnStatusDismissIf(const char* own); // dismiss the live transient only if it is this site's own note (the own-note discipline)
+const char* PawnStatusView(); // the status line's current content: a standing condition's derived text, else the live transient, else ""
 extern const int PST_PAWN[64];
 extern const int PST_KNIGHT[64];
 extern const int PST_BISHOP[64];
@@ -447,10 +458,12 @@ struct PawnState {
     int tour = 0;       // the tour's CURRENT-RUN state (Phase 3 split it from its history): 0 Not started / 1 In progress / 2 Naturally Completed / 3 Ended - pawn.cpp's helpers are the only readers/writers
     int beat = 0;       // the packed tutorial record: low byte = the NEXT pending core beat (0 first game, 1 first move, 2 music toggle, 3 scene, 4 hint, 5 core complete); high bits are the one-shot flags (promotion seen, check seen, resume owed) - bit 15 is natural_ever, the tour's sticky natural-completion HISTORY (Phase 3) - pawn.cpp's helpers are the only readers/writers
     int resetArmed = 0; // the one-shot reset flag (pawnreset)
-    int guide = 0;      // the packed Settings-guide record (pawnguide, Phase 3): state, chapter cursor, offer resolution, the quality accident's flags, the guide_done marker, guide_natural_ever and the one-shot joke flags - pawn.cpp's helpers are the only readers/writers
+    int guide = 0;      // the packed Settings-guide record (pawnguide, Phase 3; separated in v1.98.4): state, stop cursor, the SHARED offer resolution (bits 6-7 - the one offer lives here, §5 of the Separation brief), the guide_done marker, guide_natural_ever, the Settings jokes' flags and BUGS_SPENT - pawn.cpp's helpers are the only readers/writers
     int stats = 0;      // the stats record (pawnstats, Phase 3): the last-visit day stamp as a local YYYYMMDD value; 0 = never stamped
-    int covered = 0;    // the cross-guide covered record (pawncovered, Wave 2): bit k stands when stop k of the Settings/Graphics walk has been covered - by the walk itself, or (stop 3) by the tour's scene beat; mask 0x3FFF; the walk reads it for the scene stop's variant line, the tour never reads it
-    int guideacc = 0;   // the accident disposition (guideacc, Wave 2): stop 7's eligibility snapshot, written in the same checked transaction that lands the walk's cursor on stop 7 - 0 none recorded / 1 Eligible / 2 Already Low; cleared to 0 inside stop 7's completion transactions
+    int covered = 0;    // the Settings guide's covered record (pawncovered, Wave 2; narrowed in v1.98.4): bit k stands when stop Sk of the Settings guide has been covered - by the guide itself, or (bit 3) by the tour's scene beat; mask 0x1FF after the separation migration (the loader holds the unified 0x3FFF width until the migration consumes it); the guide reads it for the scene stop's variant line, the tour never reads it
+    int guideacc = 0;   // the accident disposition (guideacc, Wave 2): the Graphics guide's G1 eligibility snapshot, written in the same checked transaction that lands the Graphics cursor on G1 - 0 none recorded / 1 Eligible / 2 Already Low; cleared to 0 inside G1's completion transactions
+    int guidegfx = 0;   // the packed Graphics-guide record (pawnguidegfx, v1.98.4): state, stop cursor, the accident's flags (ACCIDENT/OWED), the done marker, guide_natural_ever and the budget joke's flag - same packing style as pawnguide, no offer field - pawn.cpp's helpers are the only readers/writers
+    int coveredgfx = 0; // the Graphics guide's covered record (pawncoveredgfx, v1.98.4): bit k stands when stop Gk has been covered; mask 0x1F
 };
 PawnState& PawnStateRef(); // the one state object (pawn.cpp owns it)
 bool PawnSettingsParse(const char* line); // accept one settings.txt line; true when it was a pawn key
@@ -532,6 +545,16 @@ const char* PawnSettingsRowDesc(int i); // the Guider and tour rows' description
 bool PawnSettingsRowAdjustable(int i); // rows 6..8: the Accepted Guider row adjusts; the tour row adjusts only to flip Resume/End while a tour is in progress
 void PawnSettingsRowAdjust(int i, int dir); // row 6: the consent-gated on/off (never reachable when Unasked/Declined); row 8: flip the presented Resume/End choice
 void PawnSettingsRowActivate(int i); // row 7: the momentary reset action (quick confirmation, then the reset); row 8: Start / Resume / End tour / Replay, each behind its checked save
+// the Graphics guide's own row (Graphics row 18, v1.98.4 - the
+// Separation brief's §4.2): the Settings guide row's mirror,
+// Pawn-owned exactly as Settings rows 6-9 are. ui.cpp routes the
+// row's label/description/arrows/activation here and never lets
+// it reach the value path.
+string PawnGraphicsRowLabel(); // the Graphics guide row's label arms (not set up / declined / off / the unanswered-offer arm / Start / Resume / End guide / Completed - Replay)
+const char* PawnGraphicsRowDesc(); // the Graphics guide row's description text
+bool PawnGraphicsRowAdjustable(); // the arrows flip Resume/End only while the Graphics guide is In progress (consent + enabled gated, as row 9)
+void PawnGraphicsRowAdjust(int dir); // flip the presented Resume/End choice (a presentation choice only - nothing is saved)
+void PawnGraphicsRowActivate(); // Start / Resume / End guide / Replay, each behind its checked save
 // the Pawn's layout: pure geometry in the codebase's layout
 // idiom (draw, hit tests and the validator consume the same
 // record). Coordinates are overlay pixels, y up from the bottom.
