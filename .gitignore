@@ -18,3 +18,4 @@ game.pgn
 perftiming.log
 test-results.txt
 test-results-integration.txt
+benchlog.csv 
