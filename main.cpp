@@ -2244,14 +2244,37 @@ void InitGraphics(int argc, char** argv) {
     MakeWoodTexture(woodLightTex, 256, 0.98f, 0.93f, 0.82f, 0.90f, 0.80f, 0.62f); //the board woods stay 256 - the mip chain is their minification fix
     MakeWoodTexture(woodDarkTex, 256, 0.30f, 0.20f, 0.12f, 0.11f, 0.07f, 0.04f);
     {
+        // Texture chapter: per-piece baked maps live per tier
+        // (textures/hi|lo/light|dark_<piece>.bmp) - the hi and lo
+        // models carry different UV layouts, so their maps are not
+        // interchangeable. A missing map is a LOUD diagnostic, never
+        // a silent one: the piece falls back to the procedural wood
+        // and this line says so (D-T6).
         const char* pn[7] = {"", "pawn", "knight", "bishop", "rook", "queen", "king"};
-        for (int t = 1; t <= 6; t++) {
-            char pathBuf[64];
-            snprintf(pathBuf, sizeof(pathBuf), "textures/light_%s.bmp", pn[t]);
-            pieceTexLight[t] = LoadBmpTexture(pathBuf);
-            snprintf(pathBuf, sizeof(pathBuf), "textures/dark_%s.bmp", pn[t]);
-            pieceTexDark[t] = LoadBmpTexture(pathBuf);
-        }
+        const char* tn[2] = {"hi", "lo"};
+        for (int tier = 0; tier < 2; tier++)
+            for (int t = 1; t <= 6; t++) {
+                char pathBuf[80];
+                snprintf(pathBuf, sizeof(pathBuf), "textures/%s/light_%s.bmp", tn[tier], pn[t]);
+                pieceTexLight[tier][t] = LoadBmpTexture(pathBuf);
+                snprintf(pathBuf, sizeof(pathBuf), "textures/%s/dark_%s.bmp", tn[tier], pn[t]);
+                pieceTexDark[tier][t] = LoadBmpTexture(pathBuf);
+                printf("[textures] %s %s: light %s, dark %s\n", tn[tier], pn[t],
+                       pieceTexLight[tier][t] ? "loaded" : "ABSENT (procedural fallback)",
+                       pieceTexDark[tier][t] ? "loaded" : "ABSENT (procedural fallback)");
+                // Option A: Classic-presentation derivatives live
+                // beside the canonical maps (classic_light|dark_*).
+                // A missing derivative is diagnosed and Classic
+                // falls back to the canonical map for that slot.
+                snprintf(pathBuf, sizeof(pathBuf), "textures/%s/classic_light_%s.bmp", tn[tier], pn[t]);
+                pieceTexLightClassic[tier][t] = LoadBmpTexture(pathBuf);
+                snprintf(pathBuf, sizeof(pathBuf), "textures/%s/classic_dark_%s.bmp", tn[tier], pn[t]);
+                pieceTexDarkClassic[tier][t] = LoadBmpTexture(pathBuf);
+                printf("[textures] %s %s classic: light %s, dark %s\n", tn[tier], pn[t],
+                       pieceTexLightClassic[tier][t] ? "loaded" : "ABSENT (canonical used)",
+                       pieceTexDarkClassic[tier][t] ? "loaded" : "ABSENT (canonical used)");
+                fflush(stdout);
+            }
     }
     boardTex = LoadBmpTexture("textures/planks.bmp");
     LoadRoomModels();

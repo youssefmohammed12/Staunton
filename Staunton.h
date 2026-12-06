@@ -318,8 +318,10 @@ extern GLuint pieceListsHi[7];
 extern GLuint pieceListsLo[7];
 extern float MODEL_SHADOW_R_HI[7];
 extern float MODEL_SHADOW_R_LO[7];
-extern GLuint pieceTexLight[7];
-extern GLuint pieceTexDark[7];
+extern GLuint pieceTexLight[2][7]; // Texture chapter: baked per-piece maps, [tier 0=hi, 1=lo][piece]; 0 = no map for that slot (procedural fallback, diagnosed at load)
+extern GLuint pieceTexDark[2][7];
+extern GLuint pieceTexLightClassic[2][7]; // Option A (ChatGPT decision, 6 Dec 2026): Classic-presentation derivatives of the canonical maps - Classic samples maps raw (no linearisation), so it binds these; Rich binds the canonical arrays above. 0 = no derivative for that slot (canonical used, diagnosed at load)
+extern GLuint pieceTexDarkClassic[2][7];
 extern GLuint boardTex;
 extern RoomModel rmTable;
 extern RoomModel rmArmchair;

@@ -373,7 +373,20 @@ void DrawShapeOnly(int code) {
     GLuint lst = ActivePieceList(t);
     if (settings.quality >= 1 && lst != 0) {
         glEnable(GL_TEXTURE_2D);
-        GLuint realTex = code > 0 ? pieceTexLight[t] : pieceTexDark[t];
+        // Texture chapter: the map must match the ACTIVE LIST's tier -
+        // hi and lo models carry different UV layouts (24 maps, not 12).
+        GLuint realTex = 0;
+        if (lst == pieceListsHi[t]) realTex = code > 0 ? pieceTexLight[0][t] : pieceTexDark[0][t];
+        else if (lst == pieceListsLo[t]) realTex = code > 0 ? pieceTexLight[1][t] : pieceTexDark[1][t];
+        // Option A: the Classic look binds its own presentation of
+        // the finish (it samples maps raw; the canonical maps are
+        // calibrated for Rich's linearising path). A slot without a
+        // derivative keeps the canonical map.
+        if (!settings.rich && realTex != 0) {
+            int tier = (lst == pieceListsHi[t]) ? 0 : 1;
+            GLuint classicTex = code > 0 ? pieceTexLightClassic[tier][t] : pieceTexDarkClassic[tier][t];
+            if (classicTex != 0) realTex = classicTex;
+        }
         if (UsingNewSet(t) && realTex != 0) {
             glBindTexture(GL_TEXTURE_2D, realTex); // the new set's own wood finish
             glColor3f(1.0f, 1.0f, 1.0f);

@@ -1847,7 +1847,9 @@ GLuint pieceListsHi[7] = {0, 0, 0, 0, 0, 0, 0};
 GLuint pieceListsLo[7] = {0, 0, 0, 0, 0, 0, 0};
 float MODEL_SHADOW_R_HI[7] = {0, 0.227f, 0.249f, 0.206f, 0.269f, 0.264f, 0.273f}; // Polyy.AI bake, 25 Nov 2026
 float MODEL_SHADOW_R_LO[7] = {0, 0.227f, 0.248f, 0.206f, 0.269f, 0.264f, 0.273f}; // Polyy.AI low-poly bake
-GLuint pieceTexLight[7] = {0, 0, 0, 0, 0, 0, 0};
-GLuint pieceTexDark[7] = {0, 0, 0, 0, 0, 0, 0};
+GLuint pieceTexLight[2][7] = {};
+GLuint pieceTexDark[2][7] = {};
+GLuint pieceTexLightClassic[2][7] = {};
+GLuint pieceTexDarkClassic[2][7] = {};
 GLuint boardTex = 0;
 
