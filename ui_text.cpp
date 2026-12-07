@@ -1,8 +1,10 @@
 // Staunton - ui_text.cpp: the UI text backend.
 //
 // One module owns fonts so the screens never do: it loads the two
-// bundled Manrope weights, bakes them into texture atlases and draws
-// UI text through one of three explicitly reported backends -
+// bundled Manrope weights (plus the two Cairo weights for Arabic
+// codepoints, baked from the inventory below), bakes them into
+// texture atlases and draws UI text through one of three explicitly
+// reported backends -
 //   UI_TEXT_SDF     signed-distance-field atlas + a small GLSL 120
 //                   shader (the preferred path, capability-gated and
 //                   independent of the Rich renderer),
@@ -66,6 +68,49 @@ const int   kAtlasSize    = 1024;
 const int   kBitmapSizes[3] = { 16, 24, 48 };
 const char* kFontPaths[2] = { "fonts/Manrope-Regular.ttf", "fonts/Manrope-SemiBold.ttf" };
 const int   kWeights = 2;
+
+// Arabic companion faces (the Pawn's Arabic chapter): Cairo at the
+// same two weights. Arabic codepoints route to these faces; Latin
+// never does. Cairo statics instanced from the google/fonts variable
+// font (wght 400/600, slnt 0) - provenance and hashes in the chapter
+// brief; licence at fonts/OFL-Cairo.txt.
+const char* kArFontPaths[2] = { "fonts/Cairo-Regular.ttf", "fonts/Cairo-SemiBold.ttf" };
+
+// The Arabic bake inventory: exactly the codepoints the chapter's
+// shaping pipeline can emit - the base letters, their final/initial/
+// medial presentation forms, the lam-alef ligatures, the harakat
+// marks and Arabic punctuation - generated from the Unicode-verified
+// joining table plus the Step 0 corpus emissions, and checked
+// complete against both Cairo cmaps (144 codepoints, none missing).
+// Isolated positions emit base codepoints, so isolated presentation
+// forms are deliberately absent. The definitive audit against the
+// finished translation table runs after Step 4 of the chapter.
+const int kArabicInventory[] = {
+    0x060C, 0x061B, 0x061F, 0x0621, 0x0622, 0x0623, 0x0624, 0x0625,
+    0x0626, 0x0627, 0x0628, 0x0629, 0x062A, 0x062B, 0x062C, 0x062D,
+    0x062E, 0x062F, 0x0630, 0x0631, 0x0632, 0x0633, 0x0634, 0x0635,
+    0x0636, 0x0637, 0x0638, 0x0639, 0x063A, 0x0640, 0x0641, 0x0642,
+    0x0643, 0x0644, 0x0645, 0x0646, 0x0647, 0x0648, 0x0649, 0x064A,
+    0x064B, 0x064C, 0x064D, 0x064E, 0x064F, 0x0650, 0x0651, 0x0652,
+    0x0654, 0x0655, 0x0670, 0x0671, 0xFB51, 0xFBE8, 0xFBE9, 0xFE82,
+    0xFE84, 0xFE86, 0xFE88, 0xFE8A, 0xFE8B, 0xFE8C, 0xFE8E, 0xFE90,
+    0xFE91, 0xFE92, 0xFE94, 0xFE96, 0xFE97, 0xFE98, 0xFE9A, 0xFE9B,
+    0xFE9C, 0xFE9E, 0xFE9F, 0xFEA0, 0xFEA2, 0xFEA3, 0xFEA4, 0xFEA6,
+    0xFEA7, 0xFEA8, 0xFEAA, 0xFEAC, 0xFEAE, 0xFEB0, 0xFEB2, 0xFEB3,
+    0xFEB4, 0xFEB6, 0xFEB7, 0xFEB8, 0xFEBA, 0xFEBB, 0xFEBC, 0xFEBE,
+    0xFEBF, 0xFEC0, 0xFEC2, 0xFEC3, 0xFEC4, 0xFEC6, 0xFEC7, 0xFEC8,
+    0xFECA, 0xFECB, 0xFECC, 0xFECE, 0xFECF, 0xFED0, 0xFED2, 0xFED3,
+    0xFED4, 0xFED6, 0xFED7, 0xFED8, 0xFEDA, 0xFEDB, 0xFEDC, 0xFEDE,
+    0xFEDF, 0xFEE0, 0xFEE2, 0xFEE3, 0xFEE4, 0xFEE6, 0xFEE7, 0xFEE8,
+    0xFEEA, 0xFEEB, 0xFEEC, 0xFEEE, 0xFEF0, 0xFEF2, 0xFEF3, 0xFEF4,
+    0xFEF5, 0xFEF6, 0xFEF7, 0xFEF8, 0xFEF9, 0xFEFA, 0xFEFB, 0xFEFC,
+};
+const int kArabicInventoryCount = (int)(sizeof(kArabicInventory) / sizeof(kArabicInventory[0]));
+
+bool IsArabicCp(int cp) {
+    return (cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0xFB50 && cp <= 0xFDFF) ||
+           (cp >= 0xFE70 && cp <= 0xFEFF);
+}
 
 // ---------------- shader entry points (loaded, never direct) ------
 typedef GLuint (*PFNCREATESHADER)(GLenum);
@@ -160,6 +205,12 @@ struct FontFace {
     SdfGlyph sdf[128];
     stbtt_bakedchar baked[3][kNumChars];  // [size index][codepoint - 32]
     unordered_map<int, float> kern48;     // (codepoint1 << 8) | codepoint2 -> advance at the 48 px reference
+    // Arabic (Cairo) glyphs for this weight: sparse maps keyed by
+    // codepoint, since the inventory is not a contiguous range. The
+    // SDF entries live in the same shared atlas as the Latin glyphs;
+    // the bitmap entries live in the per-weight Arabic atlases.
+    unordered_map<int, SdfGlyph> sdfAr;
+    unordered_map<int, stbtt_bakedchar> bakedAr[3];
 };
 FontFace g_faces[kWeights];
 
@@ -169,6 +220,9 @@ bool g_initDone = false;
 bool g_shutdownDone = false;
 GLuint g_sdfTex = 0;
 GLuint g_bmpTex[kWeights][3] = {};
+GLuint g_arBmpTex[kWeights][3] = {};
+bool g_arabicSdf = false; // Cairo glyphs baked into the SDF atlas
+bool g_arabicBmp = false; // Cairo glyphs baked into the bitmap atlases
 GLuint g_program = 0;
 GLint  g_locAtlas = -1, g_locEdge = -1, g_locColor = -1;
 
@@ -264,14 +318,19 @@ struct SdfItem {
     int face, cp, w, h, xoff, yoff;
     unsigned char* bmp;
     float adv;
+    bool ar = false;
 };
 
 // Packs BOTH weights into the one shared 1024x1024 atlas in a single
 // shelf pass (glyphs sorted by height, 2 px gutters). The packer is
-// authoritative: any overflow fails the backend outright.
-bool BakeSDF(const stbtt_fontinfo infos[kWeights], int& glyphCount, int& usedPct) {
+// authoritative: any overflow fails the backend outright. When
+// arInfos is given, the Arabic inventory from the Cairo faces packs
+// into the same atlas alongside the Latin glyphs.
+bool BakeSDF(const stbtt_fontinfo infos[kWeights], const stbtt_fontinfo* arInfos,
+             int& glyphCount, int& usedPct, int& arGlyphCount) {
     vector<SdfItem> items;
-    items.reserve(kWeights * kNumChars);
+    items.reserve(kWeights * (kNumChars + kArabicInventoryCount));
+    arGlyphCount = 0;
     for (int f = 0; f < kWeights; f++) {
         float scale = stbtt_ScaleForPixelHeight(&infos[f], kSdfHeight);
         for (int cp = kFirstChar; cp < kFirstChar + kNumChars; cp++) {
@@ -283,6 +342,21 @@ bool BakeSDF(const stbtt_fontinfo infos[kWeights], int& glyphCount, int& usedPct
                                            kSdfDistScale, &it.w, &it.h, &it.xoff, &it.yoff);
             if (!it.bmp) { it.w = 0; it.h = 0; it.xoff = 0; it.yoff = 0; } // e.g. the space glyph
             items.push_back(it);
+        }
+        if (arInfos) {
+            float arScale = stbtt_ScaleForPixelHeight(&arInfos[f], kSdfHeight);
+            for (int i = 0; i < kArabicInventoryCount; i++) {
+                int cp = kArabicInventory[i];
+                if (!stbtt_FindGlyphIndex(&arInfos[f], cp)) continue; // not in Cairo: never routed to
+                SdfItem it; it.face = f; it.cp = cp; it.ar = true;
+                int advW = 0, lsb = 0;
+                stbtt_GetCodepointHMetrics(&arInfos[f], cp, &advW, &lsb);
+                it.adv = advW * arScale;
+                it.bmp = stbtt_GetCodepointSDF(&arInfos[f], arScale, cp, kSdfPadding, kSdfEdge,
+                                               kSdfDistScale, &it.w, &it.h, &it.xoff, &it.yoff);
+                if (!it.bmp) { it.w = 0; it.h = 0; it.xoff = 0; it.yoff = 0; }
+                items.push_back(it);
+            }
         }
     }
     vector<SdfItem*> order;
@@ -297,8 +371,9 @@ bool BakeSDF(const stbtt_fontinfo infos[kWeights], int& glyphCount, int& usedPct
     glyphCount = 0;
     if (ok) {
         for (SdfItem* it : order) {
-            SdfGlyph& g = g_faces[it->face].sdf[it->cp];
+            SdfGlyph& g = it->ar ? g_faces[it->face].sdfAr[it->cp] : g_faces[it->face].sdf[it->cp];
             g.adv = it->adv; g.xoff = it->xoff; g.yoff = it->yoff; g.w = it->w; g.h = it->h;
+            if (it->ar) arGlyphCount++;
             if (it->w == 0 || it->h == 0) continue; // metrics only, no pixels
             if (x + it->w + GUT > kAtlasSize) { x = 0; y += rowH + GUT; rowH = 0; }
             if (y + it->h > kAtlasSize) { ok = false; break; }
@@ -338,7 +413,8 @@ GLuint CompileShaderSrc(GLenum type, const char* src) {
     return sh;
 }
 
-bool TryInitSDF(const stbtt_fontinfo infos[kWeights], int& glyphCount, int& usedPct) {
+bool TryInitSDF(const stbtt_fontinfo infos[kWeights], const stbtt_fontinfo* arInfos,
+                int& glyphCount, int& usedPct, int& arGlyphCount) {
     if (!LoadShaderProcs()) return false;
     const char* vsrc =
         "varying vec2 vUv;\n"
@@ -383,7 +459,7 @@ bool TryInitSDF(const stbtt_fontinfo infos[kWeights], int& glyphCount, int& used
         if (pDeleteProgram) pDeleteProgram(prog);
         return false;
     }
-    if (!BakeSDF(infos, glyphCount, usedPct)) {
+    if (!BakeSDF(infos, arInfos, glyphCount, usedPct, arGlyphCount)) {
         if (pDeleteProgram) pDeleteProgram(prog);
         return false;
     }
@@ -392,9 +468,56 @@ bool TryInitSDF(const stbtt_fontinfo infos[kWeights], int& glyphCount, int& used
 }
 
 // ---------------- bitmap backend ----------------------------------
-bool TryInitBitmap(const unsigned char* ttfData[kWeights]) {
+// Bakes the Arabic inventory from one Cairo face into one atlas:
+// the inventory is sparse, so it bakes in consecutive-codepoint
+// segments into a scratch buffer and blits each segment's rows into
+// the atlas at a running y offset (the bakedchar y coordinates are
+// adjusted to match). Every segment's bake return is checked - a
+// segment that does not fit, or a total height past the atlas,
+// fails Arabic for this backend (logged by the caller); nothing is
+// silently truncated.
+bool BakeArabicBitmap(const unsigned char* arData, const stbtt_fontinfo& arInfo, int f, int s,
+                      unsigned char* pixels, int& glyphCount) {
+    unsigned char* atlas = (unsigned char*)calloc((size_t)kAtlasSize * kAtlasSize, 1);
+    if (!atlas) return false;
+    int yOff = 0;
+    bool ok = true;
+    int i = 0;
+    while (ok && i < kArabicInventoryCount) {
+        int j = i;
+        while (j + 1 < kArabicInventoryCount && kArabicInventory[j + 1] == kArabicInventory[j] + 1) j++;
+        int first = kArabicInventory[i], count = j - i + 1;
+        vector<stbtt_bakedchar> tmp((size_t)count);
+        int ret = stbtt_BakeFontBitmap(arData, 0, (float)kBitmapSizes[s], pixels,
+                                       kAtlasSize, kAtlasSize, first, count, tmp.data());
+        if (ret <= 0 || yOff + ret > kAtlasSize) { ok = false; break; }
+        for (int row = 0; row < ret; row++)
+            memcpy(atlas + (size_t)(yOff + row) * kAtlasSize, pixels + (size_t)row * kAtlasSize, kAtlasSize);
+        for (int k = 0; k < count; k++) {
+            int cp = first + k;
+            if (!stbtt_FindGlyphIndex(&arInfo, cp)) continue; // not in Cairo: never routed to
+            stbtt_bakedchar c = tmp[(size_t)k];
+            c.y0 = (unsigned short)(c.y0 + yOff);
+            c.y1 = (unsigned short)(c.y1 + yOff);
+            g_faces[f].bakedAr[s][cp] = c;
+            if (s == 0) glyphCount++;
+        }
+        yOff += ret;
+        i = j + 1;
+    }
+    if (ok) {
+        g_arBmpTex[f][s] = UploadAtlas(atlas, kAtlasSize, false);
+        if (!g_arBmpTex[f][s]) ok = false;
+    }
+    free(atlas);
+    return ok;
+}
+
+bool TryInitBitmap(const unsigned char* ttfData[kWeights], const unsigned char* arData[kWeights],
+                   const stbtt_fontinfo* arInfos, int& arGlyphCount) {
     unsigned char* pixels = (unsigned char*)malloc((size_t)kAtlasSize * kAtlasSize);
     if (!pixels) return false;
+    arGlyphCount = 0;
     bool ok = true;
     for (int f = 0; f < kWeights && ok; f++) {
         for (int s = 0; s < 3 && ok; s++) {
@@ -405,6 +528,21 @@ bool TryInitBitmap(const unsigned char* ttfData[kWeights]) {
             g_bmpTex[f][s] = UploadAtlas(pixels, kAtlasSize, false);
             if (!g_bmpTex[f][s]) ok = false;
         }
+    }
+    // Arabic is an addition to this backend, never a reason to fail
+    // it: a Cairo bake failure degrades Arabic to the replacement
+    // glyph and is reported, while Latin keeps the backend.
+    bool arOk = ok && arData && arInfos;
+    for (int f = 0; f < kWeights && arOk; f++)
+        for (int s = 0; s < 3 && arOk; s++)
+            if (!BakeArabicBitmap(arData[f], arInfos[f], f, s, pixels, arGlyphCount)) arOk = false;
+    if (!arOk) {
+        for (int f = 0; f < kWeights; f++) {
+            g_faces[f].bakedAr[0].clear(); g_faces[f].bakedAr[1].clear(); g_faces[f].bakedAr[2].clear();
+            for (int s = 0; s < 3; s++)
+                if (g_arBmpTex[f][s]) { glDeleteTextures(1, &g_arBmpTex[f][s]); g_arBmpTex[f][s] = 0; }
+        }
+        arGlyphCount = 0;
     }
     free(pixels);
     if (!ok) {
@@ -429,6 +567,26 @@ bool SmallTextBitmap(float effSize) {
     return g_backend == UI_TEXT_SDF && g_bitmapReady && effSize <= kSmallTextBitmapMaxEff;
 }
 
+// The per-string half of the small-text decision (final
+// assembled-diff review, P3): a string carrying Arabic may
+// take the bitmap path only when the Arabic bitmap bake
+// exists. If that bake failed while the SDF Arabic atlas is
+// available, the string stays on SDF whole - Arabic on the
+// Cairo SDF face, Latin on Manrope SDF - instead of its
+// Arabic codepoints degrading to '?' in the bitmap path.
+// Measure and draw both consult this, so they cannot
+// disagree. (A pure-BITMAP backend has no SDF to fall back
+// to and keeps its own behaviour.)
+static bool BitmapPathFor(const char* text, float effSize) {
+    if (g_backend == UI_TEXT_BITMAP) return true;
+    if (!SmallTextBitmap(effSize)) return false;
+    if (!g_arabicBmp && g_arabicSdf && text) {
+        const char* p = text;
+        while (*p) if (IsArabicCp(NextChar(p))) return false;
+    }
+    return true;
+}
+
 // Advances in DRAW pixels for one string under one backend. The kern
 // contribution is always expressed at the 48 px reference and scaled
 // by the effective size, so every backend tells the same width story
@@ -439,7 +597,16 @@ float StringAdvance(const FontFace& face, int weight, const char* text, float ef
         float us = effSize / kSdfHeight;
         const char* p = text; int prevCp = 0;
         while (*p) {
-            int cp = MapChar(NextChar(p));
+            int raw = NextChar(p);
+            // Arabic codepoints measure from the Cairo face of the
+            // same weight, with no kerning (the shaped forms carry
+            // their own advances). An Arabic codepoint the bake did
+            // not cover falls through to the '?' replacement below.
+            if (g_arabicSdf && IsArabicCp(raw)) {
+                auto it = face.sdfAr.find(raw);
+                if (it != face.sdfAr.end()) { total += it->second.adv * us; prevCp = 0; continue; }
+            }
+            int cp = MapChar(raw);
             if (prevCp) total += Kern48(face, prevCp, cp) * us;
             total += face.sdf[cp].adv * us;
             prevCp = cp;
@@ -450,7 +617,12 @@ float StringAdvance(const FontFace& face, int weight, const char* text, float ef
         float bs = effSize / (float)kBitmapSizes[s];
         const char* p = text; int prevCp = 0;
         while (*p) {
-            int cp = MapChar(NextChar(p));
+            int raw = NextChar(p);
+            if (g_arabicBmp && IsArabicCp(raw)) {
+                auto it = face.bakedAr[s].find(raw);
+                if (it != face.bakedAr[s].end()) { total += it->second.xadvance * bs; prevCp = 0; continue; }
+            }
+            int cp = MapChar(raw);
             if (prevCp) total += Kern48(face, prevCp, cp) * (effSize / kSdfHeight);
             total += face.baked[s][cp - kFirstChar].xadvance * bs;
             prevCp = cp;
@@ -524,25 +696,45 @@ UITextBackend UITextInit() {
     for (int f = 0; f < kWeights; f++) kernCounts[f] = BuildKern(infos[f], g_faces[f]);
     printf("[ui-text] kerning: %d pairs (Regular), %d pairs (SemiBold) via the GPOS-aware advance query\n",
            kernCounts[0], kernCounts[1]);
-    int glyphCount = 0, usedPct = 0;
+    // The Cairo faces load independently: a missing Cairo file
+    // degrades Arabic to the replacement glyph, never the Latin
+    // backends to GLUT.
+    unsigned char* arData[kWeights] = { nullptr, nullptr };
+    stbtt_fontinfo arInfos[kWeights];
+    bool arLoaded = true;
+    for (int f = 0; f < kWeights; f++) {
+        arData[f] = ReadWholeFile(kArFontPaths[f]);
+        if (!arData[f] || !stbtt_InitFont(&arInfos[f], arData[f], 0)) arLoaded = false;
+    }
+    if (!arLoaded) printf("[ui-text] Cairo fonts unavailable - Arabic codepoints fall back to '?'\n");
+    const stbtt_fontinfo* arInfosPtr = arLoaded ? arInfos : nullptr;
+
+    int glyphCount = 0, usedPct = 0, arGlyphCount = 0, arBmpGlyphCount = 0;
     bool forceBitmap = getenv("STAUNTON_UI_TEXT_FORCE_BITMAP") != nullptr;
-    if (!forceBitmap && TryInitSDF(infos, glyphCount, usedPct)) {
+    if (!forceBitmap && TryInitSDF(infos, arInfosPtr, glyphCount, usedPct, arGlyphCount)) {
         g_backend = UI_TEXT_SDF;
+        g_arabicSdf = arGlyphCount > 0;
         printf("[ui-text] SDF backend: %d glyphs packed, atlas %d%% used (Manrope Regular + SemiBold)\n",
                glyphCount, usedPct);
+        if (g_arabicSdf)
+            printf("[ui-text] arabic (Cairo): %d glyph entries packed in the SDF atlas\n", arGlyphCount);
         // build the bitmap atlases too, as the small-text
         // fallback (SmallTextBitmap). Best-effort: if they fail,
         // small text simply stays on SDF.
         const unsigned char* raw[kWeights] = { data[0], data[1] };
-        if (TryInitBitmap(raw)) {
+        const unsigned char* arRaw[kWeights] = { arData[0], arData[1] };
+        if (TryInitBitmap(raw, arLoaded ? arRaw : nullptr, arInfosPtr, arBmpGlyphCount)) {
             g_bitmapReady = true;
+            g_arabicBmp = arBmpGlyphCount > 0;
             printf("[ui-text] + bitmap fallback for text <= %.0f px effective (small SDF text breaks up on some renderers)\n",
                    kSmallTextBitmapMaxEff);
         }
     } else {
         const unsigned char* raw[kWeights] = { data[0], data[1] };
-        if (TryInitBitmap(raw)) {
+        const unsigned char* arRaw[kWeights] = { arData[0], arData[1] };
+        if (TryInitBitmap(raw, arLoaded ? arRaw : nullptr, arInfosPtr, arBmpGlyphCount)) {
             g_backend = UI_TEXT_BITMAP;
+            g_arabicBmp = arBmpGlyphCount > 0;
             printf("[ui-text] bitmap backend: atlases at 16/24/48 px (Manrope Regular + SemiBold)%s\n",
                    forceBitmap ? " [forced by STAUNTON_UI_TEXT_FORCE_BITMAP]" : " [SDF unavailable]");
         } else {
@@ -550,10 +742,12 @@ UITextBackend UITextInit() {
             printf("[ui-text] TTF backends unavailable - GLUT text backend\n");
         }
     }
+    if (g_arabicBmp)
+        printf("[ui-text] arabic (Cairo): %d glyphs baked per weight in the bitmap atlases\n", arBmpGlyphCount / kWeights);
     fflush(stdout);
     // the bakes and tables are self-contained now - the TTF buffers
     // and the fontinfo views into them end their life here
-    for (int f = 0; f < kWeights; f++) free(data[f]);
+    for (int f = 0; f < kWeights; f++) { free(data[f]); free(arData[f]); }
     return g_backend;
 }
 
@@ -562,8 +756,10 @@ void UITextShutdown() {
     g_shutdownDone = true;
     if (g_sdfTex) { glDeleteTextures(1, &g_sdfTex); g_sdfTex = 0; }
     for (int f = 0; f < kWeights; f++)
-        for (int s = 0; s < 3; s++)
+        for (int s = 0; s < 3; s++) {
             if (g_bmpTex[f][s]) { glDeleteTextures(1, &g_bmpTex[f][s]); g_bmpTex[f][s] = 0; }
+            if (g_arBmpTex[f][s]) { glDeleteTextures(1, &g_arBmpTex[f][s]); g_arBmpTex[f][s] = 0; }
+        }
     if (g_program && pDeleteProgram) { pDeleteProgram(g_program); g_program = 0; }
     g_backend = UI_TEXT_GLUT; // any late draw degrades to GLUT, never to a dead texture
 }
@@ -582,7 +778,7 @@ static float WidthAtEff(const char* text, int weight, float eff) {
         while (*p) total += (float)glutBitmapWidth(font, MapChar(NextChar(p)));
         return total;
     }
-    bool useBitmap = g_backend == UI_TEXT_BITMAP || SmallTextBitmap(eff);
+    bool useBitmap = BitmapPathFor(text, eff);
     return StringAdvance(g_faces[weight], weight, text, eff, useBitmap);
 }
 
@@ -620,6 +816,29 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
     float eff = EffectiveSize(sizePx);
     const FontFace& face = g_faces[weight];
 
+#ifdef STAUNTON_DEV_PROBE
+    // Diagnostic (Arabic chapter, Step 1): with STAUNTON_UI_TEXT_PROBE
+    // set, every draw first emits the Step 0 trial's two shaped sample
+    // lines at the top-left - the pure-Arabic line at display size
+    // (the SDF path) and the mixed line at Pawn dialogue size (the
+    // small-text bitmap path) - so a boot capture verifies Arabic
+    // through the real backends before any screen speaks it. The
+    // samples are already in visual order and draw as-is.
+    // Compile-gated (final assembled-diff review): the probe exists
+    // only in development builds that define STAUNTON_DEV_PROBE;
+    // release builds contain none of it.
+    static bool probeArmed = getenv("STAUNTON_UI_TEXT_PROBE") != nullptr;
+    static bool probing = false;
+    if (probeArmed && !probing && g_backend != UI_TEXT_GLUT) {
+        probing = true;
+        UITextDraw(24, 676, 28, 0, 1, 1, 1, 1,
+                   "\xef\xba\x9e\xef\xbb\xa7\xef\xba\xae\xef\xbb\x84\xef\xba\xb8\xef\xbb\x9f\xd8\xa7 \xef\xbb\xa2\xef\xbb\x9f\xef\xba\x8e\xef\xbb\x8b \xef\xbb\xb2\xef\xbb\x93 \xef\xbb\x9a\xef\xba\x91 \xd9\x8b\xef\xbb\xbc\xef\xbb\xab\xd8\xa3");
+        UITextDraw(24, 636, 14, 0, 1, 1, 1, 1,
+                   "\x65\x32 \xef\xbb\xb0\xef\xbb\x9f\xd8\xa5 \xd9\x82\xef\xba\xaa\xef\xba\xb4\xef\xba\x92\xef\xbb\x9f\xd8\xa7 \xef\xbb\x9e\xef\xbb\x98\xef\xbb\xa7\xd8\xa7");
+        probing = false;
+    }
+#endif
+
     if (g_backend == UI_TEXT_GLUT) {
         void* font = GlutFontFor(eff);
         // blend like the other backends, and restore the state
@@ -639,7 +858,7 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
         return;
     }
 
-    if (g_backend == UI_TEXT_SDF && !SmallTextBitmap(eff)) {
+    if (g_backend == UI_TEXT_SDF && !BitmapPathFor(text, eff)) {
         // explicit state save/restore (a bound program is not
         // covered by glPopAttrib). The unit-0 binding is saved
         // AFTER switching to unit 0 - saving it before would record
@@ -663,9 +882,20 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
         glBegin(GL_QUADS);
         const char* p = text; int prevCp = 0;
         while (*p) {
-            int cp = MapChar(NextChar(p));
-            if (prevCp) penX += Kern48(face, prevCp, cp) * us;
-            const SdfGlyph& gl = face.sdf[cp];
+            int raw = NextChar(p);
+            const SdfGlyph* glp = nullptr;
+            bool ar = false;
+            if (g_arabicSdf && IsArabicCp(raw)) {
+                auto it = face.sdfAr.find(raw);
+                if (it != face.sdfAr.end()) { glp = &it->second; ar = true; }
+            }
+            int cp = 0;
+            if (!glp) {
+                cp = MapChar(raw);
+                if (prevCp) penX += Kern48(face, prevCp, cp) * us;
+                glp = &face.sdf[cp];
+            }
+            const SdfGlyph& gl = *glp;
             if (gl.w > 0 && gl.h > 0) {
                 float x0 = penX + gl.xoff * us, x1 = x0 + gl.w * us;
                 float yT = baselineY - gl.yoff * us, yB = yT - gl.h * us;
@@ -675,7 +905,7 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
                 glTexCoord2f(gl.u0, gl.v1); glVertex2f(x0, yB);
             }
             penX += gl.adv * us;
-            prevCp = cp;
+            prevCp = ar ? 0 : cp;
         }
         glEnd();
         glBindTexture(GL_TEXTURE_2D, (GLuint)prevBinding0);
@@ -698,15 +928,35 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
         glEnable(GL_TEXTURE_2D);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glBindTexture(GL_TEXTURE_2D, g_bmpTex[weight][s]);
+        GLuint curTex = g_bmpTex[weight][s];
+        glBindTexture(GL_TEXTURE_2D, curTex);
         glColor4f(r, g, b, a);
         float penX = x;
         glBegin(GL_QUADS);
         const char* p = text; int prevCp = 0;
         while (*p) {
-            int cp = MapChar(NextChar(p));
-            if (prevCp) penX += Kern48(face, prevCp, cp) * (eff / kSdfHeight);
-            const stbtt_bakedchar& c = face.baked[s][cp - kFirstChar];
+            int raw = NextChar(p);
+            stbtt_bakedchar c;
+            GLuint needTex = g_bmpTex[weight][s];
+            bool ar = false;
+            // Arabic glyphs live in their own atlas: the quad batch
+            // rebinds when the source texture changes mid-string.
+            if (g_arabicBmp && IsArabicCp(raw)) {
+                auto it = face.bakedAr[s].find(raw);
+                if (it != face.bakedAr[s].end()) { c = it->second; needTex = g_arBmpTex[weight][s]; ar = true; }
+            }
+            if (!ar) {
+                int cp = MapChar(raw);
+                if (prevCp) penX += Kern48(face, prevCp, cp) * (eff / kSdfHeight);
+                c = face.baked[s][cp - kFirstChar];
+                prevCp = cp;
+            } else prevCp = 0;
+            if (needTex != curTex) {
+                glEnd();
+                glBindTexture(GL_TEXTURE_2D, needTex);
+                glBegin(GL_QUADS);
+                curTex = needTex;
+            }
             float x0 = penX + c.xoff * bs, x1 = x0 + (c.x1 - c.x0) * bs;
             float yT = baselineY - c.yoff * bs, yB = yT - (c.y1 - c.y0) * bs;
             float u0 = c.x0 / (float)kAtlasSize, u1 = c.x1 / (float)kAtlasSize;
@@ -716,7 +966,6 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
             glTexCoord2f(u1, v1); glVertex2f(x1, yB);
             glTexCoord2f(u0, v1); glVertex2f(x0, yB);
             penX += c.xadvance * bs;
-            prevCp = cp;
         }
         glEnd();
         glBindTexture(GL_TEXTURE_2D, (GLuint)prevBinding);

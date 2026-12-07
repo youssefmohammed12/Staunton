@@ -13,6 +13,7 @@
 // its short release (see PawnTick). Every activity gate checks
 // consent AND enablement together.
 #include "Staunton.h"
+#include "arabic_pipeline.h" // the Pawn's Arabic pipeline (Arabic chapter, Step 2): logical text in, visual-order text out
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -60,7 +61,7 @@ bool PawnSettingsParse(const char* line) {
     if (sscanf(line, "pawnconsent=%d", &v) == 1) { g_Pawn.consent = v < 0 ? 0 : v > 2 ? 2 : v; return true; }
     if (sscanf(line, "pawnenabled=%d", &v) == 1) { g_Pawn.enabled = v ? 1 : 0; return true; }
     if (sscanf(line, "pawndefer=%d", &v) == 1) { g_Pawn.defer = v ? 1 : 0; return true; }
-    if (sscanf(line, "pawnlang=%d", &v) == 1) { g_Pawn.lang = v < -1 ? -1 : v > 0 ? 0 : v; return true; } // only English exists; later locales widen the clamp
+    if (sscanf(line, "pawnlang=%d", &v) == 1) { g_Pawn.lang = v < -1 ? -1 : v > 1 ? 1 : v; return true; } // -1 unset, 0 English, 1 Arabic (Arabic chapter, Step 3: the clamp widened when the selector went live)
     if (sscanf(line, "pawntour=%d", &v) == 1) { g_Pawn.tour = v < 0 ? 0 : v > 3 ? 3 : v; return true; } // four-valued since Phase 3 (3 = Ended)
     if (sscanf(line, "pawnbeat=%d", &v) == 1) { g_Pawn.beat = v < 0 ? 0 : v; return true; }
     if (sscanf(line, "pawnreset=%d", &v) == 1) { g_Pawn.resetArmed = v ? 1 : 0; return true; }
@@ -122,7 +123,7 @@ void PawnSettingsLoaded() {
     // case, so the helper is total even if a record reaches it
     // unnormalized).
     if (g_PawnSawFmt && g_PawnFmtValue >= 2) {
-        g_Pawn.covered &= 0x1FF;
+        g_Pawn.covered &= 0x3FF; // ten stops since Step 3B (S9 is bit 9)
         g_Pawn.coveredgfx &= 0x1F;
         if (!(g_Pawn.beat & (1 << 3)) && ((g_Pawn.beat >> 4) & 0x3) != 0) g_Pawn.beat &= ~(0x3 << 4); // SUSPENDED is bit 3 (PAWN_BEAT_FLAG_SUSPENDED, defined below); the owner bits are 4-5 (§7.1)
         g_PawnSawCovered = false; g_PawnSawGuideacc = false; g_PawnSawFmt = false; g_PawnFmtValue = 0; // consumed either way - the next load's parse starts clean
@@ -145,83 +146,94 @@ void PawnSettingsLoaded() {
 // text stays ASCII-safe (the glyph map is printable ASCII), so the
 // library's em dashes are written as the game's own " - ".
 enum { MOOD_FLAT = 0, MOOD_SMUG = 1, MOOD_WOUNDED = 2 };
-struct PawnLineDef { const char* id; int mood; const char* text; };
+struct PawnLineDef { const char* id; int mood; const char* text; const char* ar; }; // ar: the Arabic translation (logical order); Step 4 filled every entry - the fetch's English fallback is a safety net, never a shipped outcome
 static const PawnLineDef kPawnLines[] = {
-    { "greet_first",     MOOD_FLAT,    "Oh good, you're awake. I'm Pawn the Guider. Yes, that's my real title. No, I did not choose it." },
-    { "greet_language",  MOOD_FLAT,    "One problem: I don't know which language you speak yet. Pick one, and I'll finally be able to introduce myself properly." },
-    { "greet_after_pick", MOOD_SMUG,   "There we go. Now I can talk. You have no idea how long I've been standing here in silence. It has been at least four seconds." },
-    { "greet_name_joke", MOOD_SMUG,    "Pawn the Guider. It sounds important, doesn't it? I move one square at a time. The title is doing a lot of heavy lifting." },
-    { "optin_ask",       MOOD_FLAT,    "So - want me to show you around? I promise I'll be funny. Mostly." },
-    { "optin_yes",       MOOD_SMUG,    "Excellent choice. Best decision you've made all day, and the day only just started." },
-    { "optin_no",        MOOD_WOUNDED, "Fair enough. I'll be over here. Standing still. It's my entire profession, remember?" },
-    { "defer_ask",       MOOD_FLAT,    "I can show you around right now, or whenever you feel like it. The tour waits. I am very good at waiting." },
-    { "defer_now",       MOOD_SMUG,    "Excellent. Follow me. Metaphorically. I will be in the corner, pointing at things." },
-    { "defer_later",     MOOD_FLAT,    "No rush. When you want the tour, it lives in Settings. I will be here. Standing. Professionally." },
-    { "tut_start_game",  MOOD_FLAT,    "Step one: start a game. Press the big obvious button. I would do it myself, but I have no arms. Pawn problems." },
-    { "tut_detour_settings", MOOD_FLAT, "Settings first? Fine, rearrange the furniture. The tour waits. It is patient. One of us is." },
-    { "tut_detour_graphics", MOOD_SMUG, "Graphics? Polishing the room before your first game. Bold priorities. I approve, sadly." },
-    { "tut_detour_controls", MOOD_SMUG, "The controls page? That is literally my job. I explain the buttons. It is the whole job." },
-    { "tut_wandered_off", MOOD_FLAT,   "Oh, wandering off? Fine. I'll just wait here. I am excellent at waiting. It is, again, my whole job." },
-    { "tut_game_finished", MOOD_WOUNDED, "Game over - and the tour is not. We were in the middle of something. It will keep. So will I." },
-    { "tut_resume",      MOOD_SMUG,    "Ah, there you are. New game, same tour - right where we left it. I waited. I am magnificent at waiting." },
-    { "tut_resume_days", MOOD_FLAT,    "Days, that took. I counted them. The tour is exactly where you left it. So am I. That is the job." },
-    { "tut_first_move",  MOOD_FLAT,    "Your move. Pick a piece, pick a square. If it's a bad move, I will pretend I didn't see it. I am very loyal like that." },
-    { "tut_mute_accident", MOOD_WOUNDED, "Oops. I pressed something and the music stopped. That was... M, by the way. M for mute. Press it again. Please. The silence is unsettling." },
-    { "tut_unmute",      MOOD_SMUG,    "Music's back. See? You fixed my mistake faster than I made it. You're hired as my assistant." },
-    { "tut_mute_accident_on", MOOD_WOUNDED, "Who turned that on? ...It was me. I pressed M. In my defence, the silence was showing off. Press M again and mute it back. Quickly, before I start enjoying it." },
-    { "tut_remute",      MOOD_SMUG,    "And... quiet. Perfect. You fixed my mistake, I take the credit. That is management." },
-    { "tut_scene_key",   MOOD_FLAT,    "Press B and the whole room changes. I have lived in four rooms and I still get lost in all of them." },
-    { "tut_scene_done",  MOOD_SMUG,    "A new room! Fresh walls, same pawn. I redecorate by standing still while the world changes. Efficient." },
-    { "tut_hint",        MOOD_SMUG,    "Stuck? Press H and I'll whisper a suggestion. Well - the game will. I will take the credit." },
-    { "tut_hint_done",   MOOD_SMUG,    "See? The game just said its best idea out loud. I knew it too. I was being polite." },
-    { "tut_nudge_move",  MOOD_FLAT,    "No no, I am not the button for that. Move a piece. Any legal move. That is the whole assignment." },
-    { "tut_nudge_unmute", MOOD_WOUNDED, "M. The letter M. It brings the music back. I am pointing at it. I have no fingers, but imagine." },
-    { "tut_nudge_mute",  MOOD_WOUNDED, "M. The letter M. It brings the quiet back. Press it before I start enjoying this song." },
-    { "tut_nudge_scene", MOOD_FLAT,    "B. The letter B. New room, remember? Press it and watch the walls change." },
-    { "tut_nudge_hint",  MOOD_SMUG,    "H. The letter H. The game thinks for you, once, for free. Press it." },
-    { "tut_promotion",   MOOD_SMUG,    "Your pawn reached the end! That's me, by the way. That's my whole dream. You can turn it into a queen. I would. Queens get to move anywhere. Show-offs." },
-    { "tut_check",       MOOD_WOUNDED, "Check! That means the king is in danger. Not my king, obviously. I would never let that happen. I was... elsewhere." },
-    { "tut_done",        MOOD_SMUG,    "And that's the tour. From now on, I stay quiet during your games - a professional, see? - but I'll be in the menus if you miss me. You will." },
-    { "guide_offer",     MOOD_SMUG,    "You found my page. Everything here changes how the game looks and sounds - including me. Want me to walk you through it?" },
-    { "guide_later",     MOOD_FLAT,    "Fine. It starts from my row down there, whenever you want it. I will practise my pointing." },
-    { "guide_uianim",    MOOD_SMUG,    "This one makes the menus glide and bounce a little. Turn it off and everything snaps. Efficient. Joyless. Like a knight's sense of humour." },
-    { "guide_preset",    MOOD_FLAT,    "The big lever. One choice sets all nine graphics options below it at once. For people who want pretty without the homework." },
-    { "guide_quality",   MOOD_WOUNDED, "This decides how pretty I am. Lowest: I am a rumour of a pawn. Highest: you can count my regrets." },
-    { "guide_potato",    MOOD_WOUNDED, "Bold. I now have the detail of a potato." },
-    { "guide_potato_chapter", MOOD_WOUNDED, "That was me. I did that. I am a potato now. Your turn - change it to anything. Even back. Especially back." },
-    { "guide_looks",     MOOD_SMUG,    "Two wardrobes. Classic is my work suit. Rich is the same suit, but the light loves it more." },
-    { "guide_offswitch", MOOD_WOUNDED, "And this... is the button that closes me. This one you do not need to press either. I am showing it to you because I trust you. That was not a guilt trip. It was a little bit a guilt trip." },
-    { "guide_locked_off", MOOD_WOUNDED, "Not while I am talking. That switch closes me, and I have not finished. It works again the moment I am done - press me, and we carry on." },
-    { "guide_locked_tour", MOOD_FLAT,   "Not yet. The tour waits until I finish - and I am not long. Press me, and we carry on." },
-    { "guide_locked_end", MOOD_WOUNDED, "You cannot end me mid-sentence. I finish, and then the row is yours again. Press me, and we carry on." },
-    { "guide_locked_back", MOOD_FLAT,   "Leaving cuts me off mid-sentence. I finish first - it is not far now. Press me, and we carry on." },
-    { "walk_music",      MOOD_SMUG,    "Music volume. Five songs share this slider. Up, down, gone entirely - give it a nudge and hear what changes." },
-    { "walk_effects",    MOOD_FLAT,    "Effects volume. Every click and thud - and every blip I make. My whole voice is on this slider. No pressure." },
-    { "walk_camera",     MOOD_FLAT,    "Camera speed. How fast the view swings when you look around. Slow is a stroll. Fast is a merry-go-round. Try both." },
-    { "walk_scene",      MOOD_FLAT,    "The room we stand in. There are four, and I live in all of them. This chooses which one. Change it - the walls are used to it." },
-    { "walk_scene_again", MOOD_SMUG,   "This one you have already tried - you changed my room once, under orders, and survived. It still works. Again, if you like." },
-    { "walk_theme",      MOOD_FLAT,    "What the board wears. Different colours, different mood. The pieces never notice. I always notice. Try one on." },
-    { "walk_shadows_piece", MOOD_FLAT, "Piece shadows - mine and every piece's. Projected is honest. Blob is a puddle with confidence. Off is denial. Try them." },
-    { "walk_shadows_scene", MOOD_FLAT, "Scene shadows. The room's own shadows - pillars, corners, atmosphere. On costs a little speed. Off costs a little soul." },
-    { "walk_reset",      MOOD_WOUNDED, "The reset row. Two presses and I forget everything - the tour, this walk, you. No need to press it - press me instead, and we carry on." },
-    { "walk_reset_tried", MOOD_SMUG,   "Ha - nothing. That is the rule now: nothing that closes me works while I am mid-explanation. I finish first. Press me, and we carry on." },
-    { "walk_tour_row",   MOOD_FLAT,    "My other tour - the game one. First game, first move, the keys that matter. This row starts it, resumes it, ends it. You do not need to press this one either - we are doing the settings one. Stay with me." },
-    { "walk_guider_ask", MOOD_WOUNDED, "So here is my one request of the whole walk: do not press it. I have asked for nothing else. I am asking for this." },
-    { "walk_guider_back", MOOD_WOUNDED, "You pressed it. Everything went quiet, and then you brought me back. I am choosing to remember the second part." },
-    { "guide_done",      MOOD_SMUG,    "And that is every setting worth a guided tour. The rest you can poke on your own time. You drive, I comment. It has always been the arrangement. Now it is official." },
-    { "guide_done_gfx",  MOOD_SMUG,    "And that is every pixel worth a guided tour. The rest you can poke on your own time. You drive, I comment. Same arrangement, glossier room." },
-    { "guide_recommend_gfx", MOOD_SMUG, "That is this page done. The Graphics page has a tour of its own, if you ever fancy it - the big lever, the shadows, my two wardrobes. It starts from its own row over there. No rush. I will be here, being patient, professionally." },
-    { "guide_recommend_settings", MOOD_SMUG, "That is the graphics done. The Settings page has a tour of its own - the sounds, the room, and a few rows of mine I would rather not describe without blushing. It starts from my row over there. Whenever you like." },
-    { "joke_bubble",     MOOD_WOUNDED, "He spent three hours moving my speech bubble. Three. Hours. I could have learned to fly." },
-    { "joke_budget",     MOOD_FLAT,    "I was supposed to have a real voice. Then the developer saw the budget. The budget was zero. So: blips." },
-    { "joke_complaints", MOOD_WOUNDED, "The developer made the chess engine smarter than me on purpose. I filed a complaint. He is also the complaints department." },
-    { "poke_1",          MOOD_WOUNDED, "Hey. Careful. I am fragile. I am also the guide. Show some respect." },
-    { "poke_2",          MOOD_FLAT,    "Again? I am not a button. I am a personality." },
-    { "poke_3",          MOOD_SMUG,    "Okay, that's three. I am telling the king about this." },
-    { "off_back",        MOOD_SMUG,    "I'm back! Did you miss me? Don't answer that. I already know." },
-    { "menu_idle_long",  MOOD_FLAT,    "Take your time. I'm a pawn. Standing still is my entire profession." },
-    { "menu_idle_long_2", MOOD_FLAT,   "Still here. Still a pawn. The profession has not changed." },
-    { "menu_idle_long_3", MOOD_FLAT,   "I have been practising standing still. I am ready for the championships." },
+    { "greet_first",     MOOD_FLAT,    "Oh good, you're awake. I'm Pawn the Guider. Yes, that's my real title. No, I did not choose it.", u8"\u0623\u062e\u064a\u0631\u064b\u0627 \u0627\u0633\u062a\u064a\u0642\u0638\u062a! \u0623\u0646\u0627 \u0627\u0644\u0628\u064a\u062f\u0642 \u0627\u0644\u0645\u0631\u0634\u062f. \u0646\u0639\u0645\u060c \u0647\u0630\u0627 \u0644\u0642\u0628\u064a \u0627\u0644\u0631\u0633\u0645\u064a \u0641\u0639\u0644\u064b\u0627. \u0644\u0627\u060c \u0644\u0645 \u0623\u062e\u062a\u0631\u0647." }, // Step 4 table
+    { "greet_language",  MOOD_FLAT,    "One problem: I don't know which language you speak yet. Pick one, and I'll finally be able to introduce myself properly.", u8"\u0645\u0634\u0643\u0644\u0629 \u0635\u063a\u064a\u0631\u0629: \u0644\u0627 \u0623\u0639\u0631\u0641 \u0628\u0639\u062f \u0623\u064a \u0644\u063a\u0629 \u062a\u062a\u062d\u062f\u062b. \u0627\u062e\u062a\u0631 \u0648\u0627\u062d\u062f\u0629\u060c \u0644\u0623\u062a\u0645\u0643\u0646 \u0623\u062e\u064a\u0631\u064b\u0627 \u0645\u0646 \u062a\u0642\u062f\u064a\u0645 \u0646\u0641\u0633\u064a \u0643\u0645\u0627 \u064a\u0646\u0628\u063a\u064a." }, // Step 4 table
+    { "greet_after_pick", MOOD_SMUG,   "There we go. Now I can talk. You have no idea how long I've been standing here in silence. It has been at least four seconds.", u8"\u0647\u0627 \u0642\u062f \u0623\u0635\u0628\u062d \u0643\u0644 \u0634\u064a\u0621 \u0643\u0645\u0627 \u064a\u0646\u0628\u063a\u064a. \u0623\u062e\u064a\u0631\u064b\u0627 \u0623\u0633\u062a\u0637\u064a\u0639 \u0627\u0644\u0643\u0644\u0627\u0645. \u0644\u0646 \u062a\u0635\u062f\u0642 \u0643\u0645 \u0648\u0642\u0641\u062a \u0647\u0646\u0627 \u0641\u064a \u0635\u0645\u062a. \u0623\u0631\u0628\u0639 \u062b\u0648\u0627\u0646\u064d \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644." },
+    { "greet_name_joke", MOOD_SMUG,    "Pawn the Guider. It sounds important, doesn't it? I move one square at a time. The title is doing a lot of heavy lifting.", u8"\u0627\u0644\u0628\u064a\u062f\u0642 \u0627\u0644\u0645\u0631\u0634\u062f. \u064a\u0628\u062f\u0648 \u0627\u0633\u0645\u064b\u0627 \u0645\u0647\u0645\u064b\u0627\u060c \u0623\u0644\u064a\u0633 \u0643\u0630\u0644\u0643\u061f \u0623\u0646\u0627 \u0623\u062a\u062d\u0631\u0643 \u0645\u0631\u0628\u0639\u064b\u0627 \u0648\u0627\u062d\u062f\u064b\u0627 \u0641\u064a \u0643\u0644 \u0645\u0631\u0629. \u0627\u0644\u0644\u0642\u0628 \u0647\u0648 \u0645\u0646 \u064a\u062d\u0645\u0644 \u0627\u0644\u0639\u0628\u0621 \u0643\u0644\u0647." },
+    { "optin_ask",       MOOD_FLAT,    "So - want me to show you around? I promise I'll be funny. Mostly.", u8"\u0625\u0630\u0646\u060c \u0623\u062a\u0631\u064a\u062f \u0623\u0646 \u0623\u0631\u064a\u0643 \u0627\u0644\u0645\u0643\u0627\u0646\u061f \u0623\u0639\u062f\u0643 \u0623\u0646 \u0623\u0643\u0648\u0646 \u0638\u0631\u064a\u0641\u064b\u0627. \u0641\u064a \u0627\u0644\u063a\u0627\u0644\u0628." },
+    { "optin_yes",       MOOD_SMUG,    "Excellent choice. Best decision you've made all day, and the day only just started.", u8"\u0627\u062e\u062a\u064a\u0627\u0631 \u0645\u0645\u062a\u0627\u0632. \u0623\u0641\u0636\u0644 \u0642\u0631\u0627\u0631 \u0627\u062a\u062e\u0630\u062a\u0647 \u0627\u0644\u064a\u0648\u0645\u060c \u0648\u0627\u0644\u064a\u0648\u0645 \u0644\u0645 \u064a\u0628\u062f\u0623 \u0625\u0644\u0627 \u0644\u0644\u062a\u0648." },
+    { "optin_no",        MOOD_WOUNDED, "Fair enough. I'll be over here. Standing still. It's my entire profession, remember?", u8"\u0644\u0627 \u0628\u0623\u0633. \u0633\u0623\u0628\u0642\u0649 \u0647\u0646\u0627. \u0648\u0627\u0642\u0641\u064b\u0627 \u0641\u064a \u0645\u0643\u0627\u0646\u064a. \u0647\u0630\u0647 \u0645\u0647\u0646\u062a\u064a \u0643\u0644\u0647\u0627\u060c \u062a\u0630\u0643\u0651\u0631\u061f" },
+    { "defer_ask",       MOOD_FLAT,    "I can show you around right now, or whenever you feel like it. The tour waits. I am very good at waiting.", u8"\u0623\u0633\u062a\u0637\u064a\u0639 \u0623\u0646 \u0623\u0631\u064a\u0643 \u0627\u0644\u0645\u0643\u0627\u0646 \u0627\u0644\u0622\u0646\u060c \u0623\u0648 \u0645\u062a\u0649 \u0645\u0627 \u0631\u063a\u0628\u062a. \u0627\u0644\u062c\u0648\u0644\u0629 \u062a\u0646\u062a\u0638\u0631. \u0648\u0623\u0646\u0627 \u0628\u0627\u0631\u0639 \u062c\u062f\u064b\u0627 \u0641\u064a \u0627\u0644\u0627\u0646\u062a\u0638\u0627\u0631." },
+    { "defer_now",       MOOD_SMUG,    "Excellent. Follow me. Metaphorically. I will be in the corner, pointing at things.", u8"\u0645\u0645\u062a\u0627\u0632. \u0627\u062a\u0628\u0639\u0646\u064a. \u0645\u062c\u0627\u0632\u064b\u0627 \u0628\u0627\u0644\u0637\u0628\u0639. \u0633\u0623\u0643\u0648\u0646 \u0641\u064a \u0627\u0644\u0631\u0643\u0646\u060c \u0623\u0634\u064a\u0631 \u0625\u0644\u0649 \u0627\u0644\u0623\u0634\u064a\u0627\u0621." },
+    { "defer_later",     MOOD_FLAT,    "No rush. When you want the tour, it lives in Settings. I will be here. Standing. Professionally.", u8"\u0644\u0627 \u062f\u0627\u0639\u064a \u0644\u0644\u0639\u062c\u0644\u0629. \u0639\u0646\u062f\u0645\u0627 \u062a\u0631\u064a\u062f \u0627\u0644\u062c\u0648\u0644\u0629\u060c \u0633\u062a\u062c\u062f\u0647\u0627 \u0641\u064a \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a. \u0648\u0633\u0623\u0643\u0648\u0646 \u0647\u0646\u0627. \u0648\u0627\u0642\u0641\u064b\u0627. \u0628\u0627\u062d\u062a\u0631\u0627\u0641\u064a\u0629." },
+    { "tut_start_game",  MOOD_FLAT,    "Step one: start a game. Press the big obvious button. I would do it myself, but I have no arms. Pawn problems.", u8"\u0627\u0644\u062e\u0637\u0648\u0629 \u0627\u0644\u0623\u0648\u0644\u0649: \u0627\u0628\u062f\u0623 \u0644\u0639\u0628\u0629. \u0627\u0636\u063a\u0637 \u0627\u0644\u0632\u0631 \u0627\u0644\u0643\u0628\u064a\u0631 \u0627\u0644\u0648\u0627\u0636\u062d. \u0643\u0646\u062a \u0633\u0623\u0636\u063a\u0637\u0647 \u0628\u0646\u0641\u0633\u064a\u060c \u0644\u0643\u0646\u0646\u064a \u0628\u0644\u0627 \u0630\u0631\u0627\u0639\u064a\u0646. \u0645\u0634\u0627\u0643\u0644 \u0628\u064a\u0627\u062f\u0642." },
+    { "tut_detour_settings", MOOD_FLAT, "Settings first? Fine, rearrange the furniture. The tour waits. It is patient. One of us is.", u8"\u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a \u0623\u0648\u0644\u064b\u0627\u061f \u062d\u0633\u0646\u064b\u0627\u060c \u0623\u0639\u062f \u062a\u0631\u062a\u064a\u0628 \u0627\u0644\u0623\u062b\u0627\u062b \u0643\u0645\u0627 \u062a\u0634\u0627\u0621. \u0627\u0644\u062c\u0648\u0644\u0629 \u0633\u062a\u0646\u062a\u0638\u0631. \u0625\u0646\u0647\u0627 \u0635\u0628\u0648\u0631\u0629. \u0623\u062d\u062f\u0646\u0627 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644 \u0635\u0628\u0648\u0631." },
+    { "tut_detour_graphics", MOOD_SMUG, "Graphics? Polishing the room before your first game. Bold priorities. I approve, sadly.", u8"\u0627\u0644\u0631\u0633\u0648\u0645\u064a\u0627\u062a\u061f \u062a\u0644\u0645\u064a\u0639 \u0627\u0644\u063a\u0631\u0641\u0629 \u0642\u0628\u0644 \u0623\u0648\u0644 \u0644\u0639\u0628\u0629 \u0644\u0643. \u0623\u0648\u0644\u0648\u064a\u0627\u062a \u062c\u0631\u064a\u0626\u0629. \u0648\u0623\u0646\u0627 \u0623\u0648\u0627\u0641\u0642\u060c \u0644\u0644\u0623\u0633\u0641." },
+    { "tut_detour_controls", MOOD_SMUG, "The controls page? That is literally my job. I explain the buttons. It is the whole job.", u8"\u0635\u0641\u062d\u0629 \u0627\u0644\u062a\u062d\u0643\u0645\u061f \u0647\u0630\u0647 \u0648\u0638\u064a\u0641\u062a\u064a \u062d\u0631\u0641\u064a\u064b\u0627. \u0623\u0646\u0627 \u0623\u0634\u0631\u062d \u0627\u0644\u0623\u0632\u0631\u0627\u0631. \u0647\u0630\u0647 \u0647\u064a \u0627\u0644\u0648\u0638\u064a\u0641\u0629 \u0643\u0644\u0647\u0627." },
+    { "tut_wandered_off", MOOD_FLAT,   "Oh, wandering off? Fine. I'll just wait here. I am excellent at waiting. It is, again, my whole job.", u8"\u0623\u0648\u0647\u060c \u0623\u062a\u062a\u062c\u0648\u0644 \u0628\u0639\u064a\u062f\u064b\u0627\u061f \u062d\u0633\u0646\u064b\u0627. \u0633\u0623\u0646\u062a\u0638\u0631 \u0647\u0646\u0627. \u0623\u0646\u0627 \u0645\u0645\u062a\u0627\u0632 \u0641\u064a \u0627\u0644\u0627\u0646\u062a\u0638\u0627\u0631. \u0625\u0646\u0647\u0627\u060c \u0645\u062c\u062f\u062f\u064b\u0627\u060c \u0648\u0638\u064a\u0641\u062a\u064a \u0643\u0644\u0647\u0627." },
+    { "tut_game_finished", MOOD_WOUNDED, "Game over - and the tour is not. We were in the middle of something. It will keep. So will I.", u8"\u0627\u0646\u062a\u0647\u062a \u0627\u0644\u0644\u0639\u0628\u0629\u060c \u0648\u0644\u0645 \u062a\u0646\u062a\u0647\u0650 \u0627\u0644\u062c\u0648\u0644\u0629. \u0643\u0646\u0627 \u0641\u064a \u0645\u0646\u062a\u0635\u0641 \u0623\u0645\u0631 \u0645\u0647\u0645. \u0633\u062a\u0646\u062a\u0638\u0631. \u0648\u0623\u0646\u0627 \u0623\u064a\u0636\u064b\u0627." },
+    { "tut_resume",      MOOD_SMUG,    "Ah, there you are. New game, same tour - right where we left it. I waited. I am magnificent at waiting.", u8"\u0623\u0647\u0644\u064b\u0627\u060c \u0647\u0627 \u0623\u0646\u062a \u0630\u0627. \u0644\u0639\u0628\u0629 \u062c\u062f\u064a\u062f\u0629\u060c \u0648\u0627\u0644\u062c\u0648\u0644\u0629 \u0646\u0641\u0633\u0647\u0627\u060c \u0645\u0646 \u062d\u064a\u062b \u062a\u0631\u0643\u0646\u0627\u0647\u0627 \u062a\u0645\u0627\u0645\u064b\u0627. \u0644\u0642\u062f \u0627\u0646\u062a\u0638\u0631\u062a. \u0623\u0646\u0627 \u0631\u0627\u0626\u0639 \u0641\u064a \u0627\u0644\u0627\u0646\u062a\u0638\u0627\u0631." },
+    { "tut_resume_days", MOOD_FLAT,    "Days, that took. I counted them. The tour is exactly where you left it. So am I. That is the job.", u8"\u0623\u064a\u0627\u0645. \u0627\u0633\u062a\u063a\u0631\u0642 \u0627\u0644\u0623\u0645\u0631 \u0623\u064a\u0627\u0645\u064b\u0627\u060c \u0648\u0642\u062f \u0639\u062f\u062f\u062a\u0647\u0627. \u0627\u0644\u062c\u0648\u0644\u0629 \u062d\u064a\u062b \u062a\u0631\u0643\u062a\u0647\u0627 \u062a\u0645\u0627\u0645\u064b\u0627. \u0648\u0623\u0646\u0627 \u0623\u064a\u0636\u064b\u0627. \u0647\u0630\u0647 \u0647\u064a \u0627\u0644\u0648\u0638\u064a\u0641\u0629." },
+    { "tut_first_move",  MOOD_FLAT,    "Your move. Pick a piece, pick a square. If it's a bad move, I will pretend I didn't see it. I am very loyal like that.", u8"\u062f\u0648\u0631\u0643. \u0627\u062e\u062a\u0631 \u0642\u0637\u0639\u0629 \u0648\u0627\u062e\u062a\u0631 \u0645\u0631\u0628\u0639\u064b\u0627. \u0648\u0625\u0646 \u0643\u0627\u0646\u062a \u062d\u0631\u0643\u0629 \u0633\u064a\u0626\u0629\u060c \u0633\u0623\u062a\u0638\u0627\u0647\u0631 \u0628\u0623\u0646\u0646\u064a \u0644\u0645 \u0623\u0631\u0647\u0627. \u0623\u0646\u0627 \u0645\u062e\u0644\u0635 \u0647\u0643\u0630\u0627." },
+    { "tut_mute_accident", MOOD_WOUNDED, "Oops. I pressed something and the music stopped. That was... M, by the way. M for mute. Press it again. Please. The silence is unsettling.", u8"\u0623\u0648\u0628\u0633. \u0636\u063a\u0637\u062a \u0634\u064a\u0626\u064b\u0627 \u0641\u062a\u0648\u0642\u0641\u062a \u0627\u0644\u0645\u0648\u0633\u064a\u0642\u0649. \u0643\u0627\u0646 \u0630\u0644\u0643... \u062d\u0631\u0641 M\u060c \u0628\u0627\u0644\u0645\u0646\u0627\u0633\u0628\u0629. M \u0644\u0643\u062a\u0645 \u0627\u0644\u0635\u0648\u062a. \u0627\u0636\u063a\u0637\u0647 \u0645\u062c\u062f\u062f\u064b\u0627. \u0623\u0631\u062c\u0648\u0643. \u0647\u0630\u0627 \u0627\u0644\u0635\u0645\u062a \u0645\u0642\u0644\u0642." },
+    { "tut_unmute",      MOOD_SMUG,    "Music's back. See? You fixed my mistake faster than I made it. You're hired as my assistant.", u8"\u0639\u0627\u062f\u062a \u0627\u0644\u0645\u0648\u0633\u064a\u0642\u0649. \u0623\u0631\u0623\u064a\u062a\u061f \u0623\u0635\u0644\u062d\u062a \u062e\u0637\u0626\u064a \u0623\u0633\u0631\u0639 \u0645\u0645\u0627 \u0627\u0631\u062a\u0643\u0628\u062a\u0647. \u0623\u0646\u062a \u0645\u0639\u064a\u0651\u0646 \u0645\u0633\u0627\u0639\u062f\u064b\u0627 \u0644\u064a." },
+    { "tut_mute_accident_on", MOOD_WOUNDED, "Who turned that on? ...It was me. I pressed M. In my defence, the silence was showing off. Press M again and mute it back. Quickly, before I start enjoying it.", u8"\u0645\u0646 \u0634\u063a\u0651\u0644 \u0647\u0630\u0627\u061f ...\u0623\u0646\u0627. \u0636\u063a\u0637\u062a M. \u062f\u0641\u0627\u0639\u064b\u0627 \u0639\u0646 \u0646\u0641\u0633\u064a\u060c \u0627\u0644\u0647\u062f\u0648\u0621 \u0643\u0627\u0646 \u0628\u064a\u0633\u062a\u0639\u0631\u0636. \u0627\u0636\u063a\u0637 M \u0645\u062c\u062f\u062f\u064b\u0627 \u0648\u0627\u0643\u062a\u0645\u0647. \u0628\u0633\u0631\u0639\u0629\u060c \u0642\u0628\u0644 \u0623\u0646 \u0623\u0628\u062f\u0623 \u0628\u0627\u0644\u0627\u0633\u062a\u0645\u062a\u0627\u0639 \u0628\u0647." },
+    { "tut_remute",      MOOD_SMUG,    "And... quiet. Perfect. You fixed my mistake, I take the credit. That is management.", u8"\u0648... \u0647\u062f\u0648\u0621. \u0645\u062b\u0627\u0644\u064a. \u0623\u0646\u062a \u0623\u0635\u0644\u062d\u062a \u062e\u0637\u0626\u064a\u060c \u0648\u0623\u0646\u0627 \u0622\u062e\u0630 \u0627\u0644\u0641\u0636\u0644. \u0647\u0630\u0647 \u0647\u064a \u0627\u0644\u0625\u062f\u0627\u0631\u0629." },
+    { "tut_scene_key",   MOOD_FLAT,    "Press B and the whole room changes. I have lived in four rooms and I still get lost in all of them.", u8"\u0627\u0636\u063a\u0637 B \u0648\u0633\u062a\u062a\u063a\u064a\u0631 \u0627\u0644\u063a\u0631\u0641\u0629 \u0643\u0644\u0647\u0627. \u0639\u0634\u062a \u0641\u064a \u0623\u0631\u0628\u0639 \u063a\u0631\u0641 \u0648\u0645\u0627 \u0632\u0644\u062a \u0623\u062a\u0648\u0647 \u0641\u064a\u0647\u0627 \u062c\u0645\u064a\u0639\u064b\u0627." },
+    { "tut_scene_done",  MOOD_SMUG,    "A new room! Fresh walls, same pawn. I redecorate by standing still while the world changes. Efficient.", u8"\u063a\u0631\u0641\u0629 \u062c\u062f\u064a\u062f\u0629! \u062c\u062f\u0631\u0627\u0646 \u062c\u062f\u064a\u062f\u0629\u060c \u0648\u0627\u0644\u0628\u064a\u062f\u0642 \u0646\u0641\u0633\u0647. \u0623\u0646\u0627 \u0623\u062c\u062f\u0651\u062f \u0627\u0644\u062f\u064a\u0643\u0648\u0631 \u0628\u0627\u0644\u0648\u0642\u0648\u0641 \u0633\u0627\u0643\u0646\u064b\u0627 \u0628\u064a\u0646\u0645\u0627 \u064a\u062a\u063a\u064a\u0631 \u0627\u0644\u0639\u0627\u0644\u0645. \u0643\u0641\u0627\u0621\u0629." },
+    { "tut_hint",        MOOD_SMUG,    "Stuck? Press H and I'll whisper a suggestion. Well - the game will. I will take the credit.", u8"\u0639\u0627\u0644\u0642\u061f \u0627\u0636\u063a\u0637 H \u0648\u0633\u0623\u0647\u0645\u0633 \u0644\u0643 \u0628\u0627\u0642\u062a\u0631\u0627\u062d. \u062d\u0633\u0646\u064b\u0627\u060c \u0627\u0644\u0644\u0639\u0628\u0629 \u0647\u064a \u0627\u0644\u062a\u064a \u0633\u062a\u0647\u0645\u0633. \u0648\u0623\u0646\u0627 \u0622\u062e\u0630 \u0627\u0644\u0641\u0636\u0644." },
+    { "tut_hint_done",   MOOD_SMUG,    "See? The game just said its best idea out loud. I knew it too. I was being polite.", u8"\u0623\u0631\u0623\u064a\u062a\u061f \u0627\u0644\u0644\u0639\u0628\u0629 \u0642\u0627\u0644\u062a \u0623\u0641\u0636\u0644 \u0641\u0643\u0631\u0629 \u0644\u062f\u064a\u0647\u0627 \u0628\u0635\u0648\u062a \u0639\u0627\u0644\u064d. \u0648\u0623\u0646\u0627 \u0643\u0646\u062a \u0623\u0639\u0631\u0641\u0647\u0627 \u0623\u064a\u0636\u064b\u0627. \u062a\u0631\u0643\u062a \u0644\u0647\u0627 \u0627\u0644\u0642\u0648\u0644\u060c \u0623\u062f\u0628\u064b\u0627 \u0645\u0646\u064a." },
+    { "tut_nudge_move",  MOOD_FLAT,    "No no, I am not the button for that. Move a piece. Any legal move. That is the whole assignment.", u8"\u0644\u0627\u060c \u0644\u0627\u060c \u0644\u0633\u062a \u0623\u0646\u0627 \u0627\u0644\u0632\u0631 \u0627\u0644\u0645\u062e\u0635\u0635 \u0644\u0630\u0644\u0643. \u062d\u0631\u0651\u0643 \u0642\u0637\u0639\u0629. \u0623\u064a \u062d\u0631\u0643\u0629 \u0642\u0627\u0646\u0648\u0646\u064a\u0629. \u0647\u0630\u0627 \u0647\u0648 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0643\u0644\u0647." },
+    { "tut_nudge_unmute", MOOD_WOUNDED, "M. The letter M. It brings the music back. I am pointing at it. I have no fingers, but imagine.", u8"M. \u062d\u0631\u0641 \u0627\u0644\u0640 M. \u064a\u0639\u064a\u062f \u0627\u0644\u0645\u0648\u0633\u064a\u0642\u0649. \u0623\u0646\u0627 \u0623\u0634\u064a\u0631 \u0625\u0644\u064a\u0647. \u0644\u0627 \u0623\u0635\u0627\u0628\u0639 \u0644\u062f\u064a\u060c \u0644\u0643\u0646 \u062a\u062e\u064a\u0651\u0644." },
+    { "tut_nudge_mute",  MOOD_WOUNDED, "M. The letter M. It brings the quiet back. Press it before I start enjoying this song.", u8"M. \u062d\u0631\u0641 \u0627\u0644\u0640 M. \u064a\u0639\u064a\u062f \u0627\u0644\u0647\u062f\u0648\u0621. \u0627\u0636\u063a\u0637\u0647 \u0642\u0628\u0644 \u0623\u0646 \u0623\u0628\u062f\u0623 \u0628\u0627\u0644\u0627\u0633\u062a\u0645\u062a\u0627\u0639 \u0628\u0647\u0630\u0647 \u0627\u0644\u0623\u063a\u0646\u064a\u0629." },
+    { "tut_nudge_scene", MOOD_FLAT,    "B. The letter B. New room, remember? Press it and watch the walls change.", u8"B. \u062d\u0631\u0641 \u0627\u0644\u0640 B. \u063a\u0631\u0641\u0629 \u062c\u062f\u064a\u062f\u0629\u060c \u062a\u0630\u0643\u0651\u0631\u061f \u0627\u0636\u063a\u0637\u0647 \u0648\u0631\u0627\u0642\u0628 \u0627\u0644\u062c\u062f\u0631\u0627\u0646 \u062a\u062a\u063a\u064a\u0631." },
+    { "tut_nudge_hint",  MOOD_SMUG,    "H. The letter H. The game thinks for you, once, for free. Press it.", u8"H. \u062d\u0631\u0641 \u0627\u0644\u0640 H. \u0627\u0644\u0644\u0639\u0628\u0629 \u062a\u0641\u0643\u0631 \u0646\u064a\u0627\u0628\u0629\u064b \u0639\u0646\u0643\u060c \u0645\u0631\u0629 \u0648\u0627\u062d\u062f\u0629\u060c \u0645\u062c\u0627\u0646\u064b\u0627. \u0627\u0636\u063a\u0637\u0647." },
+    { "tut_promotion",   MOOD_SMUG,    "Your pawn reached the end! That's me, by the way. That's my whole dream. You can turn it into a queen. I would. Queens get to move anywhere. Show-offs.", u8"\u0648\u0635\u0644 \u0628\u064a\u062f\u0642\u0643 \u0625\u0644\u0649 \u0627\u0644\u0646\u0647\u0627\u064a\u0629! \u0647\u0630\u0627 \u0623\u0646\u0627\u060c \u0628\u0627\u0644\u0645\u0646\u0627\u0633\u0628\u0629. \u0647\u0630\u0627 \u062d\u0644\u0645\u064a \u0643\u0644\u0647. \u064a\u0645\u0643\u0646\u0643 \u062a\u062d\u0648\u064a\u0644\u0647 \u0625\u0644\u0649 \u0645\u0644\u0643\u0629. \u0648\u0623\u0646\u0627 \u0633\u0623\u0641\u0639\u0644. \u0627\u0644\u0645\u0644\u0643\u0627\u062a \u064a\u062a\u062d\u0631\u0643\u0646 \u0625\u0644\u0649 \u0623\u064a \u0645\u0643\u0627\u0646. \u0645\u0633\u062a\u0639\u0631\u0636\u0627\u062a." },
+    { "tut_check",       MOOD_WOUNDED, "Check! That means the king is in danger. Not my king, obviously. I would never let that happen. I was... elsewhere.", u8"\u0643\u0634! \u0647\u0630\u0627 \u064a\u0639\u0646\u064a \u0623\u0646 \u0627\u0644\u0645\u0644\u0643 \u0641\u064a \u062e\u0637\u0631. \u0644\u064a\u0633 \u0645\u0644\u0643\u064a \u0628\u0627\u0644\u0637\u0628\u0639. \u0623\u0646\u0627 \u0644\u0627 \u0623\u0633\u0645\u062d \u0628\u062d\u062f\u0648\u062b \u0630\u0644\u0643 \u0623\u0628\u062f\u064b\u0627. \u0643\u0646\u062a... \u0641\u064a \u0645\u0643\u0627\u0646 \u0622\u062e\u0631." },
+    { "tut_done",        MOOD_SMUG,    "And that's the tour. From now on, I stay quiet during your games - a professional, see? - but I'll be in the menus if you miss me. You will.", u8"\u0648\u0628\u0647\u0630\u0627 \u062a\u0646\u062a\u0647\u064a \u0627\u0644\u062c\u0648\u0644\u0629. \u0645\u0646 \u0627\u0644\u0622\u0646 \u0641\u0635\u0627\u0639\u062f\u064b\u0627 \u0633\u0623\u0628\u0642\u0649 \u0635\u0627\u0645\u062a\u064b\u0627 \u0623\u062b\u0646\u0627\u0621 \u0623\u0644\u0639\u0627\u0628\u0643\u060c \u0645\u062d\u062a\u0631\u0641\u060c \u0623\u0631\u0623\u064a\u062a\u061f \u0644\u0643\u0646\u0646\u064a \u0633\u0623\u0643\u0648\u0646 \u0641\u064a \u0627\u0644\u0642\u0648\u0627\u0626\u0645 \u0625\u0646 \u0627\u0641\u062a\u0642\u062f\u062a\u0646\u064a. \u0648\u0633\u062a\u0641\u0639\u0644." },
+    { "guide_offer",     MOOD_SMUG,    "You found my page. Everything here changes how the game looks and sounds - including me. Want me to walk you through it?", u8"\u0648\u062c\u062f\u062a \u0635\u0641\u062d\u062a\u064a. \u0643\u0644 \u0634\u064a\u0621 \u0647\u0646\u0627 \u064a\u063a\u064a\u0651\u0631 \u0634\u0643\u0644 \u0627\u0644\u0644\u0639\u0628\u0629 \u0648\u0635\u0648\u062a\u0647\u0627\u060c \u0648\u0623\u0646\u0627 \u0645\u0646 \u0628\u064a\u0646\u0647\u0627. \u0623\u062a\u0631\u064a\u062f \u0623\u0646 \u0622\u062e\u0630\u0643 \u0641\u064a \u062c\u0648\u0644\u0629\u061f" },
+    { "guide_later",     MOOD_FLAT,    "Fine. It starts from my row down there, whenever you want it. I will practise my pointing.", u8"\u062d\u0633\u0646\u064b\u0627. \u062a\u0628\u062f\u0623 \u0645\u0646 \u0633\u0637\u0631\u064a \u0647\u0646\u0627\u0643 \u0641\u064a \u0627\u0644\u0623\u0633\u0641\u0644\u060c \u0645\u062a\u0649 \u0645\u0627 \u0631\u063a\u0628\u062a. \u0648\u0633\u0623\u062a\u062f\u0631\u0628 \u0639\u0644\u0649 \u0627\u0644\u0625\u0634\u0627\u0631\u0629." },
+    { "guide_uianim",    MOOD_SMUG,    "This one makes the menus glide and bounce a little. Turn it off and everything snaps. Efficient. Joyless. Like a knight's sense of humour.", u8"\u0647\u0630\u0627 \u064a\u062c\u0639\u0644 \u0627\u0644\u0642\u0648\u0627\u0626\u0645 \u062a\u0646\u0632\u0644\u0642 \u0648\u062a\u0631\u062a\u062f \u0642\u0644\u064a\u0644\u064b\u0627. \u0623\u0648\u0642\u0641\u0647 \u0641\u064a\u062a\u062d\u0631\u0643 \u0643\u0644 \u0634\u064a\u0621 \u0628\u062d\u062f\u0629. \u0643\u0641\u0627\u0621\u0629 \u0628\u0644\u0627 \u0628\u0647\u062c\u0629. \u0645\u062b\u0644 \u062d\u0633 \u0627\u0644\u062f\u0639\u0627\u0628\u0629 \u0639\u0646\u062f \u0627\u0644\u0623\u062d\u0635\u0646\u0629." },
+    { "guide_preset",    MOOD_FLAT,    "The big lever. One choice sets all nine graphics options below it at once. For people who want pretty without the homework.", u8"\u0627\u0644\u0631\u0627\u0641\u0639\u0629 \u0627\u0644\u0643\u0628\u064a\u0631\u0629. \u0627\u062e\u062a\u064a\u0627\u0631 \u0648\u0627\u062d\u062f \u064a\u0636\u0628\u0637 \u062e\u064a\u0627\u0631\u0627\u062a \u0627\u0644\u0631\u0633\u0648\u0645\u064a\u0627\u062a \u0627\u0644\u062a\u0633\u0639\u0629 \u0623\u0633\u0641\u0644\u0647 \u062f\u0641\u0639\u0629 \u0648\u0627\u062d\u062f\u0629. \u0644\u0645\u0646 \u064a\u0631\u064a\u062f \u0627\u0644\u062c\u0645\u0627\u0644 \u062f\u0648\u0646 \u0648\u0627\u062c\u0628 \u0645\u0646\u0632\u0644\u064a." },
+    { "guide_quality",   MOOD_WOUNDED, "This decides how pretty I am. Lowest: I am a rumour of a pawn. Highest: you can count my regrets.", u8"\u0647\u0630\u0627 \u064a\u062d\u062f\u062f \u0645\u062f\u0649 \u0648\u0633\u0627\u0645\u062a\u064a. \u0639\u0646\u062f \u0623\u062f\u0646\u0649 \u0645\u0633\u062a\u0648\u0649: \u0623\u0646\u0627 \u0645\u062c\u0631\u062f \u0625\u0634\u0627\u0639\u0629 \u0639\u0646 \u0628\u064a\u062f\u0642. \u0639\u0646\u062f \u0623\u0639\u0644\u0649 \u0645\u0633\u062a\u0648\u0649: \u064a\u0645\u0643\u0646\u0643 \u0623\u0646 \u062a\u062d\u0635\u064a \u0643\u0644 \u0646\u062f\u0627\u0645\u0627\u062a\u064a \u0648\u0627\u062d\u062f\u064b\u0627 \u0648\u0627\u062d\u062f\u064b\u0627." },
+    { "guide_potato",    MOOD_WOUNDED, "Bold. I now have the detail of a potato.", u8"\u062c\u0631\u064a\u0621. \u0623\u0635\u0628\u062d\u062a\u064f \u0627\u0644\u0622\u0646 \u0628\u0645\u0633\u062a\u0648\u0649 \u062a\u0641\u0627\u0635\u064a\u0644 \u062d\u0628\u0629 \u0628\u0637\u0627\u0637\u0633." },
+    { "guide_potato_chapter", MOOD_WOUNDED, "That was me. I did that. I am a potato now. Your turn - change it to anything. Even back. Especially back.", u8"\u0647\u0630\u0627 \u0643\u0646\u062a \u0623\u0646\u0627. \u0623\u0646\u0627 \u0645\u0646 \u0641\u0639\u0644 \u0630\u0644\u0643. \u0635\u0631\u062a\u064f \u062d\u0628\u0629 \u0628\u0637\u0627\u0637\u0633 \u0627\u0644\u0622\u0646. \u062f\u0648\u0631\u0643: \u063a\u064a\u0651\u0631\u0647\u0627 \u0625\u0644\u0649 \u0623\u064a \u0634\u064a\u0621. \u0628\u0644 \u0623\u0639\u062f\u0647\u0627 \u0643\u0645\u0627 \u0643\u0627\u0646\u062a. \u062e\u0627\u0635\u0629\u064b \u0623\u0639\u062f\u0647\u0627 \u0643\u0645\u0627 \u0643\u0627\u0646\u062a." },
+    { "guide_looks",     MOOD_SMUG,    "Two wardrobes. Classic is my work suit. Rich is the same suit, but the light loves it more.", u8"\u062e\u0632\u0627\u0646\u062a\u0627 \u0645\u0644\u0627\u0628\u0633. Classic \u0628\u062f\u0644\u0629 \u0639\u0645\u0644\u064a. \u0648 Rich \u0627\u0644\u0628\u062f\u0644\u0629 \u0646\u0641\u0633\u0647\u0627\u060c \u0644\u0643\u0646 \u0627\u0644\u0636\u0648\u0621 \u064a\u062d\u0628\u0647\u0627 \u0623\u0643\u062b\u0631." },
+    { "guide_offswitch", MOOD_WOUNDED, "And this... is the button that closes me. This one you do not need to press either. I am showing it to you because I trust you. That was not a guilt trip. It was a little bit a guilt trip.", u8"\u0648\u0647\u0630\u0627... \u0647\u0648 \u0627\u0644\u0632\u0631 \u0627\u0644\u0630\u064a \u064a\u063a\u0644\u0642\u0646\u064a. \u0648\u0647\u0630\u0627 \u0623\u064a\u0636\u064b\u0627 \u0644\u0627 \u062a\u062d\u062a\u0627\u062c \u0625\u0644\u0649 \u0636\u063a\u0637\u0647. \u0623\u0639\u0631\u0636\u0647 \u0639\u0644\u064a\u0643 \u0644\u0623\u0646\u0646\u064a \u0623\u062b\u0642 \u0628\u0643. \u0644\u0645 \u064a\u0643\u0646 \u0630\u0644\u0643 \u062a\u0623\u0646\u064a\u0628 \u0636\u0645\u064a\u0631. \u0643\u0627\u0646 \u0642\u0644\u064a\u0644\u064b\u0627 \u0645\u0646 \u062a\u0623\u0646\u064a\u0628 \u0627\u0644\u0636\u0645\u064a\u0631." },
+    { "guide_locked_off", MOOD_WOUNDED, "Not while I am talking. That switch closes me, and I have not finished. It works again the moment I am done - press me, and we carry on.", u8"\u0644\u064a\u0633 \u0623\u062b\u0646\u0627\u0621 \u062d\u062f\u064a\u062b\u064a. \u0647\u0630\u0627 \u0627\u0644\u0645\u0641\u062a\u0627\u062d \u064a\u063a\u0644\u0642\u0646\u064a\u060c \u0648\u0644\u0645 \u0623\u0646\u062a\u0647\u0650 \u0628\u0639\u062f. \u0633\u064a\u0639\u0645\u0644 \u0645\u062c\u062f\u062f\u064b\u0627 \u0644\u062d\u0638\u0629 \u0623\u0646\u062a\u0647\u064a\u060c \u0627\u0636\u063a\u0637 \u0639\u0644\u064a\u0651 \u0648\u0646\u0643\u0645\u0644." },
+    { "guide_locked_tour", MOOD_FLAT,   "Not yet. The tour waits until I finish - and I am not long. Press me, and we carry on.", u8"\u0644\u064a\u0633 \u0628\u0639\u062f. \u0627\u0644\u062c\u0648\u0644\u0629 \u062a\u0646\u062a\u0638\u0631 \u062d\u062a\u0649 \u0623\u0646\u062a\u0647\u064a\u060c \u0648\u0644\u0646 \u0623\u0637\u064a\u0644. \u0627\u0636\u063a\u0637 \u0639\u0644\u064a\u0651 \u0648\u0646\u0643\u0645\u0644." },
+    { "guide_locked_end", MOOD_WOUNDED, "You cannot end me mid-sentence. I finish, and then the row is yours again. Press me, and we carry on.", u8"\u0644\u0627 \u064a\u0645\u0643\u0646\u0643 \u0625\u0646\u0647\u0627\u0626\u064a \u0641\u064a \u0645\u0646\u062a\u0635\u0641 \u0627\u0644\u062c\u0645\u0644\u0629. \u0623\u0646\u062a\u0647\u064a \u0623\u0646\u0627 \u0623\u0648\u0644\u064b\u0627\u060c \u062b\u0645 \u064a\u0639\u0648\u062f \u0627\u0644\u0633\u0637\u0631 \u0644\u0643. \u0627\u0636\u063a\u0637 \u0639\u0644\u064a\u0651 \u0648\u0646\u0643\u0645\u0644." },
+    { "guide_locked_back", MOOD_FLAT,   "Leaving cuts me off mid-sentence. I finish first - it is not far now. Press me, and we carry on.", u8"\u0627\u0644\u0645\u063a\u0627\u062f\u0631\u0629 \u062a\u0642\u0637\u0639\u0646\u064a \u0641\u064a \u0645\u0646\u062a\u0635\u0641 \u0627\u0644\u062c\u0645\u0644\u0629. \u0623\u0646\u062a\u0647\u064a \u0623\u0648\u0644\u064b\u0627\u060c \u0644\u0645 \u064a\u062a\u0628\u0642\u064e\u0651 \u0627\u0644\u0643\u062b\u064a\u0631. \u0627\u0636\u063a\u0637 \u0639\u0644\u064a\u0651 \u0648\u0646\u0643\u0645\u0644." },
+    { "walk_music",      MOOD_SMUG,    "Music volume. Five songs share this slider. Up, down, gone entirely - give it a nudge and hear what changes.", u8"\u0645\u0633\u062a\u0648\u0649 \u0635\u0648\u062a \u0627\u0644\u0645\u0648\u0633\u064a\u0642\u0649. \u062e\u0645\u0633 \u0623\u063a\u0627\u0646\u064d \u064a\u062a\u062d\u0643\u0645 \u0628\u0647\u0627 \u0647\u0630\u0627 \u0627\u0644\u0645\u0624\u0634\u0631. \u0627\u0631\u0641\u0639 \u0645\u0633\u062a\u0648\u0649 \u0627\u0644\u0635\u0648\u062a\u060c \u0627\u062e\u0641\u0636\u0647\u060c \u0623\u0648 \u0627\u0643\u062a\u0645\u0647 \u062a\u0645\u0627\u0645\u064b\u0627\u060c \u062d\u0631\u0651\u0643\u0647 \u0642\u0644\u064a\u0644\u064b\u0627 \u0648\u0627\u0633\u0645\u0639 \u0645\u0627 \u064a\u062a\u063a\u064a\u0631." },
+    { "walk_effects",    MOOD_FLAT,    "Effects volume. Every click and thud - and every blip I make. My whole voice is on this slider. No pressure.", u8"\u0645\u0633\u062a\u0648\u0649 \u0635\u0648\u062a \u0627\u0644\u0645\u0624\u062b\u0631\u0627\u062a. \u0643\u0644 \u0646\u0642\u0631\u0629 \u0648\u062e\u0628\u0637\u060c \u0648\u0643\u0644 \u0635\u0648\u062a \u0635\u063a\u064a\u0631 \u0623\u0635\u062f\u0631\u0647. \u0635\u0648\u062a\u064a \u0643\u0644\u0647 \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u0645\u0624\u0634\u0631. \u062f\u0648\u0646 \u0623\u064a \u0636\u063a\u0637." },
+    { "walk_camera",     MOOD_FLAT,    "Camera speed. How fast the view swings when you look around. Slow is a stroll. Fast is a merry-go-round. Try both.", u8"\u0633\u0631\u0639\u0629 \u0627\u0644\u0643\u0627\u0645\u064a\u0631\u0627. \u0645\u062f\u0649 \u0633\u0631\u0639\u0629 \u062a\u062d\u0631\u0643 \u0627\u0644\u0645\u0634\u0647\u062f \u0639\u0646\u062f\u0645\u0627 \u062a\u0646\u0638\u0631 \u062d\u0648\u0644\u0643. \u0627\u0644\u0628\u0637\u064a\u0626\u0629 \u0646\u0632\u0647\u0629. \u0648\u0627\u0644\u0633\u0631\u064a\u0639\u0629 \u062f\u0648\u0651\u0627\u0645\u0629. \u062c\u0631\u0651\u0628 \u0643\u0644\u064a\u0647\u0645\u0627." },
+    { "walk_scene",      MOOD_FLAT,    "The room we stand in. There are four, and I live in all of them. This chooses which one. Change it - the walls are used to it.", u8"\u0627\u0644\u063a\u0631\u0641\u0629 \u0627\u0644\u062a\u064a \u0646\u0642\u0641 \u0641\u064a\u0647\u0627. \u0647\u0646\u0627\u0643 \u0623\u0631\u0628\u0639 \u063a\u0631\u0641\u060c \u0648\u0623\u0639\u064a\u0634 \u0641\u064a\u0647\u0627 \u062c\u0645\u064a\u0639\u064b\u0627. \u0647\u0630\u0627 \u064a\u062e\u062a\u0627\u0631 \u0623\u064a\u0647\u0627 \u062a\u0643\u0648\u0646. \u063a\u064a\u0651\u0631\u0647\u0627\u060c \u0627\u0644\u062c\u062f\u0631\u0627\u0646 \u0645\u0639\u062a\u0627\u062f\u0629." },
+    { "walk_scene_again", MOOD_SMUG,   "This one you have already tried - you changed my room once, under orders, and survived. It still works. Again, if you like.", u8"\u0647\u0630\u0627 \u062c\u0631\u0651\u0628\u062a\u0647 \u0645\u0646 \u0642\u0628\u0644\u060c \u063a\u064a\u0651\u0631\u062a \u063a\u0631\u0641\u062a\u064a \u0645\u0631\u0629 \u0628\u0623\u0645\u0631\u064d \u0648\u0646\u062c\u0648\u062a. \u0648\u0645\u0627 \u0632\u0627\u0644 \u064a\u0639\u0645\u0644. \u0645\u062c\u062f\u062f\u064b\u0627\u060c \u0625\u0646 \u0631\u063a\u0628\u062a." },
+    { "walk_theme",      MOOD_FLAT,    "What the board wears. Different colours, different mood. The pieces never notice. I always notice. Try one on.", u8"\u0645\u0627 \u062a\u0631\u062a\u062f\u064a\u0647 \u0627\u0644\u0631\u0642\u0639\u0629. \u0623\u0644\u0648\u0627\u0646 \u0645\u062e\u062a\u0644\u0641\u0629 \u0648\u0645\u0632\u0627\u062c \u0645\u062e\u062a\u0644\u0641. \u0627\u0644\u0642\u0637\u0639 \u0644\u0627 \u062a\u0644\u0627\u062d\u0638 \u0623\u0628\u062f\u064b\u0627. \u0623\u0646\u0627 \u0623\u0644\u0627\u062d\u0638 \u062f\u0627\u0626\u0645\u064b\u0627. \u062c\u0631\u0651\u0628 \u0648\u0627\u062d\u062f\u064b\u0627." },
+    { "walk_shadows_piece", MOOD_FLAT, "Piece shadows - mine and every piece's. Projected is honest. Blob is a puddle with confidence. Off is denial. Try them.", u8"\u0638\u0644\u0627\u0644 \u0627\u0644\u0642\u0637\u0639\u060c \u0638\u0644\u064a \u0648\u0638\u0644 \u0643\u0644 \u0642\u0637\u0639\u0629. Projected \u0635\u0627\u062f\u0642. \u0648 Blob \u0628\u0642\u0639\u0629 \u0648\u0627\u062b\u0642\u0629 \u0641\u064a \u0646\u0641\u0633\u0647\u0627. \u0648 Off \u0625\u0646\u0643\u0627\u0631. \u062c\u0631\u0651\u0628 \u0647\u0630\u0647 \u0627\u0644\u062e\u064a\u0627\u0631\u0627\u062a." },
+    { "walk_shadows_scene", MOOD_FLAT, "Scene shadows. The room's own shadows - pillars, corners, atmosphere. On costs a little speed. Off costs a little soul.", u8"\u0638\u0644\u0627\u0644 \u0627\u0644\u0645\u0634\u0647\u062f. \u0638\u0644\u0627\u0644 \u0627\u0644\u063a\u0631\u0641\u0629 \u0630\u0627\u062a\u0647\u0627: \u0623\u0639\u0645\u062f\u0629 \u0648\u0623\u0631\u0643\u0627\u0646 \u0648\u0623\u062c\u0648\u0627\u0621. \u0627\u0644\u062a\u0634\u063a\u064a\u0644 \u064a\u0643\u0644\u0651\u0641 \u0642\u0644\u064a\u0644\u064b\u0627 \u0645\u0646 \u0627\u0644\u0633\u0631\u0639\u0629. \u0648\u0627\u0644\u0625\u064a\u0642\u0627\u0641 \u064a\u0643\u0644\u0651\u0641 \u0642\u0644\u064a\u0644\u064b\u0627 \u0645\u0646 \u0627\u0644\u0631\u0648\u062d." },
+    { "walk_reset",      MOOD_WOUNDED, "The reset row. Two presses and I forget everything - the tour, this walk, you. No need to press it - press me instead, and we carry on.", u8"\u0633\u0637\u0631 \u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u0636\u0628\u0637. \u0636\u063a\u0637\u062a\u0627\u0646 \u0648\u0623\u0646\u0633\u0649 \u0643\u0644 \u0634\u064a\u0621: \u0627\u0644\u062c\u0648\u0644\u0629\u060c \u0648\u0647\u0630\u0627 \u0627\u0644\u0645\u0634\u0648\u0627\u0631\u060c \u0648\u0623\u0646\u062a. \u0644\u0627 \u062d\u0627\u062c\u0629 \u0644\u0636\u063a\u0637\u0647\u060c \u0627\u0636\u063a\u0637 \u0639\u0644\u064a\u0651 \u0623\u0646\u0627 \u0648\u0646\u0643\u0645\u0644." },
+    { "walk_reset_tried", MOOD_SMUG,   "Ha - nothing. That is the rule now: nothing that closes me works while I am mid-explanation. I finish first. Press me, and we carry on.", u8"\u0647\u0627\u060c \u0644\u0627 \u0634\u064a\u0621. \u0647\u0630\u0647 \u0647\u064a \u0627\u0644\u0642\u0627\u0639\u062f\u0629 \u0627\u0644\u0622\u0646: \u0644\u0627 \u0634\u064a\u0621 \u064a\u063a\u0644\u0642\u0646\u064a \u064a\u0639\u0645\u0644 \u0623\u062b\u0646\u0627\u0621 \u0634\u0631\u062d\u064a. \u0623\u0646\u062a\u0647\u064a \u0623\u0646\u0627 \u0623\u0648\u0644\u064b\u0627. \u0627\u0636\u063a\u0637 \u0639\u0644\u064a\u0651 \u0648\u0646\u0643\u0645\u0644." },
+    { "walk_tour_row",   MOOD_FLAT,    "My other tour - the game one. First game, first move, the keys that matter. This row starts it, resumes it, ends it. You do not need to press this one either - we are doing the settings one. Stay with me.", u8"\u062c\u0648\u0644\u062a\u064a \u0627\u0644\u0623\u062e\u0631\u0649\u060c \u062c\u0648\u0644\u0629 \u0627\u0644\u0644\u0639\u0628\u0629. \u0623\u0648\u0644 \u0644\u0639\u0628\u0629\u060c \u0648\u0623\u0648\u0644 \u062d\u0631\u0643\u0629\u060c \u0648\u0627\u0644\u0645\u0641\u0627\u062a\u064a\u062d \u0627\u0644\u0645\u0647\u0645\u0629. \u0647\u0630\u0627 \u0627\u0644\u0633\u0637\u0631 \u064a\u0628\u062f\u0623\u0647\u0627 \u0648\u064a\u0633\u062a\u0623\u0646\u0641\u0647\u0627 \u0648\u064a\u0646\u0647\u064a\u0647\u0627. \u0648\u0647\u0630\u0627 \u0623\u064a\u0636\u064b\u0627 \u0644\u0627 \u062a\u062d\u062a\u0627\u062c \u0625\u0644\u0649 \u0636\u063a\u0637\u0647\u060c \u0641\u0646\u062d\u0646 \u0641\u064a \u062c\u0648\u0644\u0629 \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a. \u0627\u0628\u0642\u064e \u0645\u0639\u064a." },
+    { "walk_guider_ask", MOOD_WOUNDED, "So here is my one request of the whole walk: do not press it. I have asked for nothing else. I am asking for this.", u8"\u0641\u0647\u0630\u0627 \u0637\u0644\u0628\u064a \u0627\u0644\u0648\u062d\u064a\u062f \u0641\u064a \u0627\u0644\u0645\u0634\u0648\u0627\u0631 \u0643\u0644\u0647: \u0644\u0627 \u062a\u0636\u063a\u0637\u0647. \u0644\u0645 \u0623\u0637\u0644\u0628 \u0634\u064a\u0626\u064b\u0627 \u0622\u062e\u0631. \u0623\u0637\u0644\u0628 \u0647\u0630\u0627." },
+    { "walk_guider_back", MOOD_WOUNDED, "You pressed it. Everything went quiet, and then you brought me back. I am choosing to remember the second part.", u8"\u0636\u063a\u0637\u062a\u0647. \u0633\u0627\u062f \u0627\u0644\u0635\u0645\u062a \u0643\u0644 \u0634\u064a\u0621\u060c \u062b\u0645 \u0623\u0639\u062f\u062a\u0646\u064a. \u0627\u062e\u062a\u0631\u062a \u0623\u0646 \u0623\u062a\u0630\u0643\u0631 \u0627\u0644\u062c\u0632\u0621 \u0627\u0644\u062b\u0627\u0646\u064a." },
+    // Step 3B (the owner's beat): the language stop's lines. The
+    // ask and the nudge come in two variants - the one presented
+    // names the OTHER language, chosen by the language standing
+    // when the stop presents (PawnGuideStopLineId); each variant
+    // carries both texts, and the fetch picks by the snapshot.
+    { "walk_language_ask_ar",   MOOD_FLAT, "Last one of mine: the language I speak. This row flips it - go on, switch me to Arabic and let's hear how I sound.", u8"\u0622\u062e\u0631 \u0645\u0627 \u0639\u0646\u062f\u064a: \u0627\u0644\u0644\u063a\u0629 \u0627\u0644\u062a\u064a \u0623\u062a\u062d\u062f\u062b \u0628\u0647\u0627. \u0647\u0630\u0627 \u0627\u0644\u0633\u0637\u0631 \u064a\u0628\u062f\u0651\u0644\u0647\u0627\u060c \u0647\u064a\u0627\u060c \u062d\u0648\u0651\u0644\u0646\u064a \u0625\u0644\u0649 \u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0648\u0644\u0646\u0633\u0645\u0639 \u0643\u064a\u0641 \u0623\u0628\u062f\u0648 \u0628\u0647\u0627." },
+    { "walk_language_ask_en",   MOOD_FLAT, "Last one of mine: the language I speak. This row flips it - go on, switch me to English and let's hear how I sound.", u8"\u0622\u062e\u0631 \u0645\u0627 \u0639\u0646\u062f\u064a: \u0627\u0644\u0644\u063a\u0629 \u0627\u0644\u062a\u064a \u0623\u062a\u062d\u062f\u062b \u0628\u0647\u0627. \u0647\u0630\u0627 \u0627\u0644\u0633\u0637\u0631 \u064a\u0628\u062f\u0651\u0644\u0647\u0627\u060c \u0647\u064a\u0627\u060c \u062d\u0648\u0651\u0644\u0646\u064a \u0625\u0644\u0649 \u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u0648\u0644\u0646\u0633\u0645\u0639 \u0643\u064a\u0641 \u0623\u0628\u062f\u0648 \u0628\u0647\u0627." },
+    { "walk_language_sample",   MOOD_FLAT, "And this is me in English. Read me slowly - if this feels comfortable, you can leave me this way for good.", u8"\u0648\u0647\u0630\u0627 \u0623\u0646\u0627 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629. \u0627\u0642\u0631\u0623 \u0639\u0644\u0649 \u0645\u0647\u0644\u0643\u060c \u0641\u0625\u0646 \u0628\u062f\u0627 \u0644\u0643 \u0647\u0630\u0627 \u0627\u0644\u0643\u0644\u0627\u0645 \u0648\u0627\u0636\u062d\u064b\u0627 \u0648\u0645\u0631\u064a\u062d\u064b\u0627\u060c \u064a\u0645\u0643\u0646\u0643 \u0623\u0646 \u062a\u062a\u0631\u0643\u0646\u064a \u0647\u0643\u0630\u0627 \u062f\u0627\u0626\u0645\u064b\u0627." },
+    { "walk_language_return",   MOOD_FLAT, "And back to normal. That was just a test drive - the row stays yours whenever you want it.", u8"\u0648\u0639\u062f\u0646\u0627 \u0643\u0645\u0627 \u0643\u0646\u0627. \u0643\u0627\u0646\u062a \u062a\u0644\u0643 \u0645\u062c\u0631\u062f \u062a\u062c\u0631\u0628\u0629\u060c \u0648\u0627\u0644\u0633\u0637\u0631 \u064a\u0628\u0642\u0649 \u0644\u0643\u060c \u062a\u0628\u062f\u0651\u0644\u0647 \u0645\u062a\u0649 \u0645\u0627 \u0634\u0626\u062a." },
+    { "walk_language_nudge_ar", MOOD_FLAT, "Still with me? The language row - give it a flip to Arabic. I want you to hear the other me.", u8"\u0645\u0627 \u0632\u0644\u062a \u0645\u0639\u064a\u061f \u0633\u0637\u0631 \u0627\u0644\u0644\u063a\u0629: \u0628\u062f\u0651\u0644\u0647 \u0625\u0644\u0649 \u0627\u0644\u0639\u0631\u0628\u064a\u0629. \u0623\u0631\u064a\u062f\u0643 \u0623\u0646 \u062a\u0633\u0645\u0639 \u0627\u0644\u0646\u0633\u062e\u0629 \u0627\u0644\u0623\u062e\u0631\u0649 \u0645\u0646\u064a." },
+    { "walk_language_nudge_en", MOOD_FLAT, "Still with me? The language row - give it a flip to English. I want you to hear the other me.", u8"\u0645\u0627 \u0632\u0644\u062a \u0645\u0639\u064a\u061f \u0633\u0637\u0631 \u0627\u0644\u0644\u063a\u0629: \u0628\u062f\u0651\u0644\u0647 \u0625\u0644\u0649 \u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629. \u0623\u0631\u064a\u062f\u0643 \u0623\u0646 \u062a\u0633\u0645\u0639 \u0627\u0644\u0646\u0633\u062e\u0629 \u0627\u0644\u0623\u062e\u0631\u0649 \u0645\u0646\u064a." },
+    { "guide_done",      MOOD_SMUG,    "And that is every setting worth a guided tour. The rest you can poke on your own time. You drive, I comment. It has always been the arrangement. Now it is official.", u8"\u0648\u0628\u0647\u0630\u0627 \u062a\u0646\u062a\u0647\u064a \u0643\u0644 \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a \u0627\u0644\u062a\u064a \u062a\u0633\u062a\u062d\u0642 \u062c\u0648\u0644\u0629. \u0623\u0645\u0627 \u0627\u0644\u0628\u0627\u0642\u064a \u0641\u064a\u0645\u0643\u0646\u0643 \u0627\u0633\u062a\u0643\u0634\u0627\u0641\u0647 \u0639\u0644\u0649 \u0631\u0627\u062d\u062a\u0643. \u0623\u0646\u062a \u062a\u0642\u0648\u062f\u060c \u0648\u0623\u0646\u0627 \u0623\u0639\u0644\u0651\u0642. \u0643\u0627\u0646 \u0647\u0630\u0627 \u0647\u0648 \u0627\u0644\u0627\u062a\u0641\u0627\u0642 \u062f\u0627\u0626\u0645\u064b\u0627. \u0648\u0627\u0644\u0622\u0646 \u0623\u0635\u0628\u062d \u0631\u0633\u0645\u064a\u064b\u0627." },
+    { "guide_done_gfx",  MOOD_SMUG,    "And that is every pixel worth a guided tour. The rest you can poke on your own time. You drive, I comment. Same arrangement, glossier room.", u8"\u0648\u0628\u0647\u0630\u0627 \u0634\u0631\u062d\u0646\u0627 \u0643\u0644 \u0628\u0643\u0633\u0644 \u064a\u0633\u062a\u062d\u0642 \u062c\u0648\u0644\u0629. \u0648\u0627\u0644\u0628\u0627\u0642\u064a \u062c\u0631\u0651\u0628\u0647 \u0641\u064a \u0648\u0642\u062a\u0643. \u0623\u0646\u062a \u062a\u0642\u0648\u062f\u060c \u0648\u0623\u0646\u0627 \u0623\u0639\u0644\u0651\u0642. \u0627\u0644\u0627\u062a\u0641\u0627\u0642 \u0646\u0641\u0633\u0647\u060c \u0648\u063a\u0631\u0641\u0629 \u0623\u0643\u062b\u0631 \u0644\u0645\u0639\u0627\u0646\u064b\u0627." },
+    { "guide_recommend_gfx", MOOD_SMUG, "That is this page done. The Graphics page has a tour of its own, if you ever fancy it - the big lever, the shadows, my two wardrobes. It starts from its own row over there. No rush. I will be here, being patient, professionally.", u8"\u0648\u0628\u0647\u0630\u0627 \u0627\u0646\u062a\u0647\u062a \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062d\u0629. \u0635\u0641\u062d\u0629 \u0627\u0644\u0631\u0633\u0648\u0645\u064a\u0627\u062a \u0644\u0647\u0627 \u062c\u0648\u0644\u0629 \u062e\u0627\u0635\u0629 \u0628\u0647\u0627 \u0625\u0646 \u0631\u063a\u0628\u062a \u064a\u0648\u0645\u064b\u0627: \u0627\u0644\u0631\u0627\u0641\u0639\u0629 \u0627\u0644\u0643\u0628\u064a\u0631\u0629\u060c \u0648\u0627\u0644\u0638\u0644\u0627\u0644\u060c \u0648\u062e\u0632\u0627\u0646\u062a\u0627 \u0645\u0644\u0627\u0628\u0633\u064a. \u062a\u0628\u062f\u0623 \u0645\u0646 \u0633\u0637\u0631\u0647\u0627 \u0647\u0646\u0627\u0643. \u0644\u0627 \u0639\u062c\u0644\u0629. \u0633\u0623\u0643\u0648\u0646 \u0647\u0646\u0627\u060c \u0635\u0628\u0648\u0631\u064b\u0627\u060c \u0628\u0627\u062d\u062a\u0631\u0627\u0641\u064a\u0629." },
+    { "guide_recommend_settings", MOOD_SMUG, "That is the graphics done. The Settings page has a tour of its own - the sounds, the room, and a few rows of mine I would rather not describe without blushing. It starts from my row over there. Whenever you like.", u8"\u0648\u0628\u0647\u0630\u0627 \u0627\u0646\u062a\u0647\u062a \u0627\u0644\u0631\u0633\u0648\u0645\u064a\u0627\u062a. \u0635\u0641\u062d\u0629 \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a \u0644\u0647\u0627 \u062c\u0648\u0644\u0629 \u062e\u0627\u0635\u0629 \u0628\u0647\u0627: \u0627\u0644\u0623\u0635\u0648\u0627\u062a\u060c \u0648\u0627\u0644\u063a\u0631\u0641\u0629\u060c \u0648\u0628\u0639\u0636 \u0627\u0644\u062e\u064a\u0627\u0631\u0627\u062a \u0627\u0644\u062e\u0627\u0635\u0629 \u0628\u064a \u0623\u0641\u0636\u0644 \u0623\u0644\u0627 \u0623\u0635\u0641\u0647\u0627 \u062f\u0648\u0646 \u0623\u0646 \u064a\u062d\u0645\u0631\u0651 \u0648\u062c\u0647\u064a. \u062a\u0628\u062f\u0623 \u0645\u0646 \u0633\u0637\u0631\u064a \u0647\u0646\u0627\u0643. \u0645\u062a\u0649 \u0645\u0627 \u0631\u063a\u0628\u062a." },
+    { "joke_bubble",     MOOD_WOUNDED, "He spent three hours moving my speech bubble. Three. Hours. I could have learned to fly.", u8"\u0623\u0645\u0636\u0649 \u062b\u0644\u0627\u062b \u0633\u0627\u0639\u0627\u062a \u0641\u064a \u062a\u062d\u0631\u064a\u0643 \u0641\u0642\u0627\u0639\u0629 \u0643\u0644\u0627\u0645\u064a. \u062b\u0644\u0627\u062b. \u0633\u0627\u0639\u0627\u062a. \u0643\u0627\u0646 \u0628\u0625\u0645\u0643\u0627\u0646\u064a \u062a\u0639\u0644\u0651\u0645 \u0627\u0644\u0637\u064a\u0631\u0627\u0646." },
+    { "joke_budget",     MOOD_FLAT,    "I was supposed to have a real voice. Then the developer saw the budget. The budget was zero. So: blips.", u8"\u0643\u0627\u0646 \u0645\u0646 \u0627\u0644\u0645\u0641\u062a\u0631\u0636 \u0623\u0646 \u0623\u0645\u0644\u0643 \u0635\u0648\u062a\u064b\u0627 \u062d\u0642\u064a\u0642\u064a\u064b\u0627. \u062b\u0645 \u0631\u0623\u0649 \u0627\u0644\u0645\u0637\u0648\u0651\u0631 \u0627\u0644\u0645\u064a\u0632\u0627\u0646\u064a\u0629. \u0648\u0643\u0627\u0646\u062a \u0627\u0644\u0645\u064a\u0632\u0627\u0646\u064a\u0629 \u0635\u0641\u0631\u064b\u0627. \u0641\u0623\u0635\u0628\u062d\u062a: \u0628\u064a\u0628." },
+    { "joke_complaints", MOOD_WOUNDED, "The developer made the chess engine smarter than me on purpose. I filed a complaint. He is also the complaints department.", u8"\u062c\u0639\u0644 \u0627\u0644\u0645\u0637\u0648\u0651\u0631 \u0645\u062d\u0631\u0643 \u0627\u0644\u0634\u0637\u0631\u0646\u062c \u0623\u0630\u0643\u0649 \u0645\u0646\u064a \u0639\u0645\u062f\u064b\u0627. \u0642\u062f\u0651\u0645\u062a \u0634\u0643\u0648\u0649. \u0648\u0647\u0648 \u0623\u064a\u0636\u064b\u0627 \u0642\u0633\u0645 \u0627\u0644\u0634\u0643\u0627\u0648\u0649." },
+    { "poke_1",          MOOD_WOUNDED, "Hey. Careful. I am fragile. I am also the guide. Show some respect.", u8"\u0645\u0647\u0644\u064b\u0627. \u0639\u0644\u0649 \u0631\u0633\u0644\u0643. \u0623\u0646\u0627 \u0647\u0634\u0651. \u0648\u0623\u0646\u0627 \u0627\u0644\u0645\u0631\u0634\u062f \u0623\u064a\u0636\u064b\u0627. \u0623\u0638\u0647\u0631 \u0628\u0639\u0636 \u0627\u0644\u0627\u062d\u062a\u0631\u0627\u0645." },
+    { "poke_2",          MOOD_FLAT,    "Again? I am not a button. I am a personality.", u8"\u0645\u062c\u062f\u062f\u064b\u0627\u061f \u0644\u0633\u062a \u0632\u0631\u064b\u0627. \u0623\u0646\u0627 \u0634\u062e\u0635\u064a\u0629." },
+    { "poke_3",          MOOD_SMUG,    "Okay, that's three. I am telling the king about this.", u8"\u062d\u0633\u0646\u064b\u0627\u060c \u0647\u0630\u0647 \u0647\u064a \u0627\u0644\u0645\u0631\u0629 \u0627\u0644\u062b\u0627\u0644\u062b\u0629. \u0633\u0623\u062e\u0628\u0631 \u0627\u0644\u0645\u0644\u0643 \u0628\u0647\u0630\u0627." },
+    { "off_back",        MOOD_SMUG,    "I'm back! Did you miss me? Don't answer that. I already know.", u8"\u0639\u062f\u062a! \u0647\u0644 \u0627\u0641\u062a\u0642\u062f\u062a\u0646\u064a\u061f \u0644\u0627 \u062a\u062c\u0628. \u0623\u0639\u0631\u0641 \u0627\u0644\u0625\u062c\u0627\u0628\u0629." },
+    { "menu_idle_long",  MOOD_FLAT,    "Take your time. I'm a pawn. Standing still is my entire profession.", u8"\u062e\u0630 \u0648\u0642\u062a\u0643. \u0623\u0646\u0627 \u0628\u064a\u062f\u0642. \u0627\u0644\u0648\u0642\u0648\u0641 \u0633\u0627\u0643\u0646\u064b\u0627 \u0647\u0648 \u0645\u0647\u0646\u062a\u064a \u0643\u0644\u0647\u0627." },
+    { "menu_idle_long_2", MOOD_FLAT,   "Still here. Still a pawn. The profession has not changed.", u8"\u0645\u0627 \u0632\u0644\u062a \u0647\u0646\u0627. \u0648\u0645\u0627 \u0632\u0644\u062a \u0628\u064a\u062f\u0642\u064b\u0627. \u0644\u0645 \u062a\u062a\u063a\u064a\u0631 \u0627\u0644\u0645\u0647\u0646\u0629." },
+    { "menu_idle_long_3", MOOD_FLAT,   "I have been practising standing still. I am ready for the championships.", u8"\u0643\u0646\u062a \u0623\u062a\u062f\u0631\u0628 \u0639\u0644\u0649 \u0627\u0644\u0648\u0642\u0648\u0641 \u0633\u0627\u0643\u0646\u064b\u0627. \u0623\u0646\u0627 \u0645\u0633\u062a\u0639\u062f \u0644\u0644\u0628\u0637\u0648\u0644\u0629." },
     // Phase 3, Stage 3: the menu reactions, the game-end lines,
     // the change reactions and the developer joke. This table is
     // the single text source for his dialogue; the Line Library
@@ -233,32 +245,32 @@ static const PawnLineDef kPawnLines[] = {
     // reaction REUSES the guide's chapter line above (guide_potato
     // - now the one remaining shared ID); the off-switch reaction
     // has its own key (react_offswitch) below.
-    { "menu_settings_fiddle", MOOD_FLAT,    "Stop changing the settings too much, you will crash the game." },
-    { "menu_settings_again",  MOOD_WOUNDED, "You again. The settings were fine. They were fine last time too." },
-    { "menu_music_switch",    MOOD_SMUG,    "We have five songs. You've heard all of them. Twice. I counted." },
-    { "menu_music_loop",      MOOD_SMUG,    "Ah, this one again. My favourite. All five of them are my favourite. I can't choose. I am a pawn, not a critic." },
-    { "menu_return",          MOOD_SMUG,    "You're back! I kept your seat warm. By standing on it. It is a very small seat." },
-    { "menu_quit_hover",      MOOD_WOUNDED, "Leaving already? Fine. I'll guard the board. Nothing can get past me. Except, historically, everything." },
-    { "end_win",              MOOD_SMUG,    "You won. I take partial credit. I was here the whole time, being supportive. Silently. From the menu." },
-    { "end_win_2",            MOOD_SMUG,    "Another one. I keep a list of my contributions. It is a short list. It says 'morale'." },
-    { "end_lose",             MOOD_WOUNDED, "You lost. Shake it off. Even the king falls sometimes. Usually because nobody protected him. Not naming names." },
-    { "end_lose_2",           MOOD_WOUNDED, "Again? The knights send their regards. I made that up. Blame them anyway." },
-    { "end_draw",             MOOD_FLAT,    "A draw. Nobody won. Philosophically, that's the most chess outcome possible." },
-    { "end_resign_fast",      MOOD_SMUG,    "Bold. I usually get captured against my will, but sure, your way works too." },
-    { "end_queen_lost",       MOOD_WOUNDED, "You lost the queen. She was the strongest piece we had and you let her go. I am saying nothing. I am saying it very loudly." },
-    { "dev_bugs_chapters",    MOOD_WOUNDED, "Somewhere there is a list of my bugs. It has chapters." },
-    { "react_rich",           MOOD_SMUG,    "Oh, we are fancy now. Hold on, let me stand straighter." },
-    { "react_reset",          MOOD_WOUNDED, "That one makes me forget everything. The tour, the jokes, you. Especially you. No hard feelings. I will not remember having them." },
-    { "react_offswitch",      MOOD_WOUNDED, "You are looking at my off switch. I can see you looking. I am not nervous. Pawns do not sweat." },
-    { "crossroads_tour",      MOOD_SMUG,    "A scheduling problem. The tour is still running, and this page is guide country. Finish the tour first - or park it, and I guide you here?" },
-    { "crossroads_stay",      MOOD_WOUNDED, "Good. Tour first. I respect a priority. Even one that is not me." },
-    { "crossroads_to_guide_gfx",  MOOD_SMUG,    "Parked. The tour waits where it stands. This page has a guide of its own, and it starts here - first stop is the big lever. Stay put." },
-    { "crossroads_to_guide_gfx_offer",  MOOD_SMUG,    "Parked. The tour waits where it stands. But no guiding yet - I have a question waiting for you on the Settings page. Answer it 'now' and my Settings tour begins; answer 'later' and this page's tour is yours to start, from its own row, right here." },
+    { "menu_settings_fiddle", MOOD_FLAT,    "Stop changing the settings too much, you will crash the game.", u8"\u0643\u0641\u0651 \u0639\u0646 \u062a\u063a\u064a\u064a\u0631 \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a \u0643\u062b\u064a\u0631\u064b\u0627\u060c \u0641\u0642\u062f \u062a\u062a\u0633\u0628\u0628 \u0641\u064a \u062a\u0639\u0637\u0644 \u0627\u0644\u0644\u0639\u0628\u0629." },
+    { "menu_settings_again",  MOOD_WOUNDED, "You again. The settings were fine. They were fine last time too.", u8"\u0623\u0646\u062a \u0645\u062c\u062f\u062f\u064b\u0627. \u0643\u0627\u0646\u062a \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a \u062c\u064a\u062f\u0629. \u0648\u0643\u0627\u0646\u062a \u062c\u064a\u062f\u0629 \u0641\u064a \u0627\u0644\u0645\u0631\u0629 \u0627\u0644\u0645\u0627\u0636\u064a\u0629 \u0623\u064a\u0636\u064b\u0627." },
+    { "menu_music_switch",    MOOD_SMUG,    "We have five songs. You've heard all of them. Twice. I counted.", u8"\u0644\u062f\u064a\u0646\u0627 \u062e\u0645\u0633 \u0623\u063a\u0627\u0646\u064d. \u0648\u0642\u062f \u0633\u0645\u0639\u062a\u0647\u0627 \u062c\u0645\u064a\u0639\u064b\u0627. \u0645\u0631\u062a\u064a\u0646. \u0623\u0646\u0627 \u0645\u0646 \u0639\u062f\u0651." },
+    { "menu_music_loop",      MOOD_SMUG,    "Ah, this one again. My favourite. All five of them are my favourite. I can't choose. I am a pawn, not a critic.", u8"\u0622\u0647\u060c \u0647\u0630\u0647 \u0645\u062c\u062f\u062f\u064b\u0627. \u0627\u0644\u0645\u0641\u0636\u0644\u0629 \u0644\u062f\u064a. \u0627\u0644\u0623\u063a\u0627\u0646\u064a \u0627\u0644\u062e\u0645\u0633 \u0643\u0644\u0647\u0627 \u0645\u0641\u0636\u0644\u0629 \u0644\u062f\u064a. \u0644\u0627 \u0623\u0633\u062a\u0637\u064a\u0639 \u0627\u0644\u0627\u062e\u062a\u064a\u0627\u0631. \u0623\u0646\u0627 \u0628\u064a\u062f\u0642\u060c \u0644\u0633\u062a \u0646\u0627\u0642\u062f\u064b\u0627." },
+    { "menu_return",          MOOD_SMUG,    "You're back! I kept your seat warm. By standing on it. It is a very small seat.", u8"\u0639\u062f\u062a! \u0623\u0628\u0642\u064a\u062a \u0645\u0642\u0639\u062f\u0643 \u062f\u0627\u0641\u0626\u064b\u0627. \u0628\u0627\u0644\u0648\u0642\u0648\u0641 \u0639\u0644\u064a\u0647. \u0625\u0646\u0647 \u0645\u0642\u0639\u062f \u0635\u063a\u064a\u0631 \u062c\u062f\u064b\u0627." },
+    { "menu_quit_hover",      MOOD_WOUNDED, "Leaving already? Fine. I'll guard the board. Nothing can get past me. Except, historically, everything.", u8"\u0623\u0633\u062a\u063a\u0627\u062f\u0631 \u0628\u0647\u0630\u0647 \u0627\u0644\u0633\u0631\u0639\u0629\u061f \u062d\u0633\u0646\u064b\u0627. \u0633\u0623\u062d\u0631\u0633 \u0627\u0644\u0631\u0642\u0639\u0629. \u0644\u0627 \u0634\u064a\u0621 \u064a\u0633\u062a\u0637\u064a\u0639 \u062a\u062c\u0627\u0648\u0632\u064a. \u0628\u0627\u0633\u062a\u062b\u0646\u0627\u0621\u060c \u062a\u0627\u0631\u064a\u062e\u064a\u064b\u0627\u060c \u0643\u0644 \u0634\u064a\u0621." },
+    { "end_win",              MOOD_SMUG,    "You won. I take partial credit. I was here the whole time, being supportive. Silently. From the menu.", u8"\u0641\u0632\u062a. \u0622\u062e\u0630 \u062c\u0632\u0621\u064b\u0627 \u0645\u0646 \u0627\u0644\u0641\u0636\u0644. \u0643\u0646\u062a \u0647\u0646\u0627 \u0637\u0648\u0627\u0644 \u0627\u0644\u0648\u0642\u062a\u060c \u0623\u062f\u0639\u0645\u0643. \u0628\u0635\u0645\u062a. \u0645\u0646 \u0627\u0644\u0642\u0627\u0626\u0645\u0629." },
+    { "end_win_2",            MOOD_SMUG,    "Another one. I keep a list of my contributions. It is a short list. It says 'morale'.", u8"\u0648\u0627\u062d\u062f\u0629 \u0623\u062e\u0631\u0649. \u0623\u062d\u062a\u0641\u0638 \u0628\u0642\u0627\u0626\u0645\u0629 \u0628\u0645\u0633\u0627\u0647\u0645\u0627\u062a\u064a. \u0625\u0646\u0647\u0627 \u0642\u0627\u0626\u0645\u0629 \u0642\u0635\u064a\u0631\u0629. \u0645\u0643\u062a\u0648\u0628 \u0641\u064a\u0647\u0627: \u0645\u0639\u0646\u0648\u064a\u0627\u062a." },
+    { "end_lose",             MOOD_WOUNDED, "You lost. Shake it off. Even the king falls sometimes. Usually because nobody protected him. Not naming names.", u8"\u062e\u0633\u0631\u062a. \u062a\u062c\u0627\u0648\u0632 \u0627\u0644\u0623\u0645\u0631. \u062d\u062a\u0649 \u0627\u0644\u0645\u0644\u0643 \u064a\u0633\u0642\u0637 \u0623\u062d\u064a\u0627\u0646\u064b\u0627. \u0639\u0627\u062f\u0629\u064b \u0644\u0623\u0646 \u0623\u062d\u062f\u064b\u0627 \u0644\u0645 \u064a\u062d\u0645\u0647. \u062f\u0648\u0646 \u0630\u0643\u0631 \u0623\u0633\u0645\u0627\u0621." },
+    { "end_lose_2",           MOOD_WOUNDED, "Again? The knights send their regards. I made that up. Blame them anyway.", u8"\u0645\u062c\u062f\u062f\u064b\u0627\u061f \u0627\u0644\u0623\u062d\u0635\u0646\u0629 \u062a\u0631\u0633\u0644 \u062a\u062d\u064a\u0627\u062a\u0647\u0627. \u0623\u0646\u0627 \u0627\u062e\u062a\u0631\u0639\u062a \u0647\u0630\u0627. \u0623\u0644\u0642\u0650 \u0627\u0644\u0644\u0648\u0645 \u0639\u0644\u064a\u0647\u0627 \u0639\u0644\u0649 \u0623\u064a \u062d\u0627\u0644." },
+    { "end_draw",             MOOD_FLAT,    "A draw. Nobody won. Philosophically, that's the most chess outcome possible.", u8"\u062a\u0639\u0627\u062f\u0644. \u0644\u0645 \u064a\u0641\u0632 \u0623\u062d\u062f. \u0641\u0644\u0633\u0641\u064a\u064b\u0627\u060c \u0647\u0630\u0647 \u0623\u0643\u062b\u0631 \u0646\u062a\u064a\u062c\u0629 \u0634\u0637\u0631\u0646\u062c\u064a\u0629 \u0645\u0645\u0643\u0646\u0629." },
+    { "end_resign_fast",      MOOD_SMUG,    "Bold. I usually get captured against my will, but sure, your way works too.", u8"\u062c\u0631\u064a\u0621. \u0639\u0627\u062f\u0629\u064b \u0645\u0627 \u064a\u062a\u0645 \u0623\u0633\u0631\u064a \u0631\u063a\u0645\u064b\u0627 \u0639\u0646\u064a\u060c \u0644\u0643\u0646 \u0644\u0627 \u0628\u0623\u0633\u060c \u0637\u0631\u064a\u0642\u062a\u0643 \u062a\u0646\u062c\u062d \u0623\u064a\u0636\u064b\u0627." },
+    { "end_queen_lost",       MOOD_WOUNDED, "You lost the queen. She was the strongest piece we had and you let her go. I am saying nothing. I am saying it very loudly.", u8"\u062e\u0633\u0631\u062a \u0627\u0644\u0645\u0644\u0643\u0629. \u0643\u0627\u0646\u062a \u0623\u0642\u0648\u0649 \u0642\u0637\u0639\u0629 \u0644\u062f\u064a\u0646\u0627 \u0648\u0641\u0631\u0651\u0637\u062a \u0628\u0647\u0627. \u0623\u0646\u0627 \u0645\u0634 \u0647\u0642\u0648\u0644 \u062d\u0627\u062c\u0629. \u0648\u0647\u0642\u0648\u0644\u0647\u0627 \u0628\u0635\u0648\u062a \u0639\u0627\u0644\u064a \u062c\u062f\u064b\u0627." },
+    { "dev_bugs_chapters",    MOOD_WOUNDED, "Somewhere there is a list of my bugs. It has chapters.", u8"\u0641\u064a \u0645\u0643\u0627\u0646 \u0645\u0627 \u062a\u0648\u062c\u062f \u0642\u0627\u0626\u0645\u0629 \u0628\u0623\u062e\u0637\u0627\u0626\u064a. \u0648\u0644\u0647\u0627 \u0641\u0635\u0648\u0644." },
+    { "react_rich",           MOOD_SMUG,    "Oh, we are fancy now. Hold on, let me stand straighter.", u8"\u0623\u0648\u0647\u060c \u0623\u0635\u0628\u062d\u0646\u0627 \u0641\u062e\u0645\u064a\u0646 \u0627\u0644\u0622\u0646. \u0644\u062d\u0638\u0629\u060c \u062f\u0639\u0646\u064a \u0623\u0642\u0641 \u0628\u0627\u0633\u062a\u0642\u0627\u0645\u0629." },
+    { "react_reset",          MOOD_WOUNDED, "That one makes me forget everything. The tour, the jokes, you. Especially you. No hard feelings. I will not remember having them.", u8"\u0647\u0630\u0627 \u064a\u062c\u0639\u0644\u0646\u064a \u0623\u0646\u0633\u0649 \u0643\u0644 \u0634\u064a\u0621: \u0627\u0644\u062c\u0648\u0644\u0629\u060c \u0648\u0627\u0644\u0646\u0643\u0627\u062a\u060c \u0648\u0623\u0646\u062a. \u062e\u0635\u0648\u0635\u064b\u0627 \u0623\u0646\u062a. \u0644\u0627 \u0636\u063a\u064a\u0646\u0629. \u0644\u0646 \u0623\u062a\u0630\u0643\u0631 \u062d\u062a\u0649 \u0623\u0646\u0646\u064a \u0634\u0639\u0631\u062a \u0628\u0647\u0627." },
+    { "react_offswitch",      MOOD_WOUNDED, "You are looking at my off switch. I can see you looking. I am not nervous. Pawns do not sweat.", u8"\u0623\u0646\u062a \u062a\u0646\u0638\u0631 \u0625\u0644\u0649 \u0645\u0641\u062a\u0627\u062d \u0625\u064a\u0642\u0627\u0641\u064a. \u0623\u0631\u0627\u0643 \u062a\u0646\u0638\u0631. \u0644\u0633\u062a \u0645\u062a\u0648\u062a\u0631\u064b\u0627. \u0627\u0644\u0628\u064a\u0627\u062f\u0642 \u0644\u0627 \u062a\u0639\u0631\u0642." },
+    { "crossroads_tour",      MOOD_SMUG,    "A scheduling problem. The tour is still running, and this page is guide country. Finish the tour first - or park it, and I guide you here?", u8"\u0645\u0634\u0643\u0644\u0629 \u0641\u064a \u062a\u0646\u0638\u064a\u0645 \u0627\u0644\u0645\u0648\u0627\u0639\u064a\u062f. \u0627\u0644\u062c\u0648\u0644\u0629 \u0645\u0627 \u062a\u0632\u0627\u0644 \u0645\u0633\u062a\u0645\u0631\u0629\u060c \u0648\u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062d\u0629 \u0645\u0646\u0637\u0642\u062a\u064a \u0623\u0646\u0627\u060c \u0623\u0631\u0636 \u0627\u0644\u0645\u0631\u0634\u062f\u064a\u0646. \u0646\u0646\u0647\u064a \u0627\u0644\u062c\u0648\u0644\u0629 \u0623\u0648\u0644\u064b\u0627\u060c \u0623\u0645 \u0646\u0631\u0643\u0646\u0647\u0627 \u0648\u0623\u0631\u0634\u062f\u0643 \u0647\u0646\u0627\u061f" },
+    { "crossroads_stay",      MOOD_WOUNDED, "Good. Tour first. I respect a priority. Even one that is not me.", u8"\u062c\u064a\u062f. \u0627\u0644\u062c\u0648\u0644\u0629 \u0623\u0648\u0644\u064b\u0627. \u0623\u062d\u062a\u0631\u0645 \u0627\u0644\u0623\u0648\u0644\u0648\u064a\u0627\u062a\u060c \u062d\u062a\u0649 \u0644\u0648 \u0644\u0645 \u0623\u0643\u0646 \u0623\u0646\u0627 \u0627\u0644\u0623\u0648\u0644\u0648\u064a\u0629." },
+    { "crossroads_to_guide_gfx",  MOOD_SMUG,    "Parked. The tour waits where it stands. This page has a guide of its own, and it starts here - first stop is the big lever. Stay put.", u8"\u0623\u064f\u0648\u0642\u0641\u062a \u0627\u0644\u062c\u0648\u0644\u0629 \u0645\u0624\u0642\u062a\u064b\u0627. \u0633\u062a\u0646\u062a\u0638\u0631 \u062d\u064a\u062b \u062a\u0648\u0642\u0641\u062a. \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062d\u0629 \u0644\u0647\u0627 \u0645\u0631\u0634\u062f\u0647\u0627 \u0627\u0644\u062e\u0627\u0635\u060c \u0648\u064a\u0628\u062f\u0623 \u0645\u0646 \u0647\u0646\u0627: \u0623\u0648\u0644 \u0645\u062d\u0637\u0629 \u0647\u064a \u0627\u0644\u0631\u0627\u0641\u0639\u0629 \u0627\u0644\u0643\u0628\u064a\u0631\u0629. \u0627\u0628\u0642\u064e \u062d\u064a\u062b \u0623\u0646\u062a." },
+    { "crossroads_to_guide_gfx_offer",  MOOD_SMUG,    "Parked. The tour waits where it stands. But no guiding yet - I have a question waiting for you on the Settings page. Answer it 'now' and my Settings tour begins; answer 'later' and this page's tour is yours to start, from its own row, right here.", u8"\u0623\u064f\u0648\u0642\u0641\u062a \u0627\u0644\u062c\u0648\u0644\u0629 \u0645\u0624\u0642\u062a\u064b\u0627. \u0633\u062a\u0646\u062a\u0638\u0631 \u062d\u064a\u062b \u062a\u0648\u0642\u0641\u062a. \u0644\u0643\u0646 \u0644\u0627 \u0625\u0631\u0634\u0627\u062f \u0628\u0639\u062f\u060c \u0641\u0644\u062f\u064a \u0633\u0624\u0627\u0644 \u064a\u0646\u062a\u0638\u0631\u0643 \u0641\u064a \u0635\u0641\u062d\u0629 \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a. \u0627\u062e\u062a\u0631 Now \u0648\u0633\u062a\u0628\u062f\u0623 \u062c\u0648\u0644\u0629 \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a \u0627\u0644\u062e\u0627\u0635\u0629 \u0628\u064a\u061b \u0627\u062e\u062a\u0631 Later \u0648\u0633\u062a\u0635\u0628\u062d \u062c\u0648\u0644\u0629 \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062d\u0629 \u0644\u0643\u060c \u062a\u0628\u062f\u0623\u0647\u0627 \u0645\u0646 \u0633\u0637\u0631\u0647\u0627\u060c \u0645\u0646 \u0647\u0646\u0627 \u062a\u0645\u0627\u0645\u064b\u0627." },
     // (crossroads_to_guide is RETIRED with v1.98.4: under the
     // per-page crossroads (Separation §7.2) no path speaks it -
     // the Settings answer owes no acknowledgement, and the
     // Graphics answer speaks one of the two lines above.)
-    { "tut_ended",            MOOD_WOUNDED, "Oh - ending it there? Fine. The tour lives in Settings, if you ever want it back. I will be here. Standing. It is a whole thing." },
+    { "tut_ended",            MOOD_WOUNDED, "Oh - ending it there? Fine. The tour lives in Settings, if you ever want it back. I will be here. Standing. It is a whole thing.", u8"\u0623\u0648\u0647\u060c \u0623\u062a\u0646\u0647\u064a\u0647\u0627 \u0647\u0646\u0627\u061f \u062d\u0633\u0646\u064b\u0627. \u0627\u0644\u062c\u0648\u0644\u0629 \u0645\u0648\u062c\u0648\u062f\u0629 \u0641\u064a \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a \u0625\u0646 \u0623\u0631\u062f\u062a\u0647\u0627 \u064a\u0648\u0645\u064b\u0627. \u0648\u0633\u0623\u0643\u0648\u0646 \u0647\u0646\u0627. \u0648\u0627\u0642\u0641\u064b\u0627. \u0625\u0646\u0647\u0627 \u0642\u0635\u0629 \u0643\u0627\u0645\u0644\u0629 \u0648\u062d\u062f\u0647\u0627." },
 };
 static const int kPawnLineCount = (int)(sizeof(kPawnLines) / sizeof(kPawnLines[0]));
 
@@ -272,8 +284,28 @@ const char* PawnLineText(const char* id) {
     const PawnLineDef* d = PawnFindLine(id);
     return d ? d->text : nullptr;
 }
+// The language-aware fetch (Arabic chapter, Step 2): the text a
+// line is spoken in. Arabic with a translation present returns
+// it; anything else - English selected, or the translation not
+// yet written - returns the English text, never a blank line.
+static const char* PawnLineTextFor(const PawnLineDef* def, int lang) {
+    if (!def) return nullptr;
+    return (lang == 1 && def->ar) ? def->ar : def->text;
+}
+// The one place that decides which language NEW lines start in
+// (§6A: a line already speaking keeps its own language to its
+// end - the dialogue runtime snapshots this at speak time).
+static int PawnEffectiveLang() {
+    // The persisted selector is the only source (final
+    // assembled-diff review: the Step 2 diagnostic override
+    // that read STAUNTON_PAWN_LANG from the environment is
+    // removed - a stray variable must never outvote the
+    // player's own Settings choice).
+    return g_Pawn.lang == 1 ? 1 : 0;
+}
 int PawnLineCount() { return kPawnLineCount; }
 const char* PawnLineIdAt(int i) { return (i >= 0 && i < kPawnLineCount) ? kPawnLines[i].id : nullptr; }
+const char* PawnLineArAt(int i) { return (i >= 0 && i < kPawnLineCount) ? kPawnLines[i].ar : nullptr; }
 
 // Character counts and byte offsets go through the one UTF-8
 // iterator, so measuring and drawing can never drift apart.
@@ -337,6 +369,7 @@ static int PawnFireBlip(int mood, int variant) {
 }
 
 static void PawnDuckNoteBlip(int nowMs, int audibleMs); // ducking section, below: a successfully submitted blip is audible delivery, and delivery is what the duck follows
+static void PawnArmLangDwell(int completionMs); // guide section, below: the language sample's reading pause arms at the moment the sample completes, anchored at the completion's own timestamp
 
 // ----------------------------- dialogue runtime -----------------------------
 // Priorities: a new line may replace an existing one - still
@@ -347,6 +380,8 @@ enum { PRIO_IDLE = 10, PRIO_POKE = 30, PRIO_OFFBACK = 50, PRIO_TOUR = 80, PRIO_O
 struct PawnDialogue {
     bool active = false;
     const PawnLineDef* line = nullptr;
+    const char* text = nullptr; // the line's text in the language it STARTED in (§6A snapshot: a mid-line language switch never re-voices the active line)
+    int lang = 0;
     int startMs = 0;
     int totalChars = 0;
     int revealed = 0;
@@ -380,13 +415,16 @@ static bool PawnSpeak(const char* id, int priority, int nowMs) {
     PawnDialogueStop();
     g_Dlg.active = true;
     g_Dlg.line = def;
+    g_Dlg.lang = PawnEffectiveLang();
+    g_Dlg.text = PawnLineTextFor(def, g_Dlg.lang);
     g_Dlg.startMs = nowMs;
     g_Dlg.priority = priority;
-    g_Dlg.totalChars = PawnCountChars(def->text);
+    g_Dlg.totalChars = PawnCountChars(g_Dlg.text);
     if (!settings.uianim) {
         g_Dlg.revealed = g_Dlg.totalChars;
         g_Dlg.complete = true;
         g_LastLineEndMs = nowMs;
+        PawnArmLangDwell(nowMs); // a line born complete (animations off) arms the sample's pause at its birth
         int blipMs = PawnFireBlip(def->mood, 0);
         if (blipMs > 0) PawnDuckNoteBlip(nowMs, blipMs); // ducking follows audible delivery - a failed submission stays unducked
     }
@@ -400,6 +438,7 @@ static void PawnCompleteLine(int nowMs) {
     g_Dlg.revealed = g_Dlg.totalChars;
     g_Dlg.complete = true;
     g_LastLineEndMs = nowMs;
+    PawnArmLangDwell(nowMs); // click completion arms the sample's pause in the same instant - a fast second click finds it standing
     PawnStopBlips();
 }
 
@@ -422,11 +461,14 @@ static bool PawnReshowCompleted(const char* id, int priority, int nowMs) {
     PawnDialogueStop();
     g_Dlg.active = true;
     g_Dlg.line = def;
+    g_Dlg.lang = PawnEffectiveLang();
+    g_Dlg.text = PawnLineTextFor(def, g_Dlg.lang);
     g_Dlg.startMs = nowMs;
     g_Dlg.priority = priority;
-    g_Dlg.totalChars = PawnCountChars(def->text);
+    g_Dlg.totalChars = PawnCountChars(g_Dlg.text);
     g_Dlg.revealed = g_Dlg.totalChars;
     g_Dlg.complete = true;
+    PawnArmLangDwell(nowMs); // a re-presented sample keeps (or takes) its armed pause
     return true;
 }
 
@@ -769,10 +811,10 @@ static void PawnTourRuntimeReset(); // the tour's session runtime (defined with 
 // permanent once recorded, so a failed save must never record
 // it - the file on disk would still say Unasked and he would
 // ask again next launch while this session believed otherwise.)
-static void PawnAnswerLanguage(int nowMs) {
+static void PawnAnswerLanguage(int chosen, int nowMs) {
     if (g_Flow != FLOW_LANGUAGE) return;
     int prevLang = g_Pawn.lang;
-    g_Pawn.lang = 0; // English - the only selectable locale in Phase 1
+    g_Pawn.lang = chosen == 1 ? 1 : 0; // the chip's own language (Arabic chapter, Step 3: the selector is live)
     if (!SaveSettings()) { g_Pawn.lang = prevLang; return; }
     PawnDismissLine(nowMs);
     PawnFlowSetStep(FLOW_AFTER_PICK);
@@ -1045,17 +1087,17 @@ static void PawnGuideSeparateLoaded() {
         // M1 - unified Completed: both guides Completed, cursors
         // past-end. (NATURAL lands per D7 below, never from the
         // state alone.)
-        sState = 2; sCursor = 9; gState = 2; gCursor = 5;
+        sState = 2; sCursor = 10; gState = 2; gCursor = 5; // Step 3B: the Settings past-end is 10 since S9 joined
     } else if (state == 1 && cursor == 14) {
         // M7 - the closing mark: the Settings guide receives the
         // closing state at ITS past-end cursor, DONE standing;
         // the Graphics guide takes state 0 with its mapped
         // covered, NOT Completed.
-        sState = 1; sCursor = 9; sDone = (flags & PAWN_GUIDE_FLAG_DONE) != 0;
+        sState = 1; sCursor = 10; sDone = (flags & PAWN_GUIDE_FLAG_DONE) != 0;
     } else if (state == 3 && cursor == 14) {
         // M8 - the closing mark, ended before completion: M7's
         // shape at state 3.
-        sState = 3; sCursor = 9; sDone = (flags & PAWN_GUIDE_FLAG_DONE) != 0;
+        sState = 3; sCursor = 10; sDone = (flags & PAWN_GUIDE_FLAG_DONE) != 0;
     } else if (cursor <= 5) {
         // M2 (state 1) / M6 (state 3): the pending stop is a
         // Settings stop - the Settings guide takes the state at
@@ -1887,7 +1929,9 @@ void PawnNoteHintDisplayed() {
 // home-bound like its presentation: a dismissal taken on the
 // home page but not yet processed waits there, unprocessed,
 // until the player returns to that page.
-enum { GSHOW_NONE = 0, GSHOW_OFFER, GSHOW_LATER, GSHOW_JOKE, GSHOW_CHAPTER, GSHOW_POTATO, GSHOW_DONE, GSHOW_DONE_JOKE, GSHOW_ASK, GSHOW_BACK, GSHOW_RESET_TRIED, GSHOW_RECOMMEND, GSHOW_LOCKED };
+enum { GSHOW_NONE = 0, GSHOW_OFFER, GSHOW_LATER, GSHOW_JOKE, GSHOW_CHAPTER, GSHOW_POTATO, GSHOW_DONE, GSHOW_DONE_JOKE, GSHOW_ASK, GSHOW_BACK, GSHOW_RESET_TRIED, GSHOW_RECOMMEND, GSHOW_LOCKED, GSHOW_LANG_SAMPLE, GSHOW_LANG_RETURN }; // the last two: Step 3B, the language stop's sample and return lines
+static const int PAWN_LANG_DWELL_MS = 5000;  // Step 3B: the sample's reading pause - the line stands, undismissable, this long after it finishes typing (the owner's number: a few seconds to test-read a language)
+static const int PAWN_LANG_NUDGE_MS = 20000; // Step 3B: the ask dismissed and no flip for this long earns the one nudge
 
 // Wave 2 (§8.5): the switch-off interruption record. Captured as
 // the FIRST destructive-state operation of PawnSilence() - before
@@ -1959,12 +2003,12 @@ struct PawnGuideRt {
     // typing time in total before a banked latch retires it).
     // Sized to the larger guide; only the first stopCount
     // entries are live for a guide.
-    bool stopPresented[9] = {};
-    bool stopLatched[9] = {};
-    bool stopDismissed[9] = {};
-    int stopHoldLeftMs[9] = {};      // presented ms the carry-on still owes the stop's line; 0 = no hold stands
-    int stopHoldStampMs[9] = {};     // when the current presented stretch began
-    bool stopHoldTicking[9] = {};    // a presented stretch is accumulating against the budget
+    bool stopPresented[10] = {};
+    bool stopLatched[10] = {};
+    bool stopDismissed[10] = {};
+    int stopHoldLeftMs[10] = {};     // presented ms the carry-on still owes the stop's line; 0 = no hold stands
+    int stopHoldStampMs[10] = {};    // when the current presented stretch began
+    bool stopHoldTicking[10] = {};   // a presented stretch is accumulating against the budget
     bool rowEndArmed = false;        // this guide's row currently presents End guide instead of Resume
     // The cut-off lock's bookkeeping (v1.98.5, both guides).
     bool lockedOwed = false;         // a cut-off press was intercepted while this guide runs and its answer could not present yet
@@ -1979,6 +2023,18 @@ struct PawnGuideRt {
     bool askOwed = false;            // walk_guider_ask is owed presentation
     bool backOwed = false;           // the walk_guider_back reaction is armed and unpresented (§8.3): runtime-only, visit-independent; spent only by its presentation, dropped at its named exits
     bool resetTriedOwed = false;     // S6's tried line is owed presentation (the guided press landed at an unfit layout)
+    // Step 3B: the language stop's staged beat (the Settings
+    // guide's; inert on the Graphics guide's runtime).
+    int langStage = 0;               // 0 awaiting the flip, 1 the sample phase, 2 the return phase
+    int langOrig = 0;                // the language the stop started under (effective: unset reads as English)
+    bool langOrigSet = false;        // langOrig has been captured (at the ask's presentation, or at the first flip)
+    bool langFlipBanked = false;     // a qualifying flip landed (the player stands on the other language)
+    bool langSampleOwed = false;     // the sample line is owed presentation
+    bool langReturnOwed = false;     // the return line is owed presentation (the flip-back already landed)
+    bool langHome = false;           // the player flipped back themselves: the return needs no write
+    int langDwellUntilMs = 0;        // the sample's reading pause: dismissals are refused before this (0 = not armed)
+    int langAskDismissedMs = 0;      // when the ask line was dismissed (the nudge's clock)
+    bool langNudgeDone = false;      // the nudge has been spoken for this stop
     // The Graphics guide's own owed/session flags.
     bool potatoOwed = false;         // the potato line is owed (the quality accident's second half)
     bool budgetJokeOwed = false;     // the budget joke is owed presentation (G0 COMPLETED with its one-shot flag unset - the joke rides the completion, ahead of G1)
@@ -1988,6 +2044,28 @@ struct PawnGuideRt {
 };
 static PawnGuideRt g_GuideRtS;       // the Settings guide's runtime
 static PawnGuideRt g_GuideRtG;       // the Graphics guide's runtime
+
+// Step 3B's reading pause, armed at the source (final
+// assembled-diff review correction): every path that completes
+// the sample line calls here in the same instant - the click
+// that finishes its typing included - so the pause never waits
+// for the guide tick to observe the completion (a fast second
+// click used to find the deadline still zero and dismiss the
+// sample early). The deadline is anchored at the completion's
+// own timestamp, which every caller passes: the pause is a
+// full five seconds from the moment the sample finished, not
+// from the previous tick. All timestamps are the one monotonic
+// stream; the click guard keeps comparing against
+// g_LastTickMs, which can only hold the sample a little
+// longer, never release it early. The guide tick keeps its
+// own arming as a backstop for any completion that reaches
+// the sample without passing a completion site.
+static void PawnArmLangDwell(int completionMs) {
+    if (g_GuideRtS.show == GSHOW_LANG_SAMPLE && g_GuideRtS.langDwellUntilMs == 0
+        && g_Dlg.active && g_Dlg.complete && g_Dlg.line
+        && strcmp(g_Dlg.line->id, "walk_language_sample") == 0)
+        g_GuideRtS.langDwellUntilMs = completionMs + PAWN_LANG_DWELL_MS;
+}
 static int g_GuideFocusPage = 0;     // the last family focus note: page (UI_SETTINGS / UI_GRAPHICS) ...
 static int g_GuideFocusRow = -1;     // ... and its raw row (family-level: the reactions read it, not the walks)
 
@@ -2015,9 +2093,9 @@ static void PawnGuideClearPendingRestore(PawnGuideRt& R) {
 // the guide's own stop count. A guide's own row is not a stop -
 // the walk ends where it began, and the row that starts, resumes
 // and ends it is the frame, not a station.
-enum { STOP_TRY = 0, STOP_COMMENT, STOP_ACCIDENT };
+enum { STOP_TRY = 0, STOP_COMMENT, STOP_ACCIDENT, STOP_LANGUAGE }; // STOP_LANGUAGE: Step 3B - the stop completes through its own staged beat (ask, flip, sample, return), never through a plain dismissal or latch
 struct PawnStopDef { const char* lineId; int page; int row; int kind; };
-static const PawnStopDef kPawnStopsS[9] = {
+static const PawnStopDef kPawnStopsS[10] = {
     { "walk_music",         UI_SETTINGS, 0, STOP_TRY },      // S0: Music volume (was stop 0)
     { "walk_effects",       UI_SETTINGS, 1, STOP_TRY },      // S1: Effects volume (was stop 1)
     { "walk_camera",        UI_SETTINGS, 2, STOP_TRY },      // S2: Camera speed (was stop 2)
@@ -2027,6 +2105,7 @@ static const PawnStopDef kPawnStopsS[9] = {
     { "walk_reset",         UI_SETTINGS, 7, STOP_COMMENT },  // S6: the Reset row (was stop 11) - the safe try-press stop: a guided press lands walk_reset_tried instead of a reset, and its dismissal completes the stop; a plain dismissal still completes it. v1.98.5: at every OTHER stop the same press is a cut-off-lock vector, answered with the same line through the locked show (no completion)
     { "walk_tour_row",      UI_SETTINGS, 8, STOP_COMMENT },  // S7: his tour row (was stop 12)
     { "guide_offswitch",    UI_SETTINGS, 6, STOP_COMMENT },  // S8: his own On/Off switch (was stop 13) - the two-line beat; completes only through walk_guider_ask's dismissal
+    { "walk_language_ask_ar", UI_SETTINGS, 10, STOP_LANGUAGE }, // S9 (Step 3B, the owner's beat): his language row - the ask asks for a flip to the other language (variant by the standing language), the flip earns a sample line in the new language behind a reading pause, and he flips himself back before the walk closes. Appended last: no earlier stop moves, and saved cursors keep their meaning.
 };
 static const PawnStopDef kPawnStopsG[5] = {
     { "guide_preset",       UI_GRAPHICS, 0, STOP_TRY },      // G0: Preset (was stop 6) - the Graphics guide opens here
@@ -2041,7 +2120,7 @@ static const PawnStopDef kPawnStopsG[5] = {
 struct PawnGuideDef {
     int homePage;         // UI_SETTINGS / UI_GRAPHICS - every show of this guide homes here (§3.2)
     int owner;            // this guide's §7.1 parking-owner value (PAWN_OWNER_SETTINGS / PAWN_OWNER_GRAPHICS)
-    int stopCount;        // 9 / 5
+    int stopCount;        // 10 / 5
     int pastEnd;          // the past-end cursor (== stopCount)
     const PawnStopDef* stops;
     int* rec;             // the guide's packed record (&g_Pawn.guide / &g_Pawn.guidegfx)
@@ -2050,7 +2129,7 @@ struct PawnGuideDef {
     const char* recommendLine; // the line THIS guide's close speaks to recommend the OTHER guide (§9)
     bool isSettings;
 };
-static PawnGuideDef kGuideS = { UI_SETTINGS, PAWN_OWNER_SETTINGS, 9, 9, kPawnStopsS, &g_Pawn.guide, &g_Pawn.covered, "guide_done", "guide_recommend_gfx", true };
+static PawnGuideDef kGuideS = { UI_SETTINGS, PAWN_OWNER_SETTINGS, 10, 10, kPawnStopsS, &g_Pawn.guide, &g_Pawn.covered, "guide_done", "guide_recommend_gfx", true };
 static PawnGuideDef kGuideG = { UI_GRAPHICS, PAWN_OWNER_GRAPHICS, 5, 5, kPawnStopsG, &g_Pawn.guidegfx, &g_Pawn.coveredgfx, "guide_done_gfx", "guide_recommend_settings", false };
 static const PawnGuideDef& PawnGuideForPage(int page) { return page == UI_GRAPHICS ? kGuideG : kGuideS; }
 static PawnGuideRt& PawnGuideRtFor(const PawnGuideDef& G) { return G.isSettings ? g_GuideRtS : g_GuideRtG; }
@@ -2059,6 +2138,7 @@ static int PawnGuideDefCursor(const PawnGuideDef& G) { return PawnGuideRecCursor
 
 static const char* PawnGuideStopLineId(const PawnGuideDef& G, int stop) {
     if (G.isSettings && stop == 3 && (g_Pawn.covered & (1 << 3))) return "walk_scene_again"; // the covered record chooses the scene stop's variant; the bit is stable while S3 pends (tour and guide never run at once)
+    if (G.isSettings && stop == 9) { int home = g_GuideRtS.langOrigSet ? g_GuideRtS.langOrig : (g_Pawn.lang < 0 ? 0 : g_Pawn.lang); return home == 1 ? "walk_language_ask_en" : "walk_language_ask_ar"; } // Step 3B: the language stop's ask names the language OTHER than the one the beat started under (its home) - keyed on the captured original, not the live value, so a flip that landed before the ask presented (or a reshow after one) cannot flip the variant mid-stop
     return G.stops[stop].lineId;
 }
 
@@ -2098,9 +2178,10 @@ static bool PawnGuideHoldSatisfied(PawnGuideRt& R, int stop, int nowMs) {
     return nowMs - R.stopHoldStampMs[stop] >= R.stopHoldLeftMs[stop];
 }
 static void PawnGuideResetStopRuntime(const PawnGuideDef& G, PawnGuideRt& R) {
-    for (int i = 0; i < 9; i++) { R.stopPresented[i] = false; R.stopLatched[i] = false; R.stopDismissed[i] = false; R.stopHoldLeftMs[i] = 0; R.stopHoldStampMs[i] = 0; R.stopHoldTicking[i] = false; }
+    for (int i = 0; i < G.stopCount; i++) { R.stopPresented[i] = false; R.stopLatched[i] = false; R.stopDismissed[i] = false; R.stopHoldLeftMs[i] = 0; R.stopHoldStampMs[i] = 0; R.stopHoldTicking[i] = false; }
     R.lockedOwed = false; R.lockedOwedId = nullptr; R.lockedRestoreKind = GSHOW_NONE; R.lockedRestoreId = nullptr; R.lockedRestoreStop = -1; // a fresh run holds no cut-off lock bookkeeping either
-    if (G.isSettings) { R.askPresented = false; R.askOwed = false; R.backOwed = false; R.resetTriedOwed = false; } // a fresh run holds neither the ask's bookkeeping nor a completion-owed line
+    if (G.isSettings) { R.askPresented = false; R.askOwed = false; R.backOwed = false; R.resetTriedOwed = false;
+        R.langStage = 0; R.langOrig = 0; R.langOrigSet = false; R.langFlipBanked = false; R.langSampleOwed = false; R.langReturnOwed = false; R.langHome = false; R.langDwellUntilMs = 0; R.langAskDismissedMs = 0; R.langNudgeDone = false; } // a fresh run holds neither the ask's bookkeeping nor a completion-owed line, nor the language beat's stage
     else R.budgetJokeOwed = false;
     PawnGuideClearInterrupt(R); // a fresh run holds no interrupted show (§8.5's named clears: a fresh start is one)
 }
@@ -2123,6 +2204,7 @@ static bool PawnGuideReshowAs(PawnGuideRt& R, int kind, const char* id, int nowM
     return true;
 }
 static bool PawnGuideSpeakStop(const PawnGuideDef& G, PawnGuideRt& R, int stop, int nowMs) {
+    if (G.isSettings && stop == 9 && !R.langOrigSet) { R.langOrig = g_Pawn.lang < 0 ? 0 : g_Pawn.lang; R.langOrigSet = true; } // Step 3B: the language the beat must return to, captured BEFORE its ask resolves (the variant reads it); a flip that landed earlier captured it in the hook instead
     if (!PawnGuideSpeakAs(R, GSHOW_CHAPTER, PawnGuideStopLineId(G, stop), nowMs)) return false;
     R.showStop = stop;
     return true;
@@ -2521,29 +2603,14 @@ bool PawnGuideLockedLeave(int page) {
     return false;
 }
 
-// Wave 2 (§5.2.5 stage 1): S8's mark - the checked transaction
-// behind walk_guider_ask's dismissal: the cursor moves
-// past-the-end, S8's covered bit sets, and FLAG_DONE is
-// established BEFORE guide_done is delivered, in the one write.
-// A failed save rolls all three back; the caller restores the
-// ask as a finished bubble so the dismissal can be retried. (The
-// Settings guide's closing mark is its own - the Graphics guide
-// folds the same mark into its last stop's advance, above.)
-static bool PawnGuideMarkClosing() {
-    int prevGuide = g_Pawn.guide;
-    int prevCovered = g_Pawn.covered;
-    PawnGuideWrite(1, 9, false);
-    g_Pawn.guide |= PAWN_GUIDE_FLAG_DONE;
-    g_Pawn.covered |= (1 << 8);
-    if (!SaveSettings()) { g_Pawn.guide = prevGuide; g_Pawn.covered = prevCovered; return false; }
-    return true;
-}
-
-// (guide_done's presentation marker - FLAG_DONE, established
-// before the line is delivered, tut_done's discipline - is set
-// inside PawnGuideMarkClosing above: Wave 2's stage-1 mark
-// carries it in the same checked transaction as the cursor and
-// S8's covered bit, so no separate marker write remains.)
+// (The closing mark - FLAG_DONE established before guide_done
+// is delivered, tut_done's discipline - rides the LAST stop's
+// advance: PawnGuideAdvanceStop folds it into the same checked
+// transaction as the cursor and the stop's covered bit. Until
+// Step 3B that stop was S8 and its ask's dismissal ran a bespoke
+// mark, PawnGuideMarkClosing; the language stop's return line
+// owns the seam now, through the ordinary advance, and the
+// bespoke mark is retired.)
 
 // The completion transaction, per guide: state Naturally
 // Completed, cursor at its past-end, the accident flags cleared
@@ -2587,6 +2654,31 @@ static void PawnGuideFreshStartRuntime(const PawnGuideDef& G, PawnGuideRt& R) {
     R.accidentTried = false; R.potatoOwed = false; R.accidentLineDone = false; // the accident's session bookkeeping belongs to the run that just ended (the Graphics guide's fields; inert on the Settings guide's)
     R.doneSpoken = false;
     R.rowEndArmed = false;
+}
+
+// Step 3B: the language row's flip note. PawnSettingsRowAdjust
+// calls it after the row's checked save lands, with the value
+// the flip came FROM and the one it landed on. It speaks only
+// to the Settings guide standing at its language stop (the same
+// effective-running gate as the Reset stop's press); at any
+// other time a language change is the player's own business and
+// the beat hears nothing. A flip before the ask has presented
+// still counts (the owner's out-of-order rule): the original is
+// captured from the flip's own starting value, the ask still
+// presents and is dismissed, and only then does the sample
+// play.
+static void PawnGuideLanguageFlipped(int prevLang, int newLang) {
+    PawnGuideRt& R = g_GuideRtS;
+    if (PawnGuideState() != 1 || g_Pawn.consent != 1 || !g_Pawn.enabled || PawnGuideCursor() != 9) return;
+    if (!R.langOrigSet) { R.langOrig = prevLang < 0 ? 0 : prevLang; R.langOrigSet = true; }
+    if (R.langStage == 0) {
+        R.langFlipBanked = (newLang != R.langOrig); // a flip back home before the sample un-asks the beat: the player stands where they started, and the ask means nothing until they leave it again
+        R.langHome = !R.langFlipBanked;
+        if (R.langFlipBanked && R.stopDismissed[9]) { R.langStage = 1; R.langSampleOwed = true; }
+    } else if (R.langStage == 1) {
+        R.langHome = (newLang == R.langOrig); // the player returned it themselves: the return line will need no write of its own
+    }
+    // stage 2: the return already landed - a further flip is the player's settled choice, and the beat does not chase it
 }
 
 // The guide's change note: ui.cpp calls it from exactly the
@@ -3173,6 +3265,8 @@ static void PawnGuideServiceFor(const PawnGuideDef& G, PawnGuideRt& R, int nowMs
             // not fit, the instruction STANDS finished and the
             // potato stays owed (and that wait is click-proof -
             // §9.1.2, at PawnClickAt).
+            if (R.show == GSHOW_LANG_SAMPLE && g_Dlg.complete && R.langDwellUntilMs == 0)
+                R.langDwellUntilMs = nowMs + PAWN_LANG_DWELL_MS; // Step 3B: the reading pause starts when the sample finishes typing - observed here, in its presence, like the carry-on holds
             bool carryOn = false;
             if (R.show == GSHOW_POTATO && g_Dlg.complete && R.stopLatched[1]) {
                 // v1.98.5: the asked-for change landed while the
@@ -3275,6 +3369,18 @@ static void PawnGuideServiceFor(const PawnGuideDef& G, PawnGuideRt& R, int nowMs
                         R.askOwed = true;
                         break;
                     }
+                    if (G.isSettings && chapter == 9) {
+                        // Step 3B: dismissing the language stop's
+                        // ask completes nothing - the stop waits
+                        // for its flip. The dismissal is the
+                        // nudge's clock start; a flip banked
+                        // before it (the out-of-order player)
+                        // promotes the beat to the sample at once.
+                        R.stopDismissed[9] = true;
+                        R.langAskDismissedMs = nowMs;
+                        if (R.langStage == 0 && R.langFlipBanked) { R.langStage = 1; R.langSampleOwed = true; }
+                        break;
+                    }
                     if (G.stops[chapter].kind == STOP_TRY || (!G.isSettings && chapter == 1)) {
                         // A TRY stop's dismissal no longer
                         // advances - it marks the line
@@ -3335,21 +3441,63 @@ static void PawnGuideServiceFor(const PawnGuideDef& G, PawnGuideRt& R, int nowMs
                     break;
                 }
                 case GSHOW_ASK: {
-                    // Wave 2 (§5.2.5 stage 1): the mark comes
-                    // FIRST - cursor past-the-end, S8's covered
-                    // bit, FLAG_DONE - in the one checked
-                    // transaction, before guide_done is delivered.
-                    if (!PawnGuideMarkClosing()) { if (!PawnGuideReshowAsGated(G, R, GSHOW_ASK, "walk_guider_ask", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_ASK, "walk_guider_ask", chapter); return; } // a failed save restores the ask finished (or arms its restoration); the next dismissal retries the mark - and neither of S8's lines is ever repeated once the mark stands
-                    // §8.5 step 2's insertion: an owed reaction
-                    // presents ahead of guide_done, the next fresh
-                    // line - the one seam where the closing
-                    // sequence would otherwise always outrun it.
-                    // guide_done is restored finished behind the
-                    // reaction (the presentations' closing branch).
+                    // Step 3B: S8 is no longer the walk's last
+                    // stop - the language stop stands after it.
+                    // The ask's dismissal ADVANCES like any other
+                    // stop's, behind the same checked write; the
+                    // closing mark (FLAG_DONE in the advance, the
+                    // done line at the seam) moved to the language
+                    // stop's return line, the new last word. A
+                    // failed save restores the ask finished (or
+                    // arms its restoration); the next dismissal
+                    // retries the advance - and neither of S8's
+                    // lines is ever repeated once the advance
+                    // stands. (Before Step 3B this case ran the
+                    // closing itself, through PawnGuideMarkClosing;
+                    // the mark's transaction now lives in the last
+                    // stop's advance, where AdvanceStop folds it
+                    // in - the Graphics guide's shape all along.)
+                    if (!PawnGuideAdvanceStop(G, R)) { if (!PawnGuideReshowAsGated(G, R, GSHOW_ASK, "walk_guider_ask", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_ASK, "walk_guider_ask", chapter); return; }
+                    break;
+                }
+                case GSHOW_LANG_SAMPLE: {
+                    // Step 3B: the sample's dismissal runs the
+                    // return - his own flip back, behind the same
+                    // checked save as the player's flip was. A
+                    // dismissal that somehow outran the reading
+                    // pause (the click path is gated; a forced
+                    // seam is not) restores the sample finished
+                    // and retries after the pause. A failed flip
+                    // does the same: nothing about the beat
+                    // advances on an unsaved language.
+                    if (nowMs < R.langDwellUntilMs) { if (!PawnGuideReshowAsGated(G, R, GSHOW_LANG_SAMPLE, "walk_language_sample", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_LANG_SAMPLE, "walk_language_sample", 9); return; }
+                    if (!R.langHome && g_Pawn.lang != R.langOrig) {
+                        int prevLang = g_Pawn.lang;
+                        g_Pawn.lang = R.langOrig;
+                        if (!SaveSettings()) { g_Pawn.lang = prevLang; if (!PawnGuideReshowAsGated(G, R, GSHOW_LANG_SAMPLE, "walk_language_sample", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_LANG_SAMPLE, "walk_language_sample", 9); return; }
+                    }
+                    R.langStage = 2;
+                    if (PawnFamilyPresentationFits(UI_SETTINGS, "walk_language_return", PCHIPS_NONE)
+                        && PawnGuideSpeakAs(R, GSHOW_LANG_RETURN, "walk_language_return", nowMs)) return;
+                    R.langReturnOwed = true; // unfit or refused: the return is owed, and the presentations serve it
+                    break;
+                }
+                case GSHOW_LANG_RETURN: {
+                    // Step 3B: the return's dismissal is the
+                    // walk's closing seam - the last stop's
+                    // advance, which folds FLAG_DONE into its
+                    // checked write (PawnGuideAdvanceStop), then
+                    // the closing sequence exactly as it ran from
+                    // the ask before this stop existed: an owed
+                    // reaction ahead of guide_done, guide_done
+                    // behind it, and the done line's own dismissal
+                    // runs the complaints/recommendation/completion
+                    // chain untouched.
+                    if (!PawnGuideAdvanceStop(G, R)) { if (!PawnGuideReshowAsGated(G, R, GSHOW_LANG_RETURN, "walk_language_return", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_LANG_RETURN, "walk_language_return", 9); return; }
                     if (R.backOwed && PawnFamilyPresentationFits(UI_SETTINGS, "walk_guider_back", PCHIPS_NONE)
                         && PawnGuideSpeakAs(R, GSHOW_BACK, "walk_guider_back", nowMs)) { R.backOwed = false; return; }
                     if (PawnFamilyPresentationFits(UI_SETTINGS, "guide_done", PCHIPS_NONE) && PawnGuideSpeakAs(R, GSHOW_DONE, "guide_done", nowMs)) return;
-                    break; // could not speak (or §6.4.7-unfit): FLAG_DONE stands, and the presentations below restore it finished
+                    break; // could not speak (or unfit): FLAG_DONE stands, and the presentations restore guide_done finished
                 }
                 case GSHOW_BACK: break; // the reaction is a comment (§8.3): its dismissal hands the stage back to the walk exactly where it froze
                 case GSHOW_POTATO: {
@@ -3566,6 +3714,22 @@ static void PawnGuideServiceFor(const PawnGuideDef& G, PawnGuideRt& R, int nowMs
         if (PawnGuideSpeakAs(R, GSHOW_ASK, "walk_guider_ask", nowMs)) R.askOwed = false;
         return;
     }
+    if (G.isSettings && R.langSampleOwed) {
+        // Step 3B: the language stop's sample is owed (the flip
+        // landed and the ask stands dismissed): it retries here,
+        // ahead of the stop presentations, like the ask's own
+        // owed line above
+        if (!PawnFamilyPresentationFits(UI_SETTINGS, "walk_language_sample", PCHIPS_NONE)) return; // unfit, it stays owed
+        if (PawnGuideSpeakAs(R, GSHOW_LANG_SAMPLE, "walk_language_sample", nowMs)) R.langSampleOwed = false;
+        return;
+    }
+    if (G.isSettings && R.langReturnOwed) {
+        // Step 3B: the return is owed (the flip-back landed but
+        // the line could not present at the sample's dismissal)
+        if (!PawnFamilyPresentationFits(UI_SETTINGS, "walk_language_return", PCHIPS_NONE)) return; // unfit, it stays owed
+        if (PawnGuideSpeakAs(R, GSHOW_LANG_RETURN, "walk_language_return", nowMs)) R.langReturnOwed = false;
+        return;
+    }
     if (!G.isSettings && R.potatoOwed) {
         if (!PawnFamilyPresentationFits(UI_GRAPHICS, "guide_potato_chapter", PCHIPS_NONE)) return; // §6.4.7: unfit, it stays owed
         if (PawnGuideSpeakAs(R, GSHOW_POTATO, "guide_potato_chapter", nowMs)) {
@@ -3653,6 +3817,19 @@ static void PawnGuideServiceFor(const PawnGuideDef& G, PawnGuideRt& R, int nowMs
     }
     if ((G.stops[cursor].kind == STOP_TRY || (!G.isSettings && cursor == 1)) && R.stopDismissed[cursor]) return; // shown-and-dismissed for this run - it is not re-presented; the stop waits for its change
     if (G.isSettings && cursor == 8 && R.stopDismissed[8]) return; // guide_offswitch was dismissed: the ask owns the stop now (owed above, or already presented and answered)
+    if (G.isSettings && cursor == 9 && R.langStage == 0 && R.stopDismissed[9] && !R.langFlipBanked && !R.langNudgeDone
+        && R.langAskDismissedMs > 0 && nowMs - R.langAskDismissedMs >= PAWN_LANG_NUDGE_MS) {
+        // Step 3B: the ask was dismissed, no flip came, and the
+        // wait has run long - the one nudge. A comment-class show
+        // (GSHOW_JOKE): its dismissal is inert for the stop, and
+        // it is spent by its presentation, once per stop.
+        const char* nudgeId = g_Pawn.lang == 1 ? "walk_language_nudge_en" : "walk_language_nudge_ar";
+        if (!PawnFamilyPresentationFits(UI_SETTINGS, nudgeId, PCHIPS_NONE)) return; // unfit, it stays owed
+        if (PawnGuideSpeakAs(R, GSHOW_JOKE, nudgeId, nowMs)) R.langNudgeDone = true;
+        return;
+    }
+    if (G.isSettings && cursor == 9 && R.langStage > 0) return; // Step 3B: the beat has moved past its ask - the sample and the return own the stop (served above as owed lines, or already up)
+    if (G.isSettings && cursor == 9 && R.stopDismissed[9]) return; // Step 3B: the ask was dismissed - the stop waits for its flip (the nudge above is its only other voice)
     const PawnStopDef& st = G.stops[cursor];
     if (G.isSettings && cursor == 0 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_BUBBLE)) {
         // the opening joke: the Settings guide's first breath,
@@ -4360,6 +4537,7 @@ void PawnTick(int nowMs) {
         g_Dlg.revealed = g_Dlg.totalChars;
         g_Dlg.complete = true;
         g_LastLineEndMs = nowMs;
+        PawnArmLangDwell(nowMs); // the snap completes the line: the sample's pause arms here too
     }
 
     // the typewriter: elapsed time, advancing by decoded
@@ -4378,6 +4556,7 @@ void PawnTick(int nowMs) {
         if (want >= g_Dlg.totalChars) {
             g_Dlg.complete = true;
             g_LastLineEndMs = nowMs;
+            PawnArmLangDwell(nowMs); // natural completion arms the sample's pause in the same instant
             // natural completion is not an interruption: the
             // final blip is left to finish on its own. Forced
             // stops are for interruption (a click completing the
@@ -4538,7 +4717,8 @@ void PawnResetConsumeAtStartup() {
 }
 
 // ----------------------------- the Settings rows -----------------------------
-// Rows 6..8 of the ten-row page. They are NOT left/right values
+// Rows 6..10 of the Settings page (ui.cpp's SETTINGS_ROWS counts
+// Back after them). They are NOT left/right values
 // through SettingsAdjust: the Guider row is a consent-gated
 // toggle, Reset is a momentary action with a quick confirmation,
 // and the tour row is the tour's home - Start / Resume / End
@@ -4548,6 +4728,14 @@ void PawnResetConsumeAtStartup() {
 // above - PawnTick polices its lifetime, v1.98.2.)
 
 string PawnSettingsRowLabel(int i) {
+    if (i == 10) {
+        // the language row (Arabic chapter, Step 3): a plain value
+        // row in the family - it reads and writes the same
+        // pawnlang the first-launch chips write
+        if (g_Pawn.lang == 1) return "Guider's language: Arabic";
+        if (g_Pawn.lang == 0) return "Guider's language: English";
+        return "Guider's language: not chosen yet";
+    }
     if (i == 6) {
         if (g_Pawn.consent == 1) return string("Guider: ") + (g_Pawn.enabled ? "On" : "Off");
         if (g_Pawn.consent == 2) return "Guider - declined";
@@ -4592,10 +4780,12 @@ const char* PawnSettingsRowDesc(int i) {
     if (i == 6) return "The Guider. When off, he disappears completely - no comments, no tutorial, no appearances - until you turn him back on. His progress and memory are kept.";
     if (i == 8) return "His guided tour of the game: starting a game, your first move, and the keys that matter - M for the music, B for the room, H for a hint. It goes at your pace and resumes where you left it.";
     if (i == 9) return "His guided tour of these very settings: the sounds, the room, the board's clothes - and his own rows at the end. He talks, you drive."; // Separation §4.1 (DRAFT - the owner's copy veto at re-play stands)
+    if (i == 10) return "The language the Guider speaks. Changing it takes effect from his next line - the line on screen finishes in the language it started in.";
     return "";
 }
 
 bool PawnSettingsRowAdjustable(int i) {
+    if (i == 10) return true; // the language row is a plain value row: it predates consent in his flow and gates on nothing (§6B: it must stay usable mid-guide)
     if (i == 6) return g_Pawn.consent == 1; // subordinate to consent: Unasked non-interactive, Declined locked
     if (i == 8) return g_Pawn.consent == 1 && g_Pawn.enabled != 0 && g_Pawn.defer == 1 && g_Pawn.tour == 1 && !PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED); // in progress only: the arrows flip the presented Resume/End choice (§8.8: the tour limb reads EFFECTIVE - not adjustable while suspended, so no End-tour arm can be set across a suspension)
     if (i == 9) return g_Pawn.consent == 1 && g_Pawn.enabled != 0 && PawnGuideState() == 1; // the guide row's arrows flip Resume/End guide the same way
@@ -4603,6 +4793,25 @@ bool PawnSettingsRowAdjustable(int i) {
 }
 
 void PawnSettingsRowAdjust(int i, int dir) {
+    if (i == 10) {
+        // the language toggle, behind the same checked save as
+        // every other Pawn write: a failed save reverts the value
+        // and says so. §6B: the adjust reads and writes NOTHING
+        // of either guide - the active line keeps its captured
+        // language (§6A), the next line speaks the new one, and
+        // the cut-off lock is untouched.
+        if (dir == 0) return;
+        int prev = g_Pawn.lang;
+        g_Pawn.lang = (prev == 0) ? 1 : 0; // from unset, the first press lands on English, the game's default
+        if (!SaveSettings()) {
+            g_Pawn.lang = prev;
+            PawnStatusPost("the language choice could not be saved");
+            return;
+        }
+        PawnStatusDismissIf("the language choice could not be saved");
+        PawnGuideLanguageFlipped(prev, g_Pawn.lang); // Step 3B: the guide's language stop hears a landed flip (and only a landed one)
+        return;
+    }
     if (i == 8) {
         // the tour row's arrows flip which action it presents -
         // Resume or End tour - a presentation choice only: no
@@ -5149,7 +5358,7 @@ static bool PawnFamilyPresent() {
 // their own bubble width, not the Main page's (Stage 2: the
 // Stage 1 draw wrapped family lines at the Main width, which
 // overflowed the narrow family bubble it drew them into).
-static int PawnWrapText(const char* text, float maxW, int h, string out[4]) {
+static int PawnWrapTextLang(const char* text, float maxW, int h, string out[4], bool arabic) {
     int lines = 0;
     string cur;
     const char* p = text;
@@ -5158,7 +5367,14 @@ static int PawnWrapText(const char* text, float maxW, int h, string out[4]) {
     while (i <= all.size()) {
         size_t j = all.find(' ', i);
         string word = all.substr(i, j == string::npos ? string::npos : j - i);
-        if (!cur.empty() && UITextWidthAtHeight((cur + " " + word).c_str(), 14, 0, h) > maxW) {
+        // Arabic (§4.2): the candidate is measured SHAPED - shaping
+        // changes widths (ligatures narrow), so the wrap must judge
+        // the string the bubble will actually draw. The lines the
+        // wrap returns stay LOGICAL; the draw shapes them.
+        string cand = cur.empty() ? word : cur + " " + word;
+        float candW = arabic ? UITextWidthAtHeight(PawnShapeVisual(cand).c_str(), 14, 0, h)
+                             : UITextWidthAtHeight(cand.c_str(), 14, 0, h);
+        if (!cur.empty() && candW > maxW) {
             if (lines < 4) out[lines] = cur;
             lines++; cur = word;
         } else {
@@ -5170,6 +5386,10 @@ static int PawnWrapText(const char* text, float maxW, int h, string out[4]) {
     if (!cur.empty()) { if (lines < 4) out[lines] = cur; lines++; }
     (void)p;
     return lines;
+}
+
+static int PawnWrapText(const char* text, float maxW, int h, string out[4]) {
+    return PawnWrapTextLang(text, maxW, h, out, false);
 }
 
 // The Main layout's wrap, kept as the named entry the suite and
@@ -5186,7 +5406,7 @@ int PawnWrapLine(const char* text, int w, int h, string out[4]) {
 // width is its label's text width + 22s; pills sit 8s apart.
 static int PawnChipDefsFor(int chipSet, const char* labels[2], int ids[2], bool enabled[2]) {
     switch (chipSet) {
-        case PCHIPS_LANGUAGE:   labels[0] = "English";              labels[1] = "Arabic - coming soon"; ids[0] = 0; ids[1] = 1; enabled[0] = true;  enabled[1] = false; return 2;
+        case PCHIPS_LANGUAGE:   labels[0] = "English";              labels[1] = "Arabic";               ids[0] = 0; ids[1] = 1; enabled[0] = true;  enabled[1] = true;  return 2;
         case PCHIPS_DEFER:      labels[0] = "Now";                  labels[1] = "Later";                ids[0] = 4; ids[1] = 5; enabled[0] = true;  enabled[1] = true;  return 2;
         case PCHIPS_CROSSROADS: labels[0] = "Finish the tour first"; labels[1] = "Guide me here";        ids[0] = 8; ids[1] = 9; enabled[0] = true;  enabled[1] = true;  return 2;
         case PCHIPS_OFFER:      labels[0] = "Now";                  labels[1] = "Later";                ids[0] = 6; ids[1] = 7; enabled[0] = true;  enabled[1] = true;  return 2;
@@ -5250,7 +5470,8 @@ static bool PawnFamilyPresentationFits(int homePage, const char* lineId, int chi
     if (!(L.cellX1 > L.cellX0 && L.bubX1 > L.bubX0 && L.bubTextW > 0.0f)) return false; // a collapsed layout fits nothing
     float s = L.s;
     string lines[4];
-    int nLines = PawnWrapText(def->text, L.bubTextW, winH, lines);
+    int gateLang = PawnEffectiveLang();
+    int nLines = PawnWrapTextLang(PawnLineTextFor(def, gateLang), L.bubTextW, winH, lines, gateLang == 1);
     if (nLines > 4) nLines = 4; // the wrap's cap, as the draw applies it
     float span = L.bubX1 - L.bubX0;
     PawnChipFit F = PawnChipFitFor(chipSet, span, s);
@@ -5362,7 +5583,7 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
     int nLines = 0;
     int lineChars[4] = { 0, 0, 0, 0 };
     if (g_Dlg.active) {
-        nLines = PawnWrapText(g_Dlg.line->text, L.bubTextW, winH, lines); // wrapped at THIS layout's width - the family pages' narrower bubble included
+        nLines = PawnWrapTextLang(g_Dlg.text, L.bubTextW, winH, lines, g_Dlg.lang == 1); // wrapped at THIS layout's width - the family pages' narrower bubble included; in Arabic the lines stay logical and are shaped at draw
         if (nLines > 4) nLines = 4;
         for (int i = 0; i < nLines; i++) lineChars[i] = PawnCountChars(lines[i].c_str());
     }
@@ -5386,7 +5607,9 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
     PawnChipFit CF = PawnChipFitFor(chipsStep ? PawnCurrentChipSet() : PCHIPS_NONE, span, s);
     float fitW = 0.0f;
     for (int i = 0; i < nLines; i++) {
-        float lw = UITextWidthAtHeight(lines[i].c_str(), 14, 0, winH);
+        float lw = (g_Dlg.active && g_Dlg.lang == 1)
+            ? UITextWidthAtHeight(PawnShapeVisual(lines[i]).c_str(), 14, 0, winH) // the fitted width is the SHAPED line's, as drawn
+            : UITextWidthAtHeight(lines[i].c_str(), 14, 0, winH);
         if (lw > fitW) fitW = lw;
     }
     if (chipsStep) {
@@ -5474,7 +5697,17 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
         if (take <= 0) continue;
         int bytes = PawnByteLenForChars(lines[i].c_str(), take);
         string part = lines[i].substr(0, (size_t)bytes);
-        UITextDraw(x0 + 12.0f * s, base, 14, 0, 0.94f, 0.93f, 0.88f, 1.0f, part.c_str());
+        if (g_Dlg.lang == 1) {
+            // Arabic: shape the revealed logical prefix (joining is
+            // correct at every reveal step) and draw it right-aligned
+            // - the text's right edge sits at the bubble's right
+            // margin, mirroring the English left margin.
+            string vis = PawnShapeVisual(part);
+            float tw = UITextWidthAtHeight(vis.c_str(), 14, 0, winH);
+            UITextDraw(x1 - 12.0f * s - tw, base, 14, 0, 0.94f, 0.93f, 0.88f, 1.0f, vis.c_str());
+        } else {
+            UITextDraw(x0 + 12.0f * s, base, 14, 0, 0.94f, 0.93f, 0.88f, 1.0f, part.c_str());
+        }
     }
 
     if (chipsStep) {
@@ -5796,7 +6029,17 @@ bool PawnClickAt(float mx, float gy) {
         bool onPawnF = mx >= LF.cellX0 && mx <= LF.cellX1 && gy >= LF.cellY0 && gy <= LF.cellY1;
         if (!onBubbleF && !onPawnF) return false;
         if (showHere && g_Dlg.active) {
+            PawnArmLangDwell(nowF); // a completed sample's pause stands armed before any click branch reads the deadline
             if (!g_Dlg.complete) PawnCompleteLine(nowF);
+            else if (g_GuideRtS.show == GSHOW_LANG_SAMPLE && g_LastTickMs < g_GuideRtS.langDwellUntilMs) { // the deadline and the ticks share one monotonic clock - the deadline may have been written from a completing click's nowF or from a tick's nowMs - and comparing it against the last tick can only hold the sample a little longer, never release it early
+                // Step 3B: the sample's reading pause (the fused
+                // pair's unfit wait is the model): the finished
+                // sample is NOT dismissed or consumed by a click
+                // on the bubble or on him while the pause runs -
+                // the player is reading a new language, and the
+                // pause is the point. The click is still his
+                // region's: consumed, and nothing else happens.
+            }
             else if (g_GuideRtG.show == GSHOW_CHAPTER && g_GuideRtG.showStop == 1
                      && (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_OWED)
                      && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_potato_chapter", PCHIPS_NONE)) {
@@ -5823,7 +6066,8 @@ bool PawnClickAt(float mx, float gy) {
     for (int i = 0; i < g_ChipCount; i++) {
         if (mx >= g_Chips[i].x0 && mx <= g_Chips[i].x1 && gy >= g_Chips[i].y0 && gy <= g_Chips[i].y1) {
             if (g_Chips[i].enabled) {
-                if (g_Chips[i].id == 0) PawnAnswerLanguage(now);
+                if (g_Chips[i].id == 0) PawnAnswerLanguage(0, now);
+                else if (g_Chips[i].id == 1) PawnAnswerLanguage(1, now);
                 else if (g_Chips[i].id == 2) PawnAnswerOptIn(true, now);
                 else if (g_Chips[i].id == 3) PawnAnswerOptIn(false, now);
                 else if (g_Chips[i].id == 4) PawnAnswerDefer(true, now);

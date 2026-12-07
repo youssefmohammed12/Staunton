@@ -47,6 +47,32 @@ int main(int argc, char** argv) {
     // small text is measured through the GLUT bitmap fallback,
     // which aborts without glutInit (the game inits it at boot)
     glutInit(&argc, argv);
+    // The phase-4 uianim audit (ValidateUianimPersistence) round-trips
+    // the real loader on a pawn-less test file inside its temp dir.
+    // That load's post-parse normalization must never reach the live
+    // Pawn state: the record below is exactly the shape the legacy
+    // migration rewrites (a Settings guide in progress at its last
+    // stop, its covered record standing, a Graphics record standing),
+    // and every field must come through the audit untouched. This
+    // block must stay the suite's ONLY call to the audit - it runs
+    // once per process by design.
+    {
+        PawnStateRef() = PawnState();
+        PawnState& P = PawnStateRef();
+        P.consent = 1; P.enabled = 1; P.defer = 1; P.lang = 0;
+        P.tour = 3; P.beat = 2053; P.guide = 101; // the Settings guide: state 1, cursor 9, the offer answered
+        P.stats = 20261206; P.covered = 731; P.guideacc = 2;
+        P.guidegfx = 13; P.coveredgfx = 21; // the Graphics guide: state 1, cursor 3
+        PawnState before = P;
+        ValidateUianimPersistence();
+        const PawnState& A = PawnStateRef();
+        Check(A.consent == before.consent && A.enabled == before.enabled && A.defer == before.defer && A.lang == before.lang
+           && A.tour == before.tour && A.beat == before.beat && A.resetArmed == before.resetArmed && A.guide == before.guide
+           && A.stats == before.stats && A.covered == before.covered && A.guideacc == before.guideacc
+           && A.guidegfx == before.guidegfx && A.coveredgfx == before.coveredgfx,
+           "phase4 audit: the uianim persistence check leaves the Pawn state exactly as it found it");
+        PawnStateRef() = PawnState();
+    }
     ShellLayout L = ComputeShellLayout(700, 700, 0);
     float splitY = L.musNameBase - 10 * L.s;      // the band boundary the hit test uses
     float capMidY = (L.musBot + splitY) / 2;      // the middle of the caption row

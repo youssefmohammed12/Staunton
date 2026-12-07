@@ -529,6 +529,7 @@ float PawnDuckGain(); // the music duck envelope's current gain (1 = no duck); a
 const char* PawnLineText(const char* id); // the English table lookup; nullptr for an unknown id (a missing line never crashes)
 int PawnLineCount(); // table size, for the suite's every-line-resolves check
 const char* PawnLineIdAt(int i);
+const char* PawnLineArAt(int i); // the Arabic table entry by index (Step 4: every line carries one)
 // PawnRequestReset outcomes: which stage failed matters,
 // because "nothing was changed" is true of only one of them.
 enum {

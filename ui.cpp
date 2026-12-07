@@ -870,7 +870,7 @@ void PauseActivate() {
     glutPostRedisplay();
 }
 
-const int SETTINGS_ROWS = 11; // the six player rows, the four Guider rows (6..9), and Back
+const int SETTINGS_ROWS = 12; // the six player rows, the five Guider rows (6..10 - the language row joined in the Arabic chapter, Step 3), and Back
 
 string SettingsRowLabel(int i) {
     char buf[64];
@@ -881,8 +881,8 @@ string SettingsRowLabel(int i) {
         case 3: return string("Scene: ") + SCENES[settings.scene].name;
         case 4: return string("Board theme: ") + THEMES[themeIndex].name;
         case 5: return string("UI animations: ") + (settings.uianim ? "On" : "Off");
-        case 6: case 7: case 8: case 9: return PawnSettingsRowLabel(i); // the Guider rows are the Pawn's own (pawn.cpp)
-        case 10: return "Back";
+        case 6: case 7: case 8: case 9: case 10: return PawnSettingsRowLabel(i); // the Guider rows are the Pawn's own (pawn.cpp)
+        case 11: return "Back";
     }
     return "";
 }
@@ -893,7 +893,11 @@ void SettingsAdjust(int dir) {
     // only), the tour row's arrows only flip its presented
     // Resume/End choice - none of them pass through the value
     // path below
-    if (settingsSel >= 6 && settingsSel <= 9) {
+    if (settingsSel >= 6 && settingsSel <= 10) {
+        if (settingsSel == 10 && PawnSettingsRowAdjustable(10)) {
+            arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
+            PawnSettingsRowAdjust(10, dir);
+        }
         if (settingsSel == 6 && PawnSettingsRowAdjustable(6)) {
             arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
             PawnSettingsRowAdjust(6, dir);
@@ -1365,7 +1369,7 @@ static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
     // single column: Settings always; Graphics below the breakpoint
     L.textSize = 19;
     L.bandOff = 0.32f * L.textSize * s;
-    float maxPitch = kind == 0 ? 34 * s : 30 * s;
+    float maxPitch = kind == 0 ? 32 * s : 30 * s; // Settings: 32s since the language row joined (Arabic chapter, Step 3) - at 34s twelve rows pushed the reserved description band into the footer (the T7 contract)
     float p = (firstRow - regionBottom) / (L.rows - 0.5f);
     float minPitch = 20 * s;
     L.pitch = p < minPitch ? minPitch : p > maxPitch ? maxPitch : p;
@@ -1864,14 +1868,24 @@ static ControlsLayout ComputeControlsLayout(int w, int h) {
 // temp directory so the player's settings.txt is never
 // touched: a file without uianim= keeps the default On, and
 // both On and Off survive a save/load round trip. State
-// audit: the settings struct and the working directory are
-// saved and restored, and the temp files are removed - this
-// check writes only inside its own temp dir.
+// audit: the settings struct, the Pawn state and the working
+// directory are saved and restored, and the temp files are
+// removed - this check writes only inside its own temp dir.
+// The Pawn state rides along because LoadSettings is not a
+// pure settings read: its post-parse normalization runs
+// against the live Pawn state, and this check's test file
+// carries no pawn keys and no schema marker, so the legacy
+// migrations would rewrite a real guide record (an
+// in-progress guide back to its first stop, its covered
+// record wiped) and the damage would persist at the next
+// ordinary save. The snapshot below is the whole defence:
+// nothing this check loads or saves may outlive it.
 static void ValidateUianimPersistence() {
     static bool done = false;
     if (done) return;
     done = true;
     Settings savedSettings = settings;
+    PawnState savedPawn = PawnStateRef();
     const char* fail = NULL;
     char cwd[1024];
     if (!P4_GETCWD(cwd, sizeof(cwd))) { printf("[phase4-persist] uianim persistence FAIL: could not read the working directory\n"); fflush(stdout); return; }
@@ -1932,6 +1946,7 @@ static void ValidateUianimPersistence() {
     // preserved and the failure above stands
     if (dirCreated && backOk && P4_RMDIR(dir) != 0 && !fail) fail = "could not remove the temp directory";
     settings = savedSettings;
+    PawnStateRef() = savedPawn; // the check's loads ran the post-parse normalization against the live state - none of it stands
     printf("[phase4-persist] uianim persistence %s%s\n", fail ? "FAIL: " : "OK", fail ? fail : "");
     fflush(stdout);
 }
@@ -1952,13 +1967,13 @@ static void ValidatePhase4() {
     {
         bool savedAnim = settings.uianim;
         char sfail[160] = "";
-        if (SETTINGS_ROWS != 11) snprintf(sfail, sizeof(sfail), "SETTINGS_ROWS is %d, expected 11", SETTINGS_ROWS);
+        if (SETTINGS_ROWS != 12) snprintf(sfail, sizeof(sfail), "SETTINGS_ROWS is %d, expected 12", SETTINGS_ROWS);
         settings.uianim = true;
         if (!sfail[0] && SettingsRowLabel(5) != "UI animations: On") snprintf(sfail, sizeof(sfail), "row 5 reads '%s' with animations on", SettingsRowLabel(5).c_str());
         settings.uianim = false;
         if (!sfail[0] && SettingsRowLabel(5) != "UI animations: Off") snprintf(sfail, sizeof(sfail), "row 5 reads '%s' with animations off", SettingsRowLabel(5).c_str());
-        if (!sfail[0] && SettingsRowLabel(10) != "Back") snprintf(sfail, sizeof(sfail), "row 10 is '%s', expected Back", SettingsRowLabel(10).c_str());
-        for (int r = 6; r <= 9 && !sfail[0]; r++)
+        if (!sfail[0] && SettingsRowLabel(11) != "Back") snprintf(sfail, sizeof(sfail), "row 11 is '%s', expected Back", SettingsRowLabel(11).c_str());
+        for (int r = 6; r <= 10 && !sfail[0]; r++)
             if (SettingsRowLabel(r).empty()) snprintf(sfail, sizeof(sfail), "Guider row %d has no label", r);
         if (!sfail[0]) { // every Guider-row description must fit its two-line help area at the reference size
             // v1.98.3: wrapped at the PLATE's width, as DrawSettings
@@ -1967,7 +1982,7 @@ static void ValidatePhase4() {
             // spilling past the plate (the owner's screenshot)
             SettingsLayout L7 = ComputeSettingsLayout(700, 700, 0);
             float plateW7 = (L7.rowHitX1[0] + 24.0f * L7.s) - (L7.rowHitX0[0] - 24.0f * L7.s);
-            for (int r = 6; r <= 9 && !sfail[0]; r++) {
+            for (int r = 6; r <= 10 && !sfail[0]; r++) {
                 string dlines[2];
                 int dn = WrapDescLines(PawnSettingsRowDesc(r), (int)plateW7, 700, dlines);
                 if (dn > 2) snprintf(sfail, sizeof(sfail), "the row %d description wraps to %d lines at the plate width", r, dn);
@@ -2319,6 +2334,7 @@ void SettingsActivate() {
     else if (settingsSel == 6) { if (PawnSettingsRowAdjustable(6)) PawnSettingsRowAdjust(6, 1); glutPostRedisplay(); }
     else if (settingsSel == 8) PawnSettingsRowActivate(8); // the tour row: Start / Resume / End tour / Replay (each state-gated inside pawn.cpp)
     else if (settingsSel == 9) PawnSettingsRowActivate(9); // the guide row: Start / Resume / End guide / Replay (each state-gated inside pawn.cpp)
+    else if (settingsSel == 10) { if (PawnSettingsRowAdjustable(10)) PawnSettingsRowAdjust(10, 1); glutPostRedisplay(); } // the language row: Enter toggles, like the Guider toggle
     else SettingsAdjust(1);
 }
 
@@ -3020,7 +3036,7 @@ void DrawSettings() {
         string label, value;
         SplitRowLabel(SettingsRowLabel(i), label, value);
         bool adjustable = i < SETTINGS_ROWS - 1;
-        if (i >= 6 && i <= 9) adjustable = PawnSettingsRowAdjustable(i); // the Guider rows draw as values only when they truly adjust
+        if (i >= 6 && i <= 10) adjustable = PawnSettingsRowAdjustable(i); // the Guider rows draw as values only when they truly adjust
         DrawPageRow(L, label, value, adjustable, i == settingsSel, i);
     }
     DrawPawnAnchorMarkers(L, UI_SETTINGS, SETTINGS_ROWS); // §5.2 Use 1: after the row loop, the pending chapter's rows wear the anchor marker
@@ -3031,7 +3047,7 @@ void DrawSettings() {
       // span drawn above), not the window's - at the window's
       // width the long tour description fit the window and
       // spilled past the plate on both sides
-        const char* desc = (settingsSel >= 6 && settingsSel <= 9) ? PawnSettingsRowDesc(settingsSel) : "";
+        const char* desc = (settingsSel >= 6 && settingsSel <= 10) ? PawnSettingsRowDesc(settingsSel) : "";
         if (desc[0]) {
             string lines[2];
             float plateW = (L.rowHitX1[0] + 24 * L.s) - (L.rowHitX0[0] - 24 * L.s);
