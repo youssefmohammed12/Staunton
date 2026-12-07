@@ -563,6 +563,16 @@ bool TryInitBitmap(const unsigned char* ttfData[kWeights], const unsigned char* 
 // the bitmap path, and SDF serves display sizes. Measure and
 // draw both consult this one predicate, so they cannot disagree.
 const float kSmallTextBitmapMaxEff = 24.0f;
+
+// Arabic size compensation (owner's re-play finding, 7 Dec):
+// Cairo's letterforms sit visibly smaller than Manrope's at
+// the same nominal size - at dialogue size the Arabic was
+// hard to read across the room. Arabic glyphs are therefore
+// drawn and measured at this multiple of the Latin size, in
+// both backends, so width and layout math stay honest: a
+// string's measured advance is exactly what its draw emits.
+const float kArabicScale = 1.3f;
+
 bool SmallTextBitmap(float effSize) {
     return g_backend == UI_TEXT_SDF && g_bitmapReady && effSize <= kSmallTextBitmapMaxEff;
 }
@@ -604,7 +614,7 @@ float StringAdvance(const FontFace& face, int weight, const char* text, float ef
             // not cover falls through to the '?' replacement below.
             if (g_arabicSdf && IsArabicCp(raw)) {
                 auto it = face.sdfAr.find(raw);
-                if (it != face.sdfAr.end()) { total += it->second.adv * us; prevCp = 0; continue; }
+                if (it != face.sdfAr.end()) { total += it->second.adv * us * kArabicScale; prevCp = 0; continue; }
             }
             int cp = MapChar(raw);
             if (prevCp) total += Kern48(face, prevCp, cp) * us;
@@ -620,7 +630,7 @@ float StringAdvance(const FontFace& face, int weight, const char* text, float ef
             int raw = NextChar(p);
             if (g_arabicBmp && IsArabicCp(raw)) {
                 auto it = face.bakedAr[s].find(raw);
-                if (it != face.bakedAr[s].end()) { total += it->second.xadvance * bs; prevCp = 0; continue; }
+                if (it != face.bakedAr[s].end()) { total += it->second.xadvance * bs * kArabicScale; prevCp = 0; continue; }
             }
             int cp = MapChar(raw);
             if (prevCp) total += Kern48(face, prevCp, cp) * (effSize / kSdfHeight);
@@ -896,15 +906,16 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
                 glp = &face.sdf[cp];
             }
             const SdfGlyph& gl = *glp;
+            float gs = ar ? us * kArabicScale : us; // Arabic draws at the compensated size, anchored on the same baseline
             if (gl.w > 0 && gl.h > 0) {
-                float x0 = penX + gl.xoff * us, x1 = x0 + gl.w * us;
-                float yT = baselineY - gl.yoff * us, yB = yT - gl.h * us;
+                float x0 = penX + gl.xoff * gs, x1 = x0 + gl.w * gs;
+                float yT = baselineY - gl.yoff * gs, yB = yT - gl.h * gs;
                 glTexCoord2f(gl.u0, gl.v0); glVertex2f(x0, yT);
                 glTexCoord2f(gl.u1, gl.v0); glVertex2f(x1, yT);
                 glTexCoord2f(gl.u1, gl.v1); glVertex2f(x1, yB);
                 glTexCoord2f(gl.u0, gl.v1); glVertex2f(x0, yB);
             }
-            penX += gl.adv * us;
+            penX += gl.adv * gs;
             prevCp = ar ? 0 : cp;
         }
         glEnd();
@@ -957,15 +968,16 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
                 glBegin(GL_QUADS);
                 curTex = needTex;
             }
-            float x0 = penX + c.xoff * bs, x1 = x0 + (c.x1 - c.x0) * bs;
-            float yT = baselineY - c.yoff * bs, yB = yT - (c.y1 - c.y0) * bs;
+            float gs = ar ? bs * kArabicScale : bs; // Arabic at the compensated size, as in the SDF path
+            float x0 = penX + c.xoff * gs, x1 = x0 + (c.x1 - c.x0) * gs;
+            float yT = baselineY - c.yoff * gs, yB = yT - (c.y1 - c.y0) * gs;
             float u0 = c.x0 / (float)kAtlasSize, u1 = c.x1 / (float)kAtlasSize;
             float v0 = c.y0 / (float)kAtlasSize, v1 = c.y1 / (float)kAtlasSize;
             glTexCoord2f(u0, v0); glVertex2f(x0, yT);
             glTexCoord2f(u1, v0); glVertex2f(x1, yT);
             glTexCoord2f(u1, v1); glVertex2f(x1, yB);
             glTexCoord2f(u0, v1); glVertex2f(x0, yB);
-            penX += c.xadvance * bs;
+            penX += c.xadvance * gs;
         }
         glEnd();
         glBindTexture(GL_TEXTURE_2D, (GLuint)prevBinding);
