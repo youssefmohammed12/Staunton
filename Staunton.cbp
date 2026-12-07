@@ -33,6 +33,9 @@
 			<Add option="-Wall" />
 			<Add option="-std=c++17" />
 			<Add option="-pthread" />
+			<Add option="-DSB_CONFIG_UNITY" />
+			<Add directory="sheenbidi/Headers" />
+			<Add directory="sheenbidi/Source" />
 		</Compiler>
 		<Linker>
 			<Add option="-pthread" />
@@ -50,6 +53,7 @@
 		<Unit filename="ui.cpp" />
 		<Unit filename="ui_text.cpp" />
 		<Unit filename="pawn.cpp" />
+		<Unit filename="sheenbidi/Source/SheenBidi.c" />
 		<Extensions />
 	</Project>
 </CodeBlocks_project_file>
