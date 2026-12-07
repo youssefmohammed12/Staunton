@@ -571,7 +571,7 @@ const float kSmallTextBitmapMaxEff = 24.0f;
 // drawn and measured at this multiple of the Latin size, in
 // both backends, so width and layout math stay honest: a
 // string's measured advance is exactly what its draw emits.
-const float kArabicScale = 1.3f;
+const float kArabicScale = 1.4f;
 
 bool SmallTextBitmap(float effSize) {
     return g_backend == UI_TEXT_SDF && g_bitmapReady && effSize <= kSmallTextBitmapMaxEff;
