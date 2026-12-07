@@ -292,6 +292,12 @@ static const char* PawnLineTextFor(const PawnLineDef* def, int lang) {
     if (!def) return nullptr;
     return (lang == 1 && def->ar) ? def->ar : def->text;
 }
+// The pipeline, exported for the UI's row draws (full-game
+// Arabic, Step 1): ui.cpp shapes the strings it draws from the
+// UI string table through this same function, so a menu row and
+// a dialogue line can never render Arabic two different ways.
+string PawnShapeVisualShared(const string& logical) { return PawnShapeVisual(logical); }
+
 // The one place that decides which language NEW lines start in
 // (§6A: a line already speaking keeps its own language to its
 // end - the dialogue runtime snapshots this at speak time).
@@ -4728,50 +4734,58 @@ void PawnResetConsumeAtStartup() {
 // above - PawnTick polices its lifetime, v1.98.2.)
 
 string PawnSettingsRowLabel(int i) {
+    // (full-game Arabic, Step 1: label and value route through
+    // the UI string table like every other row - the composed
+    // string is in the committed language; the payloads are the
+    // frozen Step 0 census SET-07..10 / LANG-02)
     if (i == 10) {
         // the language row (Arabic chapter, Step 3): a plain value
         // row in the family - it reads and writes the same
-        // pawnlang the first-launch chips write
-        if (g_Pawn.lang == 1) return "Guider's language: Arabic";
-        if (g_Pawn.lang == 0) return "Guider's language: English";
-        return "Guider's language: not chosen yet";
+        // pawnlang the first-launch chips write. Its EN name stays
+        // "Guider's language" until the expansion's Step 3 rename;
+        // the census pairs it with the Arabic label from that
+        // rename (LANG-02).
+        return string(UiString(UIS_LBL_LANGUAGE_ROW)) + ": " +
+               UiString(g_Pawn.lang == 1 ? UIS_VAL_ARABIC : g_Pawn.lang == 0 ? UIS_VAL_ENGLISH : UIS_VAL_NOT_CHOSEN);
     }
     if (i == 6) {
-        if (g_Pawn.consent == 1) return string("Guider: ") + (g_Pawn.enabled ? "On" : "Off");
-        if (g_Pawn.consent == 2) return "Guider - declined";
-        return "Guider - not set up yet";
+        if (g_Pawn.consent == 1) return string(UiString(UIS_LBL_GUIDER)) + ": " + (g_Pawn.enabled ? UiString(UIS_VAL_ON_M) : UiString(UIS_VAL_OFF_M));
+        if (g_Pawn.consent == 2) return UiString(UIS_GUIDER_DECLINED);
+        return UiString(UIS_GUIDER_NOT_SETUP);
     }
     if (i == 7) {
-        if (g_LastTickMs < g_ResetConfirmUntilMs) return "Reset the Guider - press again to confirm";
-        return "Reset the Guider";
+        if (g_LastTickMs < g_ResetConfirmUntilMs) return UiString(UIS_RESET_CONFIRM);
+        return UiString(UIS_LBL_RESET_GUIDER);
     }
     if (i == 8) {
-        if (g_Pawn.consent == 0) return "Guider's tour: not set up yet";
-        if (g_Pawn.consent == 2) return "Guider's tour: declined";
-        if (!g_Pawn.enabled) return "Guider's tour: he is switched off";
-        if (g_Pawn.defer == 0) return "Guider's tour: answer him at the Main menu";
-        if (g_Pawn.tour == 0 || g_Pawn.tour == 3) return "Guider's tour: Start"; // Not started, or Ended: a fresh run is what the row offers (Phase 3 - Ended no longer borrows Completed's Replay)
+        const string tour = string(UiString(UIS_LBL_TOUR)) + ": ";
+        if (g_Pawn.consent == 0) return tour + UiString(UIS_VAL_NOT_SETUP);
+        if (g_Pawn.consent == 2) return tour + UiString(UIS_VAL_DECLINED_F);
+        if (!g_Pawn.enabled) return tour + UiString(UIS_VAL_SWITCHED_OFF);
+        if (g_Pawn.defer == 0) return tour + UiString(UIS_VAL_TOUR_ANSWER_MAIN);
+        if (g_Pawn.tour == 0 || g_Pawn.tour == 3) return tour + UiString(UIS_VAL_START); // Not started, or Ended: a fresh run is what the row offers (Phase 3 - Ended no longer borrows Completed's Replay)
         if (g_Pawn.tour == 1) {
-            if (PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED)) return "Guider's tour: Paused for the guide"; // §8.8: the label READS THE RAW record, with the suspended arm outranking every In-progress arm while SUSPENDED stands (§5.3.2.5)
-            if (g_TourRowEndArmed) return "Guider's tour: End tour"; // the armed action outranks the state word: the label must name what Activate will do (ChatGPT's v1.93.3 catch - at beat 0 the old order still showed Start while End was armed)
-            if (PawnBeatCursor() == 0) return "Guider's tour: Start"; // armed but not yet begun: nothing exists to resume (owner's catch, 2 Dec - the row called it Resume from the first second)
-            return "Guider's tour: Resume";
+            if (PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED)) return tour + UiString(UIS_VAL_TOUR_PAUSED_GUIDE); // §8.8: the label READS THE RAW record, with the suspended arm outranking every In-progress arm while SUSPENDED stands (§5.3.2.5)
+            if (g_TourRowEndArmed) return tour + UiString(UIS_VAL_END_TOUR); // the armed action outranks the state word: the label must name what Activate will do (ChatGPT's v1.93.3 catch - at beat 0 the old order still showed Start while End was armed)
+            if (PawnBeatCursor() == 0) return tour + UiString(UIS_VAL_START); // armed but not yet begun: nothing exists to resume (owner's catch, 2 Dec - the row called it Resume from the first second)
+            return tour + UiString(UIS_PAUSE_RESUME);
         }
-        return "Guider's tour: Completed - Replay";
+        return tour + UiString(UIS_VAL_TOUR_COMPLETED_REPLAY);
     }
     if (i == 9) {
-        if (g_Pawn.consent == 0) return "Guider's guide: not set up yet";
-        if (g_Pawn.consent == 2) return "Guider's guide: declined";
-        if (!g_Pawn.enabled) return "Guider's guide: he is switched off";
-        if (PawnGuideOffer() == 0) return "Guider's guide: he will ask you here";
+        const string guide = string(UiString(UIS_LBL_GUIDE)) + ": ";
+        if (g_Pawn.consent == 0) return guide + UiString(UIS_VAL_NOT_SETUP);
+        if (g_Pawn.consent == 2) return guide + UiString(UIS_VAL_DECLINED_M);
+        if (!g_Pawn.enabled) return guide + UiString(UIS_VAL_SWITCHED_OFF);
+        if (PawnGuideOffer() == 0) return guide + UiString(UIS_VAL_GUIDE_ASK_HERE);
         int gs = PawnGuideState();
         if (gs == 1) {
-            if (g_GuideRtS.rowEndArmed) return "Guider's guide: End guide";
-            if (PawnGuideCursor() == 0) return "Guider's guide: Start";
-            return "Guider's guide: Resume";
+            if (g_GuideRtS.rowEndArmed) return guide + UiString(UIS_VAL_END_GUIDE);
+            if (PawnGuideCursor() == 0) return guide + UiString(UIS_VAL_START);
+            return guide + UiString(UIS_PAUSE_RESUME);
         }
-        if (gs == 2) return "Guider's guide: Completed - Replay";
-        return "Guider's guide: Start"; // Not started (offer answered), or Ended: a fresh run
+        if (gs == 2) return guide + UiString(UIS_VAL_GUIDE_COMPLETED_REPLAY);
+        return guide + UiString(UIS_VAL_START); // Not started (offer answered), or Ended: a fresh run
     }
     return "";
 }
@@ -5049,18 +5063,21 @@ void PawnSettingsRowActivate(int i) {
 // from here with a pointer across the pages instead of a question
 // that could be answered in place.
 string PawnGraphicsRowLabel() {
-    if (g_Pawn.consent == 0) return "Guider's guide: not set up yet";
-    if (g_Pawn.consent == 2) return "Guider's guide: declined";
-    if (!g_Pawn.enabled) return "Guider's guide: he is switched off";
-    if (PawnGuideOffer() == 0) return "Guider's guide: he has a question for you on Settings first";
+    // (full-game Arabic, Step 1: routed through the UI string
+    // table like the Settings guide row - census GFX-19)
+    const string guide = string(UiString(UIS_LBL_GUIDE)) + ": ";
+    if (g_Pawn.consent == 0) return guide + UiString(UIS_VAL_NOT_SETUP);
+    if (g_Pawn.consent == 2) return guide + UiString(UIS_VAL_DECLINED_M);
+    if (!g_Pawn.enabled) return guide + UiString(UIS_VAL_SWITCHED_OFF);
+    if (PawnGuideOffer() == 0) return guide + UiString(UIS_VAL_GUIDE_ASK_SETTINGS);
     int gs = PawnGuideGfxState();
     if (gs == 1) {
-        if (g_GuideRtG.rowEndArmed) return "Guider's guide: End guide";
-        if (PawnGuideGfxCursor() == 0) return "Guider's guide: Start";
-        return "Guider's guide: Resume";
+        if (g_GuideRtG.rowEndArmed) return guide + UiString(UIS_VAL_END_GUIDE);
+        if (PawnGuideGfxCursor() == 0) return guide + UiString(UIS_VAL_START);
+        return guide + UiString(UIS_PAUSE_RESUME);
     }
-    if (gs == 2) return "Guider's guide: Completed - Replay";
-    return "Guider's guide: Start"; // Not started (offer answered), or Ended: a fresh run
+    if (gs == 2) return guide + UiString(UIS_VAL_GUIDE_COMPLETED_REPLAY);
+    return guide + UiString(UIS_VAL_START); // Not started (offer answered), or Ended: a fresh run
 }
 
 const char* PawnGraphicsRowDesc() {

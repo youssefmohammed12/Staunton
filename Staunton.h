@@ -559,6 +559,7 @@ bool PawnGraphicsRowAdjustable(); // the arrows flip Resume/End only while the G
 void PawnGraphicsRowAdjust(int dir); // flip the presented Resume/End choice (a presentation choice only - nothing is saved)
 void PawnGraphicsRowActivate(); // Start / Resume / End guide / Replay, each behind its checked save
 bool PawnGuideLockedLeave(int page); // v1.98.5: true while the page's guide is explaining - its Back/Esc is refused and answered on the page (the cut-off lock)
+string PawnShapeVisualShared(const string& logical); // the dialogue shaping pipeline (arabic_pipeline.h), exported for the UI's row draws (full-game Arabic, Step 1): logical-order text in, visual-order text out; the string table always stores logical order, shaped strings exist only as this function's return value
 // the Pawn's layout: pure geometry in the codebase's layout
 // idiom (draw, hit tests and the validator consume the same
 // record). Coordinates are overlay pixels, y up from the bottom.
@@ -849,6 +850,141 @@ void UITextDrawCentered(float cx, float baselineY, float sizePx, int weight, flo
 float UITextWidth(const char* text, float sizePx, int weight);
 float UITextWidthAtHeight(const char* text, float sizePx, int weight, int h); // measure as if the window were h px tall
 int NextChar(const char*& p); // decode one UTF-8 character and advance (ui_text.cpp); consumers measure and draw through this one iterator so they cannot drift
+// ---------------- the UI string table (ui_text.cpp) ----------------
+// Full-game Arabic, Step 1: every player-facing UI string lives in
+// one {EN, AR} table in ui_text (the module ui.cpp and pawn.cpp
+// already share), fetched by UiString. Payloads are the frozen
+// Step 0 census (313 entries) - logical order, always; shaping and
+// bidi happen in the draw stack, never in the table. The committed
+// language is the Pawn's persisted selector (pawnlang) and nothing
+// else: UiCommittedLang is the ONE accessor the whole game reads,
+// and there is no second UI-language state. Entries marked
+// "data" are in the table ahead of their wiring step (the brief's
+// Step 2); the row labels and values are wired in Step 1.
+// Census IDs from the Step 0 report are noted per group.
+enum UiStrId {
+    // Main menu rows (MENU-01..06)
+    UIS_MENU_NEW_GAME = 0, UIS_MENU_LOAD_PGN, UIS_MENU_SETTINGS, UIS_MENU_GRAPHICS,
+    UIS_MENU_CONTROLS, UIS_MENU_QUIT,
+    // New Game page rows (NG-01..08)
+    UIS_NG_PLAY_AI, UIS_NG_TWO_PLAYERS, UIS_NG_DIFFICULTY, UIS_NG_PLAY_AS,
+    UIS_NG_TIME_CONTROL, UIS_NG_THEME, UIS_NG_SCENE, UIS_BACK,
+    // shared plain values (NG-03/04, HUD names)
+    UIS_VAL_EASY, UIS_VAL_MEDIUM, UIS_VAL_HARD, UIS_VAL_WHITE, UIS_VAL_BLACK,
+    UIS_VAL_NO_CLOCK,
+    // Pause rows (PAUSE-01..07; Settings/Graphics/Controls/Quit reuse the menu entries)
+    UIS_PAUSE_RESUME, UIS_PAUSE_RESTART, UIS_PAUSE_MAIN_MENU,
+    // Settings rows (SET-01..12)
+    UIS_LBL_MUSIC_VOLUME, UIS_LBL_EFFECTS_VOLUME, UIS_LBL_CAMERA_SPEED,
+    UIS_VAL_SLOW, UIS_VAL_NORMAL, UIS_VAL_FAST,
+    UIS_LBL_BOARD_THEME, UIS_LBL_UI_ANIMATIONS,
+    UIS_VAL_ON_F, UIS_VAL_OFF_F, UIS_VAL_ON_M, UIS_VAL_OFF_M,
+    UIS_LBL_GUIDER, UIS_GUIDER_DECLINED, UIS_GUIDER_NOT_SETUP,
+    UIS_LBL_RESET_GUIDER, UIS_RESET_CONFIRM,
+    UIS_LBL_TOUR, UIS_VAL_NOT_SETUP, UIS_VAL_DECLINED_F, UIS_VAL_DECLINED_M,
+    UIS_VAL_SWITCHED_OFF, UIS_VAL_TOUR_ANSWER_MAIN, UIS_VAL_START,
+    UIS_VAL_TOUR_PAUSED_GUIDE, UIS_VAL_END_TOUR, UIS_VAL_TOUR_COMPLETED_REPLAY,
+    UIS_LBL_GUIDE, UIS_VAL_GUIDE_ASK_HERE, UIS_VAL_END_GUIDE, UIS_VAL_GUIDE_COMPLETED_REPLAY,
+    UIS_LBL_LANGUAGE_ROW, UIS_VAL_ENGLISH, UIS_VAL_ARABIC, UIS_VAL_NOT_CHOSEN,
+    // Graphics rows (GFX-01..20)
+    UIS_LBL_PRESET, UIS_VAL_RECOMMENDED, UIS_VAL_TIER_LOW, UIS_VAL_TIER_HIGH,
+    UIS_VAL_TIER_VERY_HIGH, UIS_VAL_CUSTOM,
+    UIS_LBL_PIECE_SHADOWS, UIS_VAL_BLOB, UIS_VAL_PROJECTED,
+    UIS_LBL_SCENE_SHADOWS, UIS_LBL_SCENE_DETAIL,
+    UIS_VAL_LOW_F, UIS_VAL_MEDIUM_F, UIS_VAL_HIGH_F,
+    UIS_LBL_SHADOW_MAP, UIS_LBL_PIECE_ANIMATION, UIS_LBL_PERF_OVERLAY, UIS_LBL_FULLSCREEN,
+    UIS_LBL_RESOLUTION, UIS_VAL_NATIVE, UIS_VAL_CHECKING, UIS_VAL_CONFIRMING,
+    UIS_LBL_CINEMATIC_CAMERA, UIS_LBL_RENDERER, UIS_VAL_CLASSIC, UIS_VAL_RICH_BETA,
+    UIS_VAL_RICH_UNAVAILABLE,
+    UIS_LBL_TIGHT_CULLING, UIS_LBL_FRAME_RATE, UIS_VAL_UNLIMITED,
+    UIS_LBL_POST_PROCESSING, UIS_VAL_ON_UNAVAILABLE_F,
+    UIS_LBL_HDR_MSAA, UIS_FMT_MSAA_ACTIVE, UIS_SUFFIX_UNAVAILABLE_M, UIS_SUFFIX_INACTIVE,
+    UIS_LBL_FXAA, UIS_VAL_ON_INACTIVE_M,
+    UIS_LBL_ANISO, UIS_SUFFIX_UNAVAILABLE_F, UIS_FMT_ANISO_MAX,
+    UIS_LBL_BOARD_DETAIL, UIS_VAL_GUIDE_ASK_SETTINGS,
+    // ---- data entries (wired in the brief's Step 2) ----
+    // page furniture and titles (§2.6/2.7/2.8)
+    UIS_MENU_SUBTITLE, UIS_MENU_FOOTER_HINT, UIS_NG_TITLE, UIS_NG_SUBTITLE,
+    UIS_PAUSE_TITLE, UIS_SETTINGS_TITLE, UIS_GRAPHICS_TITLE, UIS_CONTROLS_TITLE,
+    UIS_PAGE_FOOTER_CHANGE, UIS_PAGE_FOOTER_BACK, UIS_CONTROLS_FOOTER,
+    // Look cards (CARD-01..07)
+    UIS_CARD_ACTIVE, UIS_CARD_NOT_AVAILABLE, UIS_CARD_CLASSIC_RUNNING,
+    UIS_CARD_RICH_LINE1, UIS_CARD_RICH_LINE2, UIS_CARD_CLASSIC_LINE1, UIS_CARD_CLASSIC_LINE2,
+    // music control (MUS-01..04)
+    UIS_FMT_TRACK, UIS_FMT_MUTED, UIS_MUSIC_AUTO_ON, UIS_MUSIC_AUTO_OFF,
+    // meters (MT-01/02, MT-LV, MT-NT)
+    UIS_METER_VISUAL, UIS_METER_COST,
+    UIS_MLV_NONE, UIS_MLV_MINIMAL, UIS_MLV_LOW, UIS_MLV_MEDIUM, UIS_MLV_HIGH, UIS_MLV_HEAVY,
+    UIS_MNT_NONE, UIS_MNT_NEGLIGIBLE, UIS_MNT_DISPLAY, UIS_MNT_FOLLOWS_SCREEN, UIS_MNT_PIECE_MAP,
+    UIS_MNT_NO_GPU_GAIN, UIS_MNT_LEAST_GPU, UIS_MNT_MORE_GPU, UIS_MNT_MOST_GPU,
+    UIS_MNT_RICH_ONLY, UIS_MNT_RICH_POST_ONLY, UIS_MNT_CLASSIC_RICH, UIS_MNT_BOARD_ONLY,
+    // Settings descriptions (D-SET-06/08/09/10)
+    UIS_D_SET_GUIDER, UIS_D_SET_TOUR, UIS_D_SET_GUIDE, UIS_D_SET_LANGUAGE,
+    // Graphics descriptions (D-GFX-00a..19)
+    UIS_D_GFX_00A, UIS_D_GFX_00B, UIS_D_GFX_00C,
+    UIS_D_GFX_01A, UIS_D_GFX_01B, UIS_D_GFX_01C, UIS_D_GFX_01D,
+    UIS_D_GFX_02A, UIS_D_GFX_02B, UIS_D_GFX_02C,
+    UIS_D_GFX_03A, UIS_D_GFX_03B, UIS_D_GFX_03C, UIS_D_GFX_03D, UIS_D_GFX_03E, UIS_D_GFX_03F,
+    UIS_D_GFX_04A, UIS_D_GFX_04B, UIS_D_GFX_04C, UIS_D_GFX_04D,
+    UIS_D_GFX_05A, UIS_D_GFX_05B,
+    UIS_D_GFX_06A, UIS_D_GFX_06B,
+    UIS_D_GFX_07A, UIS_D_GFX_07B,
+    UIS_D_GFX_08A, UIS_D_GFX_08B, UIS_D_GFX_08C, UIS_D_GFX_08D,
+    UIS_D_GFX_08E, UIS_D_GFX_08F, UIS_D_GFX_08G, UIS_D_GFX_08H,
+    UIS_D_GFX_09A, UIS_D_GFX_09B,
+    UIS_D_GFX_10A, UIS_D_GFX_10B, UIS_D_GFX_10C,
+    UIS_D_GFX_11A, UIS_D_GFX_11B, UIS_D_GFX_11C,
+    UIS_D_GFX_12A, UIS_D_GFX_12B, UIS_D_GFX_12C,
+    UIS_D_GFX_13A, UIS_D_GFX_13B, UIS_D_GFX_13C, UIS_D_GFX_13D,
+    UIS_D_GFX_14A, UIS_D_GFX_14B, UIS_D_GFX_14C, UIS_D_GFX_14D,
+    UIS_D_GFX_14E, UIS_D_GFX_14F, UIS_D_GFX_14G, UIS_D_GFX_14H,
+    UIS_D_GFX_15A, UIS_D_GFX_15B, UIS_D_GFX_15C, UIS_D_GFX_15D, UIS_D_GFX_15E,
+    UIS_D_GFX_16A, UIS_D_GFX_16B, UIS_D_GFX_16C, UIS_D_GFX_16D,
+    UIS_D_GFX_17A, UIS_D_GFX_17B, UIS_D_GFX_17C,
+    UIS_D_GFX_18, UIS_D_GFX_19,
+    // Controls actions (CTL-L1..L10, CTL-R1..R12; key names stay in code)
+    UIS_CTL_L1, UIS_CTL_L2, UIS_CTL_L3, UIS_CTL_L4, UIS_CTL_L5,
+    UIS_CTL_L6, UIS_CTL_L7, UIS_CTL_L8, UIS_CTL_L9, UIS_CTL_L10,
+    UIS_CTL_R1, UIS_CTL_R2, UIS_CTL_R3, UIS_CTL_R4, UIS_CTL_R5, UIS_CTL_R6,
+    UIS_CTL_R7, UIS_CTL_R8, UIS_CTL_R9, UIS_CTL_R10, UIS_CTL_R11, UIS_CTL_R12,
+    // HUD (§2.10)
+    UIS_HUD_YOU, UIS_HUD_WHITE, UIS_HUD_BLACK, UIS_HUD_COMPUTER, UIS_HUD_PROMO,
+    UIS_FMT_HUD_EVAL, UIS_FMT_HUD_MATERIAL, UIS_FMT_HUD_CLOCK_THEME,
+    UIS_HUD_TAB, UIS_HUD_TAB_COLLAPSE,
+    // status lines (§2.11; ST-15/ST-16/ST-41 are count-formatted by the
+    // Step 2 helper per the addendum and are deliberately NOT plain
+    // table text; ST-03 carries one entry per side)
+    UIS_ST_01, UIS_ST_02, UIS_ST_03_W, UIS_ST_03_B, UIS_ST_04, UIS_ST_05,
+    UIS_ST_06, UIS_ST_07, UIS_ST_08, UIS_ST_09, UIS_ST_10, UIS_ST_11,
+    UIS_ST_12, UIS_ST_13, UIS_ST_14, UIS_ST_17, UIS_ST_18, UIS_ST_19,
+    UIS_ST_20, UIS_ST_21, UIS_ST_22, UIS_ST_23, UIS_ST_24, UIS_ST_25,
+    UIS_ST_26, UIS_ST_27, UIS_ST_28, UIS_ST_29, UIS_ST_30, UIS_ST_31,
+    UIS_ST_32, UIS_ST_33, UIS_ST_34, UIS_ST_35, UIS_ST_36, UIS_ST_37,
+    UIS_ST_38, UIS_ST_39, UIS_ST_40,
+    // Pawn status posts (§2.12 + the G2/G3 addendum, POST-01..42)
+    UIS_POST_01, UIS_POST_02, UIS_POST_03, UIS_POST_04, UIS_POST_05, UIS_POST_06,
+    UIS_POST_07, UIS_POST_08, UIS_POST_09, UIS_POST_10, UIS_POST_11, UIS_POST_12,
+    UIS_POST_13, UIS_POST_14, UIS_POST_15, UIS_POST_16, UIS_POST_17, UIS_POST_18,
+    UIS_POST_19, UIS_POST_20, UIS_POST_21, UIS_POST_22, UIS_POST_23, UIS_POST_24,
+    UIS_POST_25, UIS_POST_26, UIS_POST_27, UIS_POST_28, UIS_POST_29, UIS_POST_30,
+    UIS_POST_31, UIS_POST_32, UIS_POST_33, UIS_POST_34, UIS_POST_35, UIS_POST_36,
+    UIS_POST_37, UIS_POST_38, UIS_POST_39, UIS_POST_40, UIS_POST_41, UIS_POST_42,
+    // game-over panel (§2.13; GO-S9 is the status fallback, no entry)
+    UIS_GO_T1, UIS_GO_T2, UIS_GO_T3, UIS_GO_T4,
+    UIS_GO_S1, UIS_GO_S2, UIS_GO_S3, UIS_GO_S4, UIS_GO_S5, UIS_GO_S6, UIS_GO_S7, UIS_GO_S8,
+    UIS_GO_HINT,
+    // resolution overlay + status bodies (§2.14; RES-05 is count-formatted, no entry)
+    UIS_RES_01, UIS_RES_02, UIS_RES_03, UIS_RES_04, UIS_RES_06, UIS_RES_07,
+    UIS_RES_B01, UIS_RES_B02, UIS_RES_B03, UIS_RES_B04, UIS_RES_B05, UIS_RES_B06,
+    UIS_RES_B07, UIS_RES_B08, UIS_RES_B09, UIS_RES_B10, UIS_RES_B11, UIS_RES_B12, UIS_RES_B13,
+    // chips (§2.15)
+    UIS_CHIP_NOW, UIS_CHIP_LATER, UIS_CHIP_YES, UIS_CHIP_NO,
+    UIS_CHIP_FINISH_TOUR, UIS_CHIP_GUIDE_HERE,
+    UIS_COUNT
+};
+int UiCommittedLang(); // the ONE committed language: 1 Arabic, 0 English (the Pawn's persisted selector, read through PawnStateRef - never a second state)
+const char* UiString(UiStrId id); // the id's payload in the committed language, logical order
+const char* UiStringIn(UiStrId id, int lang); // the id's payload in an explicit language (lang 1 = Arabic, anything else English) - validators and tests read through this
 void DrawMenu();
 void DrawControls();
 void DrawSettings();

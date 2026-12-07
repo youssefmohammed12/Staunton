@@ -714,27 +714,36 @@ int& MenuSelRef() { return menuPage == MenuPage::Main ? mainMenuSel : newGameSel
 
 bool MenuRowIsSetting(int i) { return menuPage == MenuPage::NewGame && i >= 2 && i <= 6; }
 
+// The time-control value as a row shows it (full-game Arabic,
+// Step 1): the notations are names and stay; "No clock" is a
+// plain phrase and flips (Step 0 census, NG-05).
+static const char* TcDisplayName(int idx) {
+    return strcmp(TC_LIST[idx].name, "No clock") == 0 ? UiString(UIS_VAL_NO_CLOCK) : TC_LIST[idx].name;
+}
+
 string MenuRowLabel(int i) {
+    // (full-game Arabic, Step 1: every label and value routes
+    // through the UI string table; proper names stay)
     if (menuPage == MenuPage::Main) {
         switch (i) {
-            case 1: return "New Game";
-            case 2: return "Load PGN";
-            case 3: return "Settings";
-            case 4: return "Graphics";
-            case 5: return "Controls";
-            case 6: return "Quit";
+            case 1: return UiString(UIS_MENU_NEW_GAME);
+            case 2: return UiString(UIS_MENU_LOAD_PGN);
+            case 3: return UiString(UIS_MENU_SETTINGS);
+            case 4: return UiString(UIS_MENU_GRAPHICS);
+            case 5: return UiString(UIS_MENU_CONTROLS);
+            case 6: return UiString(UIS_MENU_QUIT);
         }
         return ""; // stop 0 is the Look group - drawn as cards, not a text row
     }
     switch (i) {
-        case 0: return "Play vs AI";
-        case 1: return "Two Players";
-        case 2: return string("Difficulty: ") + (aiLevel == 0 ? "Easy" : aiLevel == 1 ? "Medium" : "Hard");
-        case 3: return string("Play as: ") + (playAsBlack ? "Black" : "White");
-        case 4: return string("Time control: ") + TC_LIST[tcIndex].name;
-        case 5: return string("Theme: ") + THEMES[themeIndex].name;
-        case 6: return string("Scene: ") + SCENES[settings.scene].name;
-        case 7: return "Back";
+        case 0: return UiString(UIS_NG_PLAY_AI);
+        case 1: return UiString(UIS_NG_TWO_PLAYERS);
+        case 2: return string(UiString(UIS_NG_DIFFICULTY)) + ": " + UiString(aiLevel == 0 ? UIS_VAL_EASY : aiLevel == 1 ? UIS_VAL_MEDIUM : UIS_VAL_HARD);
+        case 3: return string(UiString(UIS_NG_PLAY_AS)) + ": " + UiString(playAsBlack ? UIS_VAL_BLACK : UIS_VAL_WHITE);
+        case 4: return string(UiString(UIS_NG_TIME_CONTROL)) + ": " + TcDisplayName(tcIndex);
+        case 5: return string(UiString(UIS_NG_THEME)) + ": " + THEMES[themeIndex].name;
+        case 6: return string(UiString(UIS_NG_SCENE)) + ": " + SCENES[settings.scene].name;
+        case 7: return UiString(UIS_BACK);
     }
     return "";
 }
@@ -853,8 +862,8 @@ void MenuActivate() {
 }
 
 string PauseRowLabel(int i) {
-    const char* L[PAUSE_ROWS] = {"Resume", "Settings", "Graphics", "Controls", "Restart game", "Main menu", "Quit"};
-    return L[i];
+    const UiStrId L[PAUSE_ROWS] = {UIS_PAUSE_RESUME, UIS_MENU_SETTINGS, UIS_MENU_GRAPHICS, UIS_MENU_CONTROLS, UIS_PAUSE_RESTART, UIS_PAUSE_MAIN_MENU, UIS_MENU_QUIT};
+    return UiString(L[i]);
 }
 
 void PauseActivate() {
@@ -875,14 +884,14 @@ const int SETTINGS_ROWS = 12; // the six player rows, the five Guider rows (6..1
 string SettingsRowLabel(int i) {
     char buf[64];
     switch (i) {
-        case 0: snprintf(buf, sizeof(buf), "Music volume: %d%%", settings.musicVol); return buf;
-        case 1: snprintf(buf, sizeof(buf), "Effects volume: %d%%", settings.sfxVol); return buf;
-        case 2: return string("Camera speed: ") + (settings.camSpeed == 0 ? "Slow" : settings.camSpeed == 1 ? "Normal" : "Fast");
-        case 3: return string("Scene: ") + SCENES[settings.scene].name;
-        case 4: return string("Board theme: ") + THEMES[themeIndex].name;
-        case 5: return string("UI animations: ") + (settings.uianim ? "On" : "Off");
+        case 0: snprintf(buf, sizeof(buf), "%d%%", settings.musicVol); return string(UiString(UIS_LBL_MUSIC_VOLUME)) + ": " + buf;
+        case 1: snprintf(buf, sizeof(buf), "%d%%", settings.sfxVol); return string(UiString(UIS_LBL_EFFECTS_VOLUME)) + ": " + buf;
+        case 2: return string(UiString(UIS_LBL_CAMERA_SPEED)) + ": " + UiString(settings.camSpeed == 0 ? UIS_VAL_SLOW : settings.camSpeed == 1 ? UIS_VAL_NORMAL : UIS_VAL_FAST);
+        case 3: return string(UiString(UIS_NG_SCENE)) + ": " + SCENES[settings.scene].name;
+        case 4: return string(UiString(UIS_LBL_BOARD_THEME)) + ": " + THEMES[themeIndex].name;
+        case 5: return string(UiString(UIS_LBL_UI_ANIMATIONS)) + ": " + UiString(settings.uianim ? UIS_VAL_ON_F : UIS_VAL_OFF_F);
         case 6: case 7: case 8: case 9: case 10: return PawnSettingsRowLabel(i); // the Guider rows are the Pawn's own (pawn.cpp)
-        case 11: return "Back";
+        case 11: return UiString(UIS_BACK);
     }
     return "";
 }
@@ -1009,7 +1018,7 @@ static bool IsRecommended() {
     return settings.autopreset && settings.rectier >= 0 && settings.rectier <= 3 && CurrentPreset() == settings.rectier;
 }
 
-static const char* PresetTierName(int p) { return p == 0 ? "Low" : p == 1 ? "Medium" : p == 2 ? "High" : "Very High"; }
+
 
 void ApplyPreset(int p) { // non-static: the first run applies Recommended from LoadSettings
     int oldAniso = settings.aniso;
@@ -1063,48 +1072,81 @@ int RecommendTier() {
     return tier;
 }
 
+// The preset tier names as the row shows them (full-game
+// Arabic, Step 1): plain quality words - they flip.
+static const char* PresetTierName(int p) { return UiString(p == 0 ? UIS_VAL_TIER_LOW : p == 1 ? UIS_VAL_MEDIUM : p == 2 ? UIS_VAL_TIER_HIGH : UIS_VAL_TIER_VERY_HIGH); }
+
+// Localized compositions are built as std::string, never
+// snprintf into a fixed buffer (Step 1 fix round): a fixed
+// buffer limits UTF-8 BYTES, not shaped glyph width, so a
+// payload can pass every fit check and still truncate.
+// UiFormatInt sizes its output from the format itself - no
+// byte ceiling at any payload length.
+static string UiFormatInt(UiStrId id, int v) {
+    const char* f = UiString(id);
+    int n = snprintf(nullptr, 0, f, v);
+    if (n <= 0) return "";
+    string out((size_t)n, '\0');
+    snprintf(&out[0], (size_t)n + 1, f, v);
+    return out;
+}
+
+// The resolution transaction's value text (Graphics row 8
+// while a confirmation is open). The qualifier payloads
+// carry their own parentheses - the frozen census text -
+// so the value joins with a single space: exactly the
+// pre-Step-1 English ("Native (checking...)", "1920x1080
+// (confirming...)") and the census Arabic.
+static string ResConfirmValueText(int pw, int ph, int phase) {
+    const char* q = UiString(phase == 1 ? UIS_VAL_CHECKING : UIS_VAL_CONFIRMING);
+    if (pw <= 0) return string(UiString(UIS_VAL_NATIVE)) + " " + q;
+    return to_string(pw) + "x" + to_string(ph) + " " + q;
+}
+
 string GraphicsRowLabel(int i) {
+    // (full-game Arabic, Step 1: every label and value routes
+    // through the UI string table, incl. the gendered On/Off
+    // pairs and the qualifier fragments; the composed English
+    // output is byte-identical to the literals it replaces)
     switch (i) {
-        case 0: { if (IsRecommended()) return string("Preset: Recommended (") + PresetTierName(settings.rectier) + ")"; int p = CurrentPreset(); return string("Preset: ") + (p >= 0 ? PresetTierName(p) : "Custom"); }
-        case 1: return string("Piece shadows: ") + (settings.shadows == 0 ? "Off" : settings.shadows == 1 ? "Blob" : "Projected");
-        case 2: return string("Scene shadows: ") + (settings.sceneshadow ? "On" : "Off");
-        case 3: return string("Scene detail: ") + (settings.quality == 0 ? "Low" : settings.quality == 1 ? "Medium" : "High");
-        case 4: return string("Shadow map: ") + to_string(settings.mapsize);
-        case 5: return string("Piece animation: ") + (settings.anim ? "On" : "Off");
-        case 6: return string("Performance overlay: ") + (settings.perf ? "On" : "Off");
-        case 7: return string("Fullscreen: ") + (fullscreenOn ? "On" : "Off");
+        case 0: { if (IsRecommended()) return string(UiString(UIS_LBL_PRESET)) + ": " + UiString(UIS_VAL_RECOMMENDED) + " (" + PresetTierName(settings.rectier) + ")"; int p = CurrentPreset(); return string(UiString(UIS_LBL_PRESET)) + ": " + (p >= 0 ? PresetTierName(p) : UiString(UIS_VAL_CUSTOM)); }
+        case 1: return string(UiString(UIS_LBL_PIECE_SHADOWS)) + ": " + UiString(settings.shadows == 0 ? UIS_VAL_OFF_F : settings.shadows == 1 ? UIS_VAL_BLOB : UIS_VAL_PROJECTED);
+        case 2: return string(UiString(UIS_LBL_SCENE_SHADOWS)) + ": " + UiString(settings.sceneshadow ? UIS_VAL_ON_F : UIS_VAL_OFF_F);
+        case 3: return string(UiString(UIS_LBL_SCENE_DETAIL)) + ": " + UiString(settings.quality == 0 ? UIS_VAL_LOW_F : settings.quality == 1 ? UIS_VAL_MEDIUM_F : UIS_VAL_HIGH_F);
+        case 4: return string(UiString(UIS_LBL_SHADOW_MAP)) + ": " + to_string(settings.mapsize);
+        case 5: return string(UiString(UIS_LBL_PIECE_ANIMATION)) + ": " + UiString(settings.anim ? UIS_VAL_ON_F : UIS_VAL_OFF_F);
+        case 6: return string(UiString(UIS_LBL_PERF_OVERLAY)) + ": " + UiString(settings.perf ? UIS_VAL_ON_M : UIS_VAL_OFF_M);
+        case 7: return string(UiString(UIS_LBL_FULLSCREEN)) + ": " + UiString(fullscreenOn ? UIS_VAL_ON_M : UIS_VAL_OFF_M);
         case 8: { // while a resolution transaction is open the row shows the ATTEMPTED size and its stage - the saved preference underneath stays untouched until a commit
-            if (ResConfirmActive()) { int pw, ph; ResConfirmPendingSize(pw, ph); char rb[64];
-                if (pw <= 0) snprintf(rb, sizeof(rb), "Resolution: Native (%s)", ResConfirmPhase() == 1 ? "checking..." : "confirming...");
-                else snprintf(rb, sizeof(rb), "Resolution: %dx%d (%s)", pw, ph, ResConfirmPhase() == 1 ? "checking..." : "confirming...");
-                return string(rb); }
-            if (settings.resw <= 0) return string("Resolution: Native"); char rb[40]; snprintf(rb, sizeof(rb), "Resolution: %dx%d", settings.resw, settings.resh); return string(rb); }
-        case 9: return string("Cinematic camera: ") + (settings.cine ? "On" : "Off");
-        case 10: return string("Renderer: ") + (settings.rich ? (RichReady() ? "Rich (Beta)" : "Rich (unavailable - Classic)") : "Classic"); // the label follows the renderer actually in use, not just the setting
-        case 11: return string("Tight culling: ") + (settings.culltight ? "On" : "Off");
-        case 12: return string("Frame rate: ") + (settings.fpscap == 0 ? "60" : settings.fpscap == 1 ? "120" : "Unlimited");
-        case 13: return string("Post processing: ") + (settings.post ? (PostReady() ? "On" : "On (unavailable)") : "Off"); // the label follows the pipeline actually in use, like the Renderer row - On with failed resources would be a lie
+            if (ResConfirmActive()) { int pw, ph; ResConfirmPendingSize(pw, ph);
+                return string(UiString(UIS_LBL_RESOLUTION)) + ": " + ResConfirmValueText(pw, ph, ResConfirmPhase()); }
+            if (settings.resw <= 0) return string(UiString(UIS_LBL_RESOLUTION)) + ": " + UiString(UIS_VAL_NATIVE); char rb[40]; snprintf(rb, sizeof(rb), "%dx%d", settings.resw, settings.resh); return string(UiString(UIS_LBL_RESOLUTION)) + ": " + rb; }
+        case 9: return string(UiString(UIS_LBL_CINEMATIC_CAMERA)) + ": " + UiString(settings.cine ? UIS_VAL_ON_F : UIS_VAL_OFF_F);
+        case 10: return string(UiString(UIS_LBL_RENDERER)) + ": " + (settings.rich ? (RichReady() ? UiString(UIS_VAL_RICH_BETA) : UiString(UIS_VAL_RICH_UNAVAILABLE)) : UiString(UIS_VAL_CLASSIC)); // the label follows the renderer actually in use, not just the setting
+        case 11: return string(UiString(UIS_LBL_TIGHT_CULLING)) + ": " + UiString(settings.culltight ? UIS_VAL_ON_M : UIS_VAL_OFF_M);
+        case 12: return string(UiString(UIS_LBL_FRAME_RATE)) + ": " + (settings.fpscap == 0 ? "60" : settings.fpscap == 1 ? "120" : UiString(UIS_VAL_UNLIMITED));
+        case 13: return string(UiString(UIS_LBL_POST_PROCESSING)) + ": " + (settings.post ? (PostReady() ? UiString(UIS_VAL_ON_F) : UiString(UIS_VAL_ON_UNAVAILABLE_F)) : UiString(UIS_VAL_OFF_F)); // the label follows the pipeline actually in use, like the Renderer row - On with failed resources would be a lie
         case 14: { // the label follows the EFFECTIVE state, like the Post row - the bare request would lie after a step-down or a session latch
-            string s = string("HDR MSAA: ") + (settings.hdrmsaa == 0 ? string("Off") : to_string(settings.hdrmsaa) + "x");
+            string s = string(UiString(UIS_LBL_HDR_MSAA)) + ": " + (settings.hdrmsaa == 0 ? string(UiString(UIS_VAL_OFF_M)) : to_string(settings.hdrmsaa) + "x");
             if (settings.hdrmsaa > 0) {
-                if (PostHdrMsaaActive()) { if (PostHdrMsaaEffective() != settings.hdrmsaa) s += " (" + to_string(PostHdrMsaaEffective()) + "x active)"; }
-                else if (PostHdrMsaaFallback()) s += " (unavailable)";
-                else s += " (inactive)";
+                if (PostHdrMsaaActive()) { if (PostHdrMsaaEffective() != settings.hdrmsaa) { s += " "; s += UiFormatInt(UIS_FMT_MSAA_ACTIVE, PostHdrMsaaEffective()); } }
+                else if (PostHdrMsaaFallback()) { s += " "; s += UiString(UIS_SUFFIX_UNAVAILABLE_M); }
+                else { s += " "; s += UiString(UIS_SUFFIX_INACTIVE); }
             }
             return s;
         }
-        case 15: return string("FXAA: ") + (settings.fxaa ? ((settings.post && RichActive()) ? "On" : "On (inactive)") : "Off"); // the label follows the effective state, like the rows above it
+        case 15: return string(UiString(UIS_LBL_FXAA)) + ": " + (settings.fxaa ? ((settings.post && RichActive()) ? UiString(UIS_VAL_ON_M) : UiString(UIS_VAL_ON_INACTIVE_M)) : UiString(UIS_VAL_OFF_M)); // the label follows the effective state, like the rows above it
         case 16: { // the requested value, honestly qualified by the effective state; 1 is displayed as Off, never as a filtering level
-            if (settings.aniso <= 1) return "Aniso filtering: Off";
-            char buf[64];
-            if (!AnisoSupported()) snprintf(buf, sizeof(buf), "Aniso filtering: %dx (unavailable)", settings.aniso);
-            else if (AnisoEffective() < settings.aniso) snprintf(buf, sizeof(buf), "Aniso filtering: %dx (max %dx)", settings.aniso, AnisoEffective());
-            else snprintf(buf, sizeof(buf), "Aniso filtering: %dx", settings.aniso);
-            return string(buf);
+            string base = string(UiString(UIS_LBL_ANISO)) + ": ";
+            if (settings.aniso <= 1) return base + UiString(UIS_VAL_OFF_F);
+            string v = to_string(settings.aniso) + "x";
+            if (!AnisoSupported()) return base + v + " " + UiString(UIS_SUFFIX_UNAVAILABLE_F);
+            if (AnisoEffective() < settings.aniso) { return base + v + " " + UiFormatInt(UIS_FMT_ANISO_MAX, AnisoEffective()); }
+            return base + v;
         }
-        case 17: return string("Board detail: ") + (settings.boarddetail ? "On" : "Off"); // the generated wood relief on the board only (Rich only; the frame keeps the ARM grain, which this switch does not toggle)
+        case 17: return string(UiString(UIS_LBL_BOARD_DETAIL)) + ": " + UiString(settings.boarddetail ? UIS_VAL_ON_F : UIS_VAL_OFF_F); // the generated wood relief on the board only (Rich only; the frame keeps the ARM grain, which this switch does not toggle)
         case 18: return PawnGraphicsRowLabel(); // the Guider's guide row is the Pawn's own (pawn.cpp), like the Settings Guider rows
-        case 19: return "Back";
+        case 19: return UiString(UIS_BACK);
     }
     return "";
 }
@@ -1400,6 +1442,23 @@ static void SplitRowLabel(const string& full, string& label, string& value) {
     else { label = full.substr(0, p); value = full.substr(p + 2); }
 }
 
+// The drawn form of a row string (full-game Arabic, Step 1).
+// The label functions return logical-order text from the UI
+// string table; UITextDraw itself does not shape - the Pawn's
+// lines are shaped by their draw path, and the rows now follow
+// the same rule: when the committed language is Arabic, every
+// row string is drawn (and measured, wherever the layout
+// measures a row) in the shaped visual order of the one
+// pipeline, exported by pawn.cpp. Split rows shape label and
+// value separately, exactly as they are drawn; centred rows
+// shape the composed string, as it is drawn. English passes
+// through untouched, so the English surfaces render exactly
+// as before.
+static string RowVisual(const string& logical) {
+    if (UiCommittedLang() != 1) return logical;
+    return PawnShapeVisualShared(logical);
+}
+
 // Greedy word wrap for the detail-area description: at most two
 // lines inside the AREA's margins, measured through the same
 // explicit-height helper the layout uses. The width passed is
@@ -1472,14 +1531,14 @@ static void DrawPageRow(const SettingsLayout& L, const string& label, const stri
         // (Back, Reset, Graphics' Back) render byte-identically
         // to before: the recomposition is the label alone.
         string full = value.empty() ? label : label + ": " + value;
-        UITextDrawCentered(cx, y, ts, 0, tr, tg, tb, 1.0f, full.c_str());
+        UITextDrawCentered(cx, y, ts, 0, tr, tg, tb, 1.0f, RowVisual(full).c_str());
         return;
     }
     float ar = selected ? 0.92f : 0.72f, ag = selected ? 0.74f : 0.74f, ab = selected ? 0.42f : 0.70f;
     float wArrow = UITextWidth("<", ts, 0);
-    UITextDraw(L.rowLabelX[rowIdx], y, ts, 0, tr, tg, tb, 1.0f, label.c_str());
+    UITextDraw(L.rowLabelX[rowIdx], y, ts, 0, tr, tg, tb, 1.0f, RowVisual(label).c_str());
     UITextDraw(L.rowArrowL[rowIdx] - wArrow / 2 - nudge + popL, y, ts, 0, ar, ag, ab, 1.0f, "<");
-    UITextDrawCentered(L.rowValueCx[rowIdx], y, ts, 0, tr, tg, tb, 1.0f, value.c_str());
+    UITextDrawCentered(L.rowValueCx[rowIdx], y, ts, 0, tr, tg, tb, 1.0f, RowVisual(value).c_str());
     UITextDraw(L.rowArrowR[rowIdx] - wArrow / 2 + nudge + popR, y, ts, 0, ar, ag, ab, 1.0f, ">");
 }
 
@@ -1573,7 +1632,7 @@ static void ValidateSettingsLayout() {
     vector<pair<string, string>> parts;
     vector<string> descs;
     vector<string> notes;
-    auto addParts = [&](const string& full) { string a, b; SplitRowLabel(full, a, b); parts.push_back({a, b}); };
+    auto addParts = [&](const string& full) { string a, b; SplitRowLabel(full, a, b); parts.push_back({RowVisual(a), RowVisual(b)}); }; // measures the drawn (shaped) forms under Arabic - Step 1
     auto addDesc = [&](int row) { const char *t, *n; int v, c; GraphicsRowDesc(row, t, v, c, n); if (t[0]) descs.push_back(t); if (n[0]) notes.push_back(n); };
     settings = savedSettings;
     settings.musicVol = 100; settings.sfxVol = 100;
@@ -2451,7 +2510,7 @@ void StrokeTextCentered(float cx, float y, const char* s, float scale, float r, 
 static const float MENU_TEXT_SIZE = 19.0f;
 
 static void MenuArrowCentres(float cx, const string& label, float& leftCx, float& rightCx) {
-    float wLabel = UITextWidth(label.c_str(), MENU_TEXT_SIZE, 0);
+    float wLabel = UITextWidth(RowVisual(label).c_str(), MENU_TEXT_SIZE, 0);
     float wL = UITextWidth("<", MENU_TEXT_SIZE, 0), wR = UITextWidth(">", MENU_TEXT_SIZE, 0);
     float gap = UITextWidth("  ", MENU_TEXT_SIZE, 0);
     float x0 = cx - (wL + gap + wLabel + gap + wR) / 2;
@@ -2725,7 +2784,7 @@ static void DrawMenuSettingRow(const ShellLayout& L, float y, const string& labe
     float tr = selected ? 1.0f : 0.80f, tg = selected ? 0.98f : 0.80f, tb = selected ? 0.92f : 0.74f;
     float ar = selected ? 0.92f : 0.72f, ag = selected ? 0.74f : 0.74f, ab = selected ? 0.42f : 0.70f;
     UITextDraw(leftCx - wL / 2 - nudge + popL, y, MENU_TEXT_SIZE, 0, ar, ag, ab, 1.0f, "<");
-    UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, tr, tg, tb, 1.0f, label.c_str());
+    UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, tr, tg, tb, 1.0f, RowVisual(label).c_str());
     UITextDraw(rightCx - wL / 2 + nudge + popR, y, MENU_TEXT_SIZE, 0, ar, ag, ab, 1.0f, ">");
 }
 
@@ -2929,9 +2988,9 @@ void DrawMenu() {
             string label = MenuRowLabel(stop);
             if (stop == mainMenuSel) {
                 ShellWash(L, y);
-                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, label.c_str());
+                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, RowVisual(label).c_str());
             } else {
-                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.80f, 0.80f, 0.74f, 1.0f, label.c_str());
+                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(label).c_str());
             }
         }
     } else {
@@ -2944,9 +3003,9 @@ void DrawMenu() {
                 DrawMenuSettingRow(L, y, label, stop == newGameSel, stop);
             } else if (stop == newGameSel) {
                 ShellWash(L, y);
-                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, label.c_str());
+                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, RowVisual(label).c_str());
             } else {
-                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.80f, 0.80f, 0.74f, 1.0f, label.c_str());
+                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(label).c_str());
             }
         }
     }
@@ -3656,9 +3715,9 @@ void DrawPause() {
         float y = L.rowBase[i];
         if (i == pauseSel) {
             ShellWash(L, y);
-            UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, PauseRowLabel(i).c_str());
+            UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, RowVisual(PauseRowLabel(i)).c_str());
         } else {
-            UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.80f, 0.80f, 0.74f, 1.0f, PauseRowLabel(i).c_str());
+            UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(PauseRowLabel(i)).c_str());
         }
     }
     EndOverlay();

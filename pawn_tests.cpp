@@ -443,7 +443,7 @@ int main(int argc, char** argv) {
         g_Pawn = PawnState();
         LoadSettings();
         Check(g_Pawn.lang == 1, "step3 §6D: pawnlang=1 survives a restart (Arabic resumes)");
-        Check(PawnSettingsRowLabel(10) == "Guider's language: Arabic", "step3: the language row reads Arabic at lang 1");
+        Check(PawnSettingsRowLabel(10) == "اللغة: العربية", "step3: the language row reads Arabic at lang 1 (full-game Step 1: the row composes in the committed language, census LANG-02)");
         // the English pick, end to end (the flow block now picks Arabic)
         ResetPawnWorld();
         std::error_code ec; fs::remove("settings.txt", ec);
