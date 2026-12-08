@@ -917,7 +917,7 @@ void PauseActivate() {
     glutPostRedisplay();
 }
 
-const int SETTINGS_ROWS = 12; // the six player rows, the five Guider rows (6..10 - the language row joined in the Arabic chapter, Step 3), and Back
+const int SETTINGS_ROWS = 12; // the six player rows, the five Guider rows (6..10 - Language first since the expansion's Step 3, then Guider, Reset, tour, guide), and Back
 
 string SettingsRowLabel(int i) {
     char buf[64];
@@ -941,21 +941,21 @@ void SettingsAdjust(int dir) {
     // Resume/End choice - none of them pass through the value
     // path below
     if (settingsSel >= 6 && settingsSel <= 10) {
-        if (settingsSel == 10 && PawnSettingsRowAdjustable(10)) {
-            arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
-            PawnSettingsRowAdjust(10, dir);
-        }
         if (settingsSel == 6 && PawnSettingsRowAdjustable(6)) {
             arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
             PawnSettingsRowAdjust(6, dir);
         }
-        if (settingsSel == 8 && PawnSettingsRowAdjustable(8)) {
+        if (settingsSel == 7 && PawnSettingsRowAdjustable(7)) {
             arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
-            PawnSettingsRowAdjust(8, dir);
+            PawnSettingsRowAdjust(7, dir);
         }
         if (settingsSel == 9 && PawnSettingsRowAdjustable(9)) {
             arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
             PawnSettingsRowAdjust(9, dir);
+        }
+        if (settingsSel == 10 && PawnSettingsRowAdjustable(10)) {
+            arrowPopRow = settingsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
+            PawnSettingsRowAdjust(10, dir);
         }
         glutPostRedisplay();
         return;
@@ -2481,11 +2481,11 @@ void GraphicsActivate() {
 
 void SettingsActivate() {
     if (settingsSel == SETTINGS_ROWS - 1) SettingsBack();
-    else if (settingsSel == 7) PawnSettingsRowActivate(7); // Reset: the momentary action (quick confirmation inside)
-    else if (settingsSel == 6) { if (PawnSettingsRowAdjustable(6)) PawnSettingsRowAdjust(6, 1); glutPostRedisplay(); }
-    else if (settingsSel == 8) PawnSettingsRowActivate(8); // the tour row: Start / Resume / End tour / Replay (each state-gated inside pawn.cpp)
-    else if (settingsSel == 9) PawnSettingsRowActivate(9); // the guide row: Start / Resume / End guide / Replay (each state-gated inside pawn.cpp)
-    else if (settingsSel == 10) { if (PawnSettingsRowAdjustable(10)) PawnSettingsRowAdjust(10, 1); glutPostRedisplay(); } // the language row: Enter toggles, like the Guider toggle
+    else if (settingsSel == 8) PawnSettingsRowActivate(8); // Reset: the momentary action (quick confirmation inside)
+    else if (settingsSel == 7) { if (PawnSettingsRowAdjustable(7)) PawnSettingsRowAdjust(7, 1); glutPostRedisplay(); }
+    else if (settingsSel == 9) PawnSettingsRowActivate(9); // the tour row: Start / Resume / End tour / Replay (each state-gated inside pawn.cpp)
+    else if (settingsSel == 10) PawnSettingsRowActivate(10); // the guide row: Start / Resume / End guide / Replay (each state-gated inside pawn.cpp)
+    else if (settingsSel == 6) { if (PawnSettingsRowAdjustable(6)) PawnSettingsRowAdjust(6, 1); glutPostRedisplay(); } // the language row: Enter toggles, like the Guider toggle
     else SettingsAdjust(1);
 }
 
@@ -2500,7 +2500,7 @@ void SettingsActivate() {
 // its marker or its completion judging (both read the stop
 // table's (page, row) directly, by row equality). What remains
 // here serves the Stage 3 focus reactions: the off-switch
-// reaction still rides the primary map (Settings row 6 ->
+// reaction still rides the primary map (Settings row 7 ->
 // PGT_GUIDE_OFFSWITCH) and the Reset reaction the secondary map
 // below. The his-rows case (Settings 7/8) and the screen case
 // (Graphics 7/8 - the cut fullscreen chapter, §6.2) are REMOVED:
@@ -2513,7 +2513,7 @@ int PawnTargetForRow(int page, int row) {
             case 0: case 1: return PGT_SETTINGS_MUSIC;    // Music volume, Effects volume
             case 2: case 3: case 4: return PGT_SETTINGS_CAMERA; // Camera speed, Scene, Board theme
             case 5: return PGT_SETTINGS_UIANIM;           // UI animations
-            case 6: return PGT_GUIDE_OFFSWITCH;           // the Guider On/Off row itself
+            case 7: return PGT_GUIDE_OFFSWITCH;           // the Guider On/Off row itself
         }
         return PGT_NONE;
     }
@@ -2533,7 +2533,7 @@ int PawnTargetForRow(int page, int row) {
 // Reset row has one, carrying the Reset focus reaction's target
 // alongside its (now PGT_NONE) primary.
 int PawnTarget2ForRow(int page, int row) {
-    if (page == UI_SETTINGS && row == 7) return PGT_GUIDE_RESET;
+    if (page == UI_SETTINGS && row == 8) return PGT_GUIDE_RESET;
     return PGT_NONE;
 }
 
@@ -3965,18 +3965,18 @@ void OnMouse(int button, int state_, int x, int y) {
                     settingsSel = r;
                     PawnNoteSettingsFocus(UI_SETTINGS, r); // a click selects before it acts: the focus lands first
                     if (r == SETTINGS_ROWS - 1) SettingsBack();
-                    else if (r == 7) PawnSettingsRowActivate(7); // the Reset row is a button: a click anywhere on it invokes the action
-                    else if (r == 8) {
-                        // the tour row is a button too (Start / Resume / End tour / Replay), with one twist: while a tour is in progress its arrows flip the presented Resume/End choice instead of running it
-                        if (PawnSettingsRowAdjustable(8) && (float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
-                        else if (PawnSettingsRowAdjustable(8) && (float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) SettingsAdjust(1);
-                        else PawnSettingsRowActivate(8);
-                    }
+                    else if (r == 8) PawnSettingsRowActivate(8); // the Reset row is a button: a click anywhere on it invokes the action
                     else if (r == 9) {
-                        // the guide row is the same kind of button (Start / Resume / End guide / Replay), with the same arrow twist while a guide is in progress
+                        // the tour row is a button too (Start / Resume / End tour / Replay), with one twist: while a tour is in progress its arrows flip the presented Resume/End choice instead of running it
                         if (PawnSettingsRowAdjustable(9) && (float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
                         else if (PawnSettingsRowAdjustable(9) && (float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) SettingsAdjust(1);
                         else PawnSettingsRowActivate(9);
+                    }
+                    else if (r == 10) {
+                        // the guide row is the same kind of button (Start / Resume / End guide / Replay), with the same arrow twist while a guide is in progress
+                        if (PawnSettingsRowAdjustable(10) && (float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
+                        else if (PawnSettingsRowAdjustable(10) && (float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) SettingsAdjust(1);
+                        else PawnSettingsRowActivate(10);
                     }
                     else {
                         // the layout's explicit arrow action rects

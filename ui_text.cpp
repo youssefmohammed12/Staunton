@@ -1065,7 +1065,7 @@ const UiStrPair kUiStrings[UIS_COUNT] = {
     { "he will ask you here", "سيسألك هنا" },
     { "End guide", "إنهاء الدليل" },
     { "Completed - Replay", "اكتمل - إعادة" },
-    { "Guider's language", "اللغة" },
+    { "Language", "اللغة" },
     { "English", "الإنجليزية" },
     { "Arabic", "العربية" },
     { "not chosen yet", "لم تُختر بعد" },

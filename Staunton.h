@@ -658,14 +658,14 @@ enum {
 int PawnRequestReset(); // the Settings action: checked arm, then the shared consumer runs immediately; returns a PAWN_RESET_* outcome
 bool PawnResetConsume(); // the shared one-shot consumer (Settings action + startup): clears state + runtime, saves + verifies; idempotent
 void PawnResetConsumeAtStartup(); // consume an armed flag in InitGraphics, beside the bench one-shot
-string PawnSettingsRowLabel(int i); // Settings rows 6..8 (Guider / Reset / Guider's tour)
-const char* PawnSettingsRowDesc(int i); // the Guider and tour rows' description text ("" for other rows)
-bool PawnSettingsRowAdjustable(int i); // rows 6..8: the Accepted Guider row adjusts; the tour row adjusts only to flip Resume/End while a tour is in progress
-void PawnSettingsRowAdjust(int i, int dir); // row 6: the consent-gated on/off (never reachable when Unasked/Declined); row 8: flip the presented Resume/End choice
-void PawnSettingsRowActivate(int i); // row 7: the momentary reset action (quick confirmation, then the reset); row 8: Start / Resume / End tour / Replay, each behind its checked save
+string PawnSettingsRowLabel(int i); // Settings rows 6..10 (Language / Guider / Reset / tour / guide - the language row moved first in the expansion's Step 3)
+const char* PawnSettingsRowDesc(int i); // the pawn rows' description text ("" for rows that have none)
+bool PawnSettingsRowAdjustable(int i); // rows 6..10: the language row always adjusts; the Accepted Guider row adjusts; the tour and guide rows adjust only to flip Resume/End while in progress
+void PawnSettingsRowAdjust(int i, int dir); // row 6: the language toggle; row 7: the consent-gated on/off (never reachable when Unasked/Declined); rows 9/10: flip the presented Resume/End choice
+void PawnSettingsRowActivate(int i); // row 8: the momentary reset action (quick confirmation, then the reset); rows 9/10: Start / Resume / End tour|guide / Replay, each behind its checked save
 // the Graphics guide's own row (Graphics row 18, v1.98.4 - the
 // Separation brief's §4.2): the Settings guide row's mirror,
-// Pawn-owned exactly as Settings rows 6-9 are. ui.cpp routes the
+// Pawn-owned exactly as Settings rows 6-10 are. ui.cpp routes the
 // row's label/description/arrows/activation here and never lets
 // it reach the value path.
 string PawnGraphicsRowLabel(); // the Graphics guide row's label arms (not set up / declined / off / the unanswered-offer arm / Start / Resume / End guide / Completed - Replay)

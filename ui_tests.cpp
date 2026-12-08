@@ -215,7 +215,7 @@ int main(int argc, char** argv) {
         Check(MenuRowLabel(3) == "اللعب بـ: الأسود", "uistr: New Game colour in Arabic");
         Check(PauseRowLabel(4) == "إعادة اللعبة", "uistr: pause rows in Arabic");
         Check(GraphicsRowLabel(1) == "ظلال القطع: بقعة", "uistr: Graphics shadows in Arabic");
-        Check(PawnSettingsRowLabel(10) == "اللغة: العربية", "uistr: the language row composes in Arabic at lang 1");
+        Check(PawnSettingsRowLabel(6) == "اللغة: العربية", "uistr: the language row composes in Arabic at lang 1");
         PawnStateRef() = PawnState();
 
         // frozen payload spot-checks across the data blocks
@@ -517,7 +517,7 @@ int main(int argc, char** argv) {
         }
         {
             // descriptions through the table: the Settings language row carries the NEW D-SET-10 text
-            eq(string(PawnSettingsRowDesc(10)), string(UiStringIn(UIS_D_SET_LANGUAGE, 0)), "step2: Settings row 10 description is the table's D-SET-10");
+            eq(string(PawnSettingsRowDesc(6)), string(UiStringIn(UIS_D_SET_LANGUAGE, 0)), "step2: Settings row 6 description is the table's D-SET-10 (the language row's text, at its Step 3 home)");
             eq(string(UiStringIn(UIS_D_SET_LANGUAGE, 0)), "The language of the whole game - menus, buttons and the Guider. When you change it, the Guider speaks a line first; everything switches once he finishes.", "step2: D-SET-10 English is the census text, not the old Guider sentence");
             string txt; int vis = -1, cost = -1; string note;
             GraphicsRowDesc(18, txt, vis, cost, note);
