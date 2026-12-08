@@ -1018,6 +1018,108 @@ int main(int argc, char** argv) {
               "step4 noanim: with animations off the switch commits as its line is born complete - the finished announcement still lingers for dismissal");
         DismissViaClicks();
 
+        // Step 5 fix (owner's ZBook re-play, 8 Dec): a completed
+        // line whose show has closed still occupies the stage and
+        // refuses the switch line at equal priority - the request
+        // pended forever and the row stayed locked. The service
+        // now clears a finished line no live show owns; a line a
+        // show still owns defers the switch exactly as before.
+        Step4Fixture(1); // Arabic committed
+        Tick(1000);
+        Check(PawnSpeak("tut_done", PRIO_TOUR, 1000), "step5 orphan: setup - a tour-priority line speaks with no show owning it");
+        PawnCompleteLine(1100); // delivered; it lingers for a dismissal its closed show will never give
+        PawnSettingsRowAdjust(6, 1); // Arabic -> English requested
+        Check(g_LangTrans.pending && !g_LangTrans.spoken && !PawnSettingsRowAdjustable(6),
+              "step5 orphan: at the click the request pends behind the finished line and the row locks - the re-play's exact state");
+        Tick(1200); // one service tick
+        Check(g_LangTrans.spoken && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.lang == 0,
+              "step5 orphan: the service clears the unowned finished line and the switch line speaks in the target language");
+        PawnCompleteLine(1300);
+        Tick(1400);
+        Check(g_Pawn.lang == 0 && !g_LangTrans.pending && PawnSettingsRowAdjustable(6),
+              "step5 orphan: the switch commits and the row is free again");
+        DismissViaClicks();
+
+        // the owned half: while a live show owns the standing
+        // completed line, nothing is cleared and the switch
+        // waits. Driven at the service seam directly: a full
+        // PawnTick would run the tour's own housekeeping over a
+        // show this fixture staged without its machine.
+        Step4Fixture(1);
+        Check(PawnSpeak("tut_done", PRIO_TOUR, 2000), "step5 owned: setup - a line speaks");
+        PawnCompleteLine(2100);
+        g_TourShow = TSHOW_DONE; g_TourShowId = "tut_done"; g_TourShowSeen = true; // a live show owns it now
+        Check(PawnLangStandingLineOwned(), "step5 owned: the predicate sees the show's claim on the line");
+        PawnSettingsRowAdjust(6, 1);
+        PawnLangTransitionService(2200);
+        Check(g_LangTrans.pending && !g_LangTrans.spoken && strcmp(DlgId(), "tut_done") == 0,
+              "step5 owned: a show-owned finished line is never cleared - the switch defers as designed");
+        PawnTourClearShow(); // the show closes: the line is orphaned from here
+        Check(!PawnLangStandingLineOwned(), "step5 owned: with the show closed the line stands unowned");
+        PawnLangTransitionService(2400);
+        Check(g_LangTrans.spoken && strcmp(DlgId(), "lang_switch") == 0,
+              "step5 owned: once the show closes, the orphan clear lets the switch line speak");
+        PawnCompleteLine(2500);
+        PawnLangTransitionService(2600);
+        Check(g_Pawn.lang == 0 && !g_LangTrans.pending, "step5 owned: the deferred switch commits after all");
+        DismissViaClicks();
+
+        // the Settings guide's record, at the service seam as
+        // above: its done line's dismissal completes the guide,
+        // so the switch defers while the record points at it
+        Step4Fixture(1);
+        Check(PawnSpeak("guide_done", PRIO_TOUR, 3000), "step5 owned-S: setup - the guide's done line speaks");
+        PawnCompleteLine(3100);
+        g_GuideRtS.show = GSHOW_DONE; g_GuideRtS.showId = "guide_done";
+        Check(PawnLangStandingLineOwned(), "step5 owned-S: the predicate sees the Settings guide's claim");
+        PawnSettingsRowAdjust(6, 1);
+        PawnLangTransitionService(3200);
+        Check(g_LangTrans.pending && !g_LangTrans.spoken && strcmp(DlgId(), "guide_done") == 0,
+              "step5 owned-S: a guide-owned finished line is never cleared - the switch defers");
+        g_GuideRtS.show = GSHOW_NONE; g_GuideRtS.showId = nullptr; // the guide completes: the line is orphaned
+        PawnLangTransitionService(3400);
+        Check(g_LangTrans.spoken && strcmp(DlgId(), "lang_switch") == 0,
+              "step5 owned-S: once the guide's record clears, the switch line speaks");
+        PawnCompleteLine(3500);
+        PawnLangTransitionService(3600);
+        Check(g_Pawn.lang == 0 && !g_LangTrans.pending, "step5 owned-S: the deferred switch commits after all");
+        DismissViaClicks();
+
+        // the remaining owners, pinned at the predicate: the
+        // Graphics guide's record, the crossroads' record,
+        // tut_ended's show flag, and the flow's current line
+        Step4Fixture(1);
+        Check(PawnSpeak("guide_done_gfx", PRIO_TOUR, 4000), "step5 owned-G: setup - a line speaks");
+        PawnCompleteLine(4100);
+        g_GuideRtG.show = GSHOW_DONE; g_GuideRtG.showId = "guide_done_gfx";
+        Check(PawnLangStandingLineOwned(), "step5 owned-G: the predicate sees the Graphics guide's claim");
+        g_GuideRtG.show = GSHOW_NONE; g_GuideRtG.showId = nullptr;
+        Check(!PawnLangStandingLineOwned(), "step5 owned-G: record cleared, the line stands unowned");
+
+        Step4Fixture(1);
+        Check(PawnSpeak("crossroads_tour", PRIO_TOUR, 5000), "step5 owned-X: setup - the crossroads question speaks");
+        PawnCompleteLine(5100);
+        g_XRoadShow = XSHOW_QUESTION; g_XRoadShowId = "crossroads_tour";
+        Check(PawnLangStandingLineOwned(), "step5 owned-X: the predicate sees the crossroads' claim");
+        g_XRoadShow = XSHOW_NONE; g_XRoadShowId = nullptr;
+        Check(!PawnLangStandingLineOwned(), "step5 owned-X: show closed, the line stands unowned");
+
+        Step4Fixture(1);
+        Check(PawnSpeak("tut_ended", PRIO_TOUR, 6000), "step5 owned-T: setup - tut_ended speaks");
+        PawnCompleteLine(6100);
+        g_TutEndedShow = true;
+        Check(PawnLangStandingLineOwned(), "step5 owned-T: the predicate sees tut_ended's show flag");
+        g_TutEndedShow = false;
+        Check(!PawnLangStandingLineOwned(), "step5 owned-T: flag down, the line stands unowned");
+
+        Step4Fixture(0);
+        g_Flow = FLOW_GREET;
+        Check(PawnSpeak("greet_first", PRIO_ONBOARD, 7000), "step5 owned-F: setup - the flow's greet speaks");
+        PawnCompleteLine(7100);
+        Check(PawnLangStandingLineOwned(), "step5 owned-F: the predicate sees the flow's claim on its current line");
+        g_Flow = FLOW_NONE;
+        Check(!PawnLangStandingLineOwned(), "step5 owned-F: flow over, the line stands unowned");
+
         // the staged write itself: the serializer emits the
         // CANDIDATE while the committed value still stands
         Step4Fixture(0);

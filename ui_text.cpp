@@ -65,6 +65,7 @@ const int   kSdfPadding   = 6;
 const unsigned char kSdfEdge = 128;
 const float kSdfDistScale = 127.0f / 6.0f;   // ~21.17
 const int   kAtlasSize    = 1024;
+const int   kArAtlasH     = 2048;            // the Arabic bitmap atlas is twice as tall as the shared square: the pre-scaled bake's segment stack outgrows 1024 (measured worst tier 1,351 px) - width stays kAtlasSize
 const int   kBitmapSizes[3] = { 16, 24, 48 };
 const char* kFontPaths[2] = { "fonts/Manrope-Regular.ttf", "fonts/Manrope-SemiBold.ttf" };
 const int   kWeights = 2;
@@ -267,14 +268,23 @@ int BuildKern(const stbtt_fontinfo& info, FontFace& face) {
     return count;
 }
 
+GLuint UploadAtlasWH(const unsigned char* pixels, int w, int h, bool mipmaps);
 GLuint UploadAtlas(const unsigned char* pixels, int size, bool mipmaps) {
+    return UploadAtlasWH(pixels, size, size, mipmaps);
+}
+
+GLuint UploadAtlasWH(const unsigned char* pixels, int w, int h, bool mipmaps) {
+    // the mip chain below halves a square: a rectangular caller
+    // asking for mips is refused outright rather than handed a
+    // silently wrong chain (Step 5 fix-round review note)
+    if (mipmaps && w != h) { printf("[ui-text] UploadAtlasWH: mipmaps need a square atlas (%dx%d) - refused\n", w, h); return 0; }
     GLint prevAlign = 4;
     glGetIntegerv(GL_UNPACK_ALIGNMENT, &prevAlign);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     GLuint tex = 0;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, size, size, 0, GL_ALPHA, GL_UNSIGNED_BYTE, pixels);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, w, h, 0, GL_ALPHA, GL_UNSIGNED_BYTE, pixels);
     if (mipmaps) {
         // the SDF atlas gets a CPU box-filtered mip chain (pure
         // GL 1.1 calls - no glGenerateMipmap anywhere). It improves
@@ -286,20 +296,22 @@ GLuint UploadAtlas(const unsigned char* pixels, int size, bool mipmaps) {
         // distance field is approximate but sound at these scales,
         // and the 6 px glyph padding keeps neighbours out of each
         // other until the deep levels.
-        std::vector<unsigned char> cur(pixels, pixels + (size_t)size * size), nxt;
-        int level = 1, w = size;
-        while (w > 1) {
-            int nw = w / 2;
+        // (the mip chain serves the square SDF atlas only:
+        // w == h on every call that passes mipmaps)
+        std::vector<unsigned char> cur(pixels, pixels + (size_t)w * h), nxt;
+        int level = 1, cw = w;
+        while (cw > 1) {
+            int nw = cw / 2;
             nxt.assign((size_t)nw * nw, 0);
             for (int y = 0; y < nw; y++)
                 for (int x = 0; x < nw; x++) {
-                    int sum = cur[(2 * y) * w + 2 * x] + cur[(2 * y) * w + 2 * x + 1]
-                            + cur[(2 * y + 1) * w + 2 * x] + cur[(2 * y + 1) * w + 2 * x + 1];
+                    int sum = cur[(2 * y) * cw + 2 * x] + cur[(2 * y) * cw + 2 * x + 1]
+                            + cur[(2 * y + 1) * cw + 2 * x] + cur[(2 * y + 1) * cw + 2 * x + 1];
                     nxt[y * nw + x] = (unsigned char)((sum + 2) / 4);
                 }
             glTexImage2D(GL_TEXTURE_2D, level, GL_ALPHA, nw, nw, 0, GL_ALPHA, GL_UNSIGNED_BYTE, nxt.data());
             cur.swap(nxt);
-            w = nw; level++;
+            cw = nw; level++;
         }
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     } else {
@@ -468,6 +480,23 @@ bool TryInitSDF(const stbtt_fontinfo infos[kWeights], const stbtt_fontinfo* arIn
 }
 
 // ---------------- bitmap backend ----------------------------------
+// Arabic size compensation (owner's re-play finding, 7 Dec):
+// Cairo's letterforms sit visibly smaller than Manrope's at
+// the same nominal size - at dialogue size the Arabic was
+// hard to read across the room. Arabic glyphs are therefore
+// drawn and measured at this multiple of the Latin size, in
+// both backends, so width and layout math stay honest: a
+// string's measured advance is exactly what its draw emits.
+// Step 5 fix (owner's re-play, 8 Dec): in the BITMAP backend
+// the compensation used to be a draw-time upscale of the
+// fixed-size bakes - the glyph texture was stretched past
+// its rendered pixels and read soft at any size. The Arabic
+// bake is now pre-scaled by this multiple instead, so bitmap
+// Arabic draws at the same at-or-below-bake scale as Latin
+// and never upscales. The SDF backend still applies the
+// multiple at draw time - a distance field scales cleanly.
+const float kArabicScale = 1.4f;
+
 // Bakes the Arabic inventory from one Cairo face into one atlas:
 // the inventory is sparse, so it bakes in consecutive-codepoint
 // segments into a scratch buffer and blits each segment's rows into
@@ -478,7 +507,7 @@ bool TryInitSDF(const stbtt_fontinfo infos[kWeights], const stbtt_fontinfo* arIn
 // silently truncated.
 bool BakeArabicBitmap(const unsigned char* arData, const stbtt_fontinfo& arInfo, int f, int s,
                       unsigned char* pixels, int& glyphCount) {
-    unsigned char* atlas = (unsigned char*)calloc((size_t)kAtlasSize * kAtlasSize, 1);
+    unsigned char* atlas = (unsigned char*)calloc((size_t)kAtlasSize * kArAtlasH, 1);
     if (!atlas) return false;
     int yOff = 0;
     bool ok = true;
@@ -488,9 +517,14 @@ bool BakeArabicBitmap(const unsigned char* arData, const stbtt_fontinfo& arInfo,
         while (j + 1 < kArabicInventoryCount && kArabicInventory[j + 1] == kArabicInventory[j] + 1) j++;
         int first = kArabicInventory[i], count = j - i + 1;
         vector<stbtt_bakedchar> tmp((size_t)count);
-        int ret = stbtt_BakeFontBitmap(arData, 0, (float)kBitmapSizes[s], pixels,
+        // Step 5 fix: bake at the compensated height - the
+        // bakedchar metrics come out pre-scaled, so the bitmap
+        // measure/draw use the plain tier scale (bs) for Arabic
+        // exactly as for Latin, and the glyphs are never drawn
+        // larger than their bake.
+        int ret = stbtt_BakeFontBitmap(arData, 0, (float)kBitmapSizes[s] * kArabicScale, pixels,
                                        kAtlasSize, kAtlasSize, first, count, tmp.data());
-        if (ret <= 0 || yOff + ret > kAtlasSize) { ok = false; break; }
+        if (ret <= 0 || yOff + ret > kArAtlasH) { ok = false; break; }
         for (int row = 0; row < ret; row++)
             memcpy(atlas + (size_t)(yOff + row) * kAtlasSize, pixels + (size_t)row * kAtlasSize, kAtlasSize);
         for (int k = 0; k < count; k++) {
@@ -506,7 +540,7 @@ bool BakeArabicBitmap(const unsigned char* arData, const stbtt_fontinfo& arInfo,
         i = j + 1;
     }
     if (ok) {
-        g_arBmpTex[f][s] = UploadAtlas(atlas, kAtlasSize, false);
+        g_arBmpTex[f][s] = UploadAtlasWH(atlas, kAtlasSize, kArAtlasH, false);
         if (!g_arBmpTex[f][s]) ok = false;
     }
     free(atlas);
@@ -564,14 +598,9 @@ bool TryInitBitmap(const unsigned char* ttfData[kWeights], const unsigned char* 
 // draw both consult this one predicate, so they cannot disagree.
 const float kSmallTextBitmapMaxEff = 24.0f;
 
-// Arabic size compensation (owner's re-play finding, 7 Dec):
-// Cairo's letterforms sit visibly smaller than Manrope's at
-// the same nominal size - at dialogue size the Arabic was
-// hard to read across the room. Arabic glyphs are therefore
-// drawn and measured at this multiple of the Latin size, in
-// both backends, so width and layout math stay honest: a
-// string's measured advance is exactly what its draw emits.
-const float kArabicScale = 1.4f;
+// (The Arabic size compensation, kArabicScale, is defined
+// with the bitmap backend above: the Arabic bitmap bake is
+// pre-scaled by it - see BakeArabicBitmap.)
 
 bool SmallTextBitmap(float effSize) {
     return g_backend == UI_TEXT_SDF && g_bitmapReady && effSize <= kSmallTextBitmapMaxEff;
@@ -630,7 +659,7 @@ float StringAdvance(const FontFace& face, int weight, const char* text, float ef
             int raw = NextChar(p);
             if (g_arabicBmp && IsArabicCp(raw)) {
                 auto it = face.bakedAr[s].find(raw);
-                if (it != face.bakedAr[s].end()) { total += it->second.xadvance * bs * kArabicScale; prevCp = 0; continue; }
+                if (it != face.bakedAr[s].end()) { total += it->second.xadvance * bs; prevCp = 0; continue; } // the Arabic bake is pre-scaled (BakeArabicBitmap): no draw-time multiple here
             }
             int cp = MapChar(raw);
             if (prevCp) total += Kern48(face, prevCp, cp) * (effSize / kSdfHeight);
@@ -968,11 +997,12 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight,
                 glBegin(GL_QUADS);
                 curTex = needTex;
             }
-            float gs = ar ? bs * kArabicScale : bs; // Arabic at the compensated size, as in the SDF path
+            float gs = bs; // both scripts: the Arabic bake is pre-scaled by kArabicScale, so bitmap glyphs draw at the tier scale and never upscale (the SDF path above still applies the multiple at draw time)
             float x0 = penX + c.xoff * gs, x1 = x0 + (c.x1 - c.x0) * gs;
             float yT = baselineY - c.yoff * gs, yB = yT - (c.y1 - c.y0) * gs;
             float u0 = c.x0 / (float)kAtlasSize, u1 = c.x1 / (float)kAtlasSize;
-            float v0 = c.y0 / (float)kAtlasSize, v1 = c.y1 / (float)kAtlasSize;
+            float vDiv = ar ? (float)kArAtlasH : (float)kAtlasSize; // the Arabic atlas is taller (kArAtlasH); its v coordinates divide by its own height
+            float v0 = c.y0 / vDiv, v1 = c.y1 / vDiv;
             glTexCoord2f(u0, v0); glVertex2f(x0, yT);
             glTexCoord2f(u1, v0); glVertex2f(x1, yT);
             glTexCoord2f(u1, v1); glVertex2f(x1, yB);

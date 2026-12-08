@@ -1506,6 +1506,7 @@ static void PawnStatusTick(int nowMs) {
 // calls Service; the completion edges call Commit.
 static void PawnGuideLanguageFlipped(int prevLang, int newLang); // the guide beat's flip hook (defined with the guide, below)
 static bool PawnGuideLangAskOwed();                              // the same beat's ask still un-presented at its stop (defined with the guide, below)
+static bool PawnLangStandingLineOwned();                         // Step 5 fix: a live presentation still owns the standing line (defined with tut_ended's service, below - it reads every owner's record)
 // (PawnPresent needs no forward declaration - Staunton.h declares it.)
 
 static bool PawnLangTransitionPending() { return g_LangTrans.pending; }
@@ -1635,6 +1636,20 @@ static void PawnLangTransitionRequest(int target, int nowMs) {
 // advance an unspoken request, observe a natural completion the
 // click hook has not seen, and backstop the invariant.
 static void PawnLangTransitionService(int nowMs) {
+    // Step 5 fix (owner's ZBook re-play, 8 Dec): a completed line
+    // whose show has closed still occupies the stage and refuses
+    // the switch line at equal priority - the request pended
+    // forever, the Language row stayed locked, and no
+    // announcement ever came. While transition business stands, a
+    // finished line no live show owns is cleared before anything
+    // else: its content was delivered, and the dismissal it
+    // awaits belonged to a machine that no longer exists. Owned
+    // lines are never touched, and the transition line itself is
+    // exempt - its completion is observed below, never cleared
+    // here.
+    if ((g_LangTrans.pending || g_LangTrans.failQueued) && g_Dlg.active && g_Dlg.complete
+        && !PawnLangTransLineActive() && !PawnLangStandingLineOwned())
+        PawnDialogueStop();
     if (g_LangTrans.failQueued && !g_Dlg.active) {
         // the next eligible dialogue opportunity: the stage is
         // free and nothing is presenting - the explanation is
@@ -3010,6 +3025,11 @@ static bool PawnGuideLangAskOwed() {
     const PawnGuideRt& R = g_GuideRtS;
     return PawnGuideState() == 1 && PawnGuideCursor() == 6 && R.langStage == 0 && !R.stopDismissed[6];
 }
+
+// (PawnLangStandingLineOwned - the Step 5 fix's ownership
+// predicate - is defined with tut_ended's service below: it
+// reads every presentation owner's record, and two of those
+// records are declared between here and there.)
 
 static void PawnGuideLanguageFlipped(int prevLang, int newLang) {
     PawnGuideRt& R = g_GuideRtS;
@@ -4472,6 +4492,48 @@ static void PawnCrossroadsService(int nowMs) {
 // PawnFamilyPresent, beside the g_GuideLaterOwed precedent.)
 static bool g_TutEndedShow = false;     // tut_ended is currently on screen through this service
 static bool g_TutEndedShowSeen = false; // ... and was observed active; its disappearance is its dismissal
+
+// Step 5 fix: does a live presentation still own the standing
+// line? The dialogue stage's dismissal consumers, audited one
+// by one (fix-round review, 8 Dec):
+//   - the tour: its show record (g_TourShow / g_TourShowId);
+//   - both guides: their show records (show / showId);
+//   - the crossroads: its show record (g_XRoadShow /
+//     g_XRoadShowId) - its question's dismissal drives the
+//     acknowledgement presentations;
+//   - tut_ended: its show flag above (the line id is fixed) -
+//     its dismissal clears the owed flag;
+//   - the onboarding flow: its current step's line
+//     (PawnFlowLineId(g_Flow)) - its dismissal or chip answer
+//     advances the flow.
+// Each matches dismissals against the record named here; a
+// completed line one of them points at is OWNED, and the
+// language transition defers to it exactly as it did before
+// this fix. Everything else that can put a line on the stage
+// is safe to clear, for a stated reason:
+//   - the game-end result line latches its veto when it
+//     SPEAKS; nothing consumes its dismissal;
+//   - family reactions and the ambient / idle / poke lines
+//     speak below PRIO_TOUR, so they never block the
+//     announcement in the first place - and the reaction state
+//     treats its line's disappearance for any reason as the
+//     reaction ending, the same end its own stop produces.
+// A completed line NO record points at is an orphan: its
+// moment passed with its show, nothing live will ever dismiss
+// it, and left standing it holds the stage (and refused the
+// language switch) indefinitely.
+static bool PawnLangStandingLineOwned() {
+    if (!g_Dlg.active || !g_Dlg.line) return false;
+    const char* id = g_Dlg.line->id;
+    if (g_TourShow != TSHOW_NONE && g_TourShowId && strcmp(g_TourShowId, id) == 0) return true;
+    if (g_GuideRtS.show != GSHOW_NONE && g_GuideRtS.showId && strcmp(g_GuideRtS.showId, id) == 0) return true;
+    if (g_GuideRtG.show != GSHOW_NONE && g_GuideRtG.showId && strcmp(g_GuideRtG.showId, id) == 0) return true;
+    if (g_XRoadShow != XSHOW_NONE && g_XRoadShowId && strcmp(g_XRoadShowId, id) == 0) return true;
+    if (g_TutEndedShow && strcmp(id, "tut_ended") == 0) return true;
+    if (g_Flow != FLOW_NONE) { const char* fid = PawnFlowLineId(g_Flow); if (fid && strcmp(fid, id) == 0) return true; }
+    return false;
+}
+
 static void PawnTutEndedService(int nowMs) {
     if (g_TutEndedShow) {
         if (g_Dlg.active && g_Dlg.line && strcmp(g_Dlg.line->id, "tut_ended") == 0) { g_TutEndedShowSeen = true; return; }
