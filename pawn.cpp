@@ -1240,7 +1240,8 @@ static const char* PawnBeatLineId(int cursor) {
 // remains outside this section, and no read outside the view
 // helper - the build report proves both by grep sweep.
 static const int PAWN_STATUS_TRANSIENT_MS = 6000; // D5
-static string g_StatusText;          // the live transient's text ("" = none stored)
+static PawnPostId g_StatusPostId = POST_NONE; // the live transient's identity (POST_NONE = none stored)
+static PawnPostPayload g_StatusPayload;       // its typed payload (choice / again / page)
 static int g_StatusPostMs = 0;       // the tick clock at its post
 static int g_StatusPostGen = -1;     // the page-visit generation at its post
 static int g_StatusGeneration = 0;   // bumped at every page-identity change
@@ -1249,14 +1250,31 @@ static int g_StatusPageMenu = -1;    // ... plus menuPage inside UI_MENU (-1 els
 
 static int PawnStatusMenuPart() { return ui == UI_MENU ? (int)menuPage : -1; }
 
-void PawnStatusPost(const char* text) {
-    if (!text) return;
-    g_StatusText = text; // a post of the same string is a fresh post: the stamp refreshes
+void PawnStatusPost(PawnPostId id, const PawnPostPayload& payload) {
+    if (id == POST_NONE) return;
+    // the DERIVED identities are never stored (spec §6.3, flag
+    // F5): the view derives them from live state at read time, so
+    // a post naming one is a caller bug - reject it outright
+    // rather than plant a transient that would surface after the
+    // condition itself has lapsed (Step 2 fix round).
+    if (id == POST_COND_RESET_ARM || id == POST_COND_TOUR_PAUSED) return;
+    g_StatusPostId = id; // a repost of the same identity is a fresh post: the stamp refreshes
+    g_StatusPayload = payload;
     g_StatusPostMs = g_LastTickMs;
     g_StatusPostGen = g_StatusGeneration;
 }
-void PawnStatusDismiss() { g_StatusText.clear(); }
-void PawnStatusDismissIf(const char* own) { if (own && g_StatusText == own) g_StatusText.clear(); }
+void PawnStatusDismiss() { g_StatusPostId = POST_NONE; }
+void PawnStatusDismissIfPost(PawnPostId id, const PawnPostPayload& payload) {
+    // the own-note discipline, by identity: only this site's own
+    // note clears. The comparison reaches the transient store
+    // ONLY - a derived condition (POST_COND_*) is never stored, so
+    // naming one here can never retire the condition itself (spec
+    // F6: the reset-arm site's state clear is what retires it).
+    if (g_StatusPostId == id && g_StatusPayload == payload) g_StatusPostId = POST_NONE;
+}
+static PawnPostPayload ChoiceSaveFailedPayload(PawnChoiceId choice) {
+    PawnPostPayload p; p.choice = choice; return p;
+}
 
 // The tour-paused condition's text (§10.1b's matrix, stated
 // completely there - this selection implements it cell for
@@ -1276,29 +1294,29 @@ void PawnStatusDismissIf(const char* own) { if (own && g_StatusText == own) g_St
 // SUSPENDED clear the owner is read as NONE whatever bits stand
 // (load normalizes them too), so the helper is total over any
 // record that can load.
-static const char* PawnStatusPausedText() {
-    if (g_Pawn.tour != 1) return nullptr;
+static int PawnStatusPausedCell() {
+    if (g_Pawn.tour != 1) return -1;
     bool susp = PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED);
     bool sIP = PawnGuideState() == 1;
     bool gIP = PawnGuideGfxState() == 1;
-    if (!susp && !sIP && !gIP) return nullptr; // row 16: the condition itself is false
+    if (!susp && !sIP && !gIP) return -1; // row 16: the condition itself is false
     int owner = susp ? PawnBeatOwner() : PAWN_OWNER_NONE;
-    if (owner == PAWN_OWNER_SETTINGS) return sIP ? "the tour is parked for the Settings guide - finish that guide first"   // (i-S) (v1.98.5: no "or end" - the cut-off lock took the guide rows' End away while a run stands; the text promises only what the player can do)
-                                                  : "the tour is parked for the Settings guide - start that guide and finish it"; // (iv-S)
-    if (owner == PAWN_OWNER_GRAPHICS) return gIP ? "the tour is parked for the Graphics guide - finish that guide first"   // (i-G)
-                                                  : "the tour is parked for the Graphics guide - start that guide and finish it"; // (iv-G)
+    if (owner == PAWN_OWNER_SETTINGS) return sIP ? 0   // (i-S) (v1.98.5: no "or end" - the cut-off lock took the guide rows' End away while a run stands; the text promises only what the player can do)
+                                                  : 1; // (iv-S)
+    if (owner == PAWN_OWNER_GRAPHICS) return gIP ? 2   // (i-G)
+                                                  : 3; // (iv-G)
     if (owner == PAWN_OWNER_PENDING) {
-        if (sIP || gIP) return "the tour is paused - the running guide has not taken it over; when it stops, start a guide from its own row - if his question is still unanswered, answer it first"; // (iv-P)
-        return PawnGuideOffer() == 0 ? "the tour is paused - it waits on the Guider's question on the Settings page"  // (iii-a)
-                                     : "the tour is paused - it waits on you to start a guide from its own row";          // (iii-b) - offer 1 lands here too (row 11): a resolved offer waits on the row start that Binds
+        if (sIP || gIP) return 4; // (iv-P)
+        return PawnGuideOffer() == 0 ? 5  // (iii-a)
+                                     : 6; // (iii-b) - offer 1 lands here too (row 11): a resolved offer waits on the row start that Binds
     }
     // owner NONE: a guide running draws the residual (ii) -
     // SUSPENDED standing (row 14) or clear (row 15) alike; with
     // nothing running, SUSPENDED stands by elimination (the
     // condition check above), and the generic (iv) is its text
     // (row 13).
-    if (sIP || gIP) return "the tour is paused - it resumes when no guide is in progress"; // (ii)
-    return "the tour is paused - it resumes once a guide has been started and finished"; // (iv) (v1.98.5: no "or ended" - a running guide can no longer be ended, only finished)
+    if (sIP || gIP) return 7; // (ii)
+    return 8; // (iv) (v1.98.5: no "or ended" - a running guide can no longer be ended, only finished)
 }
 
 // The one status-view helper: every reader - the five draw sites
@@ -1306,10 +1324,19 @@ static const char* PawnStatusPausedText() {
 // layout and text can never disagree about whether a status
 // stands.
 const char* PawnStatusView() {
-    if (g_ResetConfirmUntilMs != 0) return "reset the Guider? activate again to confirm"; // the reset-arm condition outranks the paused note: it carries a live action window (the brief defines the condition as the variable itself standing; the tick's state lapse - off the Settings page or past the window - is what clears it, not the read)
-    if (const char* paused = PawnStatusPausedText()) return paused;
-    if (!g_StatusText.empty() && g_StatusPostGen == g_StatusGeneration) return g_StatusText.c_str();
-    return "";
+    // the view renders the standing identity in the committed
+    // language at read time (spec §6) and returns display-ready
+    // text (shaped under Arabic): every reader draws it verbatim.
+    static string disp;
+    PawnPostId id = POST_NONE;
+    PawnPostPayload p;
+    if (g_ResetConfirmUntilMs != 0) id = POST_COND_RESET_ARM; // the reset-arm condition outranks the paused note: it carries a live action window (the brief defines the condition as the variable itself standing; the tick's state lapse - off the Settings page or past the window - is what clears it, not the read)
+    else if (int cell = PawnStatusPausedCell(); cell >= 0) { id = POST_COND_TOUR_PAUSED; p.cell = cell; }
+    else if (g_StatusPostId != POST_NONE && g_StatusPostGen == g_StatusGeneration) { id = g_StatusPostId; p = g_StatusPayload; }
+    if (id == POST_NONE) { disp.clear(); return disp.c_str(); }
+    string logical = PawnPostDisplayIn(id, p, UiCommittedLang());
+    disp = UiCommittedLang() == 1 ? PawnShapeVisual(logical) : logical;
+    return disp.c_str();
 }
 
 // The mechanism's tick half, in PawnTick - the exact home of the
@@ -1322,9 +1349,9 @@ static void PawnStatusTick(int nowMs) {
         g_StatusPageUi = (int)ui;
         g_StatusPageMenu = mp;
         g_StatusGeneration++;
-        g_StatusText.clear(); // a page change deletes the transient immediately - a deletion, not a hiding
+        g_StatusPostId = POST_NONE; // a page change deletes the transient immediately - a deletion, not a hiding
     }
-    if (!g_StatusText.empty() && nowMs - g_StatusPostMs >= PAWN_STATUS_TRANSIENT_MS) g_StatusText.clear();
+    if (g_StatusPostId != POST_NONE && nowMs - g_StatusPostMs >= PAWN_STATUS_TRANSIENT_MS) g_StatusPostId = POST_NONE;
 }
 
 // session runtime - never persisted directly; the persisted
@@ -2483,7 +2510,7 @@ static bool PawnGuideResetTriedPress() {
     // is what retires the condition itself).
     if (g_ResetConfirmUntilMs != 0) {
         g_ResetConfirmUntilMs = 0;
-        PawnStatusDismissIf("reset the Guider? activate again to confirm");
+        PawnStatusDismissIfPost(POST_COND_RESET_ARM); // F6: reaches the transient store only - the arm STATE clear above is what retires the condition itself
     }
     if (R.show == GSHOW_RESET_TRIED || R.resetTriedOwed) return true; // his answer already stands (or is owed): a second press is not a new experiment - and never an arm
     if (R.interrupt.hasShow && R.interrupt.showKind == GSHOW_RESET_TRIED) return true; // fix round 1 (P2): the answer stands in the interruption record too - a switch-off captured the tried line before the return order could serve it; the press is consumed the same way, and the held component is left standing for its own resumption
@@ -4358,7 +4385,7 @@ void PawnTick(int nowMs) {
     // both strings were conditions wearing a transient's
     // clothes, and §10 derives conditions instead of storing
     // them. The suspended note's condition is SUSPENDED itself,
-    // derived by PawnStatusPausedText.)
+    // derived by PawnStatusPausedCell.)
     if (g_ResetConfirmUntilMs != 0 && (ui != UI_SETTINGS || nowMs >= g_ResetConfirmUntilMs)) {
         g_ResetConfirmUntilMs = 0;
     }
@@ -4791,10 +4818,14 @@ string PawnSettingsRowLabel(int i) {
 }
 
 const char* PawnSettingsRowDesc(int i) {
-    if (i == 6) return "The Guider. When off, he disappears completely - no comments, no tutorial, no appearances - until you turn him back on. His progress and memory are kept.";
-    if (i == 8) return "His guided tour of the game: starting a game, your first move, and the keys that matter - M for the music, B for the room, H for a hint. It goes at your pace and resumes where you left it.";
-    if (i == 9) return "His guided tour of these very settings: the sounds, the room, the board's clothes - and his own rows at the end. He talks, you drive."; // Separation §4.1 (DRAFT - the owner's copy veto at re-play stands)
-    if (i == 10) return "The language the Guider speaks. Changing it takes effect from his next line - the line on screen finishes in the language it started in.";
+    // Step 2 (D4): the descriptions live in the string table.
+    // Row 10's text is the NEW D-SET-10 sentence (the whole game's
+    // language, the transition line first) - the old Guider-only
+    // sentence is replaced by it here, in both languages.
+    if (i == 6) return UiString(UIS_D_SET_GUIDER);
+    if (i == 8) return UiString(UIS_D_SET_TOUR);
+    if (i == 9) return UiString(UIS_D_SET_GUIDE); // Separation §4.1 (DRAFT - the owner's copy veto at re-play stands)
+    if (i == 10) return UiString(UIS_D_SET_LANGUAGE);
     return "";
 }
 
@@ -4819,10 +4850,10 @@ void PawnSettingsRowAdjust(int i, int dir) {
         g_Pawn.lang = (prev == 0) ? 1 : 0; // from unset, the first press lands on English, the game's default
         if (!SaveSettings()) {
             g_Pawn.lang = prev;
-            PawnStatusPost("the language choice could not be saved");
+            PawnStatusPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_LANGUAGE));
             return;
         }
-        PawnStatusDismissIf("the language choice could not be saved");
+        PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_LANGUAGE));
         PawnGuideLanguageFlipped(prev, g_Pawn.lang); // Step 3B: the guide's language stop hears a landed flip (and only a landed one)
         return;
     }
@@ -4849,7 +4880,7 @@ void PawnSettingsRowAdjust(int i, int dir) {
         // back ON is never locked: it revives a silenced guide,
         // it does not cut one off.
         if (PawnGuideState() == 1) { PawnGuideLockedReact(kGuideS, g_GuideRtS, "guide_locked_off"); return; }
-        if (PawnGuideGfxState() == 1) { PawnStatusPost("his Graphics guide is in progress - finish it first"); return; }
+        if (PawnGuideGfxState() == 1) { PawnStatusPost(POST_GUIDE_GFX_IN_PROGRESS); return; }
     }
     int prevBeat = g_Pawn.beat;
     g_Pawn.enabled = was ? 0 : 1;
@@ -4869,10 +4900,10 @@ void PawnSettingsRowAdjust(int i, int dir) {
         // with it: a failed switch-off keeps its payoff owed
         g_Pawn.enabled = was ? 1 : 0;
         g_Pawn.beat = prevBeat;
-        PawnStatusPost("the Guider choice could not be saved");
+        PawnStatusPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_GUIDER));
         return;
     }
-    PawnStatusDismissIf("the Guider choice could not be saved"); // a later success clears this row's own note, never an unrelated one (§10: exact-string own-note semantics)
+    PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_GUIDER)); // a later success clears this row's own note, never an unrelated one (§10: own-note semantics, by identity)
     if (!g_Pawn.enabled) {
         PawnSilence(g_LastTickMs); // off means total, immediate disappearance - no goodbye line, no final blip
     } else if (!was) {
@@ -4899,10 +4930,10 @@ static bool PawnTourGuideRefusal() {
         // toggle gate stands above every call site of this
         // function - so this is the seam's own discipline, kept
         // total for any caller, present or future.)
-        if (!PawnGuideLockedReact(kGuideS, g_GuideRtS, "guide_locked_tour")) PawnStatusPost("his Settings guide is in progress - finish it first");
+        if (!PawnGuideLockedReact(kGuideS, g_GuideRtS, "guide_locked_tour")) PawnStatusPost(POST_GUIDE_SET_IN_PROGRESS);
         return true;
     }
-    if (PawnGuideGfxState() == 1) { PawnStatusPost("his Graphics guide is in progress - finish it first"); return true; }
+    if (PawnGuideGfxState() == 1) { PawnStatusPost(POST_GUIDE_GFX_IN_PROGRESS); return true; }
     return false;
 }
 
@@ -4914,10 +4945,10 @@ void PawnSettingsRowActivate(int i) {
         // toggle - and the offer comes first: there is no
         // bypass around his question (it is asked on this page)
         if (g_Pawn.consent != 1 || !g_Pawn.enabled) return; // Unasked / Declined / off: inert
-        if (PawnGuideOffer() == 0) { PawnStatusPost("he has a question for you first - it appears on this page"); return; }
+        if (PawnGuideOffer() == 0) { PawnStatusPost(POST_QUESTION_THIS_PAGE); return; }
         int gs = PawnGuideState();
         if (gs == 1) {
-            if (!g_GuideRtS.rowEndArmed) { PawnStatusPost("the guide continues here - walk the rows and he will talk"); return; } // Resume: the guide lives on this page; there is nowhere to go back TO
+            if (!g_GuideRtS.rowEndArmed) { PawnStatusPost(POST_GUIDE_CONTINUES_HERE); return; } // Resume: the guide lives on this page; there is nowhere to go back TO
             // v1.98.5: the cut-off lock - End does not work
             // while he is explaining; he finishes first, and
             // the press is answered with the End vector's own
@@ -4940,14 +4971,14 @@ void PawnSettingsRowActivate(int i) {
         // including from a one-guide-running row-12 state, where
         // the OTHER guide keeps running untouched (carry item
         // P2-1: the start does not stop it first).
-        if (PawnTourStateOn()) { PawnStatusPost("his tour is in progress - finish it or end it first"); return; } // §8.8/§5.3.3: the refusal reads EFFECTIVE - it is the UNSUSPENDED collision's answer; while suspended the row's own guide semantics apply
+        if (PawnTourStateOn()) { PawnStatusPost(POST_TOUR_IN_PROGRESS); return; } // §8.8/§5.3.3: the refusal reads EFFECTIVE - it is the UNSUSPENDED collision's answer; while suspended the row's own guide semantics apply
         int prevGuide = g_Pawn.guide;
         int prevBeat = g_Pawn.beat;
         PawnGuideFreshStartWrite(kGuideS); // a fresh run: accident and done flags reset; the offer, the joke flags and natural_ever are history and stay - and Bind rides in the same write
-        if (!SaveSettings()) { g_Pawn.guide = prevGuide; g_Pawn.beat = prevBeat; PawnStatusPost("the guide choice could not be saved"); return; }
+        if (!SaveSettings()) { g_Pawn.guide = prevGuide; g_Pawn.beat = prevBeat; PawnStatusPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_GUIDE)); return; }
         PawnGuideFreshStartRuntime(kGuideS, g_GuideRtS); // the new run's per-stop bookkeeping starts clean, the accident's session bookkeeping with it
-        PawnStatusDismissIf("the guide choice could not be saved");
-        PawnStatusPost(gs == 2 ? "the guide will begin again here in Settings" : "the guide will begin here in Settings");
+        PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_GUIDE));
+        { PawnPostPayload bp; bp.page = 0; bp.again = (gs == 2); PawnStatusPost(POST_GUIDE_BEGIN_HERE, bp); }
         return;
     }
     if (i == 8) {
@@ -4957,16 +4988,16 @@ void PawnSettingsRowActivate(int i) {
         // defer question comes first: there is no Settings
         // bypass around it
         if (g_Pawn.consent != 1 || !g_Pawn.enabled) return; // Unasked / Declined / off: inert
-        if (g_Pawn.defer == 0) { PawnStatusPost("he is waiting with a question at the Main menu"); return; }
+        if (g_Pawn.defer == 0) { PawnStatusPost(POST_QUESTION_AT_MAIN); return; }
         if (g_Pawn.tour == 1 && PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED)) return; // §8.8/§5.3.2.5: the suspended arm FIRST - changes nothing and posts NOTHING: under §10 the paused text is a derived condition, read live from SUSPENDED + owner while they stand; the arms below apply only unsuspended
         if (g_Pawn.tour == 0 || g_Pawn.tour == 3) { // Start - fresh, or after an End: the tour begins at the next Main-menu visit
             if (PawnTourGuideRefusal()) return; // §7.3: the tour's transitions refuse while EITHER guide runs - the refusal enforced at the transition itself, not just the row
             int prevTour = g_Pawn.tour, prevBeat = g_Pawn.beat;
             g_Pawn.tour = 1; g_Pawn.beat = prevBeat & PAWN_BEAT_FLAG_NATURAL; // a fresh run resets the record - except the history bit, which is not the run's to clear
-            if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; PawnStatusPost("the tour choice could not be saved"); return; }
+            if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; PawnStatusPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_TOUR)); return; }
             PawnTourRuntimeReset();
-            PawnStatusDismissIf("the tour choice could not be saved");
-            PawnStatusPost("the tour will begin at the Main menu");
+            PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_TOUR));
+            { PawnPostPayload bp; bp.again = false; PawnStatusPost(POST_TOUR_BEGIN_MAIN, bp); }
             return;
         }
         if (g_Pawn.tour == 1) {
@@ -4981,7 +5012,7 @@ void PawnSettingsRowActivate(int i) {
             // whole vocabulary now (Phase 3)
             int prevTour = g_Pawn.tour;
             g_Pawn.tour = 3;
-            if (!SaveSettings()) { g_Pawn.tour = prevTour; PawnStatusPost("the tour choice could not be saved"); return; }
+            if (!SaveSettings()) { g_Pawn.tour = prevTour; PawnStatusPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_TOUR)); return; }
             g_TutEndedOwed = true; // §5.4: the End-tour action completed and the tour was not suspended (the suspended arm above never reaches here) - tut_ended is owed; the family service presents it on Settings within this visit
             if (g_Dlg.active && g_Dlg.line && strncmp(g_Dlg.line->id, "tut_", 4) == 0) PawnDialogueStop();
             PawnTourClearShow();
@@ -4992,8 +5023,8 @@ void PawnSettingsRowActivate(int i) {
             // (their persisted bits were never set)
             g_AccidentOut = false; PawnOneShotQueueClear(); g_TourPayoffLine = nullptr; g_TourDetourLine = nullptr; g_TourRowEndArmed = false;
             g_Pawn.beat &= ~(PAWN_BEAT_FLAG_PAYOFF | PAWN_BEAT_FLAG_PAYOFF_REMUTE | PAWN_BEAT_FLAG_PAYOFF_SEEN); // the tour is over: its owed payoff dies with it - the history bit is NOT among these; ending a run does not rewrite history
-            PawnStatusDismissIf("the tour choice could not be saved");
-            PawnStatusPost("the tour has ended");
+            PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_TOUR));
+            PawnStatusPost(POST_TOUR_ENDED);
             return;
         }
         // Completed: Replay - an immediate restart of the whole
@@ -5003,10 +5034,10 @@ void PawnSettingsRowActivate(int i) {
         if (PawnTourGuideRefusal()) return; // §7.3: either guide refuses it
         int prevTour = g_Pawn.tour, prevBeat = g_Pawn.beat;
         g_Pawn.tour = 1; g_Pawn.beat = prevBeat & PAWN_BEAT_FLAG_NATURAL;
-        if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; PawnStatusPost("the tour choice could not be saved"); return; }
+        if (!SaveSettings()) { g_Pawn.tour = prevTour; g_Pawn.beat = prevBeat; PawnStatusPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_TOUR)); return; }
         PawnTourRuntimeReset();
-        PawnStatusDismissIf("the tour choice could not be saved");
-        PawnStatusPost("the tour will begin again at the Main menu");
+        PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_TOUR));
+        { PawnPostPayload bp; bp.again = true; PawnStatusPost(POST_TOUR_BEGIN_MAIN, bp); }
         return;
     }
     if (i != 7) return;
@@ -5023,29 +5054,29 @@ void PawnSettingsRowActivate(int i) {
     // the press fall through to the ordinary flow below. A
     // Graphics guide running elsewhere refuses by status.
     if (PawnGuideState() == 1) { if (PawnGuideLockedReact(kGuideS, g_GuideRtS, "walk_reset_tried")) return; }
-    else if (PawnGuideGfxState() == 1) { PawnStatusPost("his Graphics guide is in progress - finish it first"); return; }
+    else if (PawnGuideGfxState() == 1) { PawnStatusPost(POST_GUIDE_GFX_IN_PROGRESS); return; }
     int now = g_LastTickMs;
     if (now < g_ResetConfirmUntilMs) {
         g_ResetConfirmUntilMs = 0;
         switch (PawnRequestReset()) {
             case PAWN_RESET_DONE:
-                PawnStatusPost("the Guider has been reset");
+                PawnStatusPost(POST_GUIDER_RESET);
                 break;
             case PAWN_RESET_ARM_FAILED:
-                PawnStatusPost("the reset could not be saved - nothing was changed"); // true of this stage only: the reset never began
+                PawnStatusPost(POST_RESET_SAVE_FAILED); // true of this stage only: the reset never began
                 break;
             case PAWN_RESET_SAVE_FAILED:
-                PawnStatusPost("the Guider was reset, but the reset could not be saved - it will be retried at startup");
+                PawnStatusPost(POST_RESET_SAVE_RETRY);
                 break;
             case PAWN_RESET_VERIFY_REARMED:
                 // the re-armed request is persisted, so the
                 // retry promise is true of this case
-                PawnStatusPost("the Guider was reset, but the saved settings could not be verified - the reset will be retried at startup");
+                PawnStatusPost(POST_RESET_VERIFY_RETRY);
                 break;
             default: // PAWN_RESET_VERIFY_UNCERTAIN
                 // no retry promise here: whether any reset
                 // request survived is genuinely unknown
-                PawnStatusPost("the Guider was reset, but the saved settings could not be verified and the retry could not be saved");
+                PawnStatusPost(POST_RESET_VERIFY_NO_RETRY);
                 break;
         }
     } else {
@@ -5081,7 +5112,7 @@ string PawnGraphicsRowLabel() {
 }
 
 const char* PawnGraphicsRowDesc() {
-    return "His guided tour of the graphics: the big lever, the detail, the shadows, the two wardrobes. He talks, you drive."; // Separation §4.2 (DRAFT - the owner's copy veto at re-play stands)
+    return UiString(UIS_D_GFX_18); // Separation §4.2 (DRAFT - the owner's copy veto at re-play stands)
 }
 
 bool PawnGraphicsRowAdjustable() {
@@ -5094,10 +5125,10 @@ void PawnGraphicsRowAdjust(int dir) {
 
 void PawnGraphicsRowActivate() {
     if (g_Pawn.consent != 1 || !g_Pawn.enabled) return; // Unasked / Declined / off: inert
-    if (PawnGuideOffer() == 0) { PawnStatusPost("he has a question for you first - it is on the Settings page"); return; } // §4.2: the offer is Settings' - the refusal points across the pages, and nothing else happens
+    if (PawnGuideOffer() == 0) { PawnStatusPost(POST_QUESTION_ON_SETTINGS); return; } // §4.2: the offer is Settings' - the refusal points across the pages, and nothing else happens
     int gs = PawnGuideGfxState();
     if (gs == 1) {
-        if (!g_GuideRtG.rowEndArmed) { PawnStatusPost("the guide continues here - walk the rows and he will talk"); return; } // Resume: the guide lives on this page; there is nowhere to go back TO (the Settings row's text, mirrored)
+        if (!g_GuideRtG.rowEndArmed) { PawnStatusPost(POST_GUIDE_CONTINUES_HERE); return; } // Resume: the guide lives on this page; there is nowhere to go back TO (the Settings row's text, mirrored)
         // v1.98.5: the cut-off lock - End does not work while
         // he is explaining; he finishes first, and the press is
         // answered with the End vector's own line. The row's End
@@ -5112,14 +5143,14 @@ void PawnGraphicsRowActivate() {
     // in the start's own transaction - exactly as the Settings
     // row's Start (the Graphics-first route of §3.2 lands here:
     // Later at the offer, then this row's Start binds GRAPHICS).
-    if (PawnTourStateOn()) { PawnStatusPost("his tour is in progress - finish it or end it first"); return; }
+    if (PawnTourStateOn()) { PawnStatusPost(POST_TOUR_IN_PROGRESS); return; }
     int prevGuide = g_Pawn.guidegfx;
     int prevBeat = g_Pawn.beat;
     PawnGuideFreshStartWrite(kGuideG);
-    if (!SaveSettings()) { g_Pawn.guidegfx = prevGuide; g_Pawn.beat = prevBeat; PawnStatusPost("the guide choice could not be saved"); return; }
+    if (!SaveSettings()) { g_Pawn.guidegfx = prevGuide; g_Pawn.beat = prevBeat; PawnStatusPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_GUIDE)); return; }
     PawnGuideFreshStartRuntime(kGuideG, g_GuideRtG);
-    PawnStatusDismissIf("the guide choice could not be saved");
-    PawnStatusPost(gs == 2 ? "the guide will begin again here in Graphics" : "the guide will begin here in Graphics"); // the Settings texts with the page name changed (§4.2)
+    PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_GUIDE));
+    { PawnPostPayload bp; bp.page = 1; bp.again = (gs == 2); PawnStatusPost(POST_GUIDE_BEGIN_HERE, bp); } // the Settings identity with the page payload changed (§4.2)
 }
 
 // ----------------------------- layout -----------------------------
@@ -5421,15 +5452,28 @@ int PawnWrapLine(const char* text, int w, int h, string out[4]) {
 // chip widths/stacking decision both come from here, so what
 // fits and what is drawn can never drift apart. A pill's drawn
 // width is its label's text width + 22s; pills sit 8s apart.
-static int PawnChipDefsFor(int chipSet, const char* labels[2], int ids[2], bool enabled[2]) {
+static int PawnChipDefsFor(int chipSet, int lang, const char* labels[2], int ids[2], bool enabled[2]) {
+    // Step 2 (D2): the labels come from the string table in the
+    // given language - the fit gate passes its gate language, the
+    // draw the speaking line's. Under Arabic the returned labels
+    // are SHAPED (visual order), so the gate's measurement and the
+    // draw consume the very strings that will be drawn; English
+    // passes through byte-identical.
+    static string shaped[2];
+    UiStrId textIds[2] = { UIS_COUNT, UIS_COUNT };
     switch (chipSet) {
-        case PCHIPS_LANGUAGE:   labels[0] = "English";              labels[1] = "Arabic";               ids[0] = 0; ids[1] = 1; enabled[0] = true;  enabled[1] = true;  return 2;
-        case PCHIPS_DEFER:      labels[0] = "Now";                  labels[1] = "Later";                ids[0] = 4; ids[1] = 5; enabled[0] = true;  enabled[1] = true;  return 2;
-        case PCHIPS_CROSSROADS: labels[0] = "Finish the tour first"; labels[1] = "Guide me here";        ids[0] = 8; ids[1] = 9; enabled[0] = true;  enabled[1] = true;  return 2;
-        case PCHIPS_OFFER:      labels[0] = "Now";                  labels[1] = "Later";                ids[0] = 6; ids[1] = 7; enabled[0] = true;  enabled[1] = true;  return 2;
-        case PCHIPS_OPTIN:      labels[0] = "Yes";                  labels[1] = "No";                   ids[0] = 2; ids[1] = 3; enabled[0] = true;  enabled[1] = true;  return 2;
+        case PCHIPS_LANGUAGE:   textIds[0] = UIS_VAL_ENGLISH;      textIds[1] = UIS_VAL_ARABIC;      ids[0] = 0; ids[1] = 1; enabled[0] = true;  enabled[1] = true;  break;
+        case PCHIPS_DEFER:      textIds[0] = UIS_CHIP_NOW;         textIds[1] = UIS_CHIP_LATER;      ids[0] = 4; ids[1] = 5; enabled[0] = true;  enabled[1] = true;  break;
+        case PCHIPS_CROSSROADS: textIds[0] = UIS_CHIP_FINISH_TOUR; textIds[1] = UIS_CHIP_GUIDE_HERE; ids[0] = 8; ids[1] = 9; enabled[0] = true;  enabled[1] = true;  break;
+        case PCHIPS_OFFER:      textIds[0] = UIS_CHIP_NOW;         textIds[1] = UIS_CHIP_LATER;      ids[0] = 6; ids[1] = 7; enabled[0] = true;  enabled[1] = true;  break;
+        case PCHIPS_OPTIN:      textIds[0] = UIS_CHIP_YES;         textIds[1] = UIS_CHIP_NO;         ids[0] = 2; ids[1] = 3; enabled[0] = true;  enabled[1] = true;  break;
         default: return 0;
     }
+    for (int i = 0; i < 2; i++) {
+        if (lang == 1) { shaped[i] = PawnShapeVisual(UiStringIn(textIds[i], 1)); labels[i] = shaped[i].c_str(); }
+        else labels[i] = UiStringIn(textIds[i], 0);
+    }
+    return 2;
 }
 // The chip set the CURRENT bubble state carries, in the draw's
 // own precedence - the draw consumes this, the gate's callers
@@ -5454,7 +5498,7 @@ static PawnChipFit PawnChipFitFor(int chipSet, float span, float s) {
     PawnChipFit F;
     F.floor = 140.0f * s;
     const char* labels[2]; int ids[2]; bool enabled[2];
-    int n = PawnChipDefsFor(chipSet, labels, ids, enabled);
+    int n = PawnChipDefsFor(chipSet, PawnEffectiveLang(), labels, ids, enabled); // the gate judges the presentation in the language it would speak
     if (n <= 0) return F;
     for (int i = 0; i < n; i++) {
         float pw = UITextWidth(labels[i], 13, 0) + 22.0f * s;
@@ -5737,7 +5781,7 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
         // idiom, and g_Chips records the stacked geometry so the
         // hit test consumes exactly what was drawn.
         const char* labels[2]; int ids[2]; bool enabled[2];
-        int n = PawnChipDefsFor(PawnCurrentChipSet(), labels, ids, enabled);
+        int n = PawnChipDefsFor(PawnCurrentChipSet(), g_Dlg.lang, labels, ids, enabled); // the chips speak the language of the line they answer
         float cxp = x0 + 12.0f * s;
         float cy0 = y0 + 8.0f * s;
         for (int i = 0; i < n; i++) {

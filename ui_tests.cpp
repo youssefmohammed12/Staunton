@@ -332,6 +332,271 @@ int main(int argc, char** argv) {
         PawnStateRef() = PawnState();
     }
 
+    // ---------- Step 2: status identities, count forms, gameEnd ----------
+    {
+        auto eq = [](const string& got, const string& want, const char* what) {
+            if (got != want) printf("  step2 mismatch (%s):\n    got  [%s]\n    want [%s]\n", what, got.c_str(), want.c_str());
+            Check(got == want, what);
+        };
+        auto disp = [](GameStatusId code, Side side, bool chk, int lang) {
+            GameStatus g; g.code = code; g.payload.side = side; g.payload.inCheck = chk;
+            return GameStatusDisplayIn(g, GameEndState(), lang);
+        };
+        // identity -> display, English (byte-invariance against the pre-Step-2 literals)
+        eq(disp(GS_SIDE_TO_MOVE, Side::White, false, 0), "White to move", "step2: side to move W");
+        eq(disp(GS_SIDE_TO_MOVE, Side::Black, true, 0), "Black to move - Check!", "step2: side to move B in check");
+        eq(disp(GS_CHECKMATE, Side::White, false, 0), "Checkmate - White wins!", "step2: mate W");
+        eq(disp(GS_CHECKMATE, Side::Black, false, 0), "Checkmate - Black wins!", "step2: mate B");
+        eq(disp(GS_STALEMATE, Side::White, false, 0), "Stalemate - Draw", "step2: stalemate");
+        eq(disp(GS_RESIGN_ARM, Side::White, false, 0), "White - press X again to resign", "step2: resign arm W");
+        eq(disp(GS_RESIGN_ARM, Side::Black, false, 0), "Black - press X again to resign", "step2: resign arm B");
+        eq(disp(GS_RESIGNED, Side::Black, false, 0), "Black resigned - White wins!", "step2: resigned B");
+        eq(disp(GS_RESIGNED, Side::White, false, 0), "White resigned - Black wins!", "step2: resigned W");
+        eq(disp(GS_DRAW_OFFER_OPEN, Side::Black, false, 0), "Draw offered - Black: D accepts, a move declines", "step2: offer open, Black responds (ST-27)");
+        eq(disp(GS_DRAW_OFFER_OPEN, Side::White, false, 0), "Draw offered - White: D accepts, a move declines", "step2: offer open, White responds (ST-28)");
+        eq(disp(GS_DRAW_OFFER_WAITING, Side::White, false, 0), "Draw already offered - waiting for the reply", "step2: offer waiting");
+        eq(disp(GS_DRAW_DECLINED_ONCE, Side::White, false, 0), "The AI already declined - play a move first", "step2: declined once");
+        eq(disp(GS_DRAW_AGREED, Side::White, false, 0), "Draw - agreed", "step2: agreed");
+        eq(disp(GS_DRAW_AGREED_AI, Side::White, false, 0), "Draw - agreed with the AI", "step2: agreed AI");
+        eq(disp(GS_DRAW_DECLINED_AI, Side::White, false, 0), "The AI declines the draw", "step2: declined AI");
+        eq(disp(GS_DRAW_FIFTY, Side::White, false, 0), "Draw - fifty-move rule", "step2: fifty");
+        eq(disp(GS_DRAW_MATERIAL, Side::White, false, 0), "Draw - insufficient material", "step2: material");
+        eq(disp(GS_DRAW_THREEFOLD, Side::White, false, 0), "Draw - threefold repetition", "step2: threefold");
+        eq(disp(GS_FLAG_FALL, Side::White, false, 0), "Time - White wins on time", "step2: flag W");
+        eq(disp(GS_FLAG_FALL, Side::Black, false, 0), "Time - Black wins on time", "step2: flag B");
+        eq(disp(GS_MUSIC_SAVE_FAILED, Side::White, false, 0), "Music choice could not be saved", "step2: music save (HUD case)");
+        eq(disp(GS_PGN_SAVED, Side::White, false, 0), "Saved to game.pgn", "step2: pgn saved");
+        eq(disp(GS_PGN_WRITE_FAILED, Side::White, false, 0), "Could not write game.pgn", "step2: pgn write failed");
+        eq(disp(GS_PGN_NOT_FOUND, Side::White, false, 0), "game.pgn not found next to the game", "step2: pgn not found (HUD form)");
+        eq(disp(GS_PGN_MALFORMED, Side::White, false, 0), "PGN load failed - the file is malformed (unbalanced brackets) - your game was kept", "step2: pgn malformed");
+        eq(disp(GS_PGN_NO_MOVES, Side::White, false, 0), "PGN load failed - no moves found - your game was kept", "step2: pgn no moves");
+        { GameStatus g; g.code = GS_REVIEWING; g.payload.ply = 3; g.payload.total = 10;
+          eq(GameStatusDisplayIn(g, GameEndState(), 0), "Reviewing move 3 of 10 - U for live", "step2: reviewing"); }
+        { GameStatus g; g.code = GS_TC_SET; g.payload.tcIndex = 0;
+          eq(GameStatusDisplayIn(g, GameEndState(), 0), "Time control: 10+0", "step2: tc set notation"); }
+        { GameStatus g; g.code = GS_TC_NEXT_GAME; g.payload.tcIndex = 5;
+          eq(GameStatusDisplayIn(g, GameEndState(), 0), "Next game: No clock - finish this one or press R", "step2: tc next, No clock in English"); }
+        // identity -> display, Arabic spot checks (payload-bearing codes)
+        eq(disp(GS_CHECKMATE, Side::White, false, 1), "كش مات - فاز الأبيض!", "step2 ar: mate W");
+        eq(disp(GS_SIDE_TO_MOVE, Side::Black, true, 1), "دور الأسود - كش!", "step2 ar: side to move B in check");
+        eq(disp(GS_DRAW_OFFER_OPEN, Side::Black, false, 1), "عُرض التعادل - الأسود: D للقبول، وأي نقلة للرفض", "step2 ar: offer open");
+        { GameStatus g; g.code = GS_TC_NEXT_GAME; g.payload.tcIndex = 5;
+          eq(GameStatusDisplayIn(g, GameEndState(), 1), "اللعبة التالية: بدون ساعة - أنهِ هذه أو اضغط R", "step2 ar: tc next, No clock localized"); }
+        { GameStatus g; g.code = GS_REVIEWING; g.payload.ply = 3; g.payload.total = 10;
+          eq(GameStatusDisplayIn(g, GameEndState(), 1), "مراجعة النقلة 3 من 10 - U للعودة إلى اللعب", "step2 ar: reviewing"); }
+
+        // the count formatter: complete messages at the addendum's n set
+        auto loaded = [](int n, PgnLoadedEndingKind e, Side stm, int lang) {
+            GameStatus g; g.code = GS_PGN_LOADED; g.payload.pgn.moveCount = n; g.payload.pgn.ending = e; g.payload.pgn.sideToMove = stm;
+            return GameStatusDisplayIn(g, GameEndState(), lang);
+        };
+        const int ns[8] = {0, 1, 2, 3, 10, 11, 21, 102};
+        const char* arPrefix[8] = {
+            "لم يتم تحميل أي نقلات من PGN", "تم تحميل نقلة واحدة من PGN", "تم تحميل نقلتين من PGN",
+            "تم تحميل 3 نقلات من PGN", "تم تحميل 10 نقلات من PGN", "تم تحميل 11 نقلة من PGN",
+            "تم تحميل 21 نقلة من PGN", "تم تحميل 102 نقلة من PGN" };
+        for (int i = 0; i < 8; i++) {
+            char lbl[96];
+            snprintf(lbl, sizeof(lbl), "step2 counts: ST-15 EN n=%d (legacy composition)", ns[i]);
+            eq(loaded(ns[i], PgnLoadedEndingKind::SideToMove, Side::White, 0),
+               "Loaded " + std::to_string(ns[i]) + " moves from PGN - White to move", lbl);
+            snprintf(lbl, sizeof(lbl), "step2 counts: ST-15 AR n=%d", ns[i]);
+            eq(loaded(ns[i], PgnLoadedEndingKind::SideToMove, Side::White, 1),
+               string(arPrefix[i]) + " - دور الأبيض", lbl);
+            snprintf(lbl, sizeof(lbl), "step2 counts: ST-16 EN n=%d", ns[i]);
+            eq(loaded(ns[i], PgnLoadedEndingKind::WhiteWins, Side::White, 0),
+               "Loaded " + std::to_string(ns[i]) + " moves from PGN - White wins", lbl);
+            snprintf(lbl, sizeof(lbl), "step2 counts: ST-16 AR n=%d", ns[i]);
+            eq(loaded(ns[i], PgnLoadedEndingKind::WhiteWins, Side::White, 1),
+               string(arPrefix[i]) + " - فاز الأبيض", lbl);
+        }
+        eq(loaded(4, PgnLoadedEndingKind::SideToMove, Side::Black, 0), "Loaded 4 moves from PGN - Black to move", "step2 counts: ST-15 black to move");
+        // ST-41 failed-at: EN legacy (incl. "after 1 moves"), AR count clauses
+        auto failedAt = [](int n, int lang) {
+            GameStatus g; g.code = GS_PGN_FAILED_AT; g.payload.count = n; g.payload.san = "exd8=Q";
+            return GameStatusDisplayIn(g, GameEndState(), lang);
+        };
+        eq(failedAt(0, 0), "PGN load failed at 'exd8=Q' after 0 moves - your game was kept", "step2 counts: ST-41 EN n=0");
+        eq(failedAt(1, 0), "PGN load failed at 'exd8=Q' after 1 moves - your game was kept", "step2 counts: ST-41 EN n=1 (legacy grammar kept)");
+        eq(failedAt(0, 1), "فشل تحميل PGN عند 'exd8=Q' قبل أي نقلة - احتُفظ بلعبتك", "step2 counts: ST-41 AR n=0 (whole-sentence zero form)");
+        eq(failedAt(1, 1), "فشل تحميل PGN عند 'exd8=Q' بعد نقلة واحدة - احتُفظ بلعبتك", "step2 counts: ST-41 AR n=1");
+        eq(failedAt(2, 1), "فشل تحميل PGN عند 'exd8=Q' بعد نقلتين - احتُفظ بلعبتك", "step2 counts: ST-41 AR n=2 (dual)");
+        eq(failedAt(3, 1), "فشل تحميل PGN عند 'exd8=Q' بعد 3 نقلات - احتُفظ بلعبتك", "step2 counts: ST-41 AR n=3");
+        eq(failedAt(11, 1), "فشل تحميل PGN عند 'exd8=Q' بعد 11 نقلة - احتُفظ بلعبتك", "step2 counts: ST-41 AR n=11");
+        // RES-05 countdown: EN legacy for every n; AR second forms
+        const char* arSecs[8] = {
+            "التراجع تلقائيًا الآن", "التراجع تلقائيًا بعد ثانية واحدة", "التراجع تلقائيًا بعد ثانيتين",
+            "التراجع تلقائيًا بعد 3 ثوانٍ", "التراجع تلقائيًا بعد 10 ثوانٍ", "التراجع تلقائيًا بعد 11 ثانية",
+            "التراجع تلقائيًا بعد 21 ثانية", "التراجع تلقائيًا بعد 102 ثانية" };
+        for (int i = 0; i < 8; i++) {
+            char lbl[96];
+            snprintf(lbl, sizeof(lbl), "step2 counts: RES-05 EN n=%d", ns[i]);
+            eq(ResCountdownDisplayIn(ns[i], 0), "Reverting automatically in " + std::to_string(ns[i]) + " s", lbl);
+            snprintf(lbl, sizeof(lbl), "step2 counts: RES-05 AR n=%d", ns[i]);
+            eq(ResCountdownDisplayIn(ns[i], 1), arSecs[i], lbl);
+        }
+
+        // gameEnd + real PGN loads (the suite's CWD is its scratch dir)
+        {
+            FILE* f = fopen("game.pgn", "wb"); fputs("1. f3 e5 2. g4 Qh4# 0-1\n", f); fclose(f);
+            Check(LoadPGN(), "step2 pgn: fool's mate loads");
+            Check(gameStatus.code == GS_PGN_LOADED && gameStatus.payload.pgn.moveCount == 4 && gameStatus.payload.pgn.ending == PgnLoadedEndingKind::BlackWins, "step2 pgn: loaded identity + payload (board-ended; the count is plies, as the legacy text counted)");
+            Check(gameOver && gameEnd.kind == GameEndKind::Checkmate && gameEnd.side == Side::Black, "step2 pgn: gameEnd carries the mate");
+            string t, sb; GameOverParts(t, sb);
+            eq(t, "Black wins", "step2 pgn: panel title (board-ended)"); eq(sb, "by checkmate", "step2 pgn: panel reason (board-ended)");
+            PawnStateRef().lang = 1; GameOverParts(t, sb); PawnStateRef().lang = 0;
+            eq(t, "فاز الأسود", "step2 pgn ar: panel title"); eq(sb, "بكش مات", "step2 pgn ar: panel reason");
+        }
+        {
+            FILE* f = fopen("game.pgn", "wb"); fputs("1. e4 e5 1-0\n", f); fclose(f);
+            Check(LoadPGN(), "step2 pgn: token-ended game loads");
+            Check(gameStatus.code == GS_PGN_LOADED && gameEnd.kind == GameEndKind::ImportedResult, "step2 pgn: gameEnd is the imported result");
+            string t, sb; GameOverParts(t, sb);
+            eq(t, "White wins", "step2 pgn: panel title (token)"); eq(sb, "final result imported from PGN", "step2 pgn: panel reason (token)");
+        }
+        {
+            // Step 2 fix round (a): an end standing outranks a later status overwrite - the panel keeps the result; the status line keeps the news
+            FILE* f = fopen("game.pgn", "wb"); fputs("1. f3 e5 2. g4 Qh4# 0-1\n", f); fclose(f);
+            Check(LoadPGN(), "step2 fix: fool's mate reloads for the overwrite case");
+            SetGameStatus(GS_MUSIC_NO_RESPONSE); // the M-key failure standing over the finished game
+            string t, sb; GameOverParts(t, sb);
+            eq(t, "Black wins", "step2 fix: panel title survives a music-status overwrite");
+            eq(sb, "by checkmate", "step2 fix: panel reason survives a music-status overwrite");
+            eq(GameStatusDisplayIn(gameStatus, gameEnd, 0), string(UiStringIn(UIS_ST_29, 0)), "step2 fix: the status line still carries the overwriting status");
+            PawnStateRef().lang = 1; GameOverParts(t, sb); PawnStateRef().lang = 0;
+            eq(t, "فاز الأسود", "step2 fix ar: panel title survives the overwrite"); eq(sb, "بكش مات", "step2 fix ar: panel reason survives the overwrite");
+        }
+        {
+            // Step 2 fix round (b): an imported result survives the loaded status being replaced - it lives in gameEnd, not in the loaded payload
+            FILE* f = fopen("game.pgn", "wb"); fputs("1. e4 e5 1-0\n", f); fclose(f);
+            Check(LoadPGN(), "step2 fix: token-ended game reloads for the replacement case");
+            Check(gameEnd.kind == GameEndKind::ImportedResult && gameEnd.imported == PgnLoadedEndingKind::WhiteWins, "step2 fix: gameEnd carries the imported result kind");
+            SetGameStatus(GS_TC_SET); // a later status replaces GS_PGN_LOADED outright
+            string t, sb; GameOverParts(t, sb);
+            eq(t, "White wins", "step2 fix: panel title survives the loaded status being replaced");
+            eq(sb, "final result imported from PGN", "step2 fix: panel reason survives the loaded status being replaced");
+            f = fopen("game.pgn", "wb"); fputs("1. e4 e5 1/2-1/2\n", f); fclose(f);
+            Check(LoadPGN(), "step2 fix: draw-token game loads");
+            Check(gameEnd.imported == PgnLoadedEndingKind::Draw, "step2 fix: gameEnd carries the imported draw");
+            SetGameStatus(GS_MUSIC_NO_RESPONSE);
+            GameOverParts(t, sb);
+            eq(t, "Draw", "step2 fix: imported draw title survives replacement"); eq(sb, "final result imported from PGN", "step2 fix: imported draw reason survives replacement");
+        }
+        {
+            FILE* f = fopen("game.pgn", "wb"); fputs("1. e4 Zz9\n", f); fclose(f);
+            Check(!LoadPGN(), "step2 pgn: a bad SAN fails the load");
+            Check(gameStatus.code == GS_PGN_FAILED_AT && gameStatus.payload.count == 1 && gameStatus.payload.san == "Zz9", "step2 pgn: failed-at identity + payload");
+        }
+        {
+            // review enter/exit preserves a resignation end (the backup wins): start from the loaded finished game above so the move log is real, then stand a resignation on it
+            gameOver = true; gameResult = "0-1";
+            SetGameStatus(GS_RESIGNED); gameStatus.payload.side = Side::Black;
+            gameEnd.kind = GameEndKind::Resignation; gameEnd.side = Side::Black;
+            EnterReview(); ShowPly(0); ExitReview();
+            Check(gameStatus.code == GS_RESIGNED && gameEnd.kind == GameEndKind::Resignation && gameEnd.side == Side::Black, "step2: review round-trip preserves the resignation status + gameEnd");
+            Restart();
+        }
+        {
+            // DismissIfPost matches on (identity, payload): a payload mismatch leaves the note standing
+            PawnStateRef().lang = 0;
+            PawnPostPayload pm; pm.choice = PCHOICE_MUSIC;
+            PawnPostPayload pg; pg.choice = PCHOICE_GUIDE;
+            PawnStatusPost(POST_CHOICE_SAVE_FAILED, pm);
+            PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, pg);
+            eq(string(PawnStatusView()), "music choice could not be saved", "step2: DismissIfPost with another choice's payload leaves the note");
+            PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, pm);
+            eq(string(PawnStatusView()), "", "step2: DismissIfPost with the own payload clears it");
+            // F6: naming the derived reset-arm identity can never retire the derived condition (the genuine-condition half stands in pawn_tests beside the ARM fixtures - the arm state is pawn session state)
+            PawnStatusDismissIfPost(POST_COND_RESET_ARM);
+            eq(string(PawnStatusView()), "", "step2: DismissIfPost(POST_COND_*) reaches only the transient store (F6)");
+            // Step 2 fix round: a derived identity can never be STORED either - posting one plants nothing (a stored POST_COND_* would render its text here, no condition standing)
+            PawnStatusPost(POST_COND_RESET_ARM);
+            eq(string(PawnStatusView()), "", "step2 fix: PawnStatusPost rejects POST_COND_RESET_ARM (nothing stored)");
+            PawnStatusPost(POST_COND_TOUR_PAUSED);
+            eq(string(PawnStatusView()), "", "step2 fix: PawnStatusPost rejects POST_COND_TOUR_PAUSED (nothing stored)");
+        }
+        {
+            // descriptions through the table: the Settings language row carries the NEW D-SET-10 text
+            eq(string(PawnSettingsRowDesc(10)), string(UiStringIn(UIS_D_SET_LANGUAGE, 0)), "step2: Settings row 10 description is the table's D-SET-10");
+            eq(string(UiStringIn(UIS_D_SET_LANGUAGE, 0)), "The language of the whole game - menus, buttons and the Guider. When you change it, the Guider speaks a line first; everything switches once he finishes.", "step2: D-SET-10 English is the census text, not the old Guider sentence");
+            string txt; int vis = -1, cost = -1; string note;
+            GraphicsRowDesc(18, txt, vis, cost, note);
+            eq(txt, string(UiStringIn(UIS_D_GFX_18, 0)), "step2: Graphics row 18 description is D-GFX-18");
+            GraphicsRowDesc(19, txt, vis, cost, note);
+            eq(txt, string(UiStringIn(UIS_D_GFX_19, 0)), "step2: Graphics row 19 description is the meters legend");
+            // the rbuf[220] audit, as a standing check: every case-8 format composition in both languages, worst-case 5-digit sizes, fits the 512-byte composition buffer with room to spare - and the Arabic ones would have been at risk in the old 220
+            int worst = 0;
+            const UiStrId fmt8[4] = { UIS_D_GFX_08A, UIS_D_GFX_08B, UIS_D_GFX_08E, UIS_D_GFX_08F };
+            for (int lang = 0; lang <= 1; lang++)
+                for (int k = 0; k < 4; k++) {
+                    char probe[512];
+                    snprintf(probe, sizeof(probe), UiStringIn(fmt8[k], lang), 19200, 10800, 19200, 10800);
+                    int len = (int)strlen(probe);
+                    if (len > worst) worst = len;
+                }
+            Check(worst > 0 && worst < 512, "step2: case-8 compositions fit the std::string-era buffer (worst measured in the report)");
+        }
+        {
+            // Step 2 fix round: wrapping packs LOGICAL words - a wrapped Arabic paragraph keeps its reading order across lines (the Step 2 build packed the visual-order string, which put the ending on line 1)
+            auto splitWords = [](const string& t) {
+                vector<string> ws; size_t i = 0;
+                while (i <= t.size()) { size_t j = t.find(' ', i); ws.push_back(t.substr(i, j == string::npos ? string::npos : j - i)); if (j == string::npos) break; i = j + 1; }
+                return ws;
+            };
+            // walk the stored (shaped) lines: each line's tokens, read back-to-front, must be the shaped forms of the next logical words, in order
+            auto checkOrder = [&](const vector<string>& stored, const vector<string>& logical, const char* what) {
+                size_t k = 0; bool ok = true;
+                for (const string& line : stored) {
+                    vector<string> toks = splitWords(line);
+                    for (int ti = (int)toks.size() - 1; ti >= 0 && ok; ti--) {
+                        if (k >= logical.size() || toks[ti] != PawnShapeVisualShared(logical[k])) ok = false;
+                        else k++;
+                    }
+                }
+                Check(ok && k == logical.size(), what);
+            };
+            const string arPara = "القطة الصغيرة تجلس فوق الحصيرة الزرقاء الكبيرة بينما تشرق الشمس خلف التلال البعيدة وترسم ظلالا طويلة فوق الأرض الرطبة الهادئة";
+            vector<string> arWords = splitWords(arPara);
+            PawnStateRef().lang = 1;
+            vector<string> subLines;
+            int sn = WrapSubtitleLines(arPara, 700, 700, subLines);
+            Check(sn >= 2, "step2 fix wrap: the Arabic paragraph wraps to at least two subtitle lines");
+            checkOrder(subLines, arWords, "step2 fix wrap: subtitle lines keep the logical word order (line 1 holds the beginning)");
+            string dlines[2];
+            int dn = WrapDescLines(arPara, 684, 700, dlines); // a width at which this paragraph takes exactly the two stored lines
+            Check(dn == 2, "step2 fix wrap: the Arabic paragraph wraps to two description lines");
+            if (dn >= 2) checkOrder(vector<string>(dlines, dlines + 2), arWords, "step2 fix wrap: description lines keep the logical word order");
+            PawnStateRef().lang = 0;
+            // English controls: byte-identical rejoin (RowVisual is the identity, so the stock wrap is untouched)
+            const string enPara = "by mutual agreement after a very long and hard-fought endgame struggle with no progress and many attempts";
+            vector<string> enSub;
+            int en = WrapSubtitleLines(enPara, 700, 700, enSub);
+            string rejoined;
+            for (const string& L : enSub) rejoined += (rejoined.empty() ? "" : " ") + L;
+            Check(en >= 2 && rejoined == enPara, "step2 fix wrap: the English subtitle control rejoins byte-identically");
+            string edlines[2];
+            int edn = WrapDescLines(enPara, 564, 700, edlines); // a width at which this paragraph takes exactly the two stored lines
+            string erejoined;
+            for (int li = 0; li < edn && li < 2; li++) erejoined += (erejoined.empty() ? "" : " ") + edlines[li];
+            Check(edn == 2 && erejoined == enPara, "step2 fix wrap: the English description control rejoins byte-identically");
+        }
+        {
+            // gap G5: the ratified Arabic for the confirmation-save status - exact text, byte size, and fit on the notice panel's own wrap
+            eq(string(UiStringIn(UIS_RES_B14, 0)), "Could not save the confirmation - reverted.", "step2 fix: G5 English verbatim");
+            eq(string(UiStringIn(UIS_RES_B14, 1)), "تعذّر حفظ تأكيد دقة العرض؛ تم التراجع عن التغيير.", "step2 fix: G5 Arabic is the ratified wording");
+            ResStatus rs; rs.code = RS_CONFIRM_SAVE_REVERTED;
+            string disp = ResStatusDisplayIn(rs, 1);
+            Check(disp.size() > 0 && disp.size() < 512, "step2 fix: G5 Arabic byte length is sane (no fixed buffer on its display path)");
+            PawnStateRef().lang = 1;
+            vector<string> lines;
+            int n = WrapSubtitleLines(disp, 700, 700, lines);
+            bool fits = n >= 1;
+            for (const string& L : lines) if (UITextWidthAtHeight(L.c_str(), 14, 0, 700) > 412.6f) fits = false;
+            Check(fits, "step2 fix: G5 Arabic wraps inside the notice panel's inner width");
+            PawnStateRef().lang = 0;
+        }
+    }
+
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)
 
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);

@@ -649,12 +649,13 @@ bool MusicApplyVolume() {
 // earlier failed save left (only this exact message, never an
 // unrelated one).
 static void MusSaveAfterSwitch() {
+    PawnPostPayload choicePayload; choicePayload.choice = PCHOICE_MUSIC;
     if (!SaveSettings()) {
-        if (ui == UI_GAME) statusText = "Music choice could not be saved";
-        else PawnStatusPost("music choice could not be saved"); // the menu branch posts through the §10 seam - stamped at landing, on the page visit the player is actually on
+        if (ui == UI_GAME) SetGameStatus(GS_MUSIC_SAVE_FAILED);
+        else PawnStatusPost(POST_CHOICE_SAVE_FAILED, choicePayload); // the menu branch posts through the §10 seam - stamped at landing, on the page visit the player is actually on
     } else {
-        PawnStatusDismissIf("music choice could not be saved"); // a later success clears this function's own note only (exact-string), never an unrelated one
-        if (statusText == "Music choice could not be saved") statusText.clear();
+        PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, choicePayload); // a later success clears this function's own note only (identity match), never an unrelated one
+        if (gameStatus.code == GS_MUSIC_SAVE_FAILED) SetGameStatus(GS_NONE); // the own-message clear, as a code comparison (spec §4 site 4)
     }
 }
 
@@ -681,18 +682,21 @@ static int MusServicePending(int nowMs, bool& wasManual) {
     MusSwitchResult r = MusSwitchInternal(target, manual, true); // force: the age judgement was made just above, on this poll's clock
     if (r == MusSwitchResult::Switched) { MusSaveAfterSwitch(); wasManual = manual; return target; }
     if (manual) {
-        const char* menuMsg = nullptr;
-        const char* gameMsg = nullptr;
+        // one identity per outcome, rendered per channel (spec §6.2):
+        // the game channel takes the GameStatusId, the menu channel
+        // its PawnPostId twin
+        PawnPostId postId = POST_NONE;
+        GameStatusId statusId = GS_NONE;
         switch (r) {
-            case MusSwitchResult::AbortedParse: menuMsg = "that track could not be read"; gameMsg = "That track could not be read"; break;
-            case MusSwitchResult::AbortedBlocked: menuMsg = "music output is stuck - restart the game"; gameMsg = "Music output is stuck - restart the game"; break;
-            case MusSwitchResult::FailedRestored: menuMsg = "switch failed - previous track restored"; gameMsg = "Switch failed - previous track restored"; break;
-            case MusSwitchResult::FailedSilent: menuMsg = "switch failed - music stopped"; gameMsg = "Switch failed - music stopped"; break;
+            case MusSwitchResult::AbortedParse: postId = POST_TRACK_UNREADABLE; statusId = GS_MUSIC_TRACK_UNREADABLE; break;
+            case MusSwitchResult::AbortedBlocked: postId = POST_MUSIC_OUTPUT_STUCK; statusId = GS_MUSIC_OUTPUT_STUCK; break;
+            case MusSwitchResult::FailedRestored: postId = POST_MUSIC_SWITCH_RESTORED; statusId = GS_MUSIC_SWITCH_RESTORED; break;
+            case MusSwitchResult::FailedSilent: postId = POST_MUSIC_SWITCH_STOPPED; statusId = GS_MUSIC_SWITCH_STOPPED; break;
             default: break;
         }
-        if (menuMsg) {
-            if (ui == UI_GAME) statusText = gameMsg;
-            else PawnStatusPost(menuMsg); // the menu branch posts through the §10 seam, stamped as it lands
+        if (postId != POST_NONE) {
+            if (ui == UI_GAME) SetGameStatus(statusId);
+            else PawnStatusPost(postId); // the menu branch posts through the §10 seam, stamped as it lands
         }
     }
     return -1;

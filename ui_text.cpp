@@ -1389,6 +1389,7 @@ const UiStrPair kUiStrings[UIS_COUNT] = {
     { "%dx%d is larger than your display's %dx%d - not available.", "%dx%d أكبر من شاشتك %dx%d - غير متاح." },
     { "%dx%d is not offered by your display.", "شاشتك لا توفر %dx%d." },
     { "Your display refused %dx%d.", "رفضت شاشتك %dx%d." },
+    { "Could not save the confirmation - reverted.", "تعذّر حفظ تأكيد دقة العرض؛ تم التراجع عن التغيير." }, // gap G5: the Arabic is the ratified wording (Step 2 review), not the builder's provisional line
     // chips (§2.15)
     { "Now", "الآن" },
     { "Later", "لاحقًا" },
@@ -1396,6 +1397,8 @@ const UiStrPair kUiStrings[UIS_COUNT] = {
     { "No", "لا" },
     { "Finish the tour first", "أنهِ الجولة أولًا" },
     { "Guide me here", "أرشدني هنا" },
+    { "agreed", "باتفاق" },
+    { "agreed with the AI", "باتفاق مع الحاسوب" },
 };
 } // namespace
 
@@ -1414,3 +1417,238 @@ const char* UiStringIn(UiStrId id, int lang) {
 }
 
 const char* UiString(UiStrId id) { return UiStringIn(id, UiCommittedLang()); }
+
+// ---------------- Step 2: status renderers ----------------
+// Display text for the language-independent status identities
+// (Staunton.h; Arabic_Expansion_Status_Enum_Spec.md). Produced
+// only at the point of display from (code, payload, language).
+// English output is byte-identical to the strings the producers
+// composed before the re-keying: fixed texts are the table's EN
+// payloads (themselves those strings), and the composed families
+// keep the legacy English composition for every value - the
+// addendum §2 count grammar applies to Arabic only.
+
+static string UiFormat1(UiStrId id, int lang, const string& a) {
+    char buf[1024];
+    snprintf(buf, sizeof(buf), UiStringIn(id, lang), a.c_str());
+    return buf;
+}
+
+// The time-control name as displayed: the notations are names and
+// stay; "No clock" is a value and localizes (ui.cpp's row rule).
+static string TcNameIn(int idx, int lang) {
+    if (idx < 0 || idx >= 6) return "";
+    if (strcmp(TC_LIST[idx].name, "No clock") == 0) return UiStringIn(UIS_VAL_NO_CLOCK, lang);
+    return TC_LIST[idx].name;
+}
+
+// The PGN-load prefix (ST-15/16): English keeps the legacy %d
+// composition; Arabic follows addendum §2 - the counted noun is
+// the object of the loading verb, in the oblique forms.
+static string PgnLoadedPrefix(int n, int lang) {
+    if (lang != 1) {
+        char b[64];
+        snprintf(b, sizeof(b), "Loaded %d moves from PGN", n);
+        return b;
+    }
+    if (n == 0) return "لم يتم تحميل أي نقلات من PGN"; // whole-sentence zero form
+    if (n == 1) return "تم تحميل نقلة واحدة من PGN";
+    if (n == 2) return "تم تحميل نقلتين من PGN"; // oblique dual
+    char b[96];
+    if (n <= 10) snprintf(b, sizeof(b), "تم تحميل %d نقلات من PGN", n);
+    else snprintf(b, sizeof(b), "تم تحميل %d نقلة من PGN", n);
+    return b;
+}
+
+static string PgnLoadedDisplay(const GameStatus& st, const GameEndState& end, int lang) {
+    const PgnLoadedPayload& p = st.payload.pgn;
+    string out = PgnLoadedPrefix(p.moveCount, lang);
+    out += " - ";
+    if (p.ending == PgnLoadedEndingKind::SideToMove) {
+        // the plain side-to-move form - the shipped composition
+        // (and census ST-15) carries no check suffix here; spec
+        // Note C's derived-check sentence would change the English
+        // bytes and has no census form, so it is not applied
+        // (Step 2 report, deviation D-1).
+        out += UiStringIn(p.sideToMove == Side::White ? UIS_ST_01 : UIS_ST_02, lang);
+    } else if (end.kind == GameEndKind::Checkmate || end.kind == GameEndKind::Stalemate ||
+               end.kind == GameEndKind::FiftyMove || end.kind == GameEndKind::InsufficientMaterial ||
+               end.kind == GameEndKind::Threefold) {
+        // board-ended: the position's own end identity's full
+        // display, exactly the text ParsePGN used to append whole
+        // (spec Note C) - read from gameEnd, never from the payload.
+        GameStatus es;
+        es.payload.side = end.side;
+        es.code = end.kind == GameEndKind::Checkmate ? GS_CHECKMATE
+                : end.kind == GameEndKind::Stalemate ? GS_STALEMATE
+                : end.kind == GameEndKind::FiftyMove ? GS_DRAW_FIFTY
+                : end.kind == GameEndKind::InsufficientMaterial ? GS_DRAW_MATERIAL
+                : GS_DRAW_THREEFOLD;
+        out += GameStatusDisplayIn(es, end, lang);
+    } else {
+        // token-ended: the ST-16 suffix forms (the GO title entries
+        // carry the same texts).
+        out += UiStringIn(p.ending == PgnLoadedEndingKind::WhiteWins ? UIS_GO_T1
+                        : p.ending == PgnLoadedEndingKind::BlackWins ? UIS_GO_T2 : UIS_GO_T3, lang);
+    }
+    return out;
+}
+
+// ST-41 (gap G1): the failed-at message. English keeps the legacy
+// snprintf for every count; Arabic uses addendum §2's frame with
+// the بعد-governed count clause (the zero replaces the clause).
+static string PgnFailedAtDisplay(const GameStatus& st, int lang) {
+    const string& san = st.payload.san;
+    int n = st.payload.count;
+    if (lang != 1) {
+        char b[512];
+        snprintf(b, sizeof(b), "PGN load failed at '%s' after %d moves - your game was kept", san.c_str(), n);
+        return b;
+    }
+    string clause;
+    if (n == 0) clause = "قبل أي نقلة"; // whole-clause zero form
+    else if (n == 1) clause = "بعد نقلة واحدة";
+    else if (n == 2) clause = "بعد نقلتين"; // genitive dual
+    else if (n <= 10) { char b[64]; snprintf(b, sizeof(b), "بعد %d نقلات", n); clause = b; }
+    else { char b[64]; snprintf(b, sizeof(b), "بعد %d نقلة", n); clause = b; }
+    return "فشل تحميل PGN عند '" + san + "' " + clause + " - احتُفظ بلعبتك";
+}
+
+string GameStatusDisplayIn(const GameStatus& st, const GameEndState& end, int lang) {
+    const GameStatusPayload& p = st.payload;
+    switch (st.code) {
+        case GS_NONE: return "";
+        case GS_SIDE_TO_MOVE:
+            if (p.inCheck) return UiStringIn(p.side == Side::White ? UIS_ST_03_W : UIS_ST_03_B, lang);
+            return UiStringIn(p.side == Side::White ? UIS_ST_01 : UIS_ST_02, lang);
+        case GS_CHECKMATE: return UiStringIn(p.side == Side::White ? UIS_ST_04 : UIS_ST_05, lang);
+        case GS_STALEMATE: return UiStringIn(UIS_ST_06, lang);
+        case GS_DRAW_FIFTY: return UiStringIn(UIS_ST_07, lang);
+        case GS_DRAW_MATERIAL: return UiStringIn(UIS_ST_08, lang);
+        case GS_DRAW_THREEFOLD: return UiStringIn(UIS_ST_09, lang);
+        case GS_PGN_WRITE_FAILED: return UiStringIn(UIS_ST_10, lang);
+        case GS_PGN_SAVED: return UiStringIn(UIS_ST_11, lang);
+        case GS_PGN_MALFORMED: return UiStringIn(UIS_ST_12, lang);
+        case GS_PGN_NO_MOVES: return UiStringIn(UIS_ST_13, lang);
+        case GS_PGN_FAILED_AT: return PgnFailedAtDisplay(st, lang);
+        case GS_PGN_NOT_FOUND: return UiStringIn(UIS_ST_14, lang);
+        case GS_PGN_LOADED: return PgnLoadedDisplay(st, end, lang);
+        case GS_REVIEWING: {
+            char b[256];
+            snprintf(b, sizeof(b), UiStringIn(UIS_ST_17, lang), p.ply, p.total);
+            return b;
+        }
+        case GS_RESIGN_ARM: return UiStringIn(p.side == Side::White ? UIS_ST_18 : UIS_ST_19, lang);
+        case GS_RESIGNED: return UiStringIn(p.side == Side::White ? UIS_ST_20 : UIS_ST_21, lang);
+        case GS_DRAW_DECLINED_ONCE: return UiStringIn(UIS_ST_22, lang);
+        case GS_DRAW_AGREED_AI: return UiStringIn(UIS_ST_23, lang);
+        case GS_DRAW_DECLINED_AI: return UiStringIn(UIS_ST_24, lang);
+        case GS_DRAW_AGREED: return UiStringIn(UIS_ST_25, lang);
+        case GS_DRAW_OFFER_WAITING: return UiStringIn(UIS_ST_26, lang);
+        case GS_DRAW_OFFER_OPEN: return UiStringIn(p.side == Side::Black ? UIS_ST_27 : UIS_ST_28, lang);
+        case GS_MUSIC_NO_RESPONSE: return UiStringIn(UIS_ST_29, lang);
+        case GS_MUSIC_SAVE_FAILED: return UiStringIn(UIS_ST_30, lang);
+        case GS_MUSIC_TRACK_UNREADABLE: return UiStringIn(UIS_ST_31, lang);
+        case GS_MUSIC_OUTPUT_STUCK: return UiStringIn(UIS_ST_32, lang);
+        case GS_MUSIC_SWITCH_RESTORED: return UiStringIn(UIS_ST_33, lang);
+        case GS_MUSIC_SWITCH_STOPPED: return UiStringIn(UIS_ST_34, lang);
+        case GS_TC_SET: return UiFormat1(UIS_ST_35, lang, TcNameIn(p.tcIndex, lang));
+        case GS_TC_NEXT_GAME: return UiFormat1(UIS_ST_36, lang, TcNameIn(p.tcIndex, lang));
+        case GS_FLAG_FALL: return UiStringIn(p.side == Side::White ? UIS_ST_37 : UIS_ST_38, lang);
+    }
+    return "";
+}
+
+string GameStatusDisplay(const GameStatus& st, const GameEndState& end) {
+    return GameStatusDisplayIn(st, end, UiCommittedLang());
+}
+
+string ResStatusDisplayIn(const ResStatus& rs, int lang) {
+    char b[512];
+    switch (rs.code) {
+        case RS_NONE: return "";
+        case RS_RESTORED: return UiStringIn(UIS_RES_B01, lang);
+        case RS_RECOVERY: return UiStringIn(UIS_RES_B02, lang);
+        case RS_NO_DISPLAY: return UiStringIn(UIS_RES_B03, lang);
+        case RS_NO_CAPTURE: return UiStringIn(UIS_RES_B04, lang);
+        case RS_SAVE_FAILED: return UiStringIn(UIS_RES_B05, lang);
+        case RS_NO_ORIGINAL: return UiStringIn(UIS_RES_B06, lang);
+        case RS_SAVE_REVERTED: return UiStringIn(UIS_RES_B07, lang);
+        case RS_STILL_FULLSCREEN: return UiStringIn(UIS_RES_B08, lang);
+        case RS_WINDOW_FIT: snprintf(b, sizeof(b), UiStringIn(UIS_RES_B09, lang), rs.w, rs.h); return b;
+        case RS_NOT_APPLIED: snprintf(b, sizeof(b), UiStringIn(UIS_RES_B10, lang), rs.w, rs.h); return b;
+        case RS_TOO_BIG: snprintf(b, sizeof(b), UiStringIn(UIS_RES_B11, lang), rs.w, rs.h, rs.cw, rs.ch); return b;
+        case RS_NOT_OFFERED: snprintf(b, sizeof(b), UiStringIn(UIS_RES_B12, lang), rs.w, rs.h); return b;
+        case RS_REFUSED: snprintf(b, sizeof(b), UiStringIn(UIS_RES_B13, lang), rs.w, rs.h); return b;
+        case RS_CONFIRM_SAVE_REVERTED: return UiStringIn(UIS_RES_B14, lang);
+    }
+    return "";
+}
+
+// RES-05: the confirmation countdown. English keeps the legacy
+// composition; Arabic follows addendum §2 (بعد + the genitive
+// family; the zero is the whole-sentence form).
+string ResCountdownDisplayIn(int secs, int lang) {
+    if (lang != 1) {
+        char b[64];
+        snprintf(b, sizeof(b), "Reverting automatically in %d s", secs);
+        return b;
+    }
+    if (secs == 0) return "التراجع تلقائيًا الآن";
+    if (secs == 1) return "التراجع تلقائيًا بعد ثانية واحدة";
+    if (secs == 2) return "التراجع تلقائيًا بعد ثانيتين"; // genitive dual
+    char b[96];
+    if (secs <= 10) snprintf(b, sizeof(b), "التراجع تلقائيًا بعد %d ثوانٍ", secs);
+    else snprintf(b, sizeof(b), "التراجع تلقائيًا بعد %d ثانية", secs);
+    return b;
+}
+
+string PawnPostDisplayIn(PawnPostId id, const PawnPostPayload& p, int lang) {
+    switch (id) {
+        case POST_NONE: return "";
+        case POST_CHOICE_SAVE_FAILED:
+            switch (p.choice) {
+                case PCHOICE_AUTOPLAY: return UiStringIn(UIS_POST_01, lang);
+                case PCHOICE_MUSIC: return UiStringIn(UIS_POST_09, lang);
+                case PCHOICE_GUIDER: return UiStringIn(UIS_POST_16, lang);
+                case PCHOICE_GUIDE: return UiStringIn(UIS_POST_21, lang);
+                case PCHOICE_TOUR: return UiStringIn(UIS_POST_25, lang);
+                case PCHOICE_LANGUAGE: return UiStringIn(UIS_POST_23, lang);
+            }
+            return "";
+        case POST_PGN_NOT_FOUND: return UiStringIn(UIS_POST_02, lang);
+        case POST_QUESTION_THIS_PAGE: return UiStringIn(UIS_POST_03, lang);
+        case POST_QUESTION_ON_SETTINGS: return UiStringIn(UIS_POST_04, lang);
+        case POST_QUESTION_AT_MAIN: return UiStringIn(UIS_POST_05, lang);
+        case POST_GUIDE_GFX_IN_PROGRESS: return UiStringIn(UIS_POST_06, lang);
+        case POST_GUIDE_SET_IN_PROGRESS: return UiStringIn(UIS_POST_07, lang);
+        case POST_TOUR_IN_PROGRESS: return UiStringIn(UIS_POST_08, lang);
+        case POST_MUSIC_NO_RESPONSE: return UiStringIn(UIS_POST_10, lang);
+        case POST_MUSIC_OUTPUT_STUCK: return UiStringIn(UIS_POST_11, lang);
+        case POST_MUSIC_VOLUME_REFUSED: return UiStringIn(UIS_POST_12, lang);
+        case POST_MUSIC_SWITCH_STOPPED: return UiStringIn(UIS_POST_13, lang);
+        case POST_MUSIC_SWITCH_RESTORED: return UiStringIn(UIS_POST_14, lang);
+        case POST_TRACK_UNREADABLE: return UiStringIn(UIS_POST_15, lang);
+        case POST_GUIDER_RESET: return UiStringIn(UIS_POST_17, lang);
+        case POST_RESET_SAVE_RETRY: return UiStringIn(UIS_POST_18, lang);
+        case POST_RESET_VERIFY_RETRY: return UiStringIn(UIS_POST_19, lang);
+        case POST_RESET_VERIFY_NO_RETRY: return UiStringIn(UIS_POST_20, lang);
+        case POST_GUIDE_CONTINUES_HERE: return UiStringIn(UIS_POST_22, lang);
+        case POST_RESET_SAVE_FAILED: return UiStringIn(UIS_POST_24, lang);
+        case POST_TOUR_ENDED: return UiStringIn(UIS_POST_26, lang);
+        case POST_TOUR_BEGIN_MAIN: return UiStringIn(p.again ? UIS_POST_27 : UIS_POST_28, lang);
+        case POST_GUIDE_BEGIN_HERE:
+            return UiStringIn(p.page == 1 ? (p.again ? UIS_POST_32 : UIS_POST_31)
+                                          : (p.again ? UIS_POST_30 : UIS_POST_29), lang);
+        case POST_COND_RESET_ARM: return UiStringIn(UIS_POST_33, lang);
+        case POST_COND_TOUR_PAUSED: {
+            // cells in PawnStatusPausedCell's order: (i-S), (iv-S),
+            // (i-G), (iv-G), (iv-P), (iii-a), (iii-b), (ii), (iv)
+            static const UiStrId kCells[9] = { UIS_POST_34, UIS_POST_35, UIS_POST_36, UIS_POST_37, UIS_POST_38,
+                                               UIS_POST_39, UIS_POST_40, UIS_POST_41, UIS_POST_42 };
+            int c = p.cell < 0 ? 0 : p.cell > 8 ? 8 : p.cell;
+            return UiStringIn(kCells[c], lang);
+        }
+    }
+    return "";
+}

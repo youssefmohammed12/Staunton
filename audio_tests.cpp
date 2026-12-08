@@ -57,12 +57,31 @@ UiState ui = UI_MENU; // v1.91: the poll's failure feedback lands on the current
 // the suite reads the current status through PawnStatusView()
 // exactly as the draw sites do (the lifecycle itself - stamps,
 // generations, conditions - is the pawn suite's territory)
-static string g_MenuStatusStub;
-void PawnStatusPost(const char* text) { g_MenuStatusStub = text ? text : ""; }
-void PawnStatusDismiss() { g_MenuStatusStub.clear(); }
-void PawnStatusDismissIf(const char* text) { if (text && g_MenuStatusStub == text) g_MenuStatusStub.clear(); }
-const char* PawnStatusView() { return g_MenuStatusStub.c_str(); }
-string statusText;
+// Step 2: the seam carries (PawnPostId, payload) now; the stub
+// stores the identity and renders the few English menu texts
+// audio.cpp can post, so the assertions below read exactly as
+// they did against the string seam
+static PawnPostId g_MenuStatusId = POST_NONE;
+static PawnPostPayload g_MenuStatusPayload;
+void PawnStatusPost(PawnPostId id, const PawnPostPayload& payload) { g_MenuStatusId = id; g_MenuStatusPayload = payload; }
+void PawnStatusDismiss() { g_MenuStatusId = POST_NONE; }
+void PawnStatusDismissIfPost(PawnPostId id, const PawnPostPayload& payload) { if (g_MenuStatusId == id && g_MenuStatusPayload == payload) g_MenuStatusId = POST_NONE; }
+const char* PawnStatusView() {
+    switch (g_MenuStatusId) {
+        case POST_CHOICE_SAVE_FAILED: return g_MenuStatusPayload.choice == PCHOICE_MUSIC ? "music choice could not be saved" : "choice could not be saved";
+        case POST_TRACK_UNREADABLE: return "that track could not be read";
+        case POST_MUSIC_OUTPUT_STUCK: return "music output is stuck - restart the game";
+        case POST_MUSIC_SWITCH_RESTORED: return "switch failed - previous track restored";
+        case POST_MUSIC_SWITCH_STOPPED: return "switch failed - music stopped";
+        default: return "";
+    }
+}
+// the game status, doubled at its surface: audio.cpp sets codes
+// and clears its own by code comparison, exactly as the engine's
+// real store behaves
+GameStatus gameStatus;
+GameEndState gameEnd;
+void SetGameStatus(GameStatusId code) { gameStatus = GameStatus(); gameStatus.code = code; }
 
 #include "audio.cpp"
 
@@ -442,8 +461,8 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     Check(string(PawnStatusView()) == "music choice could not be saved", "auto/save: the menu status line reports the failed save");
     ui = UI_GAME; PawnStatusDismiss();
     MusicAutoPoll(1360000); // the next interval's fire, seen from the game screen
-    Check(MusicActiveTrack() == 3 && statusText == "Music choice could not be saved", "auto/save: the HUD line reports it in game");
-    g_saveOk = true; ui = UI_MENU; statusText.clear();
+    Check(MusicActiveTrack() == 3 && gameStatus.code == GS_MUSIC_SAVE_FAILED, "auto/save: the HUD line reports it in game");
+    g_saveOk = true; ui = UI_MENU; gameStatus = GameStatus();
 
     // ---------- rearm through the real toggles ----------
     printf("== rearm through the real toggles\n");
@@ -503,11 +522,11 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     MusicAutoPoll(3360000); // arm -> due 3540000
     g_saveOk = false;
     MusicAutoPoll(3540000);
-    Check(MusicActiveTrack() == 3 && statusText == "Music choice could not be saved", "auto/clear: the in-game failure sets the HUD message");
+    Check(MusicActiveTrack() == 3 && gameStatus.code == GS_MUSIC_SAVE_FAILED, "auto/clear: the in-game failure sets the HUD message");
     MusicAutoPoll(3540000); // arm -> due 3720000
     g_saveOk = true; ui = UI_MENU;
     MusicAutoPoll(3720000);
-    Check(MusicActiveTrack() == 4 && statusText.empty(), "auto/clear: a successful save clears the HUD message too");
+    Check(MusicActiveTrack() == 4 && gameStatus.code == GS_NONE, "auto/clear: a successful save clears the HUD message too");
 
     // ---------- the stream-age guard: early switches defer ----------
     printf("== the stream-age guard: early switches defer\n");
@@ -550,9 +569,9 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     Check(MusicSwitchTrack(4) == MusSwitchResult::Deferred, "guard: the game-case failing switch defers first");
     ui = UI_GAME; // the player enters a game before the poll runs
     AdvanceClock(1100);
-    PawnStatusDismiss(); statusText.clear();
+    PawnStatusDismiss(); gameStatus = GameStatus();
     MusicAutoPoll(t3 + 1100);
-    Check(MusicActiveTrack() == 2 && statusText == "That track could not be read" && string(PawnStatusView()).empty(), "guard: a deferred failure in game is reported on the HUD, not the menu line");
+    Check(MusicActiveTrack() == 2 && gameStatus.code == GS_MUSIC_TRACK_UNREADABLE && string(PawnStatusView()).empty(), "guard: a deferred failure in game is reported on the HUD, not the menu line");
     ui = UI_MENU;
     rename("sounds/music5.away", "sounds/music5.wav");
     // the burst pattern from the isolation probe: switch, switch

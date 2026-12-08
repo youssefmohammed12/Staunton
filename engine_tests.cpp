@@ -39,6 +39,13 @@ void PawnNoteQueenCapture(int, int) {}
 void PawnRecorderImportBegin() {}
 void PawnRecorderImportEnd(bool) {}
 void glutPostRedisplay() {}
+// Step 2: GameOverParts renders through the string table
+// (ui_text.cpp); the display seam is doubled here the same way
+// the pawn notes are - this suite asserts identities and state,
+// and the ui suite covers the real renderer in both languages
+const char* UiStringIn(UiStrId, int) { return ""; }
+int UiCommittedLang() { return 0; }
+string GameStatusDisplayIn(const GameStatus&, const GameEndState&, int) { return ""; }
 static int g_testElapsedMs = 0; // GLUT_ELAPSED_TIME double for hintUntilMs/resignArmUntilMs; NowMs() uses TestClockSet/TestClockClear.
 int glutGet(int) { return g_testElapsedMs; }
 
@@ -211,7 +218,7 @@ int main(int, char**) {
         state.half = 100;
         positionHistory.clear();
         EvaluateEnd();
-        Check(gameOver && statusText.find("fifty-move") != string::npos, "fifty-move rule ends the game");
+        Check(gameOver && gameStatus.code == GS_DRAW_FIFTY, "fifty-move rule ends the game");
         Restart();
         string key = PositionKey(state);
         positionHistory.clear();
@@ -219,7 +226,7 @@ int main(int, char**) {
         positionHistory.push_back(key);
         positionHistory.push_back(key);
         EvaluateEnd();
-        Check(gameOver && statusText.find("threefold") != string::npos, "threefold repetition ends the game");
+        Check(gameOver && gameStatus.code == GS_DRAW_THREEFOLD, "threefold repetition ends the game");
     }
     // ---------- PGN import ----------
     {
@@ -530,7 +537,7 @@ int main(int, char**) {
             HintService();
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
-        Check(hintText.empty() && hintFrom == -1,
+        Check(hintSan.empty() && hintFrom == -1,
               "v1.84.3: a hint queued behind the AI and invalidated never displays");
         // (b) the active hint, forced: the hint worker is LATCHED
         // inside HintSearchRun -> the position is invalidated while
@@ -554,14 +561,14 @@ int main(int, char**) {
             HintService();
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
-        Check(hintText.empty() && hintFrom == -1,
+        Check(hintSan.empty() && hintFrom == -1,
               "v1.84.3: a hint invalidated while latched in its search never displays");
         // (c) the positive path (v1.84.2): a hint requested for an
         // unchanged position is DELIVERED, and the delivered move is
         // legal in that position. The rejection tests above are only
         // meaningful if the normal path demonstrably works.
         state = Pos(kiwipete, true, 15, -1);
-        hintText.clear(); hintFrom = -1; hintTo = -1;
+        hintSan.clear(); hintFrom = -1; hintTo = -1;
         ShowHint();
         for (int i = 0; i < 500 && hintFrom < 0; i++) {
             HintService();
@@ -569,7 +576,7 @@ int main(int, char**) {
         }
         bool legal = false;
         for (const Move& m : LegalMoves(state, state.wt)) if (m.from == hintFrom && m.to == hintTo) legal = true;
-        Check(hintFrom >= 0 && !hintText.empty() && legal,
+        Check(hintFrom >= 0 && !hintSan.empty() && legal,
               "v1.84.2: a hint for an unchanged position is delivered and is a legal move");
         // (d) the no-completed-root-move regression (v1.84 review
         // finding 1), exercised through the DEADLINE itself: the
@@ -579,7 +586,7 @@ int main(int, char**) {
         // its first tick, no root move completes, and the
         // unevaluated first ordered move must NOT be published.
         state = Pos(kiwipete, true, 15, -1);
-        hintText.clear(); hintFrom = -1; hintTo = -1;
+        hintSan.clear(); hintFrom = -1; hintTo = -1;
         TestClockSet(0); // deadline will be 600 ms on the test clock
         TestHookArmHintHold();
         ShowHint();
@@ -595,7 +602,7 @@ int main(int, char**) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         TestClockClear();
-        Check(settledD && hintText.empty() && hintFrom == -1,
+        Check(settledD && hintSan.empty() && hintFrom == -1,
               "v1.84.3: a hint whose first root search dies on the deadline publishes nothing");
         // (e) the game-over delivery guard (v1.84 review finding 3):
         // the hint worker completes a REAL result for an unchanged
@@ -603,7 +610,7 @@ int main(int, char**) {
         // this publishes - and only THEN does the game end (resign /
         // agreed draw move no piece). HintService must discard it.
         state = Pos(kiwipete, true, 15, -1);
-        hintText.clear(); hintFrom = -1; hintTo = -1;
+        hintSan.clear(); hintFrom = -1; hintTo = -1;
         ShowHint();
         bool seenSearching = false;
         for (int i = 0; i < 500 && !seenSearching; i++) { if (HintSearching()) seenSearching = true; else std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
@@ -617,7 +624,7 @@ int main(int, char**) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         gameOver = false;
-        Check(hintText.empty() && hintFrom == -1,
+        Check(hintSan.empty() && hintFrom == -1,
               "v1.84.3: a finished hint is discarded when the game has ended before delivery");
         AIThinkShutdown(); // releases any latch, then joins both workers - nothing outlives the process
     }
@@ -646,8 +653,8 @@ int main(int, char**) {
         Resign(); Resign();
         Check(gameOver && GameResult() == "0-1", "R4 A1: White resignation sets gameOver and 0-1");
         EnterReview(); ShowPly(0); ExitReview();
-        Check(gameOver && GameResult() == "0-1" && statusText.find("resigned") != string::npos,
-              "R4 A1: ExitReview preserves resigned gameOver, 0-1 result, and statusText");
+        Check(gameOver && GameResult() == "0-1" && gameStatus.code == GS_RESIGNED && gameEnd.kind == GameEndKind::Resignation,
+              "R4 A1: ExitReview preserves resigned gameOver, 0-1 result, status identity, and gameEnd");
 
         // B1: GameSnapshotSave / Restore preserves gameResult
         GameSnapshotSave();

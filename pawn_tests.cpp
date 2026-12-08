@@ -61,7 +61,7 @@ static void ResetPawnWorld() {
     // accident's toggle seam back to the real MusicToggle
     gameOver = false; paused = false; reviewing = false;
     musicOn = true; g_TourToggleHook = nullptr; g_ToggleCalls = 0;
-    g_StatusText.clear(); g_StatusPostMs = 0; // the §10 store's test-side reset (the string it replaces is gone)
+    g_StatusPostId = POST_NONE; g_StatusPayload = PawnPostPayload(); g_StatusPostMs = 0; // the §10 store's test-side reset (Step 2: the store carries an identity + payload, not a string)
     ui = UI_MENU; menuPage = MenuPage::Main;
     settings.uianim = true;
 }
@@ -3803,6 +3803,23 @@ int main(int argc, char** argv) {
         Check(g_Pawn.consent == 1 && g_ResetConfirmUntilMs > 0, "ARM(b): back on Settings, the press re-arms (the hop ate the first arm) - still no reset");
         PawnSettingsRowActivate(7); // inside the fresh window: the real confirm
         Check(g_Pawn.consent == 0, "ARM(c): a second press inside a live window still confirms and resets (the pre-existing settings pin's path, re-verified under the new discipline)");
+        PawnStatusDismiss();
+    }
+
+    // ---------- Step 2 fix round F6: a LIVE derived condition survives dismissal-by-name, and a derived identity cannot be posted ----------
+    {
+        Stage3Fixture();
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        PawnSettingsRowActivate(7); // arm - the condition genuinely stands this time
+        Check(g_ResetConfirmUntilMs > 0 && StatusIs("reset the Guider? activate again to confirm"), "F6(fix): setup - the reset-arm condition is live");
+        PawnStatusDismissIfPost(POST_COND_RESET_ARM); // naming the derived identity reaches the transient store only
+        Check(g_ResetConfirmUntilMs > 0 && StatusIs("reset the Guider? activate again to confirm"), "F6(fix): the live condition survives DismissIfPost(POST_COND_RESET_ARM)");
+        PawnStatusPost(POST_COND_RESET_ARM); // and the derived identity cannot be planted as a transient either
+        Tick(1000 + PAWN_RESET_CONFIRM_MS + 400); // the window lapses on its own schedule
+        Check(g_ResetConfirmUntilMs == 0 && PawnStatusView()[0] == 0, "F6(fix): after the lapse nothing resurfaces - the attempted post stored nothing");
+        PawnStatusPost(POST_COND_TOUR_PAUSED);
+        Check(PawnStatusView()[0] == 0, "F6(fix): POST_COND_TOUR_PAUSED cannot be posted either");
         PawnStatusDismiss();
     }
 
@@ -7952,22 +7969,22 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1;
         winW = 700; winH = 700;
         ui = UI_SETTINGS; Tick(1000);
-        PawnStatusPost("sta probe transient");
-        Check(StatusIs("sta probe transient"), "STA: a posted transient stands");
+        PawnStatusPost(POST_MUSIC_NO_RESPONSE);
+        Check(StatusIs("music output did not respond"), "STA: a posted transient stands");
         Tick(1000 + 5999);
-        Check(StatusIs("sta probe transient"), "STA: still visible before 6000 ms");
+        Check(StatusIs("music output did not respond"), "STA: still visible before 6000 ms");
         Tick(1000 + 6001);
         Check(StatusIs(""), "STA: gone after 6000 ms - the lifetime is the stamp's, not a page's policing");
-        PawnStatusPost("sta probe transient");
+        PawnStatusPost(POST_MUSIC_NO_RESPONSE);
         ui = UI_GRAPHICS; Tick(7100);
         Check(StatusIs(""), "STA: gone on a page change");
         ui = UI_SETTINGS; Tick(7200);
         Check(StatusIs(""), "STA: a return inside its clock does NOT resurrect it (the generation moved on)");
-        PawnStatusPost("sta probe transient");
-        Check(StatusIs("sta probe transient"), "STA: a fresh post after the return stands");
+        PawnStatusPost(POST_MUSIC_NO_RESPONSE);
+        Check(StatusIs("music output did not respond"), "STA: a fresh post after the return stands");
         ui = UI_MENU; menuPage = MenuPage::Main; Tick(7300);
-        PawnStatusPost("sta probe transient");
-        Check(StatusIs("sta probe transient"), "STA: a post on the Main sub-page stands");
+        PawnStatusPost(POST_MUSIC_NO_RESPONSE);
+        Check(StatusIs("music output did not respond"), "STA: a post on the Main sub-page stands");
         menuPage = MenuPage::NewGame; Tick(7400);
         Check(StatusIs(""), "STA: gone on a Main -> New Game sub-page change (the generation keys on the sub-page too)");
         menuPage = MenuPage::Main;
@@ -7976,15 +7993,30 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         // transient at once, same page, clock unexpired; a
         // dismiss-if-own leaves another site's note standing.
         ui = UI_SETTINGS; Tick(7500);
-        PawnStatusPost("sta site note");
-        PawnStatusDismissIf("a different site's note");
-        Check(StatusIs("sta site note"), "STA dismiss: dismiss-if-own leaves another site's note standing");
-        PawnStatusDismissIf("sta site note");
+        PawnStatusPost(POST_TRACK_UNREADABLE);
+        PawnStatusDismissIfPost(POST_MUSIC_OUTPUT_STUCK);
+        Check(StatusIs("that track could not be read"), "STA dismiss: dismiss-if-own (a different identity) leaves another site's note standing");
+        PawnStatusDismissIfPost(POST_TRACK_UNREADABLE);
         Check(StatusIs(""), "STA dismiss: dismiss-if-own takes its own note");
-        PawnStatusPost("sta site note");
+        PawnStatusPost(POST_TRACK_UNREADABLE);
         PawnStatusDismiss();
         Check(StatusIs(""), "STA dismiss: an unconditional dismiss takes the note at once, clock unexpired");
         winW = 700; winH = 700;
+    }
+    {
+        // Step 2 (D2): the chip labels come from the string table
+        // in the requested language - English byte-identical to
+        // the pre-Step-2 literals, Arabic shaped for the draw.
+        const char* labels[2]; int chipIds[2]; bool en[2];
+        Check(PawnChipDefsFor(PCHIPS_LANGUAGE, 0, labels, chipIds, en) == 2 && string(labels[0]) == "English" && string(labels[1]) == "Arabic", "chips: language set in English");
+        Check(PawnChipDefsFor(PCHIPS_DEFER, 0, labels, chipIds, en) == 2 && string(labels[0]) == "Now" && string(labels[1]) == "Later", "chips: defer set in English");
+        Check(PawnChipDefsFor(PCHIPS_OFFER, 0, labels, chipIds, en) == 2 && string(labels[0]) == "Now" && string(labels[1]) == "Later", "chips: offer set in English");
+        Check(PawnChipDefsFor(PCHIPS_OPTIN, 0, labels, chipIds, en) == 2 && string(labels[0]) == "Yes" && string(labels[1]) == "No", "chips: opt-in set in English (D2 flips Yes/No)");
+        Check(PawnChipDefsFor(PCHIPS_CROSSROADS, 0, labels, chipIds, en) == 2 && string(labels[0]) == "Finish the tour first" && string(labels[1]) == "Guide me here", "chips: crossroads set in English");
+        Check(PawnChipDefsFor(PCHIPS_OPTIN, 1, labels, chipIds, en) == 2 && string(labels[0]) == PawnShapeVisual("نعم") && string(labels[1]) == PawnShapeVisual("لا"), "chips: opt-in set in Arabic, shaped");
+        Check(PawnChipDefsFor(PCHIPS_LANGUAGE, 1, labels, chipIds, en) == 2 && string(labels[0]) == PawnShapeVisual("الإنجليزية") && string(labels[1]) == PawnShapeVisual("العربية"), "chips: language set in Arabic, shaped");
+        Check(PawnChipDefsFor(PCHIPS_CROSSROADS, 1, labels, chipIds, en) == 2 && string(labels[0]) == PawnShapeVisual("أنهِ الجولة أولًا") && string(labels[1]) == PawnShapeVisual("أرشدني هنا"), "chips: crossroads set in Arabic, shaped");
+        Check(PawnChipDefsFor(PCHIPS_DEFER, 1, labels, chipIds, en) == 2 && string(labels[0]) == PawnShapeVisual("الآن") && string(labels[1]) == PawnShapeVisual("لاحقًا"), "chips: defer set in Arabic, shaped");
     }
     {
         // Priority: the reset arm's derived text outranks the
@@ -8010,10 +8042,10 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         Check(StatusIs("reset the Guider? activate again to confirm"), "STA priority: the arm's derived text outranks the parked condition");
         Tick(1000 + 4500); // the arm's window lapses (4000 ms) - the tick's state lapse clears it
         Check(StatusIs("the tour is parked for the Settings guide - finish that guide first"), "STA priority: once the arm lapses, the condition shows again");
-        PawnStatusPost("sta under condition");
+        PawnStatusPost(POST_MUSIC_SWITCH_STOPPED);
         Check(StatusIs("the tour is parked for the Settings guide - finish that guide first"), "STA priority: a transient posted under a standing condition does not displace it");
         Check(PawnGuideComplete(kGuideS, g_GuideRtS), "STA priority: the parking guide completes - the condition ends");
-        Check(StatusIs("sta under condition"), "STA priority: the transient surfaces after the condition ends, its clock still alive");
+        Check(StatusIs("switch failed - music stopped"), "STA priority: the transient surfaces after the condition ends, its clock still alive");
         Tick(1000 + 4500 + 6100);
         Check(StatusIs(""), "STA priority: and it dies on its own clock");
         winW = 700; winH = 700;

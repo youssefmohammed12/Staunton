@@ -37,6 +37,9 @@ string ClockText(float seconds) {
 // s = h/700, unclamped, as the menu shell does.
 const float kSidePlateRefW = 236.0f; // reference width; the validator below proves the widest content fits it
 
+static string RowVisual(const string& logical); // defined with the row machinery below; the HUD gather composes shaped content fields through it
+static const char* TcDisplayName(int idx); // likewise defined below
+
 struct HUDContent {
     string nameW, nameB, clockW, clockB;
     string status;             // empty = no status plate
@@ -318,22 +321,32 @@ struct GameOverLayout {
     int lines = 0;
 };
 
-static int WrapSubtitleLines(const string& text, int w, int h, vector<string>& out) {
+static int WrapSubtitleLines(const string& textIn, int w, int h, vector<string>& out) {
     float s = h / 700.0f;
     float maxW = 412 * s; // the panel's inner width (460 - 2x24 padding)
+    // Step 2 fix round: the wrap packs LOGICAL-order words and
+    // shapes each candidate line for measurement; the stored line
+    // is the shaped form of exactly the words it holds, and the
+    // draw sites render the stored lines verbatim. The Step 2
+    // build shaped the WHOLE paragraph first and packed the
+    // visual-order string as if it were logical - a wrapped
+    // Arabic paragraph then read backwards across its lines (the
+    // sentence's ending on line 1, its beginning on line 2).
+    // English: RowVisual is the identity, so every measured and
+    // stored string is byte-identical to the stock wrap.
     out.clear();
-    string cur;
+    string cur; // the logical-order candidate line
     size_t i = 0;
-    while (i <= text.size()) {
-        size_t j = text.find(' ', i);
-        string word = text.substr(i, j == string::npos ? string::npos : j - i);
-        if (!cur.empty() && UITextWidthAtHeight((cur + " " + word).c_str(), 14, 0, h) > maxW) {
-            out.push_back(cur); cur = word;
+    while (i <= textIn.size()) {
+        size_t j = textIn.find(' ', i);
+        string word = textIn.substr(i, j == string::npos ? string::npos : j - i);
+        if (!cur.empty() && UITextWidthAtHeight(RowVisual(cur + " " + word).c_str(), 14, 0, h) > maxW) {
+            out.push_back(RowVisual(cur)); cur = word;
         } else cur = cur.empty() ? word : cur + " " + word;
         if (j == string::npos) break;
         i = j + 1;
     }
-    if (!cur.empty() || out.empty()) out.push_back(cur);
+    if (!cur.empty() || out.empty()) out.push_back(RowVisual(cur));
     return (int)out.size();
 }
 
@@ -414,22 +427,30 @@ void DrawHUD() {
     int eval = EvalBoard(state);
     {
         auto sideName = [&](bool whiteSide) -> string {
+            // Step 2 (HUD-N1/N2/N3): the plate names come from the
+            // table; the composed forms are stored SHAPED (the HUD
+            // draws its content fields verbatim), as are all the
+            // content fields below.
             if (aiEnabled) {
                 if (whiteSide == aiPlaysWhite) {
-                    const char* l = (aiLevel == 0) ? "Easy" : (aiLevel == 1) ? "Medium" : "Hard";
-                    return string("COMPUTER - ") + l;
+                    return RowVisual(string(UiString(UIS_HUD_COMPUTER)) + " - " + UiString(aiLevel == 0 ? UIS_VAL_EASY : aiLevel == 1 ? UIS_VAL_MEDIUM : UIS_VAL_HARD));
                 }
-                return "YOU";
+                return RowVisual(UiString(UIS_HUD_YOU));
             }
-            return whiteSide ? "WHITE" : "BLACK";
+            return RowVisual(UiString(whiteSide ? UIS_HUD_WHITE : UIS_HUD_BLACK));
         };
         hc.nameW = sideName(true);
         hc.nameB = sideName(false);
         hc.clockW = clocksOn ? ClockText(state.wc) : string("--:--");
         hc.clockB = clocksOn ? ClockText(state.bc) : string("--:--");
-        if (promoPending) hc.status = "Choose your promotion piece";
-        else if (!hintText.empty() && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs) hc.status = hintText;
-        else if (!gameOver && statusText != "White to move" && statusText != "Black to move") hc.status = statusText;
+        if (promoPending) hc.status = UiString(UIS_HUD_PROMO); // GS_PROMO_CHOICE: the identity lives at this draw site (spec F3)
+        else if (!hintSan.empty() && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs) { // GS_HINT: the translated prefix + the SAN (notation)
+            char hb[128];
+            snprintf(hb, sizeof(hb), UiString(UIS_ST_40), hintSan.c_str());
+            hc.status = hb;
+        }
+        else if (!gameOver && !(gameStatus.code == GS_SIDE_TO_MOVE && !gameStatus.payload.inCheck)) hc.status = GameStatusDisplay(gameStatus, gameEnd); // the suppression is a CODE comparison (spec §4 site 3): a bare side-to-move stays silent, its check variant does not
+        hc.status = RowVisual(hc.status);
         const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
         const int val[7] = {0, 100, 320, 330, 500, 900, 0};
         int curW[7] = {0}, curB[7] = {0};
@@ -440,15 +461,24 @@ void DrawHUD() {
         int matDiff = 0;
         for (int t = PAWN; t <= QUEEN; t++)
             matDiff += ((initCount[t] - curB[t]) - (initCount[t] - curW[t])) * val[t];
-        char eb[40];
-        snprintf(eb, sizeof(eb), "Eval  %+.1f", eval / 100.0);
-        hc.evalLine = eb;
+        // the eval/material formats: the census's EN payloads
+        // normalize the code's double-space composition, so
+        // English keeps the legacy composition byte-for-byte and
+        // Arabic composes through the table (Step 2 report, D-3).
+        // The Arabic material form carries the fixed
+        // "(White/Black)" label - the sign of the value says which
+        // side leads, exactly as the frozen fit audit measured it.
+        char eb[96];
+        if (UiCommittedLang() == 1) snprintf(eb, sizeof(eb), UiStringIn(UIS_FMT_HUD_EVAL, 1), eval / 100.0);
+        else snprintf(eb, sizeof(eb), "Eval  %+.1f", eval / 100.0);
+        hc.evalLine = RowVisual(eb);
         if (matDiff != 0) {
-            char mb[48];
-            snprintf(mb, sizeof(mb), "Material  %s %+.1f", matDiff > 0 ? "White" : "Black", matDiff / 100.0);
-            hc.matLine = mb;
+            char mb[128];
+            if (UiCommittedLang() == 1) snprintf(mb, sizeof(mb), UiStringIn(UIS_FMT_HUD_MATERIAL, 1), matDiff / 100.0);
+            else snprintf(mb, sizeof(mb), "Material  %s %+.1f", matDiff > 0 ? "White" : "Black", matDiff / 100.0);
+            hc.matLine = RowVisual(mb);
         }
-        hc.clockThemeLine = string("Clock  ") + TC_LIST[activeTc].name + "    Theme  " + THEMES[themeIndex].name;
+        { char cb[160]; snprintf(cb, sizeof(cb), UiString(UIS_FMT_HUD_CLOCK_THEME), TcDisplayName(activeTc), THEMES[themeIndex].name); hc.clockThemeLine = RowVisual(cb); } // the table's EN format is the legacy composition verbatim ("Clock  %s    Theme  %s")
         size_t total = moveLog.size();
         size_t full = (total + 1) / 2;
         size_t firstFull = full > 8 ? full - 8 : 0; // the last 8 full moves
@@ -523,8 +553,8 @@ void DrawHUD() {
         hudPlate(HL.sideX0, HL.sideBot, HL.sideX1, HL.sideTop);
         if (!hc.expanded) {
             UITextDraw(tx, HL.sideTop - 22 * s, 14, 1, 0.92f, 0.92f, 0.88f, 1.0f, hc.evalLine.c_str());
-            float tw = UITextWidth("Tab", 12, 0);
-            UITextDraw(HL.sideX1 - 14 * s - tw, HL.sideTop - 22 * s, 12, 0, 0.55f, 0.57f, 0.52f, 1.0f, "Tab");
+            float tw = UITextWidth(UiString(UIS_HUD_TAB), 12, 0);
+            UITextDraw(HL.sideX1 - 14 * s - tw, HL.sideTop - 22 * s, 12, 0, 0.55f, 0.57f, 0.52f, 1.0f, UiString(UIS_HUD_TAB));
             if (!hc.matLine.empty()) UITextDraw(tx, HL.sideTop - 40 * s, 14, 0, 0.78f, 0.78f, 0.74f, 1.0f, hc.matLine.c_str());
         } else {
             // rows in order: Eval (semibold ivory), Material and
@@ -534,7 +564,7 @@ void DrawHUD() {
             vector<Row> rows;
             rows.push_back({hc.evalLine, 0});
             if (!hc.matLine.empty()) rows.push_back({hc.matLine, 1});
-            rows.push_back({hc.clockThemeLine, 1});
+            rows.push_back({hc.clockThemeLine, 4}); // kind 4 = the clock/theme row (the divider below keys on the KIND, not on the text's "Clock" prefix - that prefix test was a sixth text-keyed consumer, invisible under Arabic)
             for (size_t i = 0; i < hc.moveRows.size(); i++)
                 rows.push_back({hc.moveRows[i], i + 1 == hc.moveRows.size() ? 3 : 2});
             float ty = HL.firstRowBase;
@@ -556,7 +586,7 @@ void DrawHUD() {
                 else if (row.kind == 3) UITextDraw(tx, ty, 14, 0, 0.95f, 0.93f, 0.88f, 1.0f, row.text.c_str());
                 else UITextDraw(tx, ty, 14, 0, 0.66f, 0.65f, 0.60f, 1.0f, row.text.c_str());
                 ty -= HL.rowPitch;
-                if (row.text.rfind("Clock", 0) == 0) {
+                if (row.kind == 4) {
                     if (!hc.moveRows.empty()) {
                         glEnable(GL_BLEND);
                         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -569,7 +599,7 @@ void DrawHUD() {
                     ty -= 8 * s; // gap before the moves
                 }
             }
-            UITextDraw(tx, HL.sideBot + 8 * s, 12, 0, 0.55f, 0.57f, 0.52f, 1.0f, "Tab - collapse");
+            UITextDraw(tx, HL.sideBot + 8 * s, 12, 0, 0.55f, 0.57f, 0.52f, 1.0f, RowVisual(UiString(UIS_HUD_TAB_COLLAPSE)).c_str());
         }
     }
 
@@ -620,10 +650,14 @@ void DrawHUD() {
             glEnd();
             glDisable(GL_BLEND);
             float cx = winW / 2.0f;
-            UITextDrawCentered(cx, G.titleBase + rise, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, title.c_str());
+            UITextDrawCentered(cx, G.titleBase + rise, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(title).c_str());
             for (size_t i = 0; i < subLines.size(); i++)
                 UITextDrawCentered(cx, G.subBase0 - (float)i * G.subPitch + rise, 14, 0, 0.85f, 0.85f, 0.80f, 1.0f, subLines[i].c_str());
-            UITextDrawCentered(cx, G.hintBase + rise, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "N: new game   -   arrows: review   -   P: save PGN");
+            // GO-H1: the census EN payload normalizes the drawn
+            // literal's triple spaces, so English keeps the legacy
+            // literal byte-for-byte and Arabic takes the table
+            // (Step 2 report, D-3)
+            UITextDrawCentered(cx, G.hintBase + rise, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(UiCommittedLang() == 1 ? string(UiString(UIS_GO_HINT)) : string("N: new game   -   arrows: review   -   P: save PGN")).c_str());
         }
     }
 
@@ -765,6 +799,10 @@ void MenuSetLook(bool wantRich) {
 // track for the session and says so, rather than claiming the
 // choice was saved. Every other outcome names itself on the
 // status line.
+static PawnPostPayload UiChoiceSaveFailedPayload(PawnChoiceId choice) {
+    PawnPostPayload p; p.choice = choice; return p;
+}
+
 void MusicStepTrack(int dir) {
     if (dir == 0) return;
     musPopDir = dir; musPopStartMs = glutGet(GLUT_ELAPSED_TIME);
@@ -778,7 +816,7 @@ void MusicStepTrack(int dir) {
             PawnNoteManualSwitch(next); // the switch completed HERE (Stage 3's music counting keys off completions); a Deferred lands later and is credited by the poll's note instead
             // a successful switch + save clears any stale error an
             // earlier attempt left on the line
-            if (!SaveSettings()) PawnStatusPost("music choice could not be saved");
+            if (!SaveSettings()) PawnStatusPost(POST_CHOICE_SAVE_FAILED, UiChoiceSaveFailedPayload(PCHOICE_MUSIC));
             else PawnStatusDismiss();
             break;
         case MusSwitchResult::Deferred:
@@ -786,10 +824,10 @@ void MusicStepTrack(int dir) {
             // hundred ms; the poll executes and persists it there
             PawnStatusDismiss();
             break;
-        case MusSwitchResult::AbortedParse: PawnStatusPost("that track could not be read"); break;
-        case MusSwitchResult::AbortedBlocked: PawnStatusPost("music output is stuck - restart the game"); break;
-        case MusSwitchResult::FailedRestored: PawnStatusPost("switch failed - previous track restored"); break;
-        case MusSwitchResult::FailedSilent: PawnStatusPost("switch failed - music stopped"); break;
+        case MusSwitchResult::AbortedParse: PawnStatusPost(POST_TRACK_UNREADABLE); break;
+        case MusSwitchResult::AbortedBlocked: PawnStatusPost(POST_MUSIC_OUTPUT_STUCK); break;
+        case MusSwitchResult::FailedRestored: PawnStatusPost(POST_MUSIC_SWITCH_RESTORED); break;
+        case MusSwitchResult::FailedSilent: PawnStatusPost(POST_MUSIC_SWITCH_STOPPED); break;
     }
     glutPostRedisplay();
 }
@@ -801,8 +839,8 @@ void MusicStepTrack(int dir) {
 void MusicAutoToggle() {
     settings.musicAuto = !settings.musicAuto;
     MusicAutoRearm(); // the toggle itself restarts the interval - enabling never fires late
-    if (!SaveSettings()) PawnStatusPost("auto-play choice could not be saved");
-    else PawnStatusDismissIf("auto-play choice could not be saved");
+    if (!SaveSettings()) PawnStatusPost(POST_CHOICE_SAVE_FAILED, UiChoiceSaveFailedPayload(PCHOICE_AUTOPLAY));
+    else PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, UiChoiceSaveFailedPayload(PCHOICE_AUTOPLAY));
     glutPostRedisplay();
 }
 
@@ -842,7 +880,7 @@ void MenuActivate() {
             case 2:
                 aiEnabled = false;
                 if (LoadPGN()) { paused = false; PawnStatusDismiss(); ui = UI_GAME; }
-                else PawnStatusPost("game.pgn not found next to the game");
+                else PawnStatusPost(POST_PGN_NOT_FOUND); // posted on ANY LoadPGN failure, as before - the site carries the identity, not the failure's taxonomy
                 break;
             case 3: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the page opens on row 0: the initial focus is a focus event (the guide's seam)
             case 4: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
@@ -933,8 +971,8 @@ void SettingsAdjust(int dir) {
         case 0: { // a refused volume reverts the row - displayed and saved stay what the device plays; DrawSettings renders the note, and a later accepted adjustment clears it
             int prevVol = settings.musicVol;
             settings.musicVol = max(0, min(100, settings.musicVol + dir * 5));
-            if (!MusicApplyVolume()) { settings.musicVol = prevVol; PawnStatusPost("music volume was refused by the device"); }
-            else PawnStatusDismissIf("music volume was refused by the device");
+            if (!MusicApplyVolume()) { settings.musicVol = prevVol; PawnStatusPost(POST_MUSIC_VOLUME_REFUSED); }
+            else PawnStatusDismissIfPost(POST_MUSIC_VOLUME_REFUSED);
             break; }
         case 1: settings.sfxVol = max(0, min(100, settings.sfxVol + dir * 5)); break;
         case 2: settings.camSpeed = (settings.camSpeed + dir + 3) % 3; break;
@@ -1178,132 +1216,144 @@ string GraphicsRowLabel(int i) {
 // a gameplay camera (lower, closer view; V key), not a menu
 // drift; and tight culling's note does not promise it can only
 // help - its checks cost CPU and no GPU gain was measured.
-static void GraphicsRowDesc(int i, const char*& text, int& vis, int& cost, const char*& note) {
+static void GraphicsRowDesc(int i, string& text, int& vis, int& cost, string& note) {
+    // Step 2 (D4): every text and note comes from the string table
+    // in the committed language; the %dx%d branches compose through
+    // their table formats. The old static char rbuf[220] is gone:
+    // the longest localized composition (the Arabic RES-B02 status
+    // passthrough and the 08f format) measures within a few bytes
+    // of 220 in UTF-8, so the fixed buffer was a live truncation
+    // risk under Arabic - the byte audit is in the Step 2 report.
+    // std::string removes the class entirely.
     text = ""; note = ""; vis = -1; cost = 0;
+    auto fmt2 = [](UiStrId id, int a, int b) {
+        char b_[512]; // sized from the byte audit, not the eye: the longest localized 08-branch composition (Arabic 08f with two 5-digit sizes) measures ~210 UTF-8 bytes
+        snprintf(b_, sizeof(b_), UiString(id), a, b);
+        return string(b_);
+    };
     switch (i) {
         case 0: { // the preset owns all nine graphics options; Recommended is described as what it is, with the RESOLVED tier's meters - it must not fall through to the tier's own text just because the values match it
-            if (IsRecommended()) { int p = settings.rectier; text = "Recommended for your hardware and display size. Change any of the nine quality options and it is yours."; if (p == 3) { vis = 5; cost = 5; } else if (p == 2) { vis = 4; cost = RichActive() ? 5 : 3; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; } break; } // the guess uses the display size as well as the renderer, and only the nine bundled options hand control back; kept short so it fits the description row
+            if (IsRecommended()) { int p = settings.rectier; text = UiString(UIS_D_GFX_00A); if (p == 3) { vis = 5; cost = 5; } else if (p == 2) { vis = 4; cost = RichActive() ? 5 : 3; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; } break; } // the guess uses the display size as well as the renderer, and only the nine bundled options hand control back; kept short so it fits the description row
             int p = CurrentPreset();
-            if (p < 0) { text = "Your own mix of the nine options below."; break; }
-            text = "Sets all nine graphics options below in one go.";
+            if (p < 0) { text = UiString(UIS_D_GFX_00B); break; }
+            text = UiString(UIS_D_GFX_00C);
             if (p == 3) { vis = 5; cost = 5; } else if (p == 2) { vis = 4; cost = RichActive() ? 5 : 3; } else if (p == 1) { vis = 3; cost = 3; } else { vis = 2; cost = 1; }
             break; }
         case 1:
-            if (settings.shadows == 2) { text = RichActive() ? "Pieces cast real shadows from the light, soft at the edges." : "Pieces cast real shadows from the light, with sharp edges."; vis = 2; cost = 2; }
-            else if (settings.shadows == 1) { text = "A soft dark disc under each piece instead of a real shadow."; vis = 1; cost = 1; }
-            else { text = "Pieces cast no shadow on the board."; vis = 0; cost = 0; note = "None"; }
+            if (settings.shadows == 2) { text = UiString(RichActive() ? UIS_D_GFX_01A : UIS_D_GFX_01B); vis = 2; cost = 2; }
+            else if (settings.shadows == 1) { text = UiString(UIS_D_GFX_01C); vis = 1; cost = 1; }
+            else { text = UiString(UIS_D_GFX_01D); vis = 0; cost = 0; note = UiString(UIS_MNT_NONE); }
             break;
         case 2:
-            if (settings.sceneshadow) { text = "The room, furniture and scenery cast shadows too."; vis = 2; cost = RichActive() ? 3 : 2; }
-            else if (settings.shadows == 0) { text = "Nothing casts shadows - neither the room nor the pieces."; vis = 0; cost = 0; note = "None"; } // with piece shadows also Off, nothing casts at all
-            else { text = "Only the pieces cast shadows - the room stays unshadowed."; vis = 0; cost = 0; note = settings.shadows == 2 ? "Piece map remains" : "None"; } // while piece shadows are Projected the shared map still runs for them - the note says so instead of claiming None
+            if (settings.sceneshadow) { text = UiString(UIS_D_GFX_02A); vis = 2; cost = RichActive() ? 3 : 2; }
+            else if (settings.shadows == 0) { text = UiString(UIS_D_GFX_02B); vis = 0; cost = 0; note = UiString(UIS_MNT_NONE); } // with piece shadows also Off, nothing casts at all
+            else { text = UiString(UIS_D_GFX_02C); vis = 0; cost = 0; note = UiString(settings.shadows == 2 ? UIS_MNT_PIECE_MAP : UIS_MNT_NONE); } // while piece shadows are Projected the shared map still runs for them - the note says so instead of claiming None
             break;
         case 3:
             if (RichActive()) {
-                if (settings.quality == 2) { text = "Close-up shadows, high-detail pieces, full room dressing and the inlaid board."; vis = 4; cost = 5; }
-                else if (settings.quality == 1) { text = "No close-up shadow pass, simpler pieces and a plainer room."; vis = 3; cost = 2; }
-                else { text = "One shadow pass and the simplest models throughout."; vis = 2; cost = 1; }
+                if (settings.quality == 2) { text = UiString(UIS_D_GFX_03A); vis = 4; cost = 5; }
+                else if (settings.quality == 1) { text = UiString(UIS_D_GFX_03B); vis = 3; cost = 2; }
+                else { text = UiString(UIS_D_GFX_03C); vis = 2; cost = 1; }
             } else {
-                if (settings.quality == 2) { text = "High-detail pieces, full room dressing and the inlaid board."; vis = 3; cost = 3; }
-                else if (settings.quality == 1) { text = "Simpler pieces and a plainer room."; vis = 3; cost = 2; }
-                else { text = "The simplest models throughout."; vis = 2; cost = 1; }
+                if (settings.quality == 2) { text = UiString(UIS_D_GFX_03D); vis = 3; cost = 3; }
+                else if (settings.quality == 1) { text = UiString(UIS_D_GFX_03E); vis = 3; cost = 2; }
+                else { text = UiString(UIS_D_GFX_03F); vis = 2; cost = 1; }
             }
             break;
         case 4:
-            if (settings.mapsize >= 4096) { text = "The finest shadow edges - four times the shadow memory of 2048."; vis = 3; cost = 3; }
-            else if (settings.mapsize >= 2048) { text = "The sharpest shadow edges."; vis = 2; cost = 2; }
-            else if (settings.mapsize >= 1024) { text = "Softer shadow edges."; vis = 2; cost = 2; }
-            else { text = "The softest shadow edges - shadows look faint and blurry."; vis = 1; cost = 2; }
+            if (settings.mapsize >= 4096) { text = UiString(UIS_D_GFX_04A); vis = 3; cost = 3; }
+            else if (settings.mapsize >= 2048) { text = UiString(UIS_D_GFX_04B); vis = 2; cost = 2; }
+            else if (settings.mapsize >= 1024) { text = UiString(UIS_D_GFX_04C); vis = 2; cost = 2; }
+            else { text = UiString(UIS_D_GFX_04D); vis = 1; cost = 2; }
             break;
         case 5:
-            if (settings.anim) { text = "Pieces glide to their new square instead of jumping."; vis = 2; cost = 0; note = "None"; }
-            else { text = "Pieces jump straight to their new square."; vis = 0; cost = 0; note = "None"; }
+            if (settings.anim) { text = UiString(UIS_D_GFX_05A); vis = 2; cost = 0; note = UiString(UIS_MNT_NONE); }
+            else { text = UiString(UIS_D_GFX_05B); vis = 0; cost = 0; note = UiString(UIS_MNT_NONE); }
             break;
         case 6:
-            if (settings.perf) { text = "Shows the frame rate and frame times on screen."; vis = 0; cost = 0; note = "Negligible"; }
-            else { text = "The frame-rate readout is hidden."; vis = 0; cost = 0; note = "Negligible"; }
+            if (settings.perf) { text = UiString(UIS_D_GFX_06A); vis = 0; cost = 0; note = UiString(UIS_MNT_NEGLIGIBLE); }
+            else { text = UiString(UIS_D_GFX_06B); vis = 0; cost = 0; note = UiString(UIS_MNT_NEGLIGIBLE); }
             break;
         case 7:
-            if (fullscreenOn) { text = "Plays on the whole screen."; vis = 0; cost = 0; note = "Follows your screen size"; }
-            else { text = "Plays in a window."; vis = 0; cost = 0; note = "Follows your screen size"; }
+            if (fullscreenOn) { text = UiString(UIS_D_GFX_07A); vis = 0; cost = 0; note = UiString(UIS_MNT_FOLLOWS_SCREEN); }
+            else { text = UiString(UIS_D_GFX_07B); vis = 0; cost = 0; note = UiString(UIS_MNT_FOLLOWS_SCREEN); }
             break;
         case 8: { // the honest states outrank the generic sentence - a live transaction, a stored problem, the windowed cap, an over-ceiling or unoffered size (named, never a surprise), a confirmed size (no countdown), then the generic sentence
-            static char rbuf[220];
-            const char* st = ResStatusText();
-            if (ResConfirmActive()) { text = ResConfirmPhase() == 1 ? "Switching the display - the new mode is being checked before you are asked." : "The new mode is on screen. Enter keeps it; Esc or the countdown running out reverts it."; vis = 4; cost = 3; note = "Display"; }
-            else if (st[0]) { snprintf(rbuf, sizeof(rbuf), "%s", st); text = rbuf; vis = 4; cost = 3; note = "Display"; }
-            else if (ResWindowedCapped()) { text = "Windowed size is capped by your desktop - fullscreen can still use the full size."; vis = 4; cost = 3; note = "Display"; }
-            else if (settings.resw <= 0) { text = "Native: the window is 700x700 and fullscreen uses your display's own resolution."; vis = 4; cost = 3; note = "Display"; }
+            string st = ResStatusText();
+            if (ResConfirmActive()) { text = UiString(ResConfirmPhase() == 1 ? UIS_D_GFX_08A : UIS_D_GFX_08B); vis = 4; cost = 3; note = UiString(UIS_MNT_DISPLAY); }
+            else if (!st.empty()) { text = st; vis = 4; cost = 3; note = UiString(UIS_MNT_DISPLAY); }
+            else if (ResWindowedCapped()) { text = UiString(UIS_D_GFX_08C); vis = 4; cost = 3; note = UiString(UIS_MNT_DISPLAY); }
+            else if (settings.resw <= 0) { text = UiString(UIS_D_GFX_08D); vis = 4; cost = 3; note = UiString(UIS_MNT_DISPLAY); }
             else { int cw = 0, ch = 0;
-                if (ResAboveCeiling(settings.resw, settings.resh, cw, ch)) { snprintf(rbuf, sizeof(rbuf), "Larger than your display's %dx%d - windowed use only; fullscreen will refuse it by name.", cw, ch); text = rbuf; }
-                else if (ResIsConfirmed(settings.resw, settings.resh)) { snprintf(rbuf, sizeof(rbuf), "Windowed mode uses %dx%d; fullscreen switches the display to it directly - already confirmed on this monitor.", settings.resw, settings.resh); text = rbuf; }
-                else if (!ResModeOffered(settings.resw, settings.resh)) { snprintf(rbuf, sizeof(rbuf), "Your display does not offer %dx%d - windowed use only; fullscreen will refuse it by name.", settings.resw, settings.resh); text = rbuf; }
-                else { snprintf(rbuf, sizeof(rbuf), "Windowed mode uses %dx%d; fullscreen switches the display to it, with a 15-second confirmation.", settings.resw, settings.resh); text = rbuf; }
-                vis = 4; cost = 3; note = "Display"; }
+                if (ResAboveCeiling(settings.resw, settings.resh, cw, ch)) { text = fmt2(UIS_D_GFX_08E, cw, ch); }
+                else if (ResIsConfirmed(settings.resw, settings.resh)) { text = fmt2(UIS_D_GFX_08F, settings.resw, settings.resh); }
+                else if (!ResModeOffered(settings.resw, settings.resh)) { text = fmt2(UIS_D_GFX_08G, settings.resw, settings.resh); }
+                else { text = fmt2(UIS_D_GFX_08H, settings.resw, settings.resh); }
+                vis = 4; cost = 3; note = UiString(UIS_MNT_DISPLAY); }
             break; }
         case 9:
-            if (settings.cine) { text = "Moves the gameplay camera to a lower, closer, table-level view."; vis = 3; cost = 0; note = "None"; }
-            else { text = "The gameplay camera sits at the standard higher, wider view."; vis = 0; cost = 0; note = "None"; }
+            if (settings.cine) { text = UiString(UIS_D_GFX_09A); vis = 3; cost = 0; note = UiString(UIS_MNT_NONE); }
+            else { text = UiString(UIS_D_GFX_09B); vis = 0; cost = 0; note = UiString(UIS_MNT_NONE); }
             break;
         case 10:
-            if (RichActive()) { text = "Per-pixel lighting and the Rich material-rendering path."; vis = 5; cost = 4; } // a rendering mode, not a quality tier - no "full modern look"
-            else if (settings.rich) { text = "Rich could not start on this machine, so the game is using Classic."; vis = 5; cost = 1; }
-            else { text = "The original flat look - simple shading, no soft shadows."; vis = 5; cost = 1; }
+            if (RichActive()) { text = UiString(UIS_D_GFX_10A); vis = 5; cost = 4; } // a rendering mode, not a quality tier - no "full modern look"
+            else if (settings.rich) { text = UiString(UIS_D_GFX_10B); vis = 5; cost = 1; }
+            else { text = UiString(UIS_D_GFX_10C); vis = 5; cost = 1; }
             break;
         case 11: // culling only arms inside the tight cascade's render, and the tight cascade exists only under Rich + High detail (and never in scene 0, whose cascades are one) - so the row says whether it is doing anything under the current settings, and an active culling rates Cost 1: its per-object checks are real CPU work even though no GPU gain was measured
             if (settings.culltight) {
-                if (RichActive() && settings.quality == 2) { text = "In Rich + High scenes with a close-up map, skips objects outside it. It trades CPU checks for fewer draws."; vis = 0; cost = 1; note = "No measured GPU gain"; } // the qualification is load-bearing - scene 0's two cascades are the same frustum, so it has no close-up map and culling never runs there even at Rich + High. Kept short on purpose: a centred string wider than the window puts its raster position off-screen and GL draws none of it
-                else { text = "Only works with Rich + High detail - no effect under the current settings."; vis = 0; cost = 0; }
+                if (RichActive() && settings.quality == 2) { text = UiString(UIS_D_GFX_11A); vis = 0; cost = 1; note = UiString(UIS_MNT_NO_GPU_GAIN); } // the qualification is load-bearing - scene 0's two cascades are the same frustum, so it has no close-up map and culling never runs there even at Rich + High. Kept short on purpose: a centred string wider than the window puts its raster position off-screen and GL draws none of it
+                else { text = UiString(UIS_D_GFX_11B); vis = 0; cost = 0; }
             }
-            else { text = "Everything is drawn into every shadow map, seen or not."; vis = 0; cost = 0; }
+            else { text = UiString(UIS_D_GFX_11C); vis = 0; cost = 0; }
             break;
         case 12: // the cap gates DRAWING only - the game's logic timer still ticks every 16 ms at every value, so animation and clocks never change pace; what changes is how much GPU work a fast mouse (or a high-refresh screen) can demand
-            if (settings.fpscap == 0) { text = "At most 60 frames a second, however fast you move the camera."; vis = 0; cost = 0; note = "Least GPU work"; }
-            else if (settings.fpscap == 1) { text = "At most 120 frames a second - extra draws during fast input; camera easing still updates on the 16 ms logic timer."; vis = 1; cost = 0; note = "More GPU work"; } // camera easing runs on the 16 ms logic timer at every cap, so 120 adds draws, not camera updates; the text names the timer instead of a rate
-            else { text = "No cap - frames render as fast as events and the screen allow."; vis = 1; cost = 0; note = "Most GPU work"; }
+            if (settings.fpscap == 0) { text = UiString(UIS_D_GFX_12A); vis = 0; cost = 0; note = UiString(UIS_MNT_LEAST_GPU); }
+            else if (settings.fpscap == 1) { text = UiString(UIS_D_GFX_12B); vis = 1; cost = 0; note = UiString(UIS_MNT_MORE_GPU); } // camera easing runs on the 16 ms logic timer at every cap, so 120 adds draws, not camera updates; the text names the timer instead of a rate
+            else { text = UiString(UIS_D_GFX_12C); vis = 1; cost = 0; note = UiString(UIS_MNT_MOST_GPU); }
             break;
         case 13: // Post is Rich-only finishing - under Classic (or with Rich unavailable) it does nothing, and the row says so rather than rating a picture it is not producing (the effective-renderer rule)
-            if (!settings.post) { if (RichActive()) { text = "Rich draws directly to the screen without the finishing pass."; } else { text = "Post processing is a Rich-only path - inactive with Classic."; } vis = 0; cost = 0; } // the Off text follows the renderer actually running - under Classic there is no finishing pass to skip
-            else if (RichActive()) { text = "Bloom on the brightest highlights, the tone curve and a soft vignette in one finishing pass, then FXAA smoothing."; vis = 2; cost = 2; note = "Rich only"; }
-            else { text = "Only works with the Rich renderer - no effect under the current settings."; vis = 0; cost = 0; }
+            if (!settings.post) { if (RichActive()) { text = UiString(UIS_D_GFX_13A); } else { text = UiString(UIS_D_GFX_13B); } vis = 0; cost = 0; } // the Off text follows the renderer actually running - under Classic there is no finishing pass to skip
+            else if (RichActive()) { text = UiString(UIS_D_GFX_13C); vis = 2; cost = 2; note = UiString(UIS_MNT_RICH_ONLY); }
+            else { text = UiString(UIS_D_GFX_13D); vis = 0; cost = 0; }
             break;
         case 14: // HDR MSAA smooths the HDR picture's edges before the tone map, inside the Rich + Post path only - under anything else the row says so (the effective-renderer rule, the Post row's pattern). The meters rate the count actually in use
             if (settings.hdrmsaa == 0) { // the Off text is conditional - outside Rich + Post there is no HDR picture to describe
-                if (!settings.post || !RichActive()) { text = "HDR MSAA is used only with Rich + Post processing - inactive under the current settings."; }
-                else if (settings.fxaa) { text = "Single-sample HDR rendering - FXAA provides the finishing edge smoothing."; }
-                else { text = "Single-sample HDR rendering, with no FXAA finishing pass."; }
+                if (!settings.post || !RichActive()) { text = UiString(UIS_D_GFX_14A); }
+                else if (settings.fxaa) { text = UiString(UIS_D_GFX_14B); }
+                else { text = UiString(UIS_D_GFX_14C); }
                 vis = 0; cost = 0; }
-            else if (!settings.post || !RichActive()) { text = "Only works with Rich + Post processing - no effect under the current settings."; vis = 0; cost = 0; }
-            else if (PostHdrMsaaFallback() && PostHdrMsaaEffective() == 0) { text = "This machine could not give the HDR picture a multisample target - single-sample this session."; vis = 0; cost = 0; }
-            else if (PostHdrMsaaEffective() > 0 && PostHdrMsaaEffective() < settings.hdrmsaa) { text = "Running at 2x this session - the requested count could not be allocated here."; vis = 2; cost = 1; note = "Rich + Post only"; }
-            else if (settings.hdrmsaa == 2) { text = "The HDR picture is sampled twice per pixel - steadier edges on pieces, board and furniture."; vis = 2; cost = 1; note = "Rich + Post only"; }
-            else { text = "The HDR picture is sampled four times per pixel - the cleanest edges, above all in motion."; vis = 3; cost = 2; note = "Rich + Post only"; }
+            else if (!settings.post || !RichActive()) { text = UiString(UIS_D_GFX_14D); vis = 0; cost = 0; }
+            else if (PostHdrMsaaFallback() && PostHdrMsaaEffective() == 0) { text = UiString(UIS_D_GFX_14E); vis = 0; cost = 0; }
+            else if (PostHdrMsaaEffective() > 0 && PostHdrMsaaEffective() < settings.hdrmsaa) { text = UiString(UIS_D_GFX_14F); vis = 2; cost = 1; note = UiString(UIS_MNT_RICH_POST_ONLY); }
+            else if (settings.hdrmsaa == 2) { text = UiString(UIS_D_GFX_14G); vis = 2; cost = 1; note = UiString(UIS_MNT_RICH_POST_ONLY); }
+            else { text = UiString(UIS_D_GFX_14H); vis = 3; cost = 2; note = UiString(UIS_MNT_RICH_POST_ONLY); }
             break;
         case 15: // FXAA - with HDR MSAA on, MSAA does most of the edge work and the row says so; the meters rate the pass as it runs
             if (!settings.fxaa) { // the tone-map sentence only where a tone map runs (Rich + Post)
-                if (settings.post && RichActive()) { text = "The finished picture is shown exactly as the tone map leaves it - no softening pass."; }
-                else { text = "FXAA applies only to Rich + Post processing - inactive under the current settings."; }
+                if (settings.post && RichActive()) { text = UiString(UIS_D_GFX_15A); }
+                else { text = UiString(UIS_D_GFX_15B); }
                 vis = 0; cost = 0; }
-            else if (!settings.post || !RichActive()) { text = "Only works with Rich + Post processing - no effect under the current settings."; vis = 0; cost = 0; }
-            else if (PostHdrMsaaEffective() > 0) { text = "A final light pass tidies the edges HDR MSAA leaves behind - MSAA does most of this work now."; vis = 1; cost = 1; note = "Rich + Post only"; }
-            else { text = "A final light pass softens jagged edges in the finished picture."; vis = 2; cost = 1; note = "Rich + Post only"; }
+            else if (!settings.post || !RichActive()) { text = UiString(UIS_D_GFX_15C); vis = 0; cost = 0; }
+            else if (PostHdrMsaaEffective() > 0) { text = UiString(UIS_D_GFX_15D); vis = 1; cost = 1; note = UiString(UIS_MNT_RICH_POST_ONLY); }
+            else { text = UiString(UIS_D_GFX_15E); vis = 2; cost = 1; note = UiString(UIS_MNT_RICH_POST_ONLY); }
             break;
         case 16: // anisotropic filtering - the meters rate the EFFECTIVE level (what the hardware actually runs), and the row is the one filtering option that works in both renderers
-            if (settings.aniso <= 1) { text = "Textures are sampled plain - distant and angled surfaces shimmer and smear as the camera moves."; vis = 0; cost = 0; }
-            else if (!AnisoSupported()) { text = "This graphics hardware cannot do anisotropic filtering - your setting is saved and returns on hardware that can."; vis = 0; cost = 0; }
-            else if (AnisoEffective() < settings.aniso) { text = "Sharper sampling along angled surfaces, capped by this hardware at the level shown. Works in Classic and Rich."; vis = AnisoEffective() >= 4 ? 2 : 1; cost = 1; note = "Classic + Rich"; }
-            else { text = "Sharper sampling along angled surfaces keeps distant textures clear - the Garden grass and the far side of the board gain most. Works in Classic and Rich."; vis = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : 1; cost = settings.aniso >= 8 ? 2 : 1; note = "Classic + Rich"; }
+            if (settings.aniso <= 1) { text = UiString(UIS_D_GFX_16A); vis = 0; cost = 0; }
+            else if (!AnisoSupported()) { text = UiString(UIS_D_GFX_16B); vis = 0; cost = 0; }
+            else if (AnisoEffective() < settings.aniso) { text = UiString(UIS_D_GFX_16C); vis = AnisoEffective() >= 4 ? 2 : 1; cost = 1; note = UiString(UIS_MNT_CLASSIC_RICH); }
+            else { text = UiString(UIS_D_GFX_16D); vis = settings.aniso >= 8 ? 3 : settings.aniso >= 4 ? 2 : 1; cost = settings.aniso >= 8 ? 2 : 1; note = UiString(UIS_MNT_CLASSIC_RICH); }
             break;
         case 17: // the board detail relief - a generated relief from the game's own grain; Rich only, and deliberately losable
-            if (!RichActive()) { text = "A faint wood relief on the board, made from the game's own grain. Rich renderer only."; vis = 0; cost = 0; note = "Rich only"; }
-            else if (settings.boarddetail) { text = "A faint wood relief on the board, made from the game's own grain - it catches the light as the camera moves."; vis = 1; cost = 1; note = "Board only"; } // cost 1 - enabling it binds the board normal texture and enables the Rich surface path; no measurement ever proved zero
-            else { text = "The board shades from flat normals - no relief."; vis = 0; cost = 0; note = "Rich only"; }
+            if (!RichActive()) { text = UiString(UIS_D_GFX_17A); vis = 0; cost = 0; note = UiString(UIS_MNT_RICH_ONLY); }
+            else if (settings.boarddetail) { text = UiString(UIS_D_GFX_17B); vis = 1; cost = 1; note = UiString(UIS_MNT_BOARD_ONLY); } // cost 1 - enabling it binds the board normal texture and enables the Rich surface path; no measurement ever proved zero
+            else { text = UiString(UIS_D_GFX_17C); vis = 0; cost = 0; note = UiString(UIS_MNT_RICH_ONLY); }
             break;
         case 18: // the Guider's guide row: its description is the Pawn's own text (pawn.cpp), with no meters to rate
             text = PawnGraphicsRowDesc();
             break;
         case 19: // the Back row carries the meters' legend - the one row with nothing of its own to rate
-            text = "Meters: Visual impact is how much an option changes the picture; Performance cost is the rendering work it adds.";
+            text = UiString(UIS_D_GFX_19);
             break;
     }
 }
@@ -1470,16 +1520,26 @@ static string RowVisual(const string& logical) {
 // screenshot). Returns the true line count (the validator
 // asserts it never exceeds two for any description the game can
 // produce); drawing uses the first two.
-static int WrapDescLines(const string& text, int w, int h, string out[2]) {
+static int WrapDescLines(const string& textIn, int w, int h, string out[2]) {
+    // Step 2 (D4 hazard) + fix round: descriptions wrap on
+    // LOGICAL-order words, each candidate line shaped for
+    // measurement (the stock wrap measured the unshaped logical
+    // string, whose widths differ under Arabic - census §7.3), and
+    // the stored line is the shaped form of the words it holds,
+    // which the draw sites render verbatim. Shaping the whole
+    // paragraph first and packing its visual-order string (the
+    // Step 2 build) reversed a wrapped Arabic description across
+    // its lines. English: RowVisual is the identity - measured
+    // and stored strings are byte-identical to the stock wrap.
     float maxW = w - 64.0f * (h / 700.0f);
     int lines = 0;
-    string cur;
+    string cur; // the logical-order candidate line
     size_t i = 0;
-    while (i <= text.size()) {
-        size_t j = text.find(' ', i);
-        string word = text.substr(i, j == string::npos ? string::npos : j - i);
-        if (!cur.empty() && UITextWidthAtHeight((cur + " " + word).c_str(), 14, 0, h) > maxW) {
-            if (lines < 2) out[lines] = cur;
+    while (i <= textIn.size()) {
+        size_t j = textIn.find(' ', i);
+        string word = textIn.substr(i, j == string::npos ? string::npos : j - i);
+        if (!cur.empty() && UITextWidthAtHeight(RowVisual(cur + " " + word).c_str(), 14, 0, h) > maxW) {
+            if (lines < 2) out[lines] = RowVisual(cur);
             lines++; cur = word;
         } else {
             cur = cur.empty() ? word : cur + " " + word;
@@ -1487,7 +1547,7 @@ static int WrapDescLines(const string& text, int w, int h, string out[2]) {
         if (j == string::npos) break;
         i = j + 1;
     }
-    if (!cur.empty()) { if (lines < 2) out[lines] = cur; lines++; }
+    if (!cur.empty()) { if (lines < 2) out[lines] = RowVisual(cur); lines++; }
     return lines;
 }
 
@@ -1558,10 +1618,10 @@ static void ValidateSettingsLayout() {
     char why[260] = "";
     auto expectDesc = [&](int row, const char* wantText, int wantVis, int wantCost, const char* wantNote) {
         if (why[0]) return;
-        const char *t, *n; int v, c;
+        string t, n; int v, c;
         GraphicsRowDesc(row, t, v, c, n);
-        if (strcmp(t, wantText) != 0 || v != wantVis || c != wantCost || strcmp(n, wantNote) != 0)
-            snprintf(why, sizeof(why), "row %d branch: got '%s' %d/%d '%s', want '%s' %d/%d '%s'", row, t, v, c, n, wantText, wantVis, wantCost, wantNote);
+        if (t != wantText || v != wantVis || c != wantCost || n != wantNote)
+            snprintf(why, sizeof(why), "row %d branch: got '%s' %d/%d '%s', want '%s' %d/%d '%s'", row, t.c_str(), v, c, n.c_str(), wantText, wantVis, wantCost, wantNote);
     };
     // --- the ruled conditional branches ---
     settings.sceneshadow = 0;
@@ -1633,7 +1693,7 @@ static void ValidateSettingsLayout() {
     vector<string> descs;
     vector<string> notes;
     auto addParts = [&](const string& full) { string a, b; SplitRowLabel(full, a, b); parts.push_back({RowVisual(a), RowVisual(b)}); }; // measures the drawn (shaped) forms under Arabic - Step 1
-    auto addDesc = [&](int row) { const char *t, *n; int v, c; GraphicsRowDesc(row, t, v, c, n); if (t[0]) descs.push_back(t); if (n[0]) notes.push_back(n); };
+    auto addDesc = [&](int row) { string t, n; int v, c; GraphicsRowDesc(row, t, v, c, n); if (!t.empty()) descs.push_back(t); if (!n.empty()) notes.push_back(n); };
     settings = savedSettings;
     settings.musicVol = 100; settings.sfxVol = 100;
     for (int sc = 0; sc < SCENE_COUNT; sc++) { settings.scene = sc;
@@ -1848,8 +1908,8 @@ static void ValidateSettingsLayout() {
             // fixtures actually produced - each note must start
             // after the cost meter's final block and end inside
             // the window
-            if (UITextWidthAtHeight("VISUAL IMPACT", 11, 0, h) > 170 * s ||
-                UITextWidthAtHeight("PERFORMANCE COST", 11, 0, h) > 170 * s)
+            if (UITextWidthAtHeight(RowVisual(UiString(UIS_METER_VISUAL)).c_str(), 11, 0, h) > 170 * s ||
+                UITextWidthAtHeight(RowVisual(UiString(UIS_METER_COST)).c_str(), 11, 0, h) > 170 * s)
                 snprintf(fail, sizeof(fail), "a meter label is wider than its span");
             float meterCx = w / 2.0f + L.meterOff;
             float blocksEnd = meterCx - 50 * s + 4 * L.meterBlockPitch + L.meterBlockW;
@@ -1871,20 +1931,20 @@ static void ValidateSettingsLayout() {
 // -------------------- Controls page + layout validator --------------------
 // The 22 bindings - file-scope so the validator measures the
 // REAL pairs the page draws.
-struct ControlsRow { const char* key; const char* act; };
+struct ControlsRow { const char* key; UiStrId act; }; // D5: the key names stay; the action descriptions flip through the table
 static const ControlsRow CONTROLS_LEFT[10] = {
-    {"Click", "Select a piece / move it"}, {"Drag", "Orbit the camera"},
-    {"Wheel", "Zoom"}, {"Left / Right", "Review the game"},
-    {"U", "Undo (in review: back to live)"}, {"F", "Flip the board"},
-    {"H", "Hint"}, {"Tab", "Info panel on / off"},
-    {"V", "Cinematic camera on / off"}, {"Esc", "Pause / back"}
+    {"Click", UIS_CTL_L1}, {"Drag", UIS_CTL_L2},
+    {"Wheel", UIS_CTL_L3}, {"Left / Right", UIS_CTL_L4},
+    {"U", UIS_CTL_L5}, {"F", UIS_CTL_L6},
+    {"H", UIS_CTL_L7}, {"Tab", UIS_CTL_L8},
+    {"V", UIS_CTL_L9}, {"Esc", UIS_CTL_L10}
 };
 static const ControlsRow CONTROLS_RIGHT[12] = {
-    {"A", "AI on / off"}, {"C", "AI plays the other colour"},
-    {"1 / 2 / 3", "Difficulty"}, {"K", "Time control"}, {"T", "Theme"},
-    {"D", "Offer a draw"}, {"X", "Resign (press twice)"},
-    {"P / L", "Save / load PGN"}, {"M", "Music on / off"}, {"N / R", "New game / restart"},
-    {"B", "Scene"}, {"F11", "Fullscreen"}
+    {"A", UIS_CTL_R1}, {"C", UIS_CTL_R2},
+    {"1 / 2 / 3", UIS_CTL_R3}, {"K", UIS_CTL_R4}, {"T", UIS_CTL_R5},
+    {"D", UIS_CTL_R6}, {"X", UIS_CTL_R7},
+    {"P / L", UIS_CTL_R8}, {"M", UIS_CTL_R9}, {"N / R", UIS_CTL_R10},
+    {"B", UIS_CTL_R11}, {"F11", UIS_CTL_R12}
 };
 
 struct ControlsLayout {
@@ -2012,7 +2072,7 @@ static void ValidateUianimPersistence() {
 
 // Print-only: the three animated-surface layouts at the three
 // sizes, the REAL GameOverParts under status fixtures
-// (statusText saved and restored - the live game is untouched),
+// (the status identity + gameEnd saved and restored - the live game is untouched),
 // the promotion rect identity, and all 22 Controls pairs
 // measured for real.
 static void ValidatePhase4() {
@@ -2053,42 +2113,65 @@ static void ValidatePhase4() {
     }
 
     // ---- game over: every GameOverParts branch, for real ----
-    string savedStatus = statusText;
-    struct Fixture { const char* status; const char* title; const char* sub; };
+    // Step 2: the fixtures are (status, gameEnd) identities now -
+    // the same eleven branches the string fixtures covered, plus
+    // the agreed-draw reason that used to be a parse remainder.
+    GameStatus savedStatus = gameStatus;
+    GameEndState savedEnd = gameEnd;
+    struct Fixture { GameStatus st; GameEndState end; const char* title; const char* sub; };
+    auto mkStatus = [](GameStatusId code, Side side) { GameStatus g; g.code = code; g.payload.side = side; return g; };
+    auto mkLoaded = [](int moves, PgnLoadedEndingKind ending) { GameStatus g; g.code = GS_PGN_LOADED; g.payload.pgn.moveCount = moves; g.payload.pgn.ending = ending; return g; };
+    auto mkEnd = [](GameEndKind kind, Side side) { GameEndState e; e.kind = kind; e.side = side; return e; };
+    auto mkImported = [](PgnLoadedEndingKind ending) { GameEndState e; e.kind = GameEndKind::ImportedResult; e.imported = ending; return e; }; // the result kind rides gameEnd now (Step 2 fix round), not the loaded payload
     const Fixture fixtures[11] = {
-        {"Checkmate - White wins!", "White wins", "by checkmate"},
-        {"Checkmate - Black wins!", "Black wins", "by checkmate"},
-        {"Stalemate - Draw", "Draw", "by stalemate"},
-        {"Time - White wins on time", "White wins", "on time"},
-        {"Time - Black wins on time", "Black wins", "on time"},
-        {"Black resigned - White wins!", "White wins", "by resignation"},
-        {"Draw - fifty-move rule", "Draw", "fifty-move rule"},
-        {"Draw - insufficient material", "Draw", "insufficient material"},
-        {"Loaded 23 moves from PGN - Checkmate - Black wins!", "Black wins", "by checkmate"},
-        {"Loaded 9 moves from PGN - White wins", "White wins", "final result imported from PGN"},
-        {"Draw - by mutual agreement after a very long and hard-fought endgame struggle with no progress", "Draw", "by mutual agreement after a very long and hard-fought endgame struggle with no progress"}, // the two-line subtitle case
+        { mkStatus(GS_CHECKMATE, Side::White), mkEnd(GameEndKind::Checkmate, Side::White), "White wins", "by checkmate" },
+        { mkStatus(GS_CHECKMATE, Side::Black), mkEnd(GameEndKind::Checkmate, Side::Black), "Black wins", "by checkmate" },
+        { mkStatus(GS_STALEMATE, Side::White), mkEnd(GameEndKind::Stalemate, Side::White), "Draw", "by stalemate" },
+        { mkStatus(GS_FLAG_FALL, Side::White), mkEnd(GameEndKind::FlagFall, Side::White), "White wins", "on time" },
+        { mkStatus(GS_FLAG_FALL, Side::Black), mkEnd(GameEndKind::FlagFall, Side::Black), "Black wins", "on time" },
+        { mkStatus(GS_RESIGNED, Side::Black), mkEnd(GameEndKind::Resignation, Side::Black), "White wins", "by resignation" },
+        { mkStatus(GS_DRAW_FIFTY, Side::White), mkEnd(GameEndKind::FiftyMove, Side::White), "Draw", "fifty-move rule" },
+        { mkStatus(GS_DRAW_MATERIAL, Side::White), mkEnd(GameEndKind::InsufficientMaterial, Side::White), "Draw", "insufficient material" },
+        { mkLoaded(23, PgnLoadedEndingKind::BlackWins), mkEnd(GameEndKind::Checkmate, Side::Black), "Black wins", "by checkmate" }, // a board-ended import keeps its real reason (the §3 recursion)
+        { mkLoaded(9, PgnLoadedEndingKind::WhiteWins), mkImported(PgnLoadedEndingKind::WhiteWins), "White wins", "final result imported from PGN" },
+        { mkStatus(GS_DRAW_AGREED, Side::White), mkEnd(GameEndKind::DrawAgreement, Side::White), "Draw", "agreed" }, // the F4 reason entry (was a substr remainder)
     };
-    // the fallback fixture is a long IMPORTED status that
-    // genuinely reaches GameOverParts' fallback branch (no
-    // mate/stalemate/time prefix, no "resigned", no " wins", no
-    // "Draw") - the subtitle must come back as the complete
-    // original status
-    const char* fallbackStatus = "Loaded 31 moves from PGN - The game ended in unusual circumstances after a long and complicated struggle across the whole board and neither side could find a way to break the balance despite many attempts";
+    // the end-priority fixtures (Step 2 fix round): a status with
+    // no game-over branch of its own standing while an end stands
+    // (a failed load attempt after a finished game reaches exactly
+    // this shape in real play) - the panel renders the END, not
+    // the standing status; the failure remains the HUD status
+    // line's news. The GO-S9 fallback (title T4 + the status's
+    // complete own display text) survives only for a status
+    // standing with NO end behind it, asserted second.
     char gfail[200] = "";
     for (int i = 0; i < 11 && !gfail[0]; i++) {
-        statusText = fixtures[i].status;
+        gameStatus = fixtures[i].st; gameEnd = fixtures[i].end;
         string t, sb;
         GameOverParts(t, sb);
         if (t != fixtures[i].title || sb != fixtures[i].sub)
             snprintf(gfail, sizeof(gfail), "fixture %d gave '%s' / '%s'", i, t.c_str(), sb.c_str());
     }
     if (!gfail[0]) {
-        statusText = fallbackStatus;
+        gameStatus = mkStatus(GS_PGN_MALFORMED, Side::White); gameEnd = mkEnd(GameEndKind::Checkmate, Side::White);
         string t, sb;
         GameOverParts(t, sb);
-        if (t != "Game over" || sb != string(fallbackStatus)) snprintf(gfail, sizeof(gfail), "the fallback fixture gave '%s'", t.c_str());
+        if (t != "White wins" || sb != "by checkmate") snprintf(gfail, sizeof(gfail), "the end-priority fixture gave '%s' / '%s'", t.c_str(), sb.c_str());
+        else {
+            gameStatus = mkStatus(GS_PGN_MALFORMED, Side::White); gameEnd = mkEnd(GameEndKind::NoEnd, Side::White);
+            GameOverParts(t, sb);
+            if (t != "Game over" || sb != GameStatusDisplayIn(gameStatus, gameEnd, 0)) snprintf(gfail, sizeof(gfail), "the fallback fixture gave '%s'", t.c_str());
+        }
     }
-    statusText = savedStatus;
+    gameStatus = savedStatus; gameEnd = savedEnd;
+    // the two-line subtitle case is a property of the wrap, not
+    // of any one status: a long synthetic subtitle must wrap to
+    // exactly two lines and grow the panel (checked in the size
+    // loop below via this string)
+    const char* twoLineSub = "by mutual agreement after a very long and hard-fought endgame struggle with no progress and many attempts";
+    // and the panel-growth case: a long synthetic subtitle (the
+    // old fallback fixture's text, kept as a pure wrap input)
+    const char* fallbackWrap = "Loaded 31 moves from PGN - The game ended in unusual circumstances after a long and complicated struggle across the whole board and neither side could find a way to break the balance despite many attempts";
     const char* hintText = "N: new game   -   arrows: review   -   P: save PGN";
 
     const int sizes[3][2] = {{700, 700}, {1280, 720}, {1536, 864}};
@@ -2109,7 +2192,10 @@ static void ValidatePhase4() {
                 GameOverLayout G = ComputeGameOverLayout(w, h, n);
                 if (G.x0 < 0 || G.x1 > w || G.y0 < 0 || G.y1 > h) snprintf(fail, sizeof(fail), "fixture %d panel escapes the window", i);
                 else if (UITextWidthAtHeight(fixtures[i].title, 28, 1, h) > G.innerW) snprintf(fail, sizeof(fail), "fixture %d title wider than the inner width", i);
-                else if (i == 10 && n != 2) snprintf(fail, sizeof(fail), "the two-line fixture wrapped to %d lines", n);
+                else if (i == 10) { // fixture 10's own subtitle is one line now; the two-line growth is proven on the synthetic wrap case
+                    vector<string> tl; int tn = WrapSubtitleLines(twoLineSub, w, h, tl);
+                    if (tn != 2) snprintf(fail, sizeof(fail), "the two-line wrap case wrapped to %d lines", tn);
+                }
                 else {
                     for (int li = 0; li < n && !fail[0]; li++)
                         if (UITextWidthAtHeight(lines[li].c_str(), 14, 0, h) > G.innerW + 0.6f)
@@ -2131,7 +2217,7 @@ static void ValidatePhase4() {
             }
             if (!fail[0]) { // the fallback grows the panel at this size too - and every one of its lines is measured, with the same clearance rule
                 vector<string> lines;
-                int n = WrapSubtitleLines(fallbackStatus, w, h, lines);
+                int n = WrapSubtitleLines(fallbackWrap, w, h, lines);
                 GameOverLayout G = ComputeGameOverLayout(w, h, n);
                 if (n < 3) snprintf(fail, sizeof(fail), "the fallback wrapped to %d lines at %dx%d, expected >= 3", n, w, h);
                 else if (G.y1 - G.y0 <= G2.y1 - G2.y0) snprintf(fail, sizeof(fail), "the panel did not grow for the %d-line fallback", n);
@@ -2174,7 +2260,7 @@ static void ValidatePhase4() {
                 float maxKey = 0, maxAct = 0;
                 for (int i = 0; i < n; i++) {
                     float kw = UITextWidthAtHeight(rows[i].key, 13, 1, h);
-                    float aw = UITextWidthAtHeight(rows[i].act, 13, 0, h);
+                    float aw = UITextWidthAtHeight(RowVisual(UiString(rows[i].act)).c_str(), 13, 0, h); // the drawn (localized, shaped) action
                     if (kw > maxKey) maxKey = kw;
                     if (aw > maxAct) maxAct = aw;
                 }
@@ -2205,36 +2291,42 @@ static void ValidatePhase4() {
 // level, in the menu's gold. note (when given) sits beside the
 // blocks. The text is UIText and all geometry comes from the
 // layout.
-static void DrawMeter(const SettingsLayout& L, float cx, const char* label, int level, const char* note, bool isCost = false) {
+static void DrawMeter(const SettingsLayout& L, float cx, const string& labelIn, int level, const string& noteIn, bool isCost = false) {
     float s = L.s;
-    static const char* lvlText[6] = {"None", "Minimal", "Low", "Medium", "High", "Heavy"};
+    // Step 2: level words from the table; label, level and note
+    // are measured and drawn in their shaped forms under Arabic
+    // (RowVisual is the identity in English).
+    static const UiStrId lvlIds[6] = { UIS_MLV_NONE, UIS_MLV_MINIMAL, UIS_MLV_LOW, UIS_MLV_MEDIUM, UIS_MLV_HIGH, UIS_MLV_HEAVY };
     int li = level < 0 ? 0 : level > 5 ? 5 : level;
-    float labelW = UITextWidth(label, 11, 1);
-    float lw = UITextWidth(lvlText[li], 11, 1);
+    string label = RowVisual(labelIn);
+    string lvlText = RowVisual(UiString(lvlIds[li]));
+    string note = RowVisual(noteIn);
+    float labelW = UITextWidth(label.c_str(), 11, 1);
+    float lw = UITextWidth(lvlText.c_str(), 11, 1);
     float blocksW = 4 * L.meterBlockPitch + L.meterBlockW;
     float rowW = labelW + 14 * s + lw;
     if (blocksW > rowW) rowW = blocksW;
     float x0 = cx - rowW * 0.5f;
-    UITextDraw(x0, L.meterLabelBase, 11, 1, 0.68f, 0.70f, 0.64f, 1.0f, label);
+    UITextDraw(x0, L.meterLabelBase, 11, 1, 0.68f, 0.70f, 0.64f, 1.0f, label.c_str());
     float tr = 0.88f, tg = 0.72f, tb = 0.38f;
     if (isCost) {
         if (li <= 1) { tr = 0.42f; tg = 0.82f; tb = 0.54f; }
         else if (li <= 3) { tr = 0.92f; tg = 0.70f; tb = 0.32f; }
         else { tr = 0.92f; tg = 0.40f; tb = 0.34f; }
     }
-    UITextDraw(x0 + rowW - lw, L.meterLabelBase, 11, 1, tr, tg, tb, 1.0f, lvlText[li]);
+    UITextDraw(x0 + rowW - lw, L.meterLabelBase, 11, 1, tr, tg, tb, 1.0f, lvlText.c_str());
     for (int b = 0; b < 5; b++) {
         float bx = x0 + b * L.meterBlockPitch;
         if (b < level) UIRoundRectFill(bx, L.meterBlockY, bx + L.meterBlockW, L.meterBlockY + L.meterBlockH, 3.0f * s, tr, tg, tb, 0.95f);
         else UIRoundRectFill(bx, L.meterBlockY, bx + L.meterBlockW, L.meterBlockY + L.meterBlockH, 3.0f * s, 0.28f, 0.30f, 0.28f, 0.55f);
     }
-    if (note && note[0]) {
-        float nw = UITextWidth(note, 11, 0);
+    if (!note.empty()) {
+        float nw = UITextWidth(note.c_str(), 11, 0);
         float px0 = x0 + blocksW + 10 * s, px1 = px0 + nw + 12 * s;
         float py0 = L.meterBlockY - 3 * s, py1 = L.meterBlockY + L.meterBlockH + 3 * s;
         UIRoundRectFill(px0, py0, px1, py1, 4.0f * s, 0.16f, 0.17f, 0.16f, 0.85f);
         UIRoundRectBorder(px0, py0, px1, py1, 4.0f * s, 0.90f, 0.86f, 0.75f, 0.16f);
-        UITextDraw(px0 + 6 * s, L.meterBlockY - 0.5f * s, 11, 0, 0.74f, 0.76f, 0.70f, 1.0f, note);
+        UITextDraw(px0 + 6 * s, L.meterBlockY - 0.5f * s, 11, 0, 0.74f, 0.76f, 0.70f, 1.0f, note.c_str());
     }
 }
 
@@ -2822,22 +2914,23 @@ static void DrawLookCards(const ShellLayout& L, bool focused) {
         bool unavail = isRich && !avail;
         UITextDraw(x0 + 12 * s, L.cardTop - 26 * s, 20, 1, 0.96f, 0.94f, 0.88f, 1.0f, isRich ? "RICH" : "CLASSIC");
         if (active) {
-            float aw = UITextWidth("Active", 12, 0);
+            string activeLbl = RowVisual(UiString(UIS_CARD_ACTIVE));
+            float aw = UITextWidth(activeLbl.c_str(), 12, 0);
             float bx1 = x1 - 10 * s, bx0 = bx1 - aw - 12 * s;
             float by0 = L.cardTop - 30 * s, by1 = L.cardTop - 13 * s;
             UIRoundRectFill(bx0, by0, bx1, by1, 4.0f * s, 0.85f, 0.68f, 0.35f, 0.20f);
             UIRoundRectBorder(bx0, by0, bx1, by1, 4.0f * s, 0.85f, 0.68f, 0.35f, 0.55f);
-            UITextDraw(bx0 + 6 * s, L.cardTop - 25 * s, 12, 0, 0.92f, 0.76f, 0.42f, 1.0f, "Active");
+            UITextDraw(bx0 + 6 * s, L.cardTop - 25 * s, 12, 0, 0.92f, 0.76f, 0.42f, 1.0f, activeLbl.c_str());
         }
         if (unavail) {
-            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.62f, 0.60f, 0.55f, 1.0f, "Not available on this PC");
-            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, 12, 0, 0.62f, 0.60f, 0.55f, 1.0f, "Classic is running");
+            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.62f, 0.60f, 0.55f, 1.0f, RowVisual(UiString(UIS_CARD_NOT_AVAILABLE)).c_str());
+            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, 12, 0, 0.62f, 0.60f, 0.55f, 1.0f, RowVisual(UiString(UIS_CARD_CLASSIC_RUNNING)).c_str());
         } else if (isRich) {
-            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, "Rendered light, soft shadows,");
-            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, "the full room");
+            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_CARD_RICH_LINE1)).c_str());
+            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_CARD_RICH_LINE2)).c_str());
         } else {
-            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, "Deep colours, stencil shadows,");
-            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, "the original look");
+            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_CARD_CLASSIC_LINE1)).c_str());
+            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_CARD_CLASSIC_LINE2)).c_str());
         }
     }
 }
@@ -2930,24 +3023,25 @@ static void DrawMusicControl(const ShellLayout& L) {
         if (musicOn) UIRoundRectFill(bx, L.musCapBase, bx + 2.4f * s, L.musCapBase + bh, 1.0f * s, 0.88f, 0.70f, 0.36f, 0.90f);
         else UIRoundRectFill(bx, L.musCapBase, bx + 2.4f * s, L.musCapBase + bh, 1.0f * s, 0.45f, 0.46f, 0.43f, 0.55f);
     }
-    char cap[32];
-    snprintf(cap, sizeof(cap), musicOn ? "TRACK %d/%d" : "MUTED %d/%d", MusicActiveTrack() + 1, MusicTrackCount());
+    char cap[64];
+    snprintf(cap, sizeof(cap), UiString(musicOn ? UIS_FMT_TRACK : UIS_FMT_MUTED), MusicActiveTrack() + 1, MusicTrackCount());
+    string capVis = RowVisual(cap);
     float cr = focused ? 0.82f : 0.62f, cg = focused ? 0.82f : 0.63f, cb = focused ? 0.76f : 0.58f;
-    UITextDraw(eqX + 15.0f * s, L.musCapBase, 11, 0, cr, cg, cb, 1.0f, cap);
+    UITextDraw(eqX + 15.0f * s, L.musCapBase, 11, 0, cr, cg, cb, 1.0f, capVis.c_str());
 
     // AUTO pill badge on the right side of the caption row
-    const char* autoLbl = settings.musicAuto ? "AUTO ON" : "AUTO OFF";
-    float aw = UITextWidth(autoLbl, 10, 0);
+    string autoLbl = RowVisual(UiString(settings.musicAuto ? UIS_MUSIC_AUTO_ON : UIS_MUSIC_AUTO_OFF));
+    float aw = UITextWidth(autoLbl.c_str(), 10, 0);
     float px1 = L.musX1, px0 = px1 - aw - 12.0f * s;
     float py0 = L.musCapBase - 3.0f * s, py1 = L.musCapBase + 11.5f * s;
     if (settings.musicAuto) {
         UIRoundRectFill(px0, py0, px1, py1, 4.0f * s, 0.85f, 0.68f, 0.35f, 0.20f);
         UIRoundRectBorder(px0, py0, px1, py1, 4.0f * s, 0.85f, 0.68f, 0.35f, 0.50f);
-        UITextDraw(px0 + 6.0f * s, L.musCapBase, 10, 0, 0.94f, 0.78f, 0.44f, 1.0f, autoLbl);
+        UITextDraw(px0 + 6.0f * s, L.musCapBase, 10, 0, 0.94f, 0.78f, 0.44f, 1.0f, autoLbl.c_str());
     } else {
         UIRoundRectFill(px0, py0, px1, py1, 4.0f * s, 0.20f, 0.21f, 0.20f, 0.50f);
         UIRoundRectBorder(px0, py0, px1, py1, 4.0f * s, 0.75f, 0.74f, 0.68f, 0.16f);
-        UITextDraw(px0 + 6.0f * s, L.musCapBase, 10, 0, 0.58f, 0.60f, 0.55f, 1.0f, autoLbl);
+        UITextDraw(px0 + 6.0f * s, L.musCapBase, 10, 0, 0.58f, 0.60f, 0.55f, 1.0f, autoLbl.c_str());
     }
 }
 
@@ -2981,7 +3075,7 @@ void DrawMenu() {
     float cx = winW / 2.0f;
     if (menuPage == MenuPage::Main) {
         UITextDrawCentered(cx, L.titleBase, 46, 1, 0.98f, 0.95f, 0.85f, 1.0f, "STAUNTON");
-        UITextDrawCentered(cx, L.subBase, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, "a game of chess");
+        UITextDrawCentered(cx, L.subBase, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_MENU_SUBTITLE)).c_str());
         DrawLookCards(L, mainMenuSel == 0);
         for (int stop = 1; stop < MAIN_STOPS; stop++) {
             float y = L.rowBase[stop];
@@ -2994,8 +3088,8 @@ void DrawMenu() {
             }
         }
     } else {
-        UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "NEW GAME");
-        UITextDrawCentered(cx, L.subBase, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, "Set up your game");
+        UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_NG_TITLE)).c_str());
+        UITextDrawCentered(cx, L.subBase, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_NG_SUBTITLE)).c_str());
         for (int stop = 0; stop < NEWGAME_STOPS; stop++) {
             float y = L.rowBase[stop];
             string label = MenuRowLabel(stop);
@@ -3014,7 +3108,7 @@ void DrawMenu() {
     if (PawnStatusView()[0])
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, PawnStatusView());
     else
-        UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Arrows + Enter, or the mouse  -  M: music on/off");
+        UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(UiString(UIS_MENU_FOOTER_HINT)).c_str());
     UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton " STAUNTON_VERSION);
     if (menuPage == MenuPage::Main) DrawMusicControl(L); // Main page only
     EndOverlay();
@@ -3028,7 +3122,7 @@ void DrawControls() {
     ValidatePhase4();
     float cx = winW / 2.0f;
     UIRoundPlate(cx - 348 * L.s, L.footBase - (PawnStatusView()[0] ? 36 : 20) * L.s, cx + 348 * L.s, L.titleBase + 48 * L.s, 12.0f * L.s, 0.80f, 0.18f, L.s);
-    UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "CONTROLS");
+    UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_CONTROLS_TITLE)).c_str());
     for (int c = 0; c < 2; c++) {
         const ControlsRow* rows = (c == 0) ? CONTROLS_LEFT : CONTROLS_RIGHT;
         int n = (c == 0) ? 10 : 12;
@@ -3037,10 +3131,10 @@ void DrawControls() {
             UIRoundRectFill(L.keyX[c] - 6 * L.s, y - 5 * L.s, L.keyX[c] + 92 * L.s, y + 15 * L.s, 4.0f * L.s, 0.14f, 0.15f, 0.14f, 0.85f);
             UIRoundRectBorder(L.keyX[c] - 6 * L.s, y - 5 * L.s, L.keyX[c] + 92 * L.s, y + 15 * L.s, 4.0f * L.s, 0.85f, 0.68f, 0.35f, 0.22f);
             UITextDraw(L.keyX[c], y, 13, 1, 0.92f, 0.76f, 0.44f, 1.0f, rows[i].key);
-            UITextDraw(L.actX[c], y, 13, 0, 0.92f, 0.92f, 0.88f, 1.0f, rows[i].act);
+            UITextDraw(L.actX[c], y, 13, 0, 0.92f, 0.92f, 0.88f, 1.0f, RowVisual(UiString(rows[i].act)).c_str());
         }
     }
-    UITextDrawCentered(winW / 2.0f, L.footBase, 12, 0, 0.60f, 0.62f, 0.58f, 1.0f, "Esc or click to go back");
+    UITextDrawCentered(winW / 2.0f, L.footBase, 12, 0, 0.60f, 0.62f, 0.58f, 1.0f, RowVisual(UiString(UIS_CONTROLS_FOOTER)).c_str());
     if (PawnStatusView()[0]) // the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
         UITextDrawCentered(winW / 2.0f, L.footBase - 24 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, PawnStatusView());
     EndOverlay();
@@ -3090,7 +3184,7 @@ void DrawSettings() {
     float bandBot = L.descBase - 32 * L.s;
     if (bandBot < plateBot) plateBot = bandBot;
     UIRoundPlate(L.rowHitX0[0] - 24 * L.s, plateBot, L.rowHitX1[0] + 24 * L.s, L.titleBase + 46 * L.s, 12.0f * L.s, 0.78f, 0.16f, L.s);
-    UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "SETTINGS");
+    UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_SETTINGS_TITLE)).c_str());
     for (int i = 0; i < SETTINGS_ROWS; i++) {
         string label, value;
         SplitRowLabel(SettingsRowLabel(i), label, value);
@@ -3120,8 +3214,8 @@ void DrawSettings() {
     }
     if (PawnStatusView()[0]) // the page carries its own feedback (a refused music volume) - DrawMenu's status line is not on this screen
         UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, PawnStatusView());
-    UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Left / Right to change a setting - saved automatically");
-    UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Esc to go back");
+    UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(UiString(UIS_PAGE_FOOTER_CHANGE)).c_str());
+    UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, RowVisual(UiString(UIS_PAGE_FOOTER_BACK)).c_str());
     EndOverlay();
 }
 
@@ -3179,7 +3273,7 @@ void DrawResConfirmOverlay() {
         float pw = 460.0f * s, ph = 156.0f * s + (lines.size() > 1 ? (float)(lines.size() - 1) * 18.0f * s : 0.0f);
         float x0 = cx - pw / 2, x1 = cx + pw / 2, y0 = cy - ph / 2, y1 = cy + ph / 2;
         UIRoundPlate(x0, y0, x1, y1, 12.0f * s, 0.90f, 0.24f, s);
-        UITextDrawCentered(cx, y1 - 38.0f * s, 22, 1, 0.98f, 0.95f, 0.85f, 1.0f, "Resolution Notice");
+        UITextDrawCentered(cx, y1 - 38.0f * s, 22, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_RES_01)).c_str());
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glColor4f(0.85f, 0.68f, 0.35f, 0.22f);
@@ -3196,7 +3290,7 @@ void DrawResConfirmOverlay() {
                          hov ? 0.86f : 0.74f, hov ? 0.68f : 0.56f, hov ? 0.34f : 0.26f, hov ? 0.55f : 0.40f,
                          hov ? 0.72f : 0.60f, hov ? 0.54f : 0.44f, hov ? 0.24f : 0.18f, hov ? 0.48f : 0.32f);
         UIRoundRectBorder(bx0, by0, bx1, by1, 7.0f * s, 0.95f, 0.78f, 0.40f, hov ? 0.95f : 0.65f);
-        UITextDrawCentered(cx, by0 + 12.0f * s, 15, 1, 0.98f, 0.96f, 0.90f, 1.0f, "OK (Enter)");
+        UITextDrawCentered(cx, by0 + 12.0f * s, 15, 1, 0.98f, 0.96f, 0.90f, 1.0f, RowVisual(UiString(UIS_RES_02)).c_str());
         EndOverlay();
         return;
     }
@@ -3206,13 +3300,13 @@ void DrawResConfirmOverlay() {
     if (phase == 1) {
         float pw = 360.0f * s, ph = 96.0f * s;
         UIRoundPlate(cx - pw / 2, cy - ph / 2, cx + pw / 2, cy + ph / 2, 12.0f * s, 0.88f, 0.22f, s);
-        UITextDrawCentered(cx, cy - 6.0f * s, 18, 1, 0.98f, 0.95f, 0.85f, 1.0f, "Applying Display Mode...");
+        UITextDrawCentered(cx, cy - 6.0f * s, 18, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_RES_03)).c_str());
         EndOverlay();
         return;
     }
     ResConfirmLayout L = ComputeResConfirmLayout(winW, winH);
     UIRoundPlate(L.x0, L.y0, L.x1, L.y1, 12.0f * s, 0.90f, 0.24f, s);
-    UITextDrawCentered(cx, L.y1 - 42.0f * s, 24, 1, 0.98f, 0.95f, 0.85f, 1.0f, "Keep This Resolution?");
+    UITextDrawCentered(cx, L.y1 - 42.0f * s, 24, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_RES_04)).c_str());
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glColor4f(0.85f, 0.68f, 0.35f, 0.22f);
@@ -3231,8 +3325,8 @@ void DrawResConfirmOverlay() {
     UITextDrawCentered(cx, L.y1 - 88.0f * s, 19, 1, 0.95f, 0.78f, 0.42f, 1.0f, buf);
 
     int secs = ResConfirmSecondsLeft();
-    snprintf(buf, sizeof(buf), "Reverting automatically in %d s", secs);
-    UITextDrawCentered(cx, L.y1 - 118.0f * s, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, buf);
+    string countdown = RowVisual(ResCountdownDisplayIn(secs, UiCommittedLang())); // RES-05, count-formatted (addendum §2)
+    UITextDrawCentered(cx, L.y1 - 118.0f * s, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, countdown.c_str());
 
     float barX0 = cx - 140.0f * s, barX1 = cx + 140.0f * s;
     float barY0 = L.y1 - 135.0f * s, barY1 = L.y1 - 130.0f * s;
@@ -3249,14 +3343,14 @@ void DrawResConfirmOverlay() {
                      hov0 ? 0.86f : 0.74f, hov0 ? 0.68f : 0.56f, hov0 ? 0.34f : 0.26f, hov0 ? 0.55f : 0.40f,
                      hov0 ? 0.72f : 0.60f, hov0 ? 0.54f : 0.44f, hov0 ? 0.24f : 0.18f, hov0 ? 0.48f : 0.32f);
     UIRoundRectBorder(L.btnX0[0], L.btnY0, L.btnX1[0], L.btnY1, 7.0f * s, 0.95f, 0.78f, 0.40f, hov0 ? 0.95f : 0.65f);
-    UITextDrawCentered((L.btnX0[0] + L.btnX1[0]) / 2, L.btnY0 + 13.0f * s, 15, 1, 0.98f, 0.96f, 0.90f, 1.0f, "Apply (Enter)");
+    UITextDrawCentered((L.btnX0[0] + L.btnX1[0]) / 2, L.btnY0 + 13.0f * s, 15, 1, 0.98f, 0.96f, 0.90f, 1.0f, RowVisual(UiString(UIS_RES_06)).c_str());
 
     bool hov1 = (resConfirmHover == 1);
     UIRoundRectGradV(L.btnX0[1], L.btnY0, L.btnX1[1], L.btnY1, 7.0f * s,
                      hov1 ? 0.24f : 0.14f, hov1 ? 0.25f : 0.15f, hov1 ? 0.24f : 0.14f, 0.88f,
                      hov1 ? 0.16f : 0.09f, hov1 ? 0.17f : 0.10f, hov1 ? 0.16f : 0.09f, 0.92f);
     UIRoundRectBorder(L.btnX0[1], L.btnY0, L.btnX1[1], L.btnY1, 7.0f * s, 0.90f, 0.86f, 0.75f, hov1 ? 0.55f : 0.24f);
-    UITextDrawCentered((L.btnX0[1] + L.btnX1[1]) / 2, L.btnY0 + 13.0f * s, 15, 0, hov1 ? 0.98f : 0.84f, hov1 ? 0.96f : 0.84f, hov1 ? 0.90f : 0.78f, 1.0f, "Revert (Esc)");
+    UITextDrawCentered((L.btnX0[1] + L.btnX1[1]) / 2, L.btnY0 + 13.0f * s, 15, 0, hov1 ? 0.98f : 0.84f, hov1 ? 0.96f : 0.84f, hov1 ? 0.90f : 0.78f, 1.0f, RowVisual(UiString(UIS_RES_07)).c_str());
 
     EndOverlay();
 }
@@ -3270,7 +3364,7 @@ void DrawGraphics() {
     ValidateSettingsLayout();
     float px0 = L.rowHitX0[GRAPHICS_ROWS - 1] - 24 * L.s, px1 = L.rowHitX1[GRAPHICS_ROWS - 1] + 24 * L.s;
     UIRoundPlate(px0, L.rowBase[GRAPHICS_ROWS - 1] - 20 * L.s, px1, L.titleBase + 42 * L.s, 12.0f * L.s, 0.78f, 0.16f, L.s);
-    UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "GRAPHICS");
+    UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_GRAPHICS_TITLE)).c_str());
     if (L.mode == 1) {
         float fy0 = L.rowBase[10] - 11 * L.s, fy1 = L.rowBase[10] + 22 * L.s;
         UIRoundRectFill(L.rowHitX0[10] - 6 * L.s, fy0, L.rowHitX1[0] + 6 * L.s, fy1, 8.0f * L.s, 0.11f, 0.12f, 0.11f, 0.65f);
@@ -3292,11 +3386,11 @@ void DrawGraphics() {
     }
     DrawPawnAnchorMarkers(L, UI_GRAPHICS, GRAPHICS_ROWS); // §5.2 Use 1: after the row loop (chapter 6 marks BOTH shadow rows through the extended map)
     { // Inspector card: selected option description + visual/cost meters
-        const char *dt, *dnote;
+        string dt, dnote;
         int dvis, dcost;
         GraphicsRowDesc(graphicsSel, dt, dvis, dcost, dnote);
         UIRoundPlate(px0, 40 * L.s, px1, 146 * L.s, 10.0f * L.s, 0.80f, 0.16f, L.s);
-        if (dt[0]) {
+        if (!dt.empty()) {
             string lines[2];
             // v1.98.3: the same window-vs-area flaw as the Settings
             // description had - wrapped to the inspector card's own
@@ -3314,14 +3408,14 @@ void DrawGraphics() {
                 glVertex2f(px0 + 24 * L.s, 92 * L.s); glVertex2f(px1 - 24 * L.s, 92 * L.s);
             glEnd();
             glDisable(GL_BLEND);
-            DrawMeter(L, winW / 2.0f - L.meterOff, "VISUAL IMPACT", dvis, "", false);
-            DrawMeter(L, winW / 2.0f + L.meterOff, "PERFORMANCE COST", dcost, dnote, true);
+            DrawMeter(L, winW / 2.0f - L.meterOff, UiString(UIS_METER_VISUAL), dvis, "", false);
+            DrawMeter(L, winW / 2.0f + L.meterOff, UiString(UIS_METER_COST), dcost, dnote, true);
         }
     }
     if (PawnStatusView()[0]) // the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
         UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, PawnStatusView());
-    UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, "Left / Right to change a setting - saved automatically");
-    UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Esc to go back");
+    UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(UiString(UIS_PAGE_FOOTER_CHANGE)).c_str());
+    UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, RowVisual(UiString(UIS_PAGE_FOOTER_BACK)).c_str());
     EndOverlay();
 }
 
@@ -3710,7 +3804,7 @@ void DrawPause() {
     ValidateShellLayout(2, L);
     ShellPanel(L);
     float cx = winW / 2.0f;
-    UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, "PAUSED");
+    UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_PAUSE_TITLE)).c_str());
     for (int i = 0; i < PAUSE_ROWS; i++) {
         float y = L.rowBase[i];
         if (i == pauseSel) {
@@ -4045,7 +4139,7 @@ void OnKeyboard(unsigned char key, int, int) {
     if (ui == UI_MENU) {
         if (key == 27 && menuPage == MenuPage::NewGame) { menuPage = MenuPage::Main; glutPostRedisplay(); } // this handler returns before the generic Escape handling, so the New Game page's Esc-to-main lives here explicitly
         else if (key == 13 || key == ' ') MenuActivate();
-        else if (tolower(key) == 'm') { if (!MusicToggle()) PawnStatusPost("music output did not respond"); else { PawnStatusDismissIf("music output did not respond"); PawnNoteMusicToggled(PAWN_SRC_PLAYER); } } // the note is reported here too, for one uniform seam - pawn.cpp itself decides that a menu toggle never completes the tour's music beat (that one is the in-game toggle only)
+        else if (tolower(key) == 'm') { if (!MusicToggle()) PawnStatusPost(POST_MUSIC_NO_RESPONSE); else { PawnStatusDismissIfPost(POST_MUSIC_NO_RESPONSE); PawnNoteMusicToggled(PAWN_SRC_PLAYER); } } // the note is reported here too, for one uniform seam - pawn.cpp itself decides that a menu toggle never completes the tour's music beat (that one is the in-game toggle only)
         else if (tolower(key) == 'a' && menuPage == MenuPage::Main && mainMenuSel == MAIN_MUSIC_STOP) MusicAutoToggle(); // A toggles auto-play while the switcher is focused
         return;
     }
@@ -4073,7 +4167,7 @@ void OnKeyboard(unsigned char key, int, int) {
         if (key == 13 || key == ' ') PauseActivate();
         return;
     }
-    if (tolower(key) == 'm') { if (!MusicToggle()) statusText = "Music output did not respond"; else PawnNoteMusicToggled(PAWN_SRC_PLAYER); return; } // statusText is the HUD's line - the menu status is never drawn in game; the Guider's note fires only on a toggle that actually happened
+    if (tolower(key) == 'm') { if (!MusicToggle()) SetGameStatus(GS_MUSIC_NO_RESPONSE); else PawnNoteMusicToggled(PAWN_SRC_PLAYER); return; } // the game status is the HUD's line - the menu status is never drawn in game; the Guider's note fires only on a toggle that actually happened
     if (key == '\t') { settings.panel = !settings.panel; SaveSettings(); glutPostRedisplay(); return; }
     if (tolower(key) == 'v') { settings.cine = !settings.cine; ApplyCinematic(); SaveSettings(); glutPostRedisplay(); return; }
     if (promoPending) {
@@ -4123,9 +4217,9 @@ void OnKeyboard(unsigned char key, int, int) {
         if (!started || gameOver) {
             Restart();
             PawnNoteFreshGame(); // only the restarting branch is a fresh game; the "next game" branch leaves the recorder on the current one
-            statusText = string("Time control: ") + TC_LIST[tcIndex].name;
+            SetGameStatus(GS_TC_SET); gameStatus.payload.tcIndex = tcIndex;
         } else {
-            statusText = string("Next game: ") + TC_LIST[tcIndex].name + " - finish this one or press R";
+            SetGameStatus(GS_TC_NEXT_GAME); gameStatus.payload.tcIndex = tcIndex;
         }
         glutPostRedisplay();
     }
@@ -4282,8 +4376,8 @@ void OnTimer(int gen) {
 
     if (started && !gameOver && !promoPending && !reviewing && clocksOn && ui == UI_GAME && !paused) {
         if (state.wt) state.wc -= clockDt; else state.bc -= clockDt;
-        if (state.wc <= 0.0f) { gameOver = true; gameResult = "0-1"; HintInvalidate(); statusText = "Time - Black wins on time"; Snd(2); }
-        if (state.bc <= 0.0f) { gameOver = true; gameResult = "1-0"; HintInvalidate(); statusText = "Time - White wins on time"; Snd(2); }
+        if (state.wc <= 0.0f) { gameOver = true; gameResult = "0-1"; HintInvalidate(); SetGameStatus(GS_FLAG_FALL); gameStatus.payload.side = Side::Black; gameEnd.kind = GameEndKind::FlagFall; gameEnd.side = Side::Black; Snd(2); }
+        if (state.bc <= 0.0f) { gameOver = true; gameResult = "1-0"; HintInvalidate(); SetGameStatus(GS_FLAG_FALL); gameStatus.payload.side = Side::White; gameEnd.kind = GameEndKind::FlagFall; gameEnd.side = Side::White; Snd(2); }
         if (gameOver) PawnNoteGameFinished(); // the recorder's clock-path note (Stage 3): after BOTH flag checks, so a tick where both run records the final settled result, once - a flag-fall is neither a resignation nor a queen capture
     }
     // The AI thinks on its worker thread (engine.cpp). Thinking

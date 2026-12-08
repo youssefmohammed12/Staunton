@@ -41,7 +41,15 @@ vector<Move> currentLegal;
 bool gameOver = false;
 string gameResult = "*";
 bool started = false;
-string statusText = "White to move";
+// the current game status as (code, payload) - Step 2's re-keying:
+// display text exists only at the point of display
+// (GameStatusDisplayIn, ui_text.cpp). The initial status is
+// GS_SIDE_TO_MOVE{side=White, inCheck=false} by default member
+// init (spec §0). gameEnd is the independent end state (§0):
+// gameOver == (gameEnd.kind != GameEndKind::NoEnd) at all times.
+GameStatus gameStatus;
+GameEndState gameEnd;
+void SetGameStatus(GameStatusId code) { gameStatus.code = code; gameStatus.payload = GameStatusPayload(); }
 int selectedFrom = -1;
 int hoverSq = -1; // square under the mouse
 int lastMoveFrom = -1, lastMoveTo = -1;
@@ -64,7 +72,7 @@ void OnTimer(int);
 void KickTimer();
 int hintFrom = -1, hintTo = -1;
 int hintUntilMs = 0;
-string hintText;
+string hintSan;
 
 // ----------------------------- time controls, themes, review -----------------------------
 const TimeControl TC_LIST[6] = {
@@ -88,7 +96,8 @@ int reviewPly = -1;
 GameState liveBackup;
 bool liveGameOverBackup = false;
 string liveGameResultBackup = "*";
-string liveStatusBackup;
+GameStatus liveStatusBackup;
+GameEndState liveGameEndBackup;
 void ExitReview();
 void HintInvalidate(); // defined with the hint worker below - declared here for the position-changing paths above it
 int EvalBoard(const GameState& s);
@@ -425,20 +434,28 @@ void EvaluateEnd() {
     bool inChk = InCheck(state, state.wt);
     gameOver = false;
     gameResult = "*";
+    gameEnd = GameEndState(); // the position's own verdict recomputes the end state whole; event endings (resignation, agreement, flag fall, imported results) are restored over this by their snapshot carriers, never recomputed (spec §0)
     if (currentLegal.empty()) {
         gameOver = true;
         gameResult = inChk ? (state.wt ? "0-1" : "1-0") : "1/2-1/2";
-        statusText = inChk ? (state.wt ? "Checkmate - Black wins!" : "Checkmate - White wins!")
-                           : "Stalemate - Draw";
+        if (inChk) {
+            SetGameStatus(GS_CHECKMATE);
+            gameStatus.payload.side = state.wt ? Side::Black : Side::White; // the winner: the side NOT to move
+            gameEnd.kind = GameEndKind::Checkmate;
+            gameEnd.side = gameStatus.payload.side;
+        } else {
+            SetGameStatus(GS_STALEMATE);
+            gameEnd.kind = GameEndKind::Stalemate;
+        }
     }
-    else if (state.half >= 100) { gameOver = true; gameResult = "1/2-1/2"; statusText = "Draw - fifty-move rule"; }
-    else if (InsufficientMaterial(state)) { gameOver = true; gameResult = "1/2-1/2"; statusText = "Draw - insufficient material"; }
+    else if (state.half >= 100) { gameOver = true; gameResult = "1/2-1/2"; SetGameStatus(GS_DRAW_FIFTY); gameEnd.kind = GameEndKind::FiftyMove; }
+    else if (InsufficientMaterial(state)) { gameOver = true; gameResult = "1/2-1/2"; SetGameStatus(GS_DRAW_MATERIAL); gameEnd.kind = GameEndKind::InsufficientMaterial; }
     else {
         string key = PositionKey(state);
         int count = 0;
         for (size_t i = 0; i < positionHistory.size(); i++) if (positionHistory[i] == key) count++;
-        if (count >= 3) { gameOver = true; gameResult = "1/2-1/2"; statusText = "Draw - threefold repetition"; }
-        else statusText = string(state.wt ? "White" : "Black") + " to move" + (inChk ? " - Check!" : "");
+        if (count >= 3) { gameOver = true; gameResult = "1/2-1/2"; SetGameStatus(GS_DRAW_THREEFOLD); gameEnd.kind = GameEndKind::Threefold; }
+        else { SetGameStatus(GS_SIDE_TO_MOVE); gameStatus.payload.side = SideOfWt(state.wt); gameStatus.payload.inCheck = inChk; }
     }
 }
 
@@ -516,7 +533,7 @@ void DoMove(const Move& m, bool instant, int moveSource) {
     selectedFrom = -1;
     promoPending = false;
     hintFrom = hintTo = -1;
-    hintText.clear();
+    hintSan.clear();
     EvaluateEnd();
     if (InCheck(state, state.wt)) note += (currentLegal.empty() ? "#" : "+");
     moveLog.push_back(note);
@@ -569,7 +586,7 @@ void Undo() {
     anim.active = false;
     capFlight.active = false;
     hintFrom = hintTo = -1;
-    hintText.clear();
+    hintSan.clear();
     if (!coordHistory.empty()) {
         const string& co = coordHistory.back();
         lastMoveFrom = SquareFromName(co, 0);
@@ -603,7 +620,7 @@ void Restart() {
     anim.active = false;
     capFlight.active = false;
     hintFrom = hintTo = -1;
-    hintText.clear();
+    hintSan.clear();
     started = false;
     lastMoveFrom = lastMoveTo = -1;
     EvaluateEnd();
@@ -652,16 +669,16 @@ bool FileReplace(const char* tmpPath, const char* finalPath) {
 void SavePGN() {
     string pgn = BuildPGN();
     FILE* f = fopen("game.pgn.tmp", "wb");
-    if (!f) { statusText = "Could not write game.pgn"; glutPostRedisplay(); return; }
+    if (!f) { SetGameStatus(GS_PGN_WRITE_FAILED); gameStatus.payload.filename = "game.pgn"; glutPostRedisplay(); return; }
     bool wok = fwrite(pgn.data(), 1, pgn.size(), f) == pgn.size();
     bool cok = (fclose(f) == 0);
     if (!wok || !cok || !FileReplace("game.pgn.tmp", "game.pgn")) {
         remove("game.pgn.tmp");
-        statusText = "Could not write game.pgn";
+        SetGameStatus(GS_PGN_WRITE_FAILED); gameStatus.payload.filename = "game.pgn";
         glutPostRedisplay();
         return;
     }
-    statusText = "Saved to game.pgn";
+    SetGameStatus(GS_PGN_SAVED); gameStatus.payload.filename = "game.pgn";
     glutPostRedisplay();
 }
 
@@ -703,7 +720,7 @@ bool ParsePGN(const string& text) {
     // the live game with a partial import
     if (inTag || inBrace || varDepth > 0) malformed = true;
     if (malformed) {
-        statusText = "PGN load failed - the file is malformed (unbalanced brackets) - your game was kept";
+        SetGameStatus(GS_PGN_MALFORMED);
         glutPostRedisplay();
         return false;
     }
@@ -716,7 +733,8 @@ bool ParsePGN(const string& text) {
         vector<Move> currentLegal;
         bool gameOver, started, promoPending, aiPending, aiAfterAnim;
         bool reviewing, resignArmed, drawOfferPending, clocksOn;
-        string statusText, hintText, gameResult; float aiWait;
+        GameStatus status; GameEndState end;
+        string hintSan, gameResult; float aiWait;
         int hintFrom, hintTo;
         int selectedFrom, lastMoveFrom, lastMoveTo, reviewPly, lastDrawDeclinePly, activeTc;
         AnimState anim; CapFlight capFlight;
@@ -727,11 +745,11 @@ bool ParsePGN(const string& text) {
     snap.gameOver = gameOver; snap.started = started; snap.promoPending = promoPending;
     snap.aiPending = aiPending; snap.aiAfterAnim = aiAfterAnim;
     snap.reviewing = reviewing; snap.resignArmed = resignArmed; snap.drawOfferPending = drawOfferPending;
-    snap.clocksOn = clocksOn; snap.statusText = statusText; snap.aiWait = aiWait;
+    snap.clocksOn = clocksOn; snap.status = gameStatus; snap.end = gameEnd; snap.aiWait = aiWait;
     snap.selectedFrom = selectedFrom; snap.lastMoveFrom = lastMoveFrom; snap.lastMoveTo = lastMoveTo;
     snap.reviewPly = reviewPly; snap.lastDrawDeclinePly = lastDrawDeclinePly; snap.activeTc = activeTc;
     snap.anim = anim; snap.capFlight = capFlight;
-    snap.hintFrom = hintFrom; snap.hintTo = hintTo; snap.hintText = hintText; snap.gameResult = gameResult;
+    snap.hintFrom = hintFrom; snap.hintTo = hintTo; snap.hintSan = hintSan; snap.gameResult = gameResult;
     PawnRecorderImportBegin(); // the recorder's own transaction (Stage 3) opens beside this one: its notes are suppressed for the import's internal restart and instant moves, and its saved state joins the restore discipline below
     Restart();
     stringstream ss(body);
@@ -783,8 +801,6 @@ bool ParsePGN(const string& text) {
             }
         }
         if (!found) {
-            char buf[128];
-            snprintf(buf, sizeof(buf), "PGN load failed at '%s' after %d moves - your game was kept", san.c_str(), applied);
             state = snap.state; undoStack = snap.undoStack;
             positionHistory = snap.positionHistory; moveLog = snap.moveLog; coordHistory = snap.coordHistory;
             currentLegal = snap.currentLegal;
@@ -795,8 +811,9 @@ bool ParsePGN(const string& text) {
             selectedFrom = snap.selectedFrom; lastMoveFrom = snap.lastMoveFrom; lastMoveTo = snap.lastMoveTo;
             reviewPly = snap.reviewPly; lastDrawDeclinePly = snap.lastDrawDeclinePly; activeTc = snap.activeTc;
             anim = snap.anim; capFlight = snap.capFlight;
-            hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintText = snap.hintText; gameResult = snap.gameResult;
-            statusText = buf;
+            hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintSan = snap.hintSan; gameResult = snap.gameResult;
+            gameEnd = snap.end; // the kept game's end state returns with it; the failure becomes the status (the snapshot's own status is NOT restored - the failure is the news)
+            SetGameStatus(GS_PGN_FAILED_AT); gameStatus.payload.san = san; gameStatus.payload.count = applied;
             PawnRecorderImportEnd(false); // a failed import restores the recorder whole (Stage 3)
             glutPostRedisplay();
             return false;
@@ -809,7 +826,11 @@ bool ParsePGN(const string& text) {
     if (!gameOver && (result == "1-0" || result == "0-1" || result == "1/2-1/2")) {
         gameOver = true;
         gameResult = result;
-        outcome = result == "1-0" ? " - White wins" : result == "0-1" ? " - Black wins" : " - Draw";
+        gameEnd.kind = GameEndKind::ImportedResult; // this path fires only when !gameOver, so it never overwrites a board kind the replay set (spec §0)
+        gameEnd.imported = result == "1-0" ? PgnLoadedEndingKind::WhiteWins
+                         : result == "0-1" ? PgnLoadedEndingKind::BlackWins
+                         : PgnLoadedEndingKind::Draw; // the result kind lives in the end state, so the panel keeps it after the loaded status is replaced (Step 2 fix round)
+        outcome = result; // the honoured token; its kind is derived at the status assignment below
     }
     if (applied == 0 && outcome.empty()) {
         state = snap.state; undoStack = snap.undoStack;
@@ -822,22 +843,34 @@ bool ParsePGN(const string& text) {
         selectedFrom = snap.selectedFrom; lastMoveFrom = snap.lastMoveFrom; lastMoveTo = snap.lastMoveTo;
         reviewPly = snap.reviewPly; lastDrawDeclinePly = snap.lastDrawDeclinePly; activeTc = snap.activeTc;
         anim = snap.anim; capFlight = snap.capFlight;
-        hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintText = snap.hintText; gameResult = snap.gameResult;
-        statusText = "PGN load failed - no moves found - your game was kept";
+        hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintSan = snap.hintSan; gameResult = snap.gameResult;
+        gameEnd = snap.end;
+        SetGameStatus(GS_PGN_NO_MOVES);
         PawnRecorderImportEnd(false); // a failed import restores the recorder whole (Stage 3)
         glutPostRedisplay();
         return false;
     }
     aiPending = aiEnabled && !gameOver && state.wt == aiPlaysWhite;
     aiWait = 0.0f;
-    char buf[128];
-    if (gameOver && outcome.empty())
-        snprintf(buf, sizeof(buf), "Loaded %d moves from PGN - %s", applied, statusText.c_str());
-    else if (gameOver)
-        snprintf(buf, sizeof(buf), "Loaded %d moves from PGN%s", applied, outcome.c_str());
-    else
-        snprintf(buf, sizeof(buf), "Loaded %d moves from PGN - %s", applied, state.wt ? "White to move" : "Black to move");
-    statusText = buf;
+    // the loaded status replaces the replay's own status; gameEnd
+    // is NOT touched by this assignment - the board-ended reason
+    // stays in the end state, where the display and the game-over
+    // panel read it (spec §0/Note C)
+    SetGameStatus(GS_PGN_LOADED);
+    gameStatus.payload.pgn.moveCount = applied;
+    if (!gameOver) {
+        gameStatus.payload.pgn.ending = PgnLoadedEndingKind::SideToMove;
+        gameStatus.payload.pgn.sideToMove = SideOfWt(state.wt);
+    } else if (!outcome.empty()) {
+        gameStatus.payload.pgn.ending = outcome == "1-0" ? PgnLoadedEndingKind::WhiteWins
+                                       : outcome == "0-1" ? PgnLoadedEndingKind::BlackWins
+                                       : PgnLoadedEndingKind::Draw;
+    } else {
+        // board-ended: the payload carries the kind the end identity implies (Note C)
+        gameStatus.payload.pgn.ending = gameEnd.kind == GameEndKind::Checkmate
+            ? (gameEnd.side == Side::White ? PgnLoadedEndingKind::WhiteWins : PgnLoadedEndingKind::BlackWins)
+            : PgnLoadedEndingKind::Draw;
+    }
     PawnRecorderImportEnd(true); // a successful import leaves the recorder disarmed: the loaded game is never eligible (Stage 3)
     glutPostRedisplay();
     return true;
@@ -845,7 +878,7 @@ bool ParsePGN(const string& text) {
 
 bool LoadPGN() {
     ifstream in("game.pgn");
-    if (!in) { statusText = "game.pgn not found next to the game"; glutPostRedisplay(); return false; }
+    if (!in) { SetGameStatus(GS_PGN_NOT_FOUND); gameStatus.payload.filename = "game.pgn"; glutPostRedisplay(); return false; }
     stringstream ss;
     ss << in.rdbuf();
     return ParsePGN(ss.str());
@@ -863,12 +896,13 @@ struct GameSnap {
     vector<Move> currentLegal;
     bool gameOver, started, promoPending, aiPending, aiAfterAnim;
     bool reviewing, resignArmed, drawOfferPending, clocksOn;
-    string statusText, hintText, gameResult; float aiWait;
+    GameStatus status; GameEndState end;
+    string hintSan, gameResult; float aiWait;
     int hintFrom, hintTo;
     int selectedFrom, lastMoveFrom, lastMoveTo, reviewPly, lastDrawDeclinePly, activeTc;
     AnimState anim; CapFlight capFlight;
     GameState liveBackup; // one field beyond ParsePGN's set - the suite's own review step overwrites liveBackup via EnterReview, so an owner who launched the tests mid-review would otherwise get the scratch game back when exiting review
-    bool liveGameOverBackup; string liveGameResultBackup, liveStatusBackup;
+    bool liveGameOverBackup; string liveGameResultBackup; GameStatus liveStatusBackup; GameEndState liveGameEndBackup;
 };
 GameSnap g_gameSnap;
 bool g_gameSnapValid = false;
@@ -881,13 +915,13 @@ void GameSnapshotSave() {
     g_gameSnap.gameOver = gameOver; g_gameSnap.started = started; g_gameSnap.promoPending = promoPending;
     g_gameSnap.aiPending = aiPending; g_gameSnap.aiAfterAnim = aiAfterAnim;
     g_gameSnap.reviewing = reviewing; g_gameSnap.resignArmed = resignArmed; g_gameSnap.drawOfferPending = drawOfferPending;
-    g_gameSnap.clocksOn = clocksOn; g_gameSnap.statusText = statusText; g_gameSnap.gameResult = gameResult; g_gameSnap.aiWait = aiWait;
+    g_gameSnap.clocksOn = clocksOn; g_gameSnap.status = gameStatus; g_gameSnap.end = gameEnd; g_gameSnap.gameResult = gameResult; g_gameSnap.aiWait = aiWait;
     g_gameSnap.selectedFrom = selectedFrom; g_gameSnap.lastMoveFrom = lastMoveFrom; g_gameSnap.lastMoveTo = lastMoveTo;
     g_gameSnap.reviewPly = reviewPly; g_gameSnap.lastDrawDeclinePly = lastDrawDeclinePly; g_gameSnap.activeTc = activeTc;
     g_gameSnap.anim = anim; g_gameSnap.capFlight = capFlight;
     g_gameSnap.liveBackup = liveBackup;
-    g_gameSnap.liveGameOverBackup = liveGameOverBackup; g_gameSnap.liveGameResultBackup = liveGameResultBackup; g_gameSnap.liveStatusBackup = liveStatusBackup;
-    g_gameSnap.hintFrom = hintFrom; g_gameSnap.hintTo = hintTo; g_gameSnap.hintText = hintText;
+    g_gameSnap.liveGameOverBackup = liveGameOverBackup; g_gameSnap.liveGameResultBackup = liveGameResultBackup; g_gameSnap.liveStatusBackup = liveStatusBackup; g_gameSnap.liveGameEndBackup = liveGameEndBackup;
+    g_gameSnap.hintFrom = hintFrom; g_gameSnap.hintTo = hintTo; g_gameSnap.hintSan = hintSan;
     g_gameSnapValid = true;
 }
 
@@ -899,13 +933,13 @@ bool GameSnapshotRestore() {
     gameOver = g_gameSnap.gameOver; started = g_gameSnap.started; promoPending = g_gameSnap.promoPending;
     aiPending = g_gameSnap.aiPending; aiAfterAnim = g_gameSnap.aiAfterAnim;
     reviewing = g_gameSnap.reviewing; resignArmed = g_gameSnap.resignArmed; drawOfferPending = g_gameSnap.drawOfferPending;
-    clocksOn = g_gameSnap.clocksOn; statusText = g_gameSnap.statusText; gameResult = g_gameSnap.gameResult; aiWait = g_gameSnap.aiWait;
+    clocksOn = g_gameSnap.clocksOn; gameStatus = g_gameSnap.status; gameEnd = g_gameSnap.end; gameResult = g_gameSnap.gameResult; aiWait = g_gameSnap.aiWait;
     selectedFrom = g_gameSnap.selectedFrom; lastMoveFrom = g_gameSnap.lastMoveFrom; lastMoveTo = g_gameSnap.lastMoveTo;
     reviewPly = g_gameSnap.reviewPly; lastDrawDeclinePly = g_gameSnap.lastDrawDeclinePly; activeTc = g_gameSnap.activeTc;
     anim = g_gameSnap.anim; capFlight = g_gameSnap.capFlight;
     liveBackup = g_gameSnap.liveBackup;
-    liveGameOverBackup = g_gameSnap.liveGameOverBackup; liveGameResultBackup = g_gameSnap.liveGameResultBackup; liveStatusBackup = g_gameSnap.liveStatusBackup;
-    hintFrom = g_gameSnap.hintFrom; hintTo = g_gameSnap.hintTo; hintText = g_gameSnap.hintText;
+    liveGameOverBackup = g_gameSnap.liveGameOverBackup; liveGameResultBackup = g_gameSnap.liveGameResultBackup; liveStatusBackup = g_gameSnap.liveStatusBackup; liveGameEndBackup = g_gameSnap.liveGameEndBackup;
+    hintFrom = g_gameSnap.hintFrom; hintTo = g_gameSnap.hintTo; hintSan = g_gameSnap.hintSan;
     HintInvalidate(); // AFTER the snapshot's hint fields are restored - the restored overlay belongs to the snapshot's moment and must not reappear, and no worker result may land on the restored position
     glutPostRedisplay();
     return true;
@@ -927,10 +961,7 @@ void ShowPly(int ply) {
         lastMoveTo = SquareFromName(co, 2);
     }
     selectedFrom = -1;
-    char buf[128];
-    snprintf(buf, sizeof(buf), "Reviewing move %d of %d - U for live",
-             ply, (int)moveLog.size());
-    statusText = buf;
+    SetGameStatus(GS_REVIEWING); gameStatus.payload.ply = ply; gameStatus.payload.total = (int)moveLog.size();
     HintInvalidate(); // the board now shows a historical position - a hint for the live one must neither land nor linger
 }
 
@@ -939,10 +970,11 @@ void EnterReview() {
     liveBackup = state;
     liveGameOverBackup = gameOver;
     liveGameResultBackup = gameResult;
-    liveStatusBackup = statusText;
+    liveStatusBackup = gameStatus;
+    liveGameEndBackup = gameEnd;
     reviewing = true;
     hintFrom = hintTo = -1;
-    hintText.clear();
+    hintSan.clear();
     reviewPly = (int)moveLog.size() - 1;
     ShowPly(reviewPly);
     glutPostRedisplay();
@@ -964,7 +996,8 @@ void ExitReview() {
     if (liveGameOverBackup) {
         gameOver = true;
         gameResult = liveGameResultBackup;
-        statusText = liveStatusBackup;
+        gameStatus = liveStatusBackup;
+        gameEnd = liveGameEndBackup; // the backup wins over EvaluateEnd's recomputation: resignation, agreement, flag fall and imported results are not derivable from the position (spec §0)
     }
 }
 
@@ -987,7 +1020,7 @@ void Resign() {
         resignArmed = true;
         resignArmWhite = state.wt;
         resignArmUntilMs = now + 4000;
-        statusText = string(state.wt ? "White" : "Black") + " - press X again to resign";
+        SetGameStatus(GS_RESIGN_ARM); gameStatus.payload.side = SideOfWt(state.wt);
         glutPostRedisplay();
         return;
     }
@@ -997,7 +1030,8 @@ void Resign() {
     aiPending = false;
     aiAfterAnim = false;
     HintInvalidate();
-    statusText = state.wt ? "White resigned - Black wins!" : "Black resigned - White wins!";
+    SetGameStatus(GS_RESIGNED); gameStatus.payload.side = SideOfWt(state.wt); // the resigner
+    gameEnd.kind = GameEndKind::Resignation; gameEnd.side = gameStatus.payload.side;
     PawnNoteGameResigned(state.wt, (int)moveLog.size()); // the recorder's resignation note (Stage 3): the resigning side and the game length, judged in pawn.cpp against the SNAPSHOT - this function's own refusal above reads the live mode, and the two can disagree after an A-toggle, by design
     Snd(2);
     glutPostRedisplay();
@@ -1008,7 +1042,7 @@ void OfferDraw() {
     if (aiEnabled) {
         if (state.wt == aiPlaysWhite) return; // offers only on the human's turn
         if ((int)moveLog.size() == lastDrawDeclinePly) {
-            statusText = "The AI already declined - play a move first";
+            SetGameStatus(GS_DRAW_DECLINED_ONCE);
             glutPostRedisplay();
             return;
         }
@@ -1018,12 +1052,13 @@ void OfferDraw() {
             gameOver = true;
             gameResult = "1/2-1/2";
             HintInvalidate();
-            statusText = "Draw - agreed with the AI";
+            SetGameStatus(GS_DRAW_AGREED_AI);
+            gameEnd.kind = GameEndKind::DrawAgreementAI;
             PawnNoteGameFinished(); // the recorder's finish note (Stage 3), at the acceptance itself
             Snd(2);
         } else {
             lastDrawDeclinePly = (int)moveLog.size();
-            statusText = "The AI declines the draw";
+            SetGameStatus(GS_DRAW_DECLINED_AI);
         }
         glutPostRedisplay();
         return;
@@ -1034,39 +1069,75 @@ void OfferDraw() {
         gameOver = true;
         gameResult = "1/2-1/2";
         HintInvalidate();
-        statusText = "Draw - agreed";
+        SetGameStatus(GS_DRAW_AGREED);
+        gameEnd.kind = GameEndKind::DrawAgreement;
         PawnNoteGameFinished(); // the recorder's finish note (Stage 3), at the acceptance itself
         Snd(2);
     } else if (drawOfferPending) {
-        statusText = "Draw already offered - waiting for the reply";
+        SetGameStatus(GS_DRAW_OFFER_WAITING);
     } else {
         drawOfferPending = true;
         drawOfferByWhite = state.wt;
-        statusText = string("Draw offered - ") + (state.wt ? "Black" : "White") + ": D accepts, a move declines";
+        SetGameStatus(GS_DRAW_OFFER_OPEN); gameStatus.payload.side = SideOfWt(!state.wt); // the responder: the side that did NOT offer
     }
     glutPostRedisplay();
 }
 
 void GameOverParts(string& title, string& sub) {
-    bool whiteWins = statusText.find("White wins") != string::npos;
-    bool imported = statusText.find("from PGN") != string::npos;
-    // an imported finished game carries the loader's prefix
-    // ("Loaded N moves from PGN - "); judge the ending by what follows it,
-    // so a mate or stalemate reached on the board keeps its real reason
-    // instead of collapsing into the generic imported-result line
-    string s = statusText;
-    if (imported) {
-        size_t p = s.find("from PGN - ");
-        if (p != string::npos) s = s.substr(p + 11);
+    // Step 2 (spec §3/§4): the derivation runs on (code, payload,
+    // gameEnd) directly. The parser this replaces searched the
+    // composed English text - find("White wins") for the winner,
+    // find("from PGN") + the prefix strip for the ending, and a
+    // substr(7) remainder for the draw reasons; each of those is
+    // now a typed read, and the reason phrases are table entries.
+    int lang = UiCommittedLang();
+    auto titleFor = [&](Side winner) -> string { return UiStringIn(winner == Side::White ? UIS_GO_T1 : UIS_GO_T2, lang); };
+    auto partsForEnd = [&](GameEndKind kind, Side side, string& t, string& s) {
+        switch (kind) {
+            case GameEndKind::Checkmate: t = titleFor(side); s = UiStringIn(UIS_GO_S1, lang); return;
+            case GameEndKind::Stalemate: t = UiStringIn(UIS_GO_T3, lang); s = UiStringIn(UIS_GO_S2, lang); return;
+            case GameEndKind::FlagFall: t = titleFor(side); s = UiStringIn(UIS_GO_S3, lang); return;
+            case GameEndKind::Resignation: t = titleFor(side == Side::White ? Side::Black : Side::White); s = UiStringIn(UIS_GO_S4, lang); return;
+            case GameEndKind::FiftyMove: t = UiStringIn(UIS_GO_T3, lang); s = UiStringIn(UIS_GO_S6, lang); return;
+            case GameEndKind::InsufficientMaterial: t = UiStringIn(UIS_GO_T3, lang); s = UiStringIn(UIS_GO_S7, lang); return;
+            case GameEndKind::Threefold: t = UiStringIn(UIS_GO_T3, lang); s = UiStringIn(UIS_GO_S8, lang); return;
+            case GameEndKind::DrawAgreement: t = UiStringIn(UIS_GO_T3, lang); s = UiStringIn(UIS_GO_S_AGREED, lang); return;
+            case GameEndKind::DrawAgreementAI: t = UiStringIn(UIS_GO_T3, lang); s = UiStringIn(UIS_GO_S_AGREED_AI, lang); return;
+            default: t = UiStringIn(UIS_GO_T4, lang); s = GameStatusDisplayIn(gameStatus, gameEnd, lang); return;
+        }
+    };
+    // Step 2 fix round: gameEnd is the panel's authority whenever
+    // an end stands. The Step 2 build consulted it only inside the
+    // GS_PGN_LOADED branch, so a later status overwrite (a music
+    // error after checkmate, a PGN error after a loaded result)
+    // dropped the panel to the fallback and showed the overwriting
+    // status instead of the game's result - the exact dependence
+    // the independent end state exists to break (spec §0). The
+    // imported result reads gameEnd.imported, not the loaded
+    // payload, for the same reason. The status switch below now
+    // serves only the no-end-standing case (in play, the panel is
+    // not drawn then; the fallback keeps its GO-S9 meaning for a
+    // status standing alone).
+    if (gameEnd.kind == GameEndKind::ImportedResult) {
+        // ended by the file's result token; the position itself is not over
+        title = gameEnd.imported == PgnLoadedEndingKind::Draw ? UiStringIn(UIS_GO_T3, lang)
+                : titleFor(gameEnd.imported == PgnLoadedEndingKind::WhiteWins ? Side::White : Side::Black);
+        sub = UiStringIn(UIS_GO_S5, lang);
+        return;
     }
-    if (s.rfind("Checkmate", 0) == 0) { title = whiteWins ? "White wins" : "Black wins"; sub = "by checkmate"; }
-    else if (s.rfind("Stalemate", 0) == 0) { title = "Draw"; sub = "by stalemate"; }
-    else if (s.rfind("Time", 0) == 0) { title = whiteWins ? "White wins" : "Black wins"; sub = "on time"; }
-    else if (s.find("resigned") != string::npos) { title = whiteWins ? "White wins" : "Black wins"; sub = "by resignation"; }
-    else if (s.rfind("Draw", 0) == 0 && s.size() > 7) { title = "Draw"; sub = s.substr(7); }
-    else if (imported && s.find(" wins") != string::npos) { title = whiteWins ? "White wins" : "Black wins"; sub = "final result imported from PGN"; }
-    else if (imported && s.find("Draw") != string::npos) { title = "Draw"; sub = "final result imported from PGN"; }
-    else { title = "Game over"; sub = statusText; }
+    if (gameEnd.kind != GameEndKind::NoEnd) { partsForEnd(gameEnd.kind, gameEnd.side, title, sub); return; } // the position's real reason (the §3 recursion, now general)
+    switch (gameStatus.code) {
+        case GS_CHECKMATE: title = titleFor(gameStatus.payload.side); sub = UiStringIn(UIS_GO_S1, lang); return;
+        case GS_STALEMATE: title = UiStringIn(UIS_GO_T3, lang); sub = UiStringIn(UIS_GO_S2, lang); return;
+        case GS_FLAG_FALL: title = titleFor(gameStatus.payload.side); sub = UiStringIn(UIS_GO_S3, lang); return;
+        case GS_RESIGNED: title = titleFor(gameStatus.payload.side == Side::White ? Side::Black : Side::White); sub = UiStringIn(UIS_GO_S4, lang); return;
+        case GS_DRAW_FIFTY: title = UiStringIn(UIS_GO_T3, lang); sub = UiStringIn(UIS_GO_S6, lang); return;
+        case GS_DRAW_MATERIAL: title = UiStringIn(UIS_GO_T3, lang); sub = UiStringIn(UIS_GO_S7, lang); return;
+        case GS_DRAW_THREEFOLD: title = UiStringIn(UIS_GO_T3, lang); sub = UiStringIn(UIS_GO_S8, lang); return;
+        case GS_DRAW_AGREED: title = UiStringIn(UIS_GO_T3, lang); sub = UiStringIn(UIS_GO_S_AGREED, lang); return;
+        case GS_DRAW_AGREED_AI: title = UiStringIn(UIS_GO_T3, lang); sub = UiStringIn(UIS_GO_S_AGREED_AI, lang); return;
+        default: title = UiStringIn(UIS_GO_T4, lang); sub = GameStatusDisplayIn(gameStatus, gameEnd, lang); return; // GO-S9: the status's own display text
+    }
 }
 
 // ----------------------------- evaluation -----------------------------
@@ -1604,12 +1675,12 @@ static std::thread hintThread;
 static std::atomic<bool> hintBusy{false}, hintDone{false};
 static int hintWorkerEpoch = -1;
 static int hintFoundFrom = -1, hintFoundTo = -1;
-static string hintFoundText;
+static string hintFoundSan;
 
 void HintInvalidate() {
     hintEpoch++; // atomic - the main thread increments while the worker reads
     hintFrom = hintTo = -1; // a hint already on screen belongs to the old position too
-    hintText.clear();
+    hintSan.clear();
     hintUntilMs = 0;
 }
 
@@ -1640,7 +1711,7 @@ static void HintSearchRun(const GameState& pos, int epoch) {
         if (haveBest) {
             hintFoundFrom = best.from;
             hintFoundTo = best.to;
-            hintFoundText = "Hint: " + Notation(pos, best, mv);
+            hintFoundSan = Notation(pos, best, mv); // the SAN only - the "Hint: " prefix is display text, composed through the table at draw time (spec §1G)
         }
     }
     searchDeadlineMs = 4000000000000LL;
@@ -1670,7 +1741,7 @@ void ShowHint() {
     GameState pos = state;
     int epoch = hintEpoch.load();
     hintWorkerEpoch = epoch;
-    hintFoundFrom = -1; hintFoundTo = -1; hintFoundText.clear();
+    hintFoundFrom = -1; hintFoundTo = -1; hintFoundSan.clear();
     hintDone = false;
     hintBusy = true;
     try {
@@ -1689,7 +1760,7 @@ void HintService() {
     if (hintFoundFrom < 0) return;
     hintFrom = hintFoundFrom;
     hintTo = hintFoundTo;
-    hintText = hintFoundText;
+    hintSan = hintFoundSan;
     hintUntilMs = glutGet(GLUT_ELAPSED_TIME) + 4000;
     PawnNoteHintDisplayed(); // the Guider's tutorial seam: a hint actually landed - the H keypress (ShowHint) can return early or still be thinking, and never reaches this point
     glutPostRedisplay();

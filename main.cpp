@@ -209,14 +209,16 @@ static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton " STAUNTON_VERSION;
 // the CONFIRMATION RECORD (settings.conf*). The display-mode core is
 // Windows-only; elsewhere a fullscreen resolution behaves as Native.
 
-static string gResStatus; // the last resolution problem, shown on the Resolution row until another choice succeeds
-static string gResNotice; // prominent dismissible overlay notice on refusal/revert
-static void ResSetStatus(const string& s) { gResStatus = s; glutPostRedisplay(); }
-static void ResSetFailure(const string& s) { gResStatus = s; gResNotice = s; glutPostRedisplay(); }
-const char* ResStatusText() { return gResStatus.c_str(); }
-bool ResNoticeActive() { return !gResNotice.empty() && !ResConfirmActive(); }
-const char* ResNoticeText() { return gResNotice.c_str(); }
-void ResNoticeDismiss() { if (!gResNotice.empty()) { gResNotice.clear(); glutPostRedisplay(); } }
+static ResStatus gResStatus; // the last resolution problem (identity + payload), shown on the Resolution row until another choice succeeds
+static ResStatus gResNotice; // prominent dismissible overlay notice on refusal/revert
+static ResStatus ResPlain(ResStatusId code) { ResStatus r; r.code = code; return r; }
+static ResStatus ResSized(ResStatusId code, int w, int h) { ResStatus r; r.code = code; r.w = w; r.h = h; return r; }
+static void ResSetStatus(const ResStatus& s) { gResStatus = s; glutPostRedisplay(); }
+static void ResSetFailure(const ResStatus& s) { gResStatus = s; gResNotice = s; glutPostRedisplay(); }
+string ResStatusText() { return ResStatusDisplayIn(gResStatus, UiCommittedLang()); }
+bool ResNoticeActive() { return gResNotice.code != RS_NONE && !ResConfirmActive(); }
+string ResNoticeText() { return ResStatusDisplayIn(gResNotice, UiCommittedLang()); }
+void ResNoticeDismiss() { if (gResNotice.code != RS_NONE) { gResNotice = ResStatus(); glutPostRedisplay(); } }
 void RestoreAllDisplayModes(); // defined below; the atexit registration inside the Win32 block needs it early
 
 static void ResWindowedSizeFor(int& w, int& h); // below, after the monitor helpers
@@ -524,8 +526,8 @@ struct ResRecovery {
     bool refitOwed = false; //a fullscreen refit is owed when the target lands - remembered HERE, because on a first fullscreen entry the transaction never committed and gFsDevice was never assigned, so the tick cannot infer it from the bookkeeping
 };
 static ResRecovery gRecovery;
-static const char* RES_RECOVERY_STATUS = "Your previous resolution could not be restored - still trying. Resolution changes are paused.";
-static void ResArmFinish(const string& dev, const ModeBuf& target, bool wasApplied, const string& status, const string& szDevice); // defined with the transaction machinery below
+// (the RES_RECOVERY_STATUS text is RES-B02 in the string table now)
+static void ResArmFinish(const string& dev, const ModeBuf& target, bool wasApplied, const ResStatus& status, const string& szDevice); // defined with the transaction machinery below
 bool ResConfirmActive(); // defined with the transaction state below
 static void ResEnterRecovery(const string& dev, const ModeBuf& target) {
     gRecovery.active = true;
@@ -533,7 +535,7 @@ static void ResEnterRecovery(const string& dev, const ModeBuf& target) {
     gRecovery.target = target;
     gRecovery.nextTry = chrono::steady_clock::now() + chrono::seconds(1);
     gRecovery.refitOwed = true; // every current entry path is a fullscreen context (a row change, a fullscreen entry, a rollback, a Native restore) - the tick re-verifies the window is actually fullscreen before arming anything
-    ResSetFailure(RES_RECOVERY_STATUS);
+    ResSetFailure(ResPlain(RS_RECOVERY));
 }
 static void ResRecoveryTick() {
     if (!gRecovery.active) return;
@@ -557,10 +559,10 @@ static void ResRecoveryTick() {
 // flag - not gFsDevice - carries this, so the first-entry
 // failure (where nothing ever committed) is covered too.
         if (refitOwed && glutGet(GLUT_FULL_SCREEN) == 1 && !ResConfirmActive()) {
-            ResArmFinish(dev, landed, wasApplied, "Your display resolution has been restored.", dev);
+            ResArmFinish(dev, landed, wasApplied, ResPlain(RS_RESTORED), dev);
             return;
         }
-        ResSetStatus("Your display resolution has been restored.");
+        ResSetStatus(ResPlain(RS_RESTORED));
     }
 }
 #endif // _WIN32
@@ -588,7 +590,7 @@ struct ResTx {
     int oldConfW = 0, oldConfH = 0, oldConfBpp = 0, oldConfRate = 0; string oldConfMon; // the record as it was, for the failed-save rollback
     int refitStage = 0; bool refitCalled = false; // 0 LEAVE, 1 RESIZE, 2 ENTER - each issues its call once and completes on observed state
     chrono::steady_clock::time_point refitDeadline, refitStageStart, verifyDeadline, deadline;
-    string pendingStatus; // TK_FINISH: the failure wording to show once the window has caught up ("" = stay silent, e.g. an Esc rollback)
+    ResStatus pendingStatus; // TK_FINISH: the failure identity to show once the window has caught up (RS_NONE = stay silent, e.g. an Esc rollback)
 #ifdef _WIN32
     ModeBuf prevMode; bool prevValid = false; // the mode active immediately before this transaction (captured before the changing call - mandatory)
     ModeBuf appliedMode;                      // the candidate that was applied
@@ -623,7 +625,7 @@ static void ResTxBeginRefit() {
 // ResVerifyNow checks as any other transaction
 // instead of trusting GLUT_FULL_SCREEN alone. prevValid is borrowed:
 // whether a custom mode remains applied at the finish size.
-static void ResArmFinish(const string& dev, const ModeBuf& target, bool wasApplied, const string& status, const string& szDevice) {
+static void ResArmFinish(const string& dev, const ModeBuf& target, bool wasApplied, const ResStatus& status, const string& szDevice) {
     const DEVMODEA* td = target.dm();
     gTx = ResTx();
     gTx.kind = TK_FINISH;
@@ -641,9 +643,9 @@ static void ResArmFinish(const string& dev, const ModeBuf& target, bool wasAppli
 static void ResFinishComplete() {
     gFsDevice = gTx.device;
     gFsModeApplied = gTx.prevValid; // borrowed at arming
-    string st = gTx.pendingStatus;
+    ResStatus st = gTx.pendingStatus;
     gTx.state = RTX_NONE;
-    if (!st.empty()) ResSetFailure(st); else { gResStatus.clear(); gResNotice.clear(); }
+    if (st.code != RS_NONE) ResSetFailure(st); else { gResStatus = ResStatus(); gResNotice = ResStatus(); }
     glutPostRedisplay();
 }
 
@@ -662,20 +664,18 @@ static void ResFinishFail(const string& failKind) {
         string dev = gTx.device, szDevice = gTx.szDevice;
         ModeBuf target = gTx.finishTarget;
         bool wasApplied = gTx.prevValid;
-        string st = gTx.pendingStatus;
+        ResStatus st = gTx.pendingStatus;
         bool retried = gTx.finishRetried;
         if (!ResTryRestoreChecked(dev, target) || retried) { gTx.state = RTX_NONE; ResEnterRecovery(dev, target); return; }
         ResArmFinish(dev, target, wasApplied, st, szDevice);
         gTx.finishRetried = true;
         return;
     }
-    char buf[160];
-    if (failKind == "fit") snprintf(buf, sizeof(buf), "The window did not fit %dx%d - reverted.", gTx.w, gTx.h);
-    else snprintf(buf, sizeof(buf), "%dx%d did not take effect - reverted.", gTx.w, gTx.h);
+    ResStatus fail = ResSized(failKind == "fit" ? RS_WINDOW_FIT : RS_NOT_APPLIED, gTx.w, gTx.h);
     gFsDevice = gTx.device;
     gFsModeApplied = gTx.prevValid; // borrowed at arming
     gTx.state = RTX_NONE;
-    ResSetFailure(buf);
+    ResSetFailure(fail);
     glutPostRedisplay();
 }
 
@@ -684,7 +684,7 @@ static void ResFinishFail(const string& failKind) {
 // the restored mode while the game stays fullscreen. A failed restore
 // is never called "reverted" - it enters the recovery state with the
 // pending-previous as its target.
-static void ResTxRollbackStart(const string& reason) {
+static void ResTxRollbackStart(const ResStatus& reason) {
     string dev = gTx.device;
     string szDevice = gTx.szDevice;
     ModeBuf prev = gTx.prevMode;
@@ -707,7 +707,7 @@ static void ResCommitTx() {
         settings.resw = gTx.w; settings.resh = gTx.h;
         if (!SaveSettings()) {
             settings.resw = ow; settings.resh = oh;
-            ResTxRollbackStart("Could not save - resolution unchanged."); // checked restore + the window's refit back, or recovery - never a bare mode restore
+            ResTxRollbackStart(ResPlain(RS_SAVE_FAILED)); // checked restore + the window's refit back, or recovery - never a bare mode restore
             return;
         }
         resCommitted = (gTx.w != ow || gTx.h != oh);
@@ -719,7 +719,7 @@ static void ResCommitTx() {
 // the save failing after a successful restore
 // rolls back to the pending-previous (the custom mode that
 // was active) through the full rollback path.
-            ResTxRollbackStart("Could not save - resolution unchanged.");
+            ResTxRollbackStart(ResPlain(RS_SAVE_FAILED));
             return;
         }
         resCommitted = (ow != 0 || oh != 0);
@@ -731,7 +731,7 @@ static void ResCommitTx() {
     // unconfirmed ROW commits through ResConfirmAnswer instead.
     if (gTx.kind == TK_ROW || gTx.kind == TK_ENTRY) { gFsDevice = gTx.device; gFsModeApplied = true; }
     gTx.state = RTX_NONE;
-    gResStatus.clear();
+    gResStatus = ResStatus();
     glutPostRedisplay();
 }
 
@@ -740,10 +740,7 @@ static void ResCommitTx() {
 // a Native failure after its restore succeeded re-applies the
 // pending-previous instead.
 static void ResTxFail(const string& failKind) {
-    char buf[160];
-    if (failKind == "fit") snprintf(buf, sizeof(buf), "The window did not fit %dx%d - reverted.", gTx.w, gTx.h);
-    else snprintf(buf, sizeof(buf), "%dx%d did not take effect - reverted.", gTx.w, gTx.h);
-    string reason = buf;
+    ResStatus reason = ResSized(failKind == "fit" ? RS_WINDOW_FIT : RS_NOT_APPLIED, gTx.w, gTx.h);
     if (gTx.kind == TK_NATIVE) {
         // the display sits at the session-original; rolling back means
         // re-applying the custom mode that was active before.
@@ -764,7 +761,7 @@ void ResConfirmAnswer(bool keep) {
     if (gTx.state != RTX_PENDING) return; // answers count once the prompt has been presented (the gate swallows everything else meanwhile)
     if (!keep) {
 #ifdef _WIN32
-        ResTxRollbackStart(""); // Esc: silent
+        ResTxRollbackStart(ResStatus()); // Esc: silent
 #else
         gTx.state = RTX_NONE;
 #endif
@@ -781,7 +778,7 @@ void ResConfirmAnswer(bool keep) {
         settings.resw = gTx.oldResw; settings.resh = gTx.oldResh;
         settings.confw = gTx.oldConfW; settings.confh = gTx.oldConfH; settings.confbpp = gTx.oldConfBpp; settings.confrate = gTx.oldConfRate; settings.confmon = gTx.oldConfMon;
 #ifdef _WIN32
-        ResTxRollbackStart("Could not save the confirmation - reverted.");
+        ResTxRollbackStart(ResPlain(RS_CONFIRM_SAVE_REVERTED)); // gap G5: this wording is in neither the census RES-B list nor the spec's 13 codes - it carries its own identity (Step 2 report)
 #else
         gTx.state = RTX_NONE;
 #endif
@@ -792,7 +789,7 @@ void ResConfirmAnswer(bool keep) {
 #endif
     if (gTx.kind == TK_ROW && (gTx.w != gTx.oldResw || gTx.h != gTx.oldResh)) PawnNoteResolutionCommitted(); // the confirmation committed a changed resolution (Stage 3): counted here, at the commit - an unconfirmed or rolled-back change never reaches this line
     gTx.state = RTX_NONE;
-    gResStatus.clear();
+    gResStatus = ResStatus();
     glutPostRedisplay();
 }
 
@@ -912,7 +909,7 @@ void ResConfirmTick() {
     if (gTx.state == RTX_PENDING) {
         if (chrono::steady_clock::now() > gTx.deadline) {
 #ifdef _WIN32
-            ResTxRollbackStart(""); // timeout = Esc; an entry transaction leaves the game fullscreen at the restored mode
+            ResTxRollbackStart(ResStatus()); // timeout = Esc; an entry transaction leaves the game fullscreen at the restored mode
 #else
             gTx.state = RTX_NONE;
 #endif
@@ -953,37 +950,34 @@ enum ResTxOpen { TXO_REFUSED, TXO_STARTED, TXO_RECOVERY };
 // the previous mode intact - otherwise the recovery state opens with
 // the pending-previous retained.
 static ResTxOpen ResOpenModeTx(ResTxKind kind, int w, int h) {
-    gResNotice.clear();
-    if (gRecovery.active) { ResSetFailure(RES_RECOVERY_STATUS); return TXO_REFUSED; }
+    gResNotice = ResStatus();
+    if (gRecovery.active) { ResSetFailure(ResPlain(RS_RECOVERY)); return TXO_REFUSED; }
     if (gTx.state != RTX_NONE) return TXO_REFUSED; // defensive - the modal input gate already prevents a second open
     string dev; ResMonitorInfo info;
-    if (!ResResolveDevice(dev, info)) { ResSetFailure("Could not identify the display - resolution unchanged."); return TXO_REFUSED; }
+    if (!ResResolveDevice(dev, info)) { ResSetFailure(ResPlain(RS_NO_DISPLAY)); return TXO_REFUSED; }
     int cw = 0, ch = 0;
     if (ResCeilingDims(dev, info, cw, ch) && (w > cw || h > ch)) {
-        char buf[160]; snprintf(buf, sizeof(buf), "%dx%d is larger than your display's %dx%d - not available.", w, h, cw, ch);
-        ResSetFailure(buf);
+        ResStatus tooBig = ResSized(RS_TOO_BIG, w, h); tooBig.cw = cw; tooBig.ch = ch;
+        ResSetFailure(tooBig);
         return TXO_REFUSED;
     }
     ModeBuf cand; int bpp = 0, rateId = 0;
     if (!ResFindCandidate(dev, w, h, cand, bpp, rateId)) {
-        char buf[128]; snprintf(buf, sizeof(buf), "%dx%d is not offered by your display.", w, h);
-        ResSetFailure(buf);
+        ResSetFailure(ResSized(RS_NOT_OFFERED, w, h));
         return TXO_REFUSED;
     }
     bool confirmed = ResRecordMatches(info.monId, w, h, bpp, rateId);
     ModeBuf prev; // the mandatory captures, BEFORE the changing call
-    if (!ResCaptureOriginal(dev) || !ResCaptureCurrent(dev, prev)) { ResSetFailure("Could not record your current resolution - unchanged."); return TXO_REFUSED; }
+    if (!ResCaptureOriginal(dev) || !ResCaptureCurrent(dev, prev)) { ResSetFailure(ResPlain(RS_NO_CAPTURE)); return TXO_REFUSED; }
     ResRegisterAtexit(); //the safeguard arms as soon as the session-original exists - BEFORE any call that might change the display, so even an uncertain failed apply carries the same ultimate restoration protection as a successful one
     ModeBuf apply = cand;
     if (!ResTestMode(dev, apply)) {
-        char buf[128]; snprintf(buf, sizeof(buf), "Your display refused %dx%d.", w, h);
-        ResSetFailure(buf);
+        ResSetFailure(ResSized(RS_REFUSED, w, h));
         return TXO_REFUSED;
     }
     if (!ResApplyModeRaw(dev, apply)) {
         if (ResReadbackMatches(prev, ResReadCurrent(dev))) {
-            char buf[128]; snprintf(buf, sizeof(buf), "Your display refused %dx%d.", w, h);
-            ResSetFailure(buf);
+            ResSetFailure(ResSized(RS_REFUSED, w, h));
             return TXO_REFUSED;
         }
         ResEnterRecovery(dev, prev);
@@ -1006,22 +1000,22 @@ static ResTxOpen ResOpenModeTx(ResTxKind kind, int w, int h) {
 // - only the countdown is skipped. The (0,0) save happens last, at
 // commit; its failure rolls back to the pending-previous.
 static void ResBeginNativeTx() {
-    gResNotice.clear();
+    gResNotice = ResStatus();
     if (!gFsModeApplied) { // the desktop already runs its original mode - preference bookkeeping only
         int ow = settings.resw, oh = settings.resh;
         settings.resw = 0; settings.resh = 0;
-        if (!SaveSettings()) { settings.resw = ow; settings.resh = oh; ResSetFailure("Could not save - resolution unchanged."); return; }
-        gResStatus.clear();
+        if (!SaveSettings()) { settings.resw = ow; settings.resh = oh; ResSetFailure(ResPlain(RS_SAVE_FAILED)); return; }
+        gResStatus = ResStatus();
         return;
     }
-    if (gRecovery.active) { ResSetFailure(RES_RECOVERY_STATUS); return; }
+    if (gRecovery.active) { ResSetFailure(ResPlain(RS_RECOVERY)); return; }
     if (gTx.state != RTX_NONE) return;
     string dev = gFsDevice;
     auto it = gOrigModes.find(dev);
-    if (it == gOrigModes.end()) { ResSetFailure("Could not restore your display's original resolution."); return; } // unreachable under mandatory capture - and never permission to proceed as if nothing were owed
+    if (it == gOrigModes.end()) { ResSetFailure(ResPlain(RS_NO_ORIGINAL)); return; } // unreachable under mandatory capture - and never permission to proceed as if nothing were owed
     ModeBuf orig = it->second;
     ModeBuf prev;
-    if (!ResCaptureCurrent(dev, prev)) { ResSetFailure("Could not record your current resolution - unchanged."); return; }
+    if (!ResCaptureCurrent(dev, prev)) { ResSetFailure(ResPlain(RS_NO_CAPTURE)); return; }
     ResRegisterAtexit(); //armed before the restore attempt, not only after it succeeds
     if (!ResTryRestoreChecked(dev, orig)) { ResEnterRecovery(dev, orig); return; } // the restoration itself failed: the recovery target IS the session-original
     gTx = ResTx();
@@ -1063,9 +1057,9 @@ void ResApplyChoice(int w, int h) {
     if (!SaveSettings()) {
         settings.resw = ow; settings.resh = oh;
         ResWindowedSizeFor(cw, ch); glutReshapeWindow(cw, ch);
-        ResSetFailure("Could not save the resolution - reverted.");
+        ResSetFailure(ResPlain(RS_SAVE_REVERTED));
     } else {
-        gResStatus.clear();
+        gResStatus = ResStatus();
         if (w != ow || h != oh) PawnNoteResolutionCommitted(); // a changed resolution committed (Stage 3): counted at the commit, so a rolled-back change above never counts
     }
 }
@@ -1096,15 +1090,15 @@ static bool ResLeaveFullscreenMode() {
     if (!gFsModeApplied) {
         if (gRecovery.active) {
             ResRecoveryTick();
-            if (gRecovery.active) { ResSetFailure("Could not restore your display resolution - still fullscreen. Try again."); return false; }
+            if (gRecovery.active) { ResSetFailure(ResPlain(RS_STILL_FULLSCREEN)); return false; }
         }
         return true;
     }
     auto it = gOrigModes.find(gFsDevice);
-    if (it == gOrigModes.end()) { ResSetFailure("Could not restore your display resolution - still fullscreen. Try again."); return false; }
+    if (it == gOrigModes.end()) { ResSetFailure(ResPlain(RS_STILL_FULLSCREEN)); return false; }
     if (gRecovery.active && gRecovery.device == gFsDevice) ResRecoveryTick(); // one immediate retry of an outstanding recovery target before the leave's own restore
     ModeBuf orig = it->second;
-    if (!ResTryRestoreChecked(gFsDevice, orig)) { ResSetFailure("Could not restore your display resolution - still fullscreen. Try again."); return false; }
+    if (!ResTryRestoreChecked(gFsDevice, orig)) { ResSetFailure(ResPlain(RS_STILL_FULLSCREEN)); return false; }
     gFsModeApplied = false;
     if (gRecovery.active && gRecovery.device == gFsDevice) gRecovery.active = false; // the desktop is home at its session-original - the recovery's purpose is fulfilled
 #endif

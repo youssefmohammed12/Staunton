@@ -203,7 +203,122 @@ extern vector<Move> currentLegal;
 extern bool gameOver;
 extern string gameResult;
 extern bool started;
-extern string statusText;
+// ---------------- language-independent status identity ----------------
+// Full-game Arabic, Step 2 (Arabic_Expansion_Status_Enum_Spec.md):
+// a status is (code, typed payload); display text is produced only
+// at the point of display from (code, payload, committed language)
+// through the string table (renderers in ui_text.cpp). No logic
+// compares, searches, or parses display text in any language.
+enum class Side { White, Black };
+inline Side SideOfWt(bool wt) { return wt ? Side::White : Side::Black; } // state.wt: true = White to move
+enum GameStatusId {
+    GS_NONE = 0,
+    GS_SIDE_TO_MOVE, GS_CHECKMATE, GS_STALEMATE, GS_DRAW_FIFTY, GS_DRAW_MATERIAL, GS_DRAW_THREEFOLD,
+    GS_RESIGN_ARM, GS_RESIGNED, GS_FLAG_FALL,
+    GS_DRAW_DECLINED_ONCE, GS_DRAW_AGREED_AI, GS_DRAW_DECLINED_AI, GS_DRAW_AGREED,
+    GS_DRAW_OFFER_WAITING, GS_DRAW_OFFER_OPEN,
+    GS_PGN_WRITE_FAILED, GS_PGN_SAVED, GS_PGN_MALFORMED, GS_PGN_NO_MOVES,
+    GS_PGN_FAILED_AT, GS_PGN_NOT_FOUND, GS_PGN_LOADED,
+    GS_REVIEWING,
+    GS_MUSIC_NO_RESPONSE, GS_MUSIC_SAVE_FAILED, GS_MUSIC_TRACK_UNREADABLE,
+    GS_MUSIC_OUTPUT_STUCK, GS_MUSIC_SWITCH_RESTORED, GS_MUSIC_SWITCH_STOPPED,
+    GS_TC_SET, GS_TC_NEXT_GAME
+    // GS_PROMO_CHOICE / GS_HINT fit the census inventory (ST-39/40)
+    // but never travel through this channel (spec F3): their
+    // identities live at their own draw sites.
+};
+enum class PgnLoadedEndingKind { SideToMove, WhiteWins, BlackWins, Draw };
+struct PgnLoadedPayload {
+    int moveCount = 0;
+    PgnLoadedEndingKind ending = PgnLoadedEndingKind::SideToMove;
+    Side sideToMove = Side::White; // meaningful only for SideToMove; the check state is derived at display time, never stored (spec Note C)
+};
+struct GameStatusPayload {
+    Side side = Side::White;   // role per code: side to move / winner / resigner / responder
+    bool inCheck = false;      // GS_SIDE_TO_MOVE
+    int count = 0;             // GS_PGN_FAILED_AT: moves applied before the failure
+    int ply = 0, total = 0;    // GS_REVIEWING
+    int tcIndex = 0;           // GS_TC_SET / GS_TC_NEXT_GAME
+    string san;                // GS_PGN_FAILED_AT: notation, never translated
+    string filename;           // GS_PGN_WRITE_FAILED / _SAVED / _NOT_FOUND (today always "game.pgn")
+    PgnLoadedPayload pgn;      // GS_PGN_LOADED
+};
+struct GameStatus {
+    GameStatusId code = GS_SIDE_TO_MOVE;
+    GameStatusPayload payload;
+};
+// The independent end state (spec §0): the board-ending identity,
+// held beside gameResult and independent of the displayed status.
+// Invariant: gameOver == (gameEnd.kind != GameEndKind::NoEnd).
+// Written only by end-producing events; changing the displayed
+// status never writes it.
+enum class GameEndKind {
+    NoEnd, Checkmate, Stalemate, FiftyMove, InsufficientMaterial, Threefold,
+    Resignation,          // side = resigner
+    FlagFall,             // side = winner
+    DrawAgreement, DrawAgreementAI, ImportedResult
+};
+struct GameEndState {
+    GameEndKind kind = GameEndKind::NoEnd;
+    Side side = Side::White; // winner (Checkmate/FlagFall) or resigner (Resignation)
+    // The imported result kind, meaningful only when
+    // kind == ImportedResult (Step 2 fix round): the token-ended
+    // game's winner/draw lives HERE, in the end state - not in
+    // GS_PGN_LOADED's payload - so the game-over panel still
+    // renders the imported result after the displayed status is
+    // replaced. Rides the same snapshot carriers as the rest of
+    // this struct (ParsePGN's Snap, the review backup pair,
+    // g_gameSnap), which copy GameEndState whole.
+    PgnLoadedEndingKind imported = PgnLoadedEndingKind::SideToMove;
+};
+extern GameStatus gameStatus;
+extern GameEndState gameEnd;
+void SetGameStatus(GameStatusId code); // assign the code with a fresh payload (engine.cpp)
+string GameStatusDisplayIn(const GameStatus& st, const GameEndState& end, int lang); // ui_text.cpp
+string GameStatusDisplay(const GameStatus& st, const GameEndState& end); // committed language
+// The resolution family (spec §5): a second status channel,
+// display-only - no logic anywhere keys on its text.
+enum ResStatusId {
+    RS_NONE = 0, RS_RESTORED, RS_RECOVERY, RS_NO_DISPLAY, RS_NO_CAPTURE,
+    RS_SAVE_FAILED, RS_NO_ORIGINAL, RS_SAVE_REVERTED, RS_STILL_FULLSCREEN,
+    RS_WINDOW_FIT, RS_NOT_APPLIED, RS_TOO_BIG, RS_NOT_OFFERED, RS_REFUSED,
+    RS_CONFIRM_SAVE_REVERTED // gap G5 (Step 2): the confirmation-save wording the census and the spec both missed - its own identity rather than a folded text change
+};
+struct ResStatus {
+    ResStatusId code = RS_NONE;
+    int w = 0, h = 0;   // the requested size (payload of the %dx%d families)
+    int cw = 0, ch = 0; // the display's ceiling (RS_TOO_BIG)
+};
+string ResStatusDisplayIn(const ResStatus& rs, int lang); // ui_text.cpp
+string ResCountdownDisplayIn(int secs, int lang); // RES-05, count-formatted (addendum §2)
+// Pawn status posts (spec §6): a post is (id, payload); dismissal
+// and matching compare the identity only, never display text.
+enum PawnChoiceId { PCHOICE_AUTOPLAY = 0, PCHOICE_MUSIC, PCHOICE_GUIDER, PCHOICE_GUIDE, PCHOICE_TOUR, PCHOICE_LANGUAGE };
+enum PawnPostId {
+    POST_NONE = 0,
+    POST_CHOICE_SAVE_FAILED, // payload: choice
+    POST_PGN_NOT_FOUND, POST_QUESTION_THIS_PAGE, POST_QUESTION_ON_SETTINGS, POST_QUESTION_AT_MAIN,
+    POST_GUIDE_GFX_IN_PROGRESS, POST_GUIDE_SET_IN_PROGRESS, POST_TOUR_IN_PROGRESS,
+    POST_MUSIC_NO_RESPONSE, POST_MUSIC_OUTPUT_STUCK, POST_MUSIC_VOLUME_REFUSED,
+    POST_MUSIC_SWITCH_STOPPED, POST_MUSIC_SWITCH_RESTORED, POST_TRACK_UNREADABLE,
+    POST_GUIDER_RESET, POST_RESET_SAVE_RETRY, POST_RESET_VERIFY_RETRY, POST_RESET_VERIFY_NO_RETRY,
+    POST_GUIDE_CONTINUES_HERE, POST_RESET_SAVE_FAILED, POST_TOUR_ENDED,
+    POST_TOUR_BEGIN_MAIN,   // payload: again
+    POST_GUIDE_BEGIN_HERE,  // payload: page (0 Settings, 1 Graphics), again
+    POST_COND_RESET_ARM,    // DERIVED (spec §6.3): identity without storage
+    POST_COND_TOUR_PAUSED   // DERIVED: payload cell 0..8 selects the matrix text
+};
+struct PawnPostPayload {
+    PawnChoiceId choice = PCHOICE_AUTOPLAY;
+    bool again = false;
+    int page = 0;
+    int cell = 0;
+};
+inline bool operator==(const PawnPostPayload& a, const PawnPostPayload& b) {
+    return a.choice == b.choice && a.again == b.again && a.page == b.page && a.cell == b.cell;
+}
+inline bool operator!=(const PawnPostPayload& a, const PawnPostPayload& b) { return !(a == b); }
+string PawnPostDisplayIn(PawnPostId id, const PawnPostPayload& payload, int lang); // ui_text.cpp
 extern int selectedFrom;
 extern int hoverSq;
 extern int lastMoveFrom;
@@ -232,7 +347,7 @@ extern void KickTimer();
 extern int hintFrom;
 extern int hintTo;
 extern int hintUntilMs;
-extern string hintText;
+extern string hintSan; // the standing hint's SAN only (notation, never translated); the display composes it through UIS_ST_40 at draw time (spec §1G/F3)
 extern const TimeControl TC_LIST[6];
 extern int tcIndex;
 extern int activeTc;
@@ -277,10 +392,10 @@ extern bool playAsBlack;
 // the view helper, which derives the two standing conditions
 // (the reset-arm confirm, the tour-paused note) from live state
 // instead of stored text. See pawn.cpp's status section.
-void PawnStatusPost(const char* text); // post a transient status (a repost of the same string refreshes its stamp)
+void PawnStatusPost(PawnPostId id, const PawnPostPayload& payload = PawnPostPayload()); // post a transient status (a repost of the same identity refreshes its stamp)
 void PawnStatusDismiss(); // dismiss the live transient now (the success-path clears of §10.1c)
-void PawnStatusDismissIf(const char* own); // dismiss the live transient only if it is this site's own note (the own-note discipline)
-const char* PawnStatusView(); // the status line's current content: a standing condition's derived text, else the live transient, else ""
+void PawnStatusDismissIfPost(PawnPostId id, const PawnPostPayload& payload = PawnPostPayload()); // dismiss the live transient only if it is this site's own note, by (id, payload) - the own-note discipline; reaches the transient store only, never a derived condition (spec F6)
+const char* PawnStatusView(); // the status line's current content, display-ready in the committed language: a standing condition's derived text, else the live transient, else ""
 extern const int PST_PAWN[64];
 extern const int PST_KNIGHT[64];
 extern const int PST_BISHOP[64];
@@ -373,9 +488,9 @@ void ResConfirmPendingSize(int& w, int& h);
 int ResConfirmSecondsLeft();
 void ResConfirmFramePresented(); // DisplayAll reports the swap of a frame that drew the overlay - the countdown starts at presentation, not at the draw call
 void ResConfirmTick(); // DisplayAll drives the verification deadline and the countdown timeout here
-const char* ResStatusText(); // the last resolution problem, for the row's description ("" when none)
+string ResStatusText(); // the last resolution problem, rendered in the committed language, for the row's description ("" when none)
 bool ResNoticeActive();
-const char* ResNoticeText();
+string ResNoticeText(); // the standing notice, rendered in the committed language
 void ResNoticeDismiss();
 bool ResIsConfirmed(int w, int h); // the stored confirmation record matches this size on the current monitor (the one rule, shared by the row text and the apply paths)
 bool ResModeOffered(int w, int h); // the current display enumerates a usable mode at this size
@@ -977,9 +1092,15 @@ enum UiStrId {
     UIS_RES_01, UIS_RES_02, UIS_RES_03, UIS_RES_04, UIS_RES_06, UIS_RES_07,
     UIS_RES_B01, UIS_RES_B02, UIS_RES_B03, UIS_RES_B04, UIS_RES_B05, UIS_RES_B06,
     UIS_RES_B07, UIS_RES_B08, UIS_RES_B09, UIS_RES_B10, UIS_RES_B11, UIS_RES_B12, UIS_RES_B13,
+    UIS_RES_B14, // gap G5 (Step 2): "Could not save the confirmation - reverted."
     // chips (§2.15)
     UIS_CHIP_NOW, UIS_CHIP_LATER, UIS_CHIP_YES, UIS_CHIP_NO,
     UIS_CHIP_FINISH_TOUR, UIS_CHIP_GUIDE_HERE,
+    // game-over agreed-draw reasons (Step 2, spec flag F4): the
+    // census GO table has no entries for these - they existed only
+    // as GameOverParts parse remainders. Payloads are the ST-25 /
+    // ST-23 tails verbatim. Appended last so no existing id moves.
+    UIS_GO_S_AGREED, UIS_GO_S_AGREED_AI,
     UIS_COUNT
 };
 int UiCommittedLang(); // the ONE committed language: 1 Arabic, 0 English (the Pawn's persisted selector, read through PawnStateRef - never a second state)
