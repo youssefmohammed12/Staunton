@@ -660,8 +660,8 @@ bool PawnResetConsume(); // the shared one-shot consumer (Settings action + star
 void PawnResetConsumeAtStartup(); // consume an armed flag in InitGraphics, beside the bench one-shot
 string PawnSettingsRowLabel(int i); // Settings rows 6..10 (Language / Guider / Reset / tour / guide - the language row moved first in the expansion's Step 3)
 const char* PawnSettingsRowDesc(int i); // the pawn rows' description text ("" for rows that have none)
-bool PawnSettingsRowAdjustable(int i); // rows 6..10: the language row always adjusts; the Accepted Guider row adjusts; the tour and guide rows adjust only to flip Resume/End while in progress
-void PawnSettingsRowAdjust(int i, int dir); // row 6: the language toggle; row 7: the consent-gated on/off (never reachable when Unasked/Declined); rows 9/10: flip the presented Resume/End choice
+bool PawnSettingsRowAdjustable(int i); // rows 6..10: the language row adjusts whenever no language switch is pending (Step 4 locks it while one pends); the Accepted Guider row adjusts; the tour and guide rows adjust only to flip Resume/End while in progress
+void PawnSettingsRowAdjust(int i, int dir); // row 6: REQUEST a language switch (Step 4: the Pawn transition line runs and the commit lands when it completes - the row itself never flips the value); row 7: the consent-gated on/off (never reachable when Unasked/Declined); rows 9/10: flip the presented Resume/End choice
 void PawnSettingsRowActivate(int i); // row 8: the momentary reset action (quick confirmation, then the reset); rows 9/10: Start / Resume / End tour|guide / Replay, each behind its checked save
 // the Graphics guide's own row (Graphics row 18, v1.98.4 - the
 // Separation brief's §4.2): the Settings guide row's mirror,

@@ -57,6 +57,17 @@ static bool g_PawnSawGuideacc = false;
 static bool g_PawnSawFmt = false;
 static int g_PawnFmtValue = 0;
 
+// Arabic expansion Step 4 (brief §3): the language commit's
+// staged-save seam. -2 = no transaction staged, and the
+// serializer writes the committed g_Pawn.lang. During the
+// commit's single SaveSettings call the stage carries the
+// CANDIDATE language, so the file receives the new value while
+// the committed field still holds the old one; the field is
+// assigned only after the write reports success, and a failed
+// write leaves the game exactly as it was. The stage never
+// stands outside that one synchronous span.
+static int g_PawnLangStage = -2;
+
 bool PawnSettingsParse(const char* line) {
     int v;
     if (sscanf(line, "pawnfmt=%d", &v) == 1) { g_PawnSawFmt = true; g_PawnFmtValue = v; return true; }
@@ -87,7 +98,7 @@ int PawnSettingsWrite(FILE* f) {
     // disposition) depends on that order. The two new guide keys
     // sit between pawncovered and guideacc.
     return fprintf(f, "pawnfmt=%d\npawnconsent=%d\npawnenabled=%d\npawndefer=%d\npawnlang=%d\npawntour=%d\npawnbeat=%d\npawnreset=%d\npawnguide=%d\npawnstats=%d\npawncovered=%d\npawnguidegfx=%d\npawncoveredgfx=%d\nguideacc=%d\n",
-                   3, g_Pawn.consent, g_Pawn.enabled, g_Pawn.defer, g_Pawn.lang, g_Pawn.tour, g_Pawn.beat, g_Pawn.resetArmed, g_Pawn.guide, g_Pawn.stats, g_Pawn.covered, g_Pawn.guidegfx, g_Pawn.coveredgfx, g_Pawn.guideacc);
+                   3, g_Pawn.consent, g_Pawn.enabled, g_Pawn.defer, (g_PawnLangStage >= 0 ? g_PawnLangStage : g_Pawn.lang), g_Pawn.tour, g_Pawn.beat, g_Pawn.resetArmed, g_Pawn.guide, g_Pawn.stats, g_Pawn.covered, g_Pawn.guidegfx, g_Pawn.coveredgfx, g_Pawn.guideacc);
 }
 
 // Post-parse normalization (ChatGPT's Phase 3 implementation
@@ -235,6 +246,16 @@ static const PawnLineDef kPawnLines[] = {
     { "walk_language_return",   MOOD_FLAT, "And back to normal. That was just a test drive - the row stays yours whenever you want it.", u8"\u0648\u0639\u062f\u0646\u0627 \u0643\u0645\u0627 \u0643\u0646\u0627. \u0643\u0627\u0646\u062a \u062a\u0644\u0643 \u0645\u062c\u0631\u062f \u062a\u062c\u0631\u0628\u0629\u060c \u0648\u0627\u0644\u0633\u0637\u0631 \u064a\u0628\u0642\u0649 \u0644\u0643\u060c \u062a\u0628\u062f\u0651\u0644\u0647 \u0645\u062a\u0649 \u0645\u0627 \u0634\u0626\u062a." },
     { "walk_language_nudge_ar", MOOD_FLAT, "Still with me? The language row - give it a flip to Arabic. I want you to hear the other me.", u8"\u0645\u0627 \u0632\u0644\u062a \u0645\u0639\u064a\u061f \u0633\u0637\u0631 \u0627\u0644\u0644\u063a\u0629: \u0628\u062f\u0651\u0644\u0647 \u0625\u0644\u0649 \u0627\u0644\u0639\u0631\u0628\u064a\u0629. \u0623\u0631\u064a\u062f\u0643 \u0623\u0646 \u062a\u0633\u0645\u0639 \u0627\u0644\u0646\u0633\u062e\u0629 \u0627\u0644\u0623\u062e\u0631\u0649 \u0645\u0646\u064a." },
     { "walk_language_nudge_en", MOOD_FLAT, "Still with me? The language row - give it a flip to English. I want you to hear the other me.", u8"\u0645\u0627 \u0632\u0644\u062a \u0645\u0639\u064a\u061f \u0633\u0637\u0631 \u0627\u0644\u0644\u063a\u0629: \u0628\u062f\u0651\u0644\u0647 \u0625\u0644\u0649 \u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629. \u0623\u0631\u064a\u062f\u0643 \u0623\u0646 \u062a\u0633\u0645\u0639 \u0627\u0644\u0646\u0633\u062e\u0629 \u0627\u0644\u0623\u062e\u0631\u0649 \u0645\u0646\u064a." },
+    // Arabic expansion Step 4 (brief §5): the language-switch
+    // transition lines. lang_switch is ONE line spoken in the
+    // TARGET language via PawnSpeakInLanguage - each text names
+    // its own language, so the target snapshot selects the right
+    // one. The English texts write the brief's em dashes as
+    // " - ", the table's ASCII convention. Arabic copy is the
+    // brief's §5 owner-veto draft, verbatim.
+    { "lang_switch", MOOD_FLAT, "There we are. From now on, everything here speaks English - the menus, the buttons, and me. Welcome back.", u8"\u0647\u0627 \u0646\u062d\u0646 \u0630\u0627. \u0645\u0646 \u0627\u0644\u0622\u0646 \u0641\u0635\u0627\u0639\u062f\u064b\u0627\u060c \u0643\u0644 \u0634\u064a\u0621 \u0647\u0646\u0627 \u064a\u062a\u0643\u0644\u0645 \u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u2014 \u0627\u0644\u0642\u0648\u0627\u0626\u0645\u060c \u0648\u0627\u0644\u0623\u0632\u0631\u0627\u0631\u060c \u0648\u0623\u0646\u0627. \u0623\u0647\u0644\u064b\u0627 \u0628\u0643 \u0645\u0646 \u062c\u062f\u064a\u062f." },
+    { "lang_nowork", MOOD_FLAT, "Already my language. No work for me here - everything is already as you asked.", u8"\u0647\u0630\u0647 \u0644\u063a\u062a\u064a \u0623\u0635\u0644\u064b\u0627. \u0644\u0627 \u0639\u0645\u0644 \u0644\u064a \u0647\u0646\u0627\u060c \u0641\u0643\u0644 \u0634\u064a\u0621 \u0643\u0645\u0627 \u0637\u0644\u0628\u062a\u0647 \u0628\u0627\u0644\u0641\u0639\u0644." },
+    { "lang_savefail", MOOD_FLAT, "Hmm - I tried, but the game could not save that change, so we stay as we were. Nothing is broken; it just did not take.", u8"\u062d\u0627\u0648\u0644\u062a\u060c \u0644\u0643\u0646 \u0627\u0644\u0644\u0639\u0628\u0629 \u0644\u0645 \u062a\u0633\u062a\u0637\u0639 \u062d\u0641\u0638 \u0647\u0630\u0627 \u0627\u0644\u062a\u063a\u064a\u064a\u0631\u060c \u0641\u0628\u0642\u064a\u0646\u0627 \u0643\u0645\u0627 \u0643\u0646\u0627. \u0644\u0645 \u064a\u062a\u0639\u0637\u0644 \u0634\u064a\u0621\u061b \u0627\u0644\u062a\u063a\u064a\u064a\u0631 \u0641\u0642\u0637 \u0644\u0645 \u064a\u062a\u0645." },
     { "guide_done",      MOOD_SMUG,    "And that is every setting worth a guided tour. The rest you can poke on your own time. You drive, I comment. It has always been the arrangement. Now it is official.", u8"\u0648\u0628\u0647\u0630\u0627 \u062a\u0646\u062a\u0647\u064a \u0643\u0644 \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a \u0627\u0644\u062a\u064a \u062a\u0633\u062a\u062d\u0642 \u062c\u0648\u0644\u0629. \u0623\u0645\u0627 \u0627\u0644\u0628\u0627\u0642\u064a \u0641\u064a\u0645\u0643\u0646\u0643 \u0627\u0633\u062a\u0643\u0634\u0627\u0641\u0647 \u0639\u0644\u0649 \u0631\u0627\u062d\u062a\u0643. \u0623\u0646\u062a \u062a\u0642\u0648\u062f\u060c \u0648\u0623\u0646\u0627 \u0623\u0639\u0644\u0651\u0642. \u0643\u0627\u0646 \u0647\u0630\u0627 \u0647\u0648 \u0627\u0644\u0627\u062a\u0641\u0627\u0642 \u062f\u0627\u0626\u0645\u064b\u0627. \u0648\u0627\u0644\u0622\u0646 \u0623\u0635\u0628\u062d \u0631\u0633\u0645\u064a\u064b\u0627." },
     { "guide_done_gfx",  MOOD_SMUG,    "And that is every pixel worth a guided tour. The rest you can poke on your own time. You drive, I comment. Same arrangement, glossier room.", u8"\u0648\u0628\u0647\u0630\u0627 \u0634\u0631\u062d\u0646\u0627 \u0643\u0644 \u0628\u0643\u0633\u0644 \u064a\u0633\u062a\u062d\u0642 \u062c\u0648\u0644\u0629. \u0648\u0627\u0644\u0628\u0627\u0642\u064a \u062c\u0631\u0651\u0628\u0647 \u0641\u064a \u0648\u0642\u062a\u0643. \u0623\u0646\u062a \u062a\u0642\u0648\u062f\u060c \u0648\u0623\u0646\u0627 \u0623\u0639\u0644\u0651\u0642. \u0627\u0644\u0627\u062a\u0641\u0627\u0642 \u0646\u0641\u0633\u0647\u060c \u0648\u063a\u0631\u0641\u0629 \u0623\u0643\u062b\u0631 \u0644\u0645\u0639\u0627\u0646\u064b\u0627." },
     { "guide_recommend_gfx", MOOD_SMUG, "That is this page done. The Graphics page has a tour of its own, if you ever fancy it - the big lever, the shadows, my two wardrobes. It starts from its own row over there. No rush. I will be here, being patient, professionally.", u8"\u0648\u0628\u0647\u0630\u0627 \u0627\u0646\u062a\u0647\u062a \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062d\u0629. \u0635\u0641\u062d\u0629 \u0627\u0644\u0631\u0633\u0648\u0645\u064a\u0627\u062a \u0644\u0647\u0627 \u062c\u0648\u0644\u0629 \u062e\u0627\u0635\u0629 \u0628\u0647\u0627 \u0625\u0646 \u0631\u063a\u0628\u062a \u064a\u0648\u0645\u064b\u0627: \u0627\u0644\u0631\u0627\u0641\u0639\u0629 \u0627\u0644\u0643\u0628\u064a\u0631\u0629\u060c \u0648\u0627\u0644\u0638\u0644\u0627\u0644\u060c \u0648\u062e\u0632\u0627\u0646\u062a\u0627 \u0645\u0644\u0627\u0628\u0633\u064a. \u062a\u0628\u062f\u0623 \u0645\u0646 \u0633\u0637\u0631\u0647\u0627 \u0647\u0646\u0627\u0643. \u0644\u0627 \u0639\u062c\u0644\u0629. \u0633\u0623\u0643\u0648\u0646 \u0647\u0646\u0627\u060c \u0635\u0628\u0648\u0631\u064b\u0627\u060c \u0628\u0627\u062d\u062a\u0631\u0627\u0641\u064a\u0629." },
@@ -414,6 +435,35 @@ static PawnDialogue g_Dlg;
 static int g_LastLineEndMs = -100000;
 static int g_LastTickMs = 0;
 
+// ------------------- language-switch transition (Step 4) -------------------
+// Brief §3/S1: a Settings Language-row switch is a REQUEST, not
+// a flip. Three values stay distinct: the COMMITTED language
+// (g_Pawn.lang, the only persisted one), the PENDING request
+// below, and each speaking line's own language snapshot
+// (g_Dlg.lang). The committed value never moves to fake the
+// target - the transition line is spoken in the target language
+// through PawnSpeakInLanguage's explicit per-line override, and
+// g_Pawn.lang changes only inside the commit's checked, staged
+// transaction, when the transition line completes.
+// Invariant: pending stands only while the transition line is
+// active (or not yet spoken) or a commit is executing - every
+// designed exit resolves it (completion commits; switch-off and
+// Reset abort-and-clear; a landed flip by another checked writer
+// satisfies or supersedes it), and the tick service carries a
+// backstop abort for any path that strands it.
+struct PawnLangTrans {
+    bool pending = false;    // a switch was requested and not yet resolved
+    int target = 0;          // the requested language (0 English, 1 Arabic)
+    bool spoken = false;     // the transition line has taken the stage
+    bool interrupt = false;  // the in-flight commit was forced by an interruption (set only inside the force-complete span)
+    bool failQueued = false; // an interrupted commit failed: the old-language explanation is owed at the next free stage
+};
+static PawnLangTrans g_LangTrans;
+static void PawnLangTransitionCommit(int nowMs);
+static void PawnLangTransitionForceComplete(int nowMs);
+static void PawnLangTransitionNoteExternalFlip(int newLang);
+static bool PawnLangTransLineActive() { return g_Dlg.active && g_Dlg.line && strcmp(g_Dlg.line->id, "lang_switch") == 0; }
+
 bool PawnSpeaking() { return g_Dlg.active && !g_Dlg.complete; }
 
 static void PawnStopBlips() { StopSfxGenerated(); }
@@ -429,14 +479,25 @@ static void PawnDialogueStop() {
 // delivery, so it carries a short duck envelope of its own.
 // Returns false when the line is missing or an existing line
 // outranks it (see the priority rule above).
-static bool PawnSpeak(const char* id, int priority, int nowMs) {
+// langOverride >= 0 pins the line's language snapshot to that
+// language instead of the committed one - the Step 4 transition
+// line's mechanism (PawnSpeakInLanguage), and the ONLY override:
+// the committed language itself never moves to fake a target.
+static bool PawnSpeakAs(const char* id, int priority, int nowMs, int langOverride) {
     const PawnLineDef* def = PawnFindLine(id);
     if (!def) return false;
     if (g_Dlg.active && priority <= g_Dlg.priority) return false; // delivering or lingering: only a strictly higher priority replaces
+    // Step 4 (brief §3): a line that outranks the standing
+    // transition line does not simply replace it - the
+    // transition is force-completed through the normal
+    // completion mechanism first and its commit runs, so the
+    // interrupting line below snapshots the NEW committed
+    // language (or the old one, if the commit's save failed).
+    if (g_LangTrans.pending && PawnLangTransLineActive()) PawnLangTransitionForceComplete(nowMs);
     PawnDialogueStop();
     g_Dlg.active = true;
     g_Dlg.line = def;
-    g_Dlg.lang = PawnEffectiveLang();
+    g_Dlg.lang = langOverride >= 0 ? (langOverride == 1 ? 1 : 0) : PawnEffectiveLang();
     g_Dlg.text = PawnLineTextFor(def, g_Dlg.lang);
     g_Dlg.startMs = nowMs;
     g_Dlg.priority = priority;
@@ -452,6 +513,19 @@ static bool PawnSpeak(const char* id, int priority, int nowMs) {
     return true;
 }
 
+static bool PawnSpeak(const char* id, int priority, int nowMs) {
+    return PawnSpeakAs(id, priority, nowMs, -1);
+}
+
+// Step 4 (brief §3/D8): speak a line in an explicitly given
+// language - the transition line is delivered in the TARGET
+// language while the committed language still stands. This is
+// the brief's PawnSpeakInLanguage(id, targetLang); the priority
+// is the caller's, as with PawnSpeak.
+static bool PawnSpeakInLanguage(const char* id, int targetLang, int priority, int nowMs) {
+    return PawnSpeakAs(id, priority, nowMs, targetLang);
+}
+
 // The two-click rule's first half: complete the line (delivery -
 // and with it the duck - ends; the bubble itself may linger).
 static void PawnCompleteLine(int nowMs) {
@@ -461,11 +535,27 @@ static void PawnCompleteLine(int nowMs) {
     g_LastLineEndMs = nowMs;
     PawnArmLangDwell(nowMs); // click completion arms the sample's pause in the same instant - a fast second click finds it standing
     PawnStopBlips();
+    // Step 4: a completed transition line commits - completion
+    // is the ONE commit trigger, by whichever designed path it
+    // arrived (this click, the tick's typewriter/snap edges
+    // observed by the transition service, or a forced completion
+    // ahead of an interrupting line).
+    if (g_LangTrans.pending && PawnLangTransLineActive()) PawnLangTransitionCommit(nowMs);
 }
 
 // The two-click rule's second half: dismiss the bubble.
 static void PawnDismissLine(int nowMs) {
     if (!g_Dlg.active) return;
+    // Step 4: a completed transition line is committed BEFORE it
+    // leaves the stage, never orphaned after it. (Every designed
+    // completion path already ran the commit; this guard covers
+    // a dismissal that reaches a completed line first.) If the
+    // commit failed and spoke its explanation, that line owns
+    // the stage now and this dismissal is spent.
+    if (g_LangTrans.pending && PawnLangTransLineActive()) {
+        if (g_Dlg.complete) PawnLangTransitionCommit(nowMs);
+        if (!PawnLangTransLineActive()) return;
+    }
     PawnDialogueStop();
     g_LastLineEndMs = nowMs;
 }
@@ -837,6 +927,7 @@ static void PawnAnswerLanguage(int chosen, int nowMs) {
     int prevLang = g_Pawn.lang;
     g_Pawn.lang = chosen == 1 ? 1 : 0; // the chip's own language (Arabic chapter, Step 3: the selector is live)
     if (!SaveSettings()) { g_Pawn.lang = prevLang; return; }
+    PawnLangTransitionNoteExternalFlip(g_Pawn.lang); // Step 4: a landed flip resolves any pending row request - the chips flip at once (D9), they never pend one themselves
     PawnDismissLine(nowMs);
     PawnFlowSetStep(FLOW_AFTER_PICK);
 }
@@ -1407,6 +1498,160 @@ static void PawnStatusTick(int nowMs) {
         g_StatusPostId = POST_NONE; // a page change deletes the transient immediately - a deletion, not a hiding
     }
     if (g_StatusPostId != POST_NONE && nowMs - g_StatusPostMs >= PAWN_STATUS_TRANSIENT_MS) g_StatusPostId = POST_NONE;
+}
+
+// ------------------- the language transition machine (Step 4) -------------------
+// The definitions behind the state block at the dialogue
+// runtime. The Settings Language row calls Request; PawnTick
+// calls Service; the completion edges call Commit.
+static void PawnGuideLanguageFlipped(int prevLang, int newLang); // the guide beat's flip hook (defined with the guide, below)
+static bool PawnGuideLangAskOwed();                              // the same beat's ask still un-presented at its stop (defined with the guide, below)
+// (PawnPresent needs no forward declaration - Staunton.h declares it.)
+
+static bool PawnLangTransitionPending() { return g_LangTrans.pending; }
+
+// Speak the transition line in the target language. Refusals
+// are ordinary: the line takes the stage when it frees (the
+// service retries each tick), and an outranking arrival simply
+// precedes it - the request pends, it is never discarded by
+// another line's turn.
+static void PawnLangTransitionTrySpeak(int nowMs) {
+    if (!g_LangTrans.pending || g_LangTrans.spoken) return;
+    // The language stop's own explanation precedes the switch
+    // announcement at its own stop: while the Settings guide
+    // stands at the stop with its ask never presented, the ask
+    // goes first (Step 3B's settled order - the explanation is
+    // not skipped) and the switch line follows its dismissal.
+    if (PawnGuideLangAskOwed()) return;
+    if (!PawnSpeakInLanguage("lang_switch", g_LangTrans.target, PRIO_TOUR, nowMs)) return;
+    g_LangTrans.spoken = true;
+    // Animations off: the line was born complete, which IS its
+    // completion - the commit runs now, in its presence.
+    if (g_Dlg.complete && PawnLangTransLineActive()) PawnLangTransitionCommit(nowMs);
+}
+
+// The commit: a checked, STAGED transaction. The candidate
+// language is serialized through g_PawnLangStage while the
+// committed field still holds the old value; the field is
+// assigned only after the write succeeds. On failure the old
+// language stands untouched and he explains in it - on the spot
+// in the normal case; QUEUED behind the interrupting line when
+// an interruption forced this commit (brief v2.1). Idempotent:
+// the first run consumes the request, later runs find nothing.
+static void PawnLangTransitionCommit(int nowMs) {
+    if (!g_LangTrans.pending) return;
+    int target = g_LangTrans.target;
+    int prev = g_Pawn.lang;
+    bool interrupted = g_LangTrans.interrupt;
+    g_LangTrans.pending = false; // the request is consumed by its transaction, win or lose
+    g_LangTrans.spoken = false;
+    g_LangTrans.interrupt = false;
+    g_PawnLangStage = target;
+    bool ok = SaveSettings();
+    g_PawnLangStage = -2;
+    if (ok) {
+        g_Pawn.lang = target;
+        PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_LANGUAGE)); // a success clears this choice's own earlier failure note, never an unrelated one (§10 semantics)
+        PawnGuideLanguageFlipped(prev, target); // the guide beat hears the flip exactly as it heard the row's (Step 3B)
+        return;
+    }
+    if (interrupted) { g_LangTrans.failQueued = true; return; } // the interrupting line keeps the stage; the explanation is owed, not lost
+    if (PawnLangTransLineActive()) PawnDialogueStop(); // the finished transition bubble makes room for its own explanation
+    PawnSpeak("lang_savefail", PRIO_TOUR, nowMs); // snapshots the OLD committed language - the failure is explained in the language that stands
+}
+
+// An outranking line is about to replace the standing
+// transition line (the hook inside PawnSpeakAs): force-complete
+// the transition through the NORMAL completion mechanism - its
+// commit runs inside that call - so the interrupting line
+// starts from the post-commit language.
+static void PawnLangTransitionForceComplete(int nowMs) {
+    if (!g_LangTrans.pending) return;
+    g_LangTrans.interrupt = true;
+    if (PawnLangTransLineActive() && !g_Dlg.complete) PawnCompleteLine(nowMs); // the normal mechanism; its completion hook runs the commit in interruption mode
+    if (g_LangTrans.pending) PawnLangTransitionCommit(nowMs); // the line already stood complete (its completion not yet observed): the commit runs directly, still in interruption mode
+    g_LangTrans.interrupt = false;
+}
+
+// Discard the request WITHOUT committing: the old language
+// remains the language, persisted and shown. The exits that use
+// this are the ones where no announcement may land - he is
+// being switched off (PawnSilence) and the Reset's restore
+// (PawnRuntimeClear). Process exit discards the same way by
+// construction: the pending state is runtime-only and the file
+// was never written.
+static void PawnLangTransitionAbort() {
+    if (PawnLangTransLineActive()) PawnDialogueStop(); // his announcement dies with the request
+    g_LangTrans = PawnLangTrans();
+}
+
+// Another checked writer landed a language flip while a request
+// pends (the first-launch chips; the guide beat's flip-back).
+// If it landed the requested value, the request is satisfied -
+// committed and persisted by that write, so the transition line
+// never speaks. If it landed the OTHER value, the newer explicit
+// choice supersedes the request. Either way the pending state
+// resolves here, in the open.
+static void PawnLangTransitionNoteExternalFlip(int newLang) {
+    if (!g_LangTrans.pending) return;
+    if (PawnLangTransLineActive()) PawnDialogueStop();
+    g_LangTrans = PawnLangTrans();
+    (void)newLang; // both outcomes clear; the branches differ only in what the player hears - nothing, either way
+}
+
+// The checked write the row always performed, kept for the one
+// case the ceremony cannot run: he cannot speak (switched off,
+// or declined and absent). The flip lands at once, silently, as
+// it did before Step 4 - there is no voice to announce it with.
+static void PawnLangCommitDirect(int target) {
+    int prev = g_Pawn.lang;
+    g_Pawn.lang = target;
+    if (!SaveSettings()) {
+        g_Pawn.lang = prev;
+        PawnStatusPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_LANGUAGE));
+        return;
+    }
+    PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_LANGUAGE));
+    PawnGuideLanguageFlipped(prev, target);
+}
+
+// The row's entry point. Locked while a request pends (no
+// queueing, no replacement); a pick of the committed language
+// earns the no-work line and pends nothing; otherwise the
+// request stands and the line is attempted at once.
+static void PawnLangTransitionRequest(int target, int nowMs) {
+    if (g_LangTrans.pending) return;
+    target = target == 1 ? 1 : 0;
+    if (target == g_Pawn.lang) { PawnSpeak("lang_nowork", PRIO_TOUR, nowMs); return; }
+    if (!PawnPresent()) { PawnLangCommitDirect(target); return; }
+    g_LangTrans.pending = true;
+    g_LangTrans.target = target;
+    g_LangTrans.spoken = false;
+    PawnLangTransitionTrySpeak(nowMs);
+}
+
+// The tick half, run after the typewriter edges in PawnTick:
+// deliver a queued failure explanation when the stage is free,
+// advance an unspoken request, observe a natural completion the
+// click hook has not seen, and backstop the invariant.
+static void PawnLangTransitionService(int nowMs) {
+    if (g_LangTrans.failQueued && !g_Dlg.active) {
+        // the next eligible dialogue opportunity: the stage is
+        // free and nothing is presenting - the explanation is
+        // delivered in the old language (the commit failed, so
+        // the old language is what stands and what it snapshots)
+        if (PawnSpeak("lang_savefail", PRIO_TOUR, nowMs)) g_LangTrans.failQueued = false;
+    }
+    if (!g_LangTrans.pending) return;
+    if (!g_LangTrans.spoken) { PawnLangTransitionTrySpeak(nowMs); return; }
+    if (PawnLangTransLineActive()) {
+        if (g_Dlg.complete) PawnLangTransitionCommit(nowMs); // natural (typewriter) or snapped completion, observed in its presence
+        return;
+    }
+    // The transition line is gone without completing and no
+    // designed exit resolved the request - abort-and-clear
+    // rather than leave a pending state with nothing behind it.
+    PawnLangTransitionAbort();
 }
 
 // session runtime - never persisted directly; the persisted
@@ -2757,6 +3002,15 @@ static void PawnGuideFreshStartRuntime(const PawnGuideDef& G, PawnGuideRt& R) {
 // captured from the flip's own starting value, the ask still
 // presents and is dismissed, and only then does the sample
 // play.
+// Step 4: the language stop's ask is still owed - the Settings
+// guide stands at the stop and the ask has neither been
+// presented nor dismissed in this run. The switch line defers
+// to it (see PawnLangTransitionTrySpeak).
+static bool PawnGuideLangAskOwed() {
+    const PawnGuideRt& R = g_GuideRtS;
+    return PawnGuideState() == 1 && PawnGuideCursor() == 6 && R.langStage == 0 && !R.stopDismissed[6];
+}
+
 static void PawnGuideLanguageFlipped(int prevLang, int newLang) {
     PawnGuideRt& R = g_GuideRtS;
     if (PawnGuideState() != 1 || g_Pawn.consent != 1 || !g_Pawn.enabled || PawnGuideCursor() != 6) return;
@@ -3584,6 +3838,7 @@ static void PawnGuideServiceFor(const PawnGuideDef& G, PawnGuideRt& R, int nowMs
                         int prevLang = g_Pawn.lang;
                         g_Pawn.lang = R.langOrig;
                         if (!SaveSettings()) { g_Pawn.lang = prevLang; if (!PawnGuideReshowAsGated(G, R, GSHOW_LANG_SAMPLE, "walk_language_sample", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_LANG_SAMPLE, "walk_language_sample", 6); return; }
+                        PawnLangTransitionNoteExternalFlip(R.langOrig); // Step 4: the beat's flip-back is a landed flip like any other - it satisfies a pending self-return request (its target IS langOrig) instead of leaving it to speak a switch that already happened
                     }
                     R.langStage = 2;
                     if (PawnFamilyPresentationFits(UI_SETTINGS, "walk_language_return", PCHIPS_NONE)
@@ -3770,6 +4025,18 @@ static void PawnGuideServiceFor(const PawnGuideDef& G, PawnGuideRt& R, int nowMs
 
     // ---- the presentations ----
     if (g_Dlg.active) return;
+    // Step 4: while a language switch pends, the guide presents
+    // nothing new - a chapter line presented now would snapshot
+    // the OLD language and speak across the switch. The pending
+    // transition resolves first (its line, then the commit);
+    // presentations resume from the new committed language.
+    // Dismissals, carry-on and restorations above this seam are
+    // NOT gated - work already on stage finishes normally. The
+    // one exemption: the language stop's own un-presented ask,
+    // which the switch line itself defers to - it presents
+    // through the gate, or the two would wait on each other
+    // forever.
+    if (PawnLangTransitionPending() && !PawnGuideLangAskOwed()) return;
     int state = PawnGuideDefState(G);
     int cursor = PawnGuideDefCursor(G);
     if (G.isSettings && state != 1 && PawnGuideOffer() == 0 && !PawnTourStateOn()) {
@@ -4290,6 +4557,7 @@ static void PawnSilence(int nowMs) {
     PawnFamilyReactionStop(); // a presenting family reaction is presentation too, stopped by its own state first (§9.6 rule 2's permitted stops) - before the generic stop below, so no line-ID test ever has to judge it
     PawnCrossroadsStopPresentation(); // §5.3: the crossroads' presentation dies with the rest of him - by its own state, before the generic stop; SUSPENDED stands in the record (§5.3.2.7)
     g_TutEndedOwed = false; g_TutEndedShow = false; g_TutEndedShowSeen = false; // §5.4.2: switch-off clears the owed moment - it dies with the visit's stage rather than surviving into a later enable
+    PawnLangTransitionAbort(); // Step 4: a pending language switch dies with his voice - discarded, never committed unannounced under a switch-off (its own stop of the transition line precedes the generic stop below)
     PawnDialogueStop();
     PawnTourOnSilence();
     PawnGuideStopPresentation(); // the guide's presentation dies with the rest of him; its PROGRESS is untouched (the brief's family rule) - the stop helper also sees the joke lines the old flag clear could not
@@ -4670,6 +4938,11 @@ void PawnTick(int nowMs) {
             // line early), disable, reset and menu exit.
         }
     }
+    // Step 4: the language transition's tick half runs AFTER
+    // this tick's completion edges, so a line that finished
+    // typing (or snapped) in this very tick is committed in its
+    // presence, in this same tick.
+    PawnLangTransitionService(nowMs);
     PawnDuckService(nowMs);
 }
 
@@ -4687,6 +4960,7 @@ void PawnTick(int nowMs) {
 // writes back the loaded values with only the pawn keys changed.
 static void PawnRuntimeClear() {
     PawnFamilyReactionStop(); // a presenting reaction dies with the rest of him, by its own state (§9.6)
+    PawnLangTransitionAbort(); // Step 4: a pending language switch is runtime like the rest of him - the Reset's own restore must never meet a stale request that could commit over it
     PawnDialogueStop();
     g_Flow = FLOW_NONE;
     g_FlowLineUp = false;
@@ -4905,7 +5179,7 @@ const char* PawnSettingsRowDesc(int i) {
 }
 
 bool PawnSettingsRowAdjustable(int i) {
-    if (i == 6) return true; // the language row is a plain value row: it predates consent in his flow and gates on nothing (§6B: it must stay usable mid-guide)
+    if (i == 6) return !PawnLangTransitionPending(); // Step 4: usable mid-guide as ever (§6B) - but LOCKED while a switch pends: the pending request accepts no second input, no queue and no replacement (brief §3)
     if (i == 7) return g_Pawn.consent == 1; // subordinate to consent: Unasked non-interactive, Declined locked
     if (i == 9) return g_Pawn.consent == 1 && g_Pawn.enabled != 0 && g_Pawn.defer == 1 && g_Pawn.tour == 1 && !PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED); // in progress only: the arrows flip the presented Resume/End choice (§8.8: the tour limb reads EFFECTIVE - not adjustable while suspended, so no End-tour arm can be set across a suspension)
     if (i == 10) return g_Pawn.consent == 1 && g_Pawn.enabled != 0 && PawnGuideState() == 1; // the guide row's arrows flip Resume/End guide the same way
@@ -4914,22 +5188,20 @@ bool PawnSettingsRowAdjustable(int i) {
 
 void PawnSettingsRowAdjust(int i, int dir) {
     if (i == 6) {
-        // the language toggle, behind the same checked save as
-        // every other Pawn write: a failed save reverts the value
-        // and says so. §6B: the adjust reads and writes NOTHING
-        // of either guide - the active line keeps its captured
-        // language (§6A), the next line speaks the new one, and
+        // Step 4 (brief §3/S1): the row no longer flips the
+        // language itself - it REQUESTS the switch from the
+        // transition machine, which speaks the switch line in
+        // the target language and commits only when the line
+        // completes (or, when he cannot speak, lands the plain
+        // checked write the row always made). The toggle's
+        // target rule is unchanged: from unset, the first press
+        // targets English, the game's default. §6B stands: the
+        // request reads and writes nothing of either guide, the
+        // active line keeps its captured language (§6A), and
         // the cut-off lock is untouched.
         if (dir == 0) return;
-        int prev = g_Pawn.lang;
-        g_Pawn.lang = (prev == 0) ? 1 : 0; // from unset, the first press lands on English, the game's default
-        if (!SaveSettings()) {
-            g_Pawn.lang = prev;
-            PawnStatusPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_LANGUAGE));
-            return;
-        }
-        PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_LANGUAGE));
-        PawnGuideLanguageFlipped(prev, g_Pawn.lang); // Step 3B: the guide's language stop hears a landed flip (and only a landed one)
+        int target = (g_Pawn.lang == 0) ? 1 : 0;
+        PawnLangTransitionRequest(target, g_LastTickMs);
         return;
     }
     if (i == 9) {
