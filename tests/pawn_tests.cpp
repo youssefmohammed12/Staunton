@@ -236,18 +236,10 @@ static void DismissViaClicks() { ClickBubble(); ClickBubble(); }
 // processes the dismissal-advance, the second speaks the next
 // step's line - the next step is left with its line up
 static void DismissAndAdvance(int t) { DismissViaClicks(); Tick(t); Tick(t + 40); }
-// Step 4: drive the standing transition line through its
-// completion and off the stage, by the real clicks: the first
-// click completes it (the commit runs through the normal
-// completion mechanism), the second dismisses the finished
-// bubble. Chapters whose subject is what FOLLOWS a switch use
-// this to cross it; the Step 4 chapter itself drives the line
-// by hand, edge by edge.
-static void DriveTransitionLine() { DismissViaClicks(); }
 // A Step 4 fixture: an accepted, enabled player on the Main
 // page (he is present there, the bubble draws and clicks land),
 // the guide's offer suppressed and no guide or tour running -
-// the transition machine alone is under test.
+// the language flip and its exit note alone are under test.
 static void Step4Fixture(int lang) {
     ResetPawnWorld();
     g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1; g_Pawn.lang = lang;
@@ -265,18 +257,14 @@ static void Step4Fixture(int lang) {
 // past it before the dismissal.
 static void DriveLanguageBeat(int t) {
     DismissAndAdvance(t); // the ask dismissed - the stop waits for its flip
-    PawnSettingsRowAdjust(6, 1); // the flip requested: since Step 4 the switch line runs first and the sample is owed behind its commit
-    // the sample presents - the Step 4 transition line, and an
-    // unrelated owed comment in some fixtures, take a beat
-    // first; dismiss lines until the sample itself stands (the
-    // transition line's completing click IS its commit, so the
-    // loop crosses the switch honestly; bounded, like the
-    // potato waits)
+    PawnSettingsRowAdjust(6, 1); // the flip: since the redesign it lands at the press and the sample is owed behind it
+    // the sample presents a beat later; dismiss any unrelated
+    // owed comment in some fixtures until the sample itself
+    // stands (bounded, like the potato waits)
     for (int k = 0; k < 12 && strcmp(DlgId(), "walk_language_sample") != 0; k++) { if (g_Dlg.active) DismissViaClicks(); Tick(t += 200); }
     PawnCompleteLine(t); // complete the sample's typing, at the beat's own clock (the pause arms at the completion)
     Tick(t += 200); // a tick passes with the pause standing
-    Tick(t += PAWN_LANG_DWELL_MS + 100); // the pause runs out with the sample standing
-    DismissAndAdvance(t += 200); // dismiss the sample: he flips back, the return speaks
+    Tick(t += PAWN_LANG_DWELL_MS + 100); // the pause runs out: the beat carries on by itself (redesign D5) - he flips back and the return speaks
     for (int k = 0; k < 6 && strcmp(DlgId(), "walk_language_return") != 0 && g_GuideRtS.langStage == 2; k++) Tick(t += 200); // an owed return presents a beat later
     DismissAndAdvance(t += 200); // dismiss the return: the stop advances
 }
@@ -500,9 +488,9 @@ int main(int argc, char** argv) {
     {
         // the settings row: the switch, its persistence, and no
         // collateral - changing language resets no guide, tour,
-        // mood or setting (§6D). Step 4 re-drive: the row
-        // REQUESTS the switch and the transition line runs; the
-        // value lands at the line's completion, not the press.
+        // mood or setting (§6D). Redesign (8 Dec): the row flips
+        // the language ITSELF, at the press - the checked write
+        // lands in the same instant and nothing pends on a line.
         ResetPawnWorld();
         g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1; g_Pawn.lang = 0;
         g_Pawn.tour = 1; g_Pawn.beat = 5;
@@ -511,34 +499,24 @@ int main(int argc, char** argv) {
         Check(PawnSettingsRowLabel(6) == "Language: English", "step3: the row reads English at lang 0");
         Check(PawnSettingsRowAdjustable(6), "step3: the language row is adjustable");
         PawnSettingsRowAdjust(6, 1);
-        Check(g_Pawn.lang == 0 && g_LangTrans.pending && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.lang == 1,
-              "step4: the press alone flips nothing - the switch line stands in the target language (Arabic) and the request pends");
-        Check(!PawnSettingsRowAdjustable(6), "step4: the row is locked while the switch pends");
-        // driven by the completion seam, not the bubble: with
-        // the tour standing (this fixture), he is not present on
-        // the family pages and no bubble draws here to click -
-        // the click path itself is covered where he IS present
-        // (the beat chapters, the Step 4 chapter)
-        PawnCompleteLine(1000); PawnDismissLine(1100);
-        Check(g_Pawn.lang == 1 && FileContains("pawnlang=1"), "step3: the row's switch writes Arabic behind its save - at the line's completion");
+        Check(g_Pawn.lang == 1 && FileContains("pawnlang=1"), "redesign: the press flips at once - the value and the file land together, no line involved");
+        Check(!g_Dlg.active, "redesign: no announcement speaks on the Settings page - the note waits for the exit");
+        Check(PawnSettingsRowAdjustable(6), "redesign: the row is never locked - a second press is as free as the first");
         Check(g_Pawn.tour == 1 && g_Pawn.beat == 5 && g_Pawn.guide == guideRec && g_Pawn.guidegfx == gfxRec && g_Pawn.covered == coveredRec
               && g_Pawn.consent == 1 && g_Pawn.enabled == 1 && g_Pawn.defer == 1,
               "step3 §6D: the language change touches nothing else - tour, beat, guides, consent, toggle all stand");
         PawnSettingsRowAdjust(6, -1);
-        Check(g_Pawn.lang == 1 && g_LangTrans.pending && g_Dlg.lang == 0, "step4: the switch back is announced in English before it lands");
-        PawnCompleteLine(1200); PawnDismissLine(1300);
-        Check(g_Pawn.lang == 0 && PawnSettingsRowLabel(6) == "Language: English", "step3: the row toggles back to English");
+        Check(g_Pawn.lang == 0 && PawnSettingsRowLabel(6) == "Language: English", "redesign: the row toggles back to English at the press");
         g_Pawn.lang = -1;
         PawnSettingsRowAdjust(6, 1);
-        Check(g_Pawn.lang == -1 && g_LangTrans.pending, "step4: from unset, the first press requests English - it lands at the line's completion, not the press");
-        PawnCompleteLine(1400); PawnDismissLine(1500);
-        Check(g_Pawn.lang == 0, "step3: from unset, the row's first press lands on English");
+        Check(g_Pawn.lang == 0, "redesign: from unset, the row's first press lands on English at once");
         ResetPawnWorld();
     }
     {
-        // §6B, the Settings guide: switch mid-guide - the active
-        // line keeps its language, the next line takes the new
-        // one, and the guide (and its lock) is undisturbed
+        // §6B, the Settings guide: switch mid-guide - the flip
+        // lands at the press, the active line keeps its captured
+        // language, the next line takes the new one, and the
+        // guide (and its lock) is undisturbed
         GuideFixture(0);
         g_Pawn.guide |= PAWN_GUIDE_FLAG_JOKE_BUBBLE | PAWN_GUIDE_FLAG_JOKE_BUDGET; // jokes pre-spent: the stop itself is under test
         winW = 700; winH = 700;
@@ -546,14 +524,12 @@ int main(int argc, char** argv) {
         Check(strcmp(DlgId(), "walk_music") == 0 && g_Dlg.lang == 0, "step3 §6B: the Settings guide's first stop speaks English");
         const char* activeText = g_Dlg.text;
         int coveredBefore = g_Pawn.covered;
-        PawnSettingsRowAdjust(6, 1); // the switch requested, mid-line
-        Check(g_Pawn.lang == 0 && g_LangTrans.pending && g_Dlg.lang == 0 && g_Dlg.text == activeText,
-              "step4 §6B: mid-guide, the active line keeps its captured language (§6A) and the setting has NOT flipped yet - the switch waits for its own line");
+        PawnSettingsRowAdjust(6, 1); // the switch, mid-line
+        Check(g_Pawn.lang == 1 && g_Dlg.lang == 0 && g_Dlg.text == activeText,
+              "redesign §6B: mid-guide, the flip lands at the press and the active line keeps its captured language (§6A)");
         Check(PawnGuideState() == 1 && PawnGuideCursor() == 0 && g_Pawn.covered == coveredBefore,
               "step3 §6B: the guide's state, cursor and coverage are untouched by the switch");
-        settingsSel = 0; SettingsAdjust(1); TickRange(1200, 8000, 200); // the try completes stop 0; the switch line runs in the freed stage and commits behind it (the window is wider than the pre-Step-4 chapter's: the switch line's own delivery now sits between the try and the next stop)
-        Check(g_Pawn.lang == 1 && !g_LangTrans.pending && strcmp(DlgId(), "lang_switch") == 0, "step4 §6B: the switch committed behind the completed stop - the finished announcement lingers, and the walk waits for its dismissal like any line's");
-        DismissViaClicks(); Tick(8200); // the player dismisses the announcement; the walk carries on
+        settingsSel = 0; SettingsAdjust(1); TickRange(1200, 8000, 200); // the try completes stop 0; the walk carries on under the new language
         Check(PawnGuideCursor() == 1 && strcmp(DlgId(), "walk_effects") == 0 && g_Dlg.lang == 1,
               "step3 §6B: the next guide line speaks under the new language's snapshot");
         PawnSettingsRowAdjust(7, 1); // the cut-off lock still binds after a language switch
@@ -569,12 +545,10 @@ int main(int argc, char** argv) {
         Check(strcmp(DlgId(), "guide_preset") == 0 && g_Dlg.lang == 0, "step3 §6B: the Graphics guide's first stop speaks English");
         const char* activeText = g_Dlg.text;
         PawnSettingsRowAdjust(6, 1);
-        Check(g_Pawn.lang == 0 && g_LangTrans.pending && g_Dlg.lang == 0 && g_Dlg.text == activeText,
-              "step4 §6B: in the Graphics guide too, the active line keeps its language and the flip waits for the switch line");
+        Check(g_Pawn.lang == 1 && g_Dlg.lang == 0 && g_Dlg.text == activeText,
+              "redesign §6B: in the Graphics guide too, the flip lands at the press and the active line keeps its language");
         Check(PawnGuideGfxState() == 1 && PawnGuideGfxCursor() == 0, "step3 §6B: the Graphics guide's state and cursor are untouched");
-        graphicsSel = 0; GraphicsAdjust(1); TickRange(1200, 10000, 200); // the try completes G0; the switch line runs in the freed stage and commits behind it
-        Check(g_Pawn.lang == 1 && !g_LangTrans.pending && strcmp(DlgId(), "lang_switch") == 0, "step4 §6B: in the Graphics guide too, the switch commits behind the completed stop and its announcement lingers for dismissal");
-        DismissViaClicks(); Tick(10200);
+        graphicsSel = 0; GraphicsAdjust(1); TickRange(1200, 10000, 200); // the try completes G0; the walk carries on
         Check(PawnGuideGfxCursor() == 1 && strcmp(DlgId(), "guide_quality") == 0 && g_Dlg.lang == 1, "step3 §6B: the Graphics guide's next line speaks under the new language");
         ResetPawnWorld();
     }
@@ -582,22 +556,21 @@ int main(int argc, char** argv) {
     // ---------- Step 3B: the language stop's beat ----------
     {
         // The full beat, in order: the ask (the variant naming
-        // Arabic, the standing language English), the flip, the
+        // Arabic, the standing language English), the flip -
+        // which lands AT the press (redesign, 8 Dec) - the
         // sample IN the new language behind its reading pause,
-        // his own flip back, the return in the restored language,
-        // and the stop's completion advancing the walk (the
-        // closing mark rides the LAST stop since the expansion's
-        // Step 3 - it no longer lands here).
+        // his own flip back, the return in the restored
+        // language, and the stop's completion advancing the walk
+        // (the closing mark rides the LAST stop since the
+        // expansion's Step 3 - it no longer lands here).
         GuideFixture(14); // the language stop pending (S6)
         winW = 700; winH = 700;
         ui = UI_SETTINGS; Tick(1000);
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_ask_ar") == 0 && g_Dlg.lang == 0, "step3B beat: at English the ask names Arabic and speaks English");
         DismissAndAdvance(1200); // the ask dismissed - the stop waits
         Check(!g_Dlg.active && PawnGuideCursor() == 6 && g_GuideRtS.langStage == 0, "step3B beat: the ask's dismissal completes nothing - the stop waits for its flip");
-        PawnSettingsRowAdjust(6, 1); // the flip, requested (Step 4: the switch line runs before anything lands)
-        Tick(1400);
-        Check(g_Dlg.active && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.lang == 1 && g_Pawn.lang == 0 && g_LangTrans.pending, "step4 beat: the flip is announced first - the switch line speaks Arabic while English still stands committed");
-        DriveTransitionLine(); // its completion commits: the flip banks and the sample is owed
+        PawnSettingsRowAdjust(6, 1); // the flip - it lands NOW
+        Check(g_Pawn.lang == 1 && g_GuideRtS.langFlipBanked && g_GuideRtS.langStage == 1, "redesign beat: the press flips at once - the beat banks it in the same instant, no announcement in between");
         Tick(1600);
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0 && g_Dlg.lang == 1, "step3B beat: the flip earns the sample, spoken IN the new language (Arabic snapshot)");
         PawnCompleteLine(1600); // the completing click, at the guide's clock (the harness's GLUT clock is real time, so the click's timestamp is driven directly; the handler path itself is covered by the rapid-click tests below)
@@ -606,12 +579,64 @@ int main(int argc, char** argv) {
         DismissViaClicks(); Tick(2000); // a dismissal attempt INSIDE the pause
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0, "step3B beat: the pause is click-proof - the sample stands undismissed while it runs");
         Tick(1800 + PAWN_LANG_DWELL_MS + 100); // the pause runs out
+        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_return") == 0 && g_Dlg.lang == 0 && g_Pawn.lang == 0, "step3B beat: when the pause ends the beat carries on by itself (redesign D5) - he flipped himself back (a checked write) and the return speaks the restored language; a click would have run the same dismissal sooner");
         DismissAndAdvance(1800 + PAWN_LANG_DWELL_MS + 300);
-        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_return") == 0 && g_Dlg.lang == 0 && g_Pawn.lang == 0, "step3B beat: past the pause the dismissal runs the return - he flipped himself back (a checked write) and the return speaks the restored language");
-        DismissAndAdvance(1800 + PAWN_LANG_DWELL_MS + 500);
         Check(PawnGuideCursor() == 7 && (g_Pawn.covered & (1 << 6)) && !(g_Pawn.guide & PAWN_GUIDE_FLAG_DONE), "step3B beat: the return's dismissal completes the stop - bit 6 covered, cursor 7, and NO closing mark (the mark rides the last stop since the expansion's Step 3)");
-        Tick(1800 + PAWN_LANG_DWELL_MS + 700);
+        Tick(1800 + PAWN_LANG_DWELL_MS + 500);
         Check(strcmp(DlgId(), "guide_offswitch") == 0, "step3B beat: the walk carries on - the Guider stop's line follows the completed language stop");
+        PawnDialogueStop();
+    }
+    {
+        // The beat with NO clicks after the flip (redesign D5):
+        // the sample retires by itself when its reading dwell
+        // ends, the flip-back and the return follow on their
+        // own, and the return retires the same way - the stop
+        // completes with the language standing home.
+        GuideFixture(14);
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        DismissAndAdvance(1200); // the ask dismissed - from here, no clicks at all
+        PawnSettingsRowAdjust(6, 1); // the flip lands at the press
+        Tick(1600);
+        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0 && !g_Dlg.complete, "redesign carry: setup - the sample is up and typing");
+        TickRange(1800, 30000, 400); // time alone: the typing finishes, the dwell runs out, the carry retires the sample, the return presents and itself retires
+        Check(PawnGuideCursor() == 7 && (g_Pawn.covered & (1 << 6)) && g_Pawn.lang == 0,
+              "redesign carry: with no click after the flip, the stop still completes - the sample carried, he flipped himself back, the return carried, bit 6 covered");
+        PawnDialogueStop();
+    }
+    {
+        // The carry across an interruption (review recommendation):
+        // the completed sample is captured by a switch-off BEFORE
+        // its carry deadline and restored on his return - the
+        // restored show must run a FRESH full span from its own
+        // observation, not inherit the stamp of its first life,
+        // and the return that follows it starts at zero too.
+        GuideFixture(14);
+        winW = 700; winH = 700;
+        ui = UI_SETTINGS; Tick(1000);
+        DismissAndAdvance(1200); // the ask dismissed - from here, no clicks at all
+        PawnSettingsRowAdjust(6, 1); // the flip lands at the press
+        Tick(1600);
+        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0 && !g_Dlg.complete, "redesign carry reshow: setup - the sample is up and typing");
+        PawnCompleteLine(1700); // the completing click: the reading pause arms (to 6700)
+        Tick(1800); // the first tick to observe it complete: the carry stamp is set (1800)
+        Check(g_GuideRtS.langCarryStampMs == 1800, "redesign carry reshow: setup - the first life is stamped at its observation");
+        FlipOffDirect(); // off - the capture takes the completed show before its deadline
+        Check(g_GuideRtS.interrupt.hasShow && g_GuideRtS.interrupt.delivery == GINT_DELIVERY_COMPLETED && g_GuideRtS.langCarryStampMs == 0,
+              "redesign carry reshow: the capture banks the completed sample and takes the carry clock with the show - no stamp survives");
+        PawnSettingsRowAdjust(7, 1); // back on
+        Tick(2000); // the show restores, as a finished bubble
+        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0 && g_Dlg.complete, "redesign carry reshow: the sample returns finished, in place");
+        Tick(2200); // the restored line's first observation: a FRESH stamp
+        Check(g_GuideRtS.langCarryStampMs == 2200, "redesign carry reshow: the restored show is stamped at its own observation, not its first life's");
+        Tick(6800); // the FIRST life's deadline (stamp 1800 + the dwell): long past
+        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0, "redesign carry reshow: the old deadline does not fire - the restored sample stands inside its fresh span");
+        Tick(7300); // the fresh span runs out (2200 + 5000, past the dwell): the carry fires
+        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_return") == 0 && g_Pawn.lang == 0, "redesign carry reshow: the restored sample carries at its own deadline - flip-back landed, the return speaks");
+        Check(g_GuideRtS.langCarryStampMs == 0, "redesign carry reshow: the return starts unstamped - it inherits nothing from the sample");
+        TickRange(7500, 30000, 400); // the return types, completes, is observed and carries on its own span
+        Check(PawnGuideCursor() == 7 && (g_Pawn.covered & (1 << 6)) && g_Pawn.lang == 0,
+              "redesign carry reshow: the stop completes through the interruption - the return carried on its own fresh span, bit 6 covered");
         PawnDialogueStop();
     }
     {
@@ -628,9 +653,7 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
         ui = UI_SETTINGS; Tick(1000);
         DismissAndAdvance(1200); // the ask dismissed - the stop waits
-        PawnSettingsRowAdjust(6, 1); // the flip requested - the switch line stands at once (Step 4)
-        PawnCompleteLine(1300); // the switch line's completing click: the commit lands here
-        PawnDismissLine(1350); // the finished switch bubble leaves; the sample is owed
+        PawnSettingsRowAdjust(6, 1); // the flip lands at the press
         Tick(1400);
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0 && !g_Dlg.complete, "step3B precision: setup - the sample is up and still typing");
         PawnCompleteLine(1415); // the completing click, 15 ms after the last tick
@@ -649,8 +672,7 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
         ui = UI_SETTINGS; Tick(1000);
         DismissAndAdvance(1200); // the ask dismissed - the stop waits
-        PawnSettingsRowAdjust(6, 1); // the flip requested - the switch line stands at once (Step 4)
-        PawnCompleteLine(1300); PawnDismissLine(1350); // cross the switch: its completion commits, its bubble leaves
+        PawnSettingsRowAdjust(6, 1); // the flip lands at the press
         Tick(1400);
         ClickBubble(); // completes the sample's typing, by click
         int armed = g_GuideRtS.langDwellUntilMs;
@@ -670,47 +692,42 @@ int main(int argc, char** argv) {
         ui = UI_SETTINGS; Tick(1000);
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_ask_en") == 0 && g_Dlg.lang == 1, "step3B mirror: at Arabic the ask names English and speaks Arabic");
         DismissAndAdvance(1200);
-        PawnSettingsRowAdjust(6, 1); // Arabic -> English, requested (Step 4)
-        Tick(1400);
-        Check(g_Dlg.active && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.lang == 0 && g_Pawn.lang == 1, "step4 mirror: the switch is announced in English while Arabic still stands committed");
-        PawnCompleteLine(1400); PawnDismissLine(1500); // the switch completes and commits; its bubble leaves
+        PawnSettingsRowAdjust(6, 1); // Arabic -> English, at the press
+        Check(g_Pawn.lang == 0, "redesign mirror: the flip lands at the press - English stands committed in the same instant");
         Tick(1600);
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0 && g_Dlg.lang == 0, "step3B mirror: the sample speaks English, the flipped-to language");
         PawnCompleteLine(1600); Tick(1800);
-        Tick(1800 + PAWN_LANG_DWELL_MS + 100);
-        DismissAndAdvance(1800 + PAWN_LANG_DWELL_MS + 300);
+        Tick(1800 + PAWN_LANG_DWELL_MS + 100); // the pause runs out: the carry runs the flip-back on its own
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_return") == 0 && g_Dlg.lang == 1 && g_Pawn.lang == 1, "step3B mirror: the return restores Arabic and speaks it");
         PawnDialogueStop();
     }
     {
         // Out of order, both shapes (the owner's fixture rule):
         // the flip lands while the ask is still up, and the flip
-        // lands before the ask has ever presented.
+        // lands before the ask has ever presented. Under the
+        // redesign both flips land AT the press and bank at
+        // once; the ask still presents and is dismissed in its
+        // own time, and only then does the sample play.
         GuideFixture(14);
         winW = 700; winH = 700;
         ui = UI_SETTINGS; Tick(1000);
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_ask_ar") == 0, "step3B early flip: setup - the ask is up");
-        PawnSettingsRowAdjust(6, 1); // the flip requested, ask still standing
-        Check(g_LangTrans.pending && !g_GuideRtS.langFlipBanked && g_Pawn.lang == 0 && strcmp(DlgId(), "walk_language_ask_ar") == 0, "step4 early flip: the request pends - the ask is not cut off, nothing has banked or flipped yet");
+        PawnSettingsRowAdjust(6, 1); // the flip, ask still standing
+        Check(g_Pawn.lang == 1 && g_GuideRtS.langFlipBanked && strcmp(DlgId(), "walk_language_ask_ar") == 0, "redesign early flip: the flip lands and banks at the press - the ask is not cut off, it finishes its own moment");
         DismissAndAdvance(1200);
-        Check(g_Dlg.active && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.lang == 1, "step4 early flip: the ask's dismissal frees the stage and the switch line speaks in the target language");
-        DriveTransitionLine();
         Tick(1600);
-        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0 && g_Dlg.lang == 1, "step3B early flip: the switch's commit promotes the banked flip - the sample follows");
+        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0 && g_Dlg.lang == 1, "step3B early flip: the ask's dismissal releases the banked flip's sample");
         PawnDialogueStop();
         GuideFixture(14);
         winW = 700; winH = 700;
         ui = UI_SETTINGS;
-        PawnSettingsRowAdjust(6, 1); // the flip requested before ANY tick presented the ask
-        Check(g_LangTrans.pending && !g_GuideRtS.langFlipBanked && !g_Dlg.active, "step4 pre-presentation flip: the request pends UNSPOKEN - the stop's own ask goes first (Step 3B's settled order), the switch line defers to it");
+        PawnSettingsRowAdjust(6, 1); // the flip before ANY tick presented the ask
+        Check(g_Pawn.lang == 1 && g_GuideRtS.langFlipBanked && g_GuideRtS.langOrig == 0 && !g_Dlg.active, "redesign pre-presentation flip: the flip lands and banks at once, the original captured from the flip's own starting value");
         Tick(1000);
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_ask_ar") == 0, "step3B pre-presentation flip: the ask still presents first - the explanation is not skipped");
         DismissAndAdvance(1200);
-        Check(g_Dlg.active && strcmp(DlgId(), "lang_switch") == 0, "step4 pre-presentation flip: the ask's dismissal releases the deferred switch line");
-        DriveTransitionLine();
-        Check(g_GuideRtS.langFlipBanked && g_GuideRtS.langOrig == 0, "step3B pre-presentation flip: the commit banks the flip and the original is captured from the flip's own starting value");
         Tick(1600);
-        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0, "step3B pre-presentation flip: the sample follows the committed switch");
+        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0, "step3B pre-presentation flip: the sample follows the ask's dismissal");
         PawnDialogueStop();
     }
     {
@@ -720,17 +737,14 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
         ui = UI_SETTINGS; Tick(1000);
         DismissAndAdvance(1200); // the ask dismissed
-        PawnSettingsRowAdjust(6, 1); // to Arabic, requested (Step 4)
-        Tick(1400);
-        DriveTransitionLine(); // the switch commits; the sample is owed
+        PawnSettingsRowAdjust(6, 1); // to Arabic, at the press
         Tick(1600);
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0, "step3B self-return: setup - the sample stands");
-        PawnSettingsRowAdjust(6, 1); // back to English, themselves - a request now, not a flip
-        Check(g_LangTrans.pending && g_Pawn.lang == 1 && !g_GuideRtS.langHome && strcmp(DlgId(), "walk_language_sample") == 0, "step4 self-return: the player's own flip back pends behind the sample - the language still stands flipped, the sample undisturbed");
+        PawnSettingsRowAdjust(6, 1); // back to English, themselves - at the press
+        Check(g_Pawn.lang == 0 && g_GuideRtS.langHome && strcmp(DlgId(), "walk_language_sample") == 0, "redesign self-return: the player's own flip back lands at once - the language stands home, the sample undisturbed");
         PawnCompleteLine(1600); Tick(1800);
-        Tick(1800 + PAWN_LANG_DWELL_MS + 100);
-        DismissAndAdvance(1800 + PAWN_LANG_DWELL_MS + 300);
-        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_return") == 0 && g_Dlg.lang == 0 && !g_LangTrans.pending, "step3B self-return: the sample's own flip-back lands the requested language - the pending request is satisfied by it, no switch line ever speaks, and the return speaks in the language already standing");
+        Tick(1800 + PAWN_LANG_DWELL_MS + 100); // the pause runs out: the carry runs the (writeless) return on its own
+        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_return") == 0 && g_Dlg.lang == 0, "step3B self-return: the return speaks in the language already standing - no write of its own was needed");
         PawnDialogueStop();
     }
     {
@@ -742,19 +756,13 @@ int main(int argc, char** argv) {
         ui = UI_SETTINGS; Tick(1000);
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_ask_ar") == 0 && g_Dlg.lang == 0, "step3B unset: an unchosen language asks as English does - for Arabic");
         DismissAndAdvance(1200);
-        PawnSettingsRowAdjust(6, 1); // the row's own rule: the first press from unset targets English - the language already effectively standing, so the beat is not yet answered (Step 4: it is still a real switch - unset is not a committed language - and runs the switch line like any other)
-        Tick(1400);
-        Check(g_Dlg.active && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.lang == 0 && g_Pawn.lang == -1, "step4 unset: the first press announces English in English while the language still stands unset");
-        DriveTransitionLine();
-        Check(!g_Dlg.active && g_GuideRtS.langStage == 0 && g_Pawn.lang == 0, "step3B unset: the first press only makes the implicit English explicit - no sample, the stop still waits");
+        PawnSettingsRowAdjust(6, 1); // the row's own rule: the first press from unset targets English - the language already effectively standing, so the beat is not yet answered
+        Check(g_Pawn.lang == 0 && g_GuideRtS.langStage == 0 && !g_Dlg.active, "redesign unset: the first press only makes the implicit English explicit, at once - no sample, the stop still waits");
         PawnSettingsRowAdjust(6, 1); // the second press actually leaves English
-        Tick(1800);
-        DriveTransitionLine();
         Tick(2000);
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0 && g_Pawn.lang == 1, "step3B unset: the flip landed on Arabic and the sample plays");
         PawnCompleteLine(2000); Tick(2200);
-        Tick(2200 + PAWN_LANG_DWELL_MS + 100);
-        DismissAndAdvance(2200 + PAWN_LANG_DWELL_MS + 300);
+        Tick(2200 + PAWN_LANG_DWELL_MS + 100); // the pause runs out: the carry runs the flip-back on its own
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_return") == 0 && g_Pawn.lang == 0, "step3B unset: the return writes the explicit English the beat started under");
         PawnDialogueStop();
     }
@@ -772,27 +780,25 @@ int main(int argc, char** argv) {
         Check(!g_Dlg.active && PawnGuideCursor() == 6 && g_GuideRtS.langStage == 0, "step3B nudge: its dismissal is inert - the stop still waits for its flip");
         PawnSettingsRowAdjust(6, 1);
         Tick(1200 + PAWN_LANG_NUDGE_MS + 500);
-        Check(g_Dlg.active && strcmp(DlgId(), "lang_switch") == 0, "step4 nudge: the flip after the nudge runs the switch line first");
-        DriveTransitionLine();
-        Tick(1200 + PAWN_LANG_NUDGE_MS + 700);
-        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0, "step3B nudge: the flip after the nudge still earns the sample");
+        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0, "step3B nudge: the flip after the nudge earns the sample directly - no announcement in between");
         PawnDialogueStop();
     }
     {
         // The return's flip-back behind a failed save: the sample
         // restores finished, the language stands flipped, and the
-        // next dismissal retries the return whole.
+        // next dismissal retries the return whole. (The failure
+        // is armed before the tick that crosses the dwell, so the
+        // auto-carry and a click meet the same broken save.)
         GuideFixture(14);
         winW = 700; winH = 700;
         ui = UI_SETTINGS; Tick(1000);
         DismissAndAdvance(1200);
-        PawnSettingsRowAdjust(6, 1);
-        Tick(1400);
-        PawnCompleteLine(1400); PawnDismissLine(1500); // cross the Step 4 switch: its completion commits the flip the beat banks on
-        Tick(1600); // the sample presents behind the commit
+        PawnSettingsRowAdjust(6, 1); // the flip lands at the press
+        Tick(1600); // the sample presents behind the banked flip
+        Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0, "step3B return savefail: setup - the sample stands");
         PawnCompleteLine(1600); Tick(1800);
-        Tick(1800 + PAWN_LANG_DWELL_MS + 100);
         { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        Tick(1800 + PAWN_LANG_DWELL_MS + 100);
         DismissAndAdvance(1800 + PAWN_LANG_DWELL_MS + 300);
         Check(g_Dlg.active && g_Dlg.complete && strcmp(DlgId(), "walk_language_sample") == 0 && g_Pawn.lang == 1, "step3B return savefail: a failed flip-back restores the sample finished - nothing advances on an unsaved language");
         { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
@@ -801,324 +807,187 @@ int main(int argc, char** argv) {
         PawnDialogueStop();
     }
 
-    // ---------- Step 4: the language-switch transition ----------
+    // ---------- the language flip redesign (8 Dec) ----------
     {
-        // The brief's §6 step 4 scenario matrix, as suite checks.
-        // The invariant is asserted at every termination: a
-        // resolved request leaves nothing pending behind it, and
-        // a standing one always has its line spoken or awaited -
-        // never an orphan.
+        // The owner's redesign, as suite checks: the flip lands
+        // at the press in every stage state; the Pawn's note
+        // plays when the player leaves Settings; a failed flip
+        // explains at the same slot. The invariant throughout:
+        // nothing pends - the only owed things are notes, and a
+        // note never gates a setting.
         std::error_code ec;
 
-        // EN -> AR, natural completion: the line types out, the
-        // tick's own completion edge commits it in its presence
+        // the exit note, basic: flip on Settings, leave, and the
+        // announcement speaks on Main in the NEW language
         Step4Fixture(0);
-        Tick(1000);
+        ui = UI_SETTINGS; Tick(1000); // the visit opens (English)
         PawnSettingsRowAdjust(6, 1);
-        Check(g_LangTrans.pending && g_LangTrans.target == 1 && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.lang == 1 && g_Pawn.lang == 0,
-              "step4 EN->AR: the request pends, the switch line speaks Arabic, English still stands committed");
-        TickRange(1200, 6000, 100);
-        Check(g_Pawn.lang == 1 && !g_LangTrans.pending && FileContains("pawnlang=1"),
-              "step4 EN->AR: natural completion commits - the value and the file land together");
-        Check(g_Dlg.active && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.complete,
-              "step4 EN->AR: the finished announcement lingers for its dismissal, like any line");
-        DismissViaClicks();
-        Check(!g_Dlg.active && !g_LangTrans.pending, "step4 invariant: after natural completion and dismissal, nothing pends");
+        Check(g_Pawn.lang == 1 && !g_Dlg.active, "redesign note: the flip lands on Settings and says nothing there");
+        ui = UI_MENU; Tick(1400); // he leaves - the note is owed and the stage is free
+        Check(g_Dlg.active && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.lang == 1, "redesign note: on leaving Settings the announcement speaks, in the language the visit ended in");
+        DismissViaClicks(); Tick(1800);
+        Check(!g_LangNote.noteOwed && !g_Dlg.active, "redesign note: spoken once, nothing remains owed");
 
-        // AR -> EN, natural completion (the mirror)
-        Step4Fixture(1);
-        Tick(1000);
-        PawnSettingsRowAdjust(6, 1);
-        Check(g_LangTrans.pending && g_LangTrans.target == 0 && g_Dlg.lang == 0 && g_Pawn.lang == 1,
-              "step4 AR->EN: the switch line speaks English while Arabic still stands committed");
-        TickRange(1200, 6000, 100);
-        Check(g_Pawn.lang == 0 && !g_LangTrans.pending && FileContains("pawnlang=0"),
-              "step4 AR->EN: natural completion commits back to English");
-        DismissViaClicks();
-
-        // click-to-complete: the commit runs at the completing
-        // click itself, before any dismissal or tick - and a
-        // second completion attempt cannot commit twice
+        // a round trip inside one visit owes nothing
         Step4Fixture(0);
-        Tick(1000);
-        PawnSettingsRowAdjust(6, 1);
-        ClickBubble(); // the completing click
-        Check(g_Dlg.complete && g_Pawn.lang == 1 && !g_LangTrans.pending && FileContains("pawnlang=1"),
-              "step4 click: the completing click commits at once - value and file, bubble still standing");
-        ClickBubble(); // the dismissing click
-        Check(!g_Dlg.active && g_Pawn.lang == 1 && !g_LangTrans.pending,
-              "step4 click: the dismissal after the commit changes nothing - the commit is idempotent");
+        ui = UI_SETTINGS; Tick(1000);
+        PawnSettingsRowAdjust(6, 1); PawnSettingsRowAdjust(6, 1); // to Arabic and back
+        ui = UI_MENU; Tick(1400);
+        Check(!g_LangNote.noteOwed && !g_Dlg.active, "redesign note: flip away and back inside one visit - the net change is nothing, and no note plays");
 
-        // the row is locked while pending: repeated input in
-        // both directions neither replaces nor queues
+        // flips netting a change collapse to the one note
         Step4Fixture(0);
-        Tick(1000);
-        PawnSettingsRowAdjust(6, 1);
-        PawnSettingsRowAdjust(6, -1);
-        PawnSettingsRowAdjust(6, 1);
-        Check(g_LangTrans.pending && g_LangTrans.target == 1 && !PawnSettingsRowAdjustable(6),
-              "step4 locked: repeated row input while pending is refused - the original request stands, unqueued and unreplaced");
-        // and another Settings interaction cannot discard it:
-        // the music row's own checked save lands, the request
-        // survives it, and both writes stand in the end
-        ui = UI_SETTINGS; settingsSel = 0; SettingsAdjust(1);
-        Check(g_LangTrans.pending && g_LangTrans.target == 1, "step4 locked: another row's save does not discard the pending request");
-        ui = UI_MENU; menuPage = MenuPage::Main;
-        DriveTransitionLine();
-        Check(g_Pawn.lang == 1 && !g_LangTrans.pending, "step4 locked: the surviving request still commits at its line's completion");
-
-        // same-language pick: the no-work line, nothing pends,
-        // nothing is written (the row's toggle can never name
-        // the committed language, so the request seam is driven
-        // directly - it is the only door to this case)
-        Step4Fixture(1);
-        Tick(1000);
-        {
-            FILE* f = fopen("settings.txt", "rb"); char before[8192]; size_t bn = f ? fread(before, 1, sizeof(before), f) : 0; if (f) fclose(f);
-            PawnLangTransitionRequest(1, 1100);
-            Check(!g_LangTrans.pending && strcmp(DlgId(), "lang_nowork") == 0 && g_Dlg.lang == 1,
-                  "step4 no-work: a same-language pick earns the no-work line in the committed language and pends nothing");
-            f = fopen("settings.txt", "rb"); char after[8192]; size_t an = f ? fread(after, 1, sizeof(after), f) : 0; if (f) fclose(f);
-            Check(bn == an && memcmp(before, after, bn) == 0, "step4 no-work: no save is written for a switch that changes nothing");
-        }
+        ui = UI_SETTINGS; Tick(1000);
+        PawnSettingsRowAdjust(6, 1); PawnSettingsRowAdjust(6, 1); PawnSettingsRowAdjust(6, 1); // EN -> AR -> EN -> AR
+        ui = UI_MENU; Tick(1400);
+        Check(g_Dlg.active && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.lang == 1, "redesign note: three flips, one note, in the final language");
         DismissViaClicks();
 
-        // higher-priority interruption: the transition is
-        // force-completed through the normal mechanism, its
-        // commit runs, and the interrupting line starts in the
-        // NEW language
-        Step4Fixture(0);
-        Tick(1000);
+        // the Step 5 deadlock scene, replayed against the new
+        // structure: a completed orphan line stands on Main; the
+        // flip is not its prisoner any more
+        Step4Fixture(1); // Arabic committed
+        Check(PawnSpeak("tut_done", PRIO_TOUR, 2000), "redesign orphan: setup - a line speaks on Main");
+        PawnCompleteLine(2100); // it completes; its show record is spent (the orphan shape)
+        ui = UI_SETTINGS; Tick(2200); // the visit opens - the orphan still stands
         PawnSettingsRowAdjust(6, 1);
-        Check(!g_Dlg.complete, "step4 interrupt: setup - the switch line is still delivering");
-        PawnSpeak("optin_ask", PRIO_ONBOARD, 1100);
-        Check(g_Pawn.lang == 1 && !g_LangTrans.pending && FileContains("pawnlang=1"),
-              "step4 interrupt: the forced completion committed the switch before the interrupting line began");
-        Check(strcmp(DlgId(), "optin_ask") == 0 && g_Dlg.lang == 1,
-              "step4 interrupt: the interrupting line snapshots the NEW language");
+        Check(g_Pawn.lang == 0 && PawnSettingsRowAdjustable(6), "redesign orphan: the flip lands AT the press with the orphan standing - the row cannot lock, there is nothing to pend");
+        ui = UI_MENU; Tick(2600);
+        Check(g_Dlg.active && strcmp(DlgId(), "tut_done") == 0, "redesign orphan: the note waits for the stage like any line - the orphan is the player's to dismiss, not the machine's to clear");
+        DismissViaClicks(); Tick(3000); // he dismisses the orphan
+        Check(g_Dlg.active && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.lang == 0, "redesign orphan: with the stage free, the note speaks - in English, the language the visit ended in");
+        DismissViaClicks();
+
+        // entering a game drops an unspoken note
+        Step4Fixture(0);
+        ui = UI_SETTINGS; Tick(1000);
+        PawnSettingsRowAdjust(6, 1);
+        ui = UI_GAME; Tick(1400);
+        Check(!g_LangNote.noteOwed && !g_Dlg.active, "redesign note: a game beginning drops the note - a settings announcement mid-game would be stale");
+        ui = UI_MENU; Tick(1800);
+        Check(!g_Dlg.active, "redesign note: nothing surfaces later either");
+
+        // re-entering Settings supersedes an unspoken note
+        Step4Fixture(0);
+        Check(PawnSpeak("tut_done", PRIO_TOUR, 900), "redesign supersede: setup - a line holds the Main stage");
+        ui = UI_SETTINGS; Tick(1000); // the visit opens behind it
+        PawnSettingsRowAdjust(6, 1); // to Arabic
+        ui = UI_MENU; Tick(1400); // leave: the note is owed, the stage is busy
+        Check(g_LangNote.noteOwed && strcmp(DlgId(), "tut_done") == 0, "redesign supersede: the note stands owed behind the busy stage");
+        ui = UI_SETTINGS; Tick(1800); // back into Settings before it ever spoke
+        Check(!g_LangNote.noteOwed, "redesign supersede: the new visit supersedes the unspoken announcement");
         PawnDialogueStop();
-        Check(!g_LangTrans.pending && !g_LangTrans.failQueued, "step4 invariant: after a forced completion, nothing pends and nothing is owed");
+        ui = UI_MENU; Tick(2200);
+        Check(!g_Dlg.active, "redesign supersede: nothing from the superseded visit surfaces");
 
-        // save failure, normal completion: the old language
-        // stands, the file keeps it, and he explains in it
+        // a failed flip: nothing moves, the status note posts at
+        // once, and the spoken explanation waits for the exit
         Step4Fixture(0);
-        Tick(1000);
-        PawnSettingsRowAdjust(6, 1);
+        ui = UI_SETTINGS; Tick(1000);
         fs::create_directory("settings.txt.tmp", ec);
-        ClickBubble(); // the completing click - the commit runs and its save fails
-        Check(g_Pawn.lang == 0 && !g_LangTrans.pending && FileContains("pawnlang=0"),
-              "step4 savefail: a failed save keeps the old language, in the value and in the file");
-        Check(strcmp(DlgId(), "lang_savefail") == 0 && g_Dlg.lang == 0,
-              "step4 savefail: he explains the failure in the OLD language");
-        fs::remove_all("settings.txt.tmp", ec);
-        DismissViaClicks();
-        Check(PawnSettingsRowAdjustable(6), "step4 savefail: the row is usable again - the failed request is fully resolved");
-
-        // forced interruption + save failure (brief v2.1): the
-        // commit fails, the interrupting line proceeds in the
-        // OLD language, the switch is NOT retried, and the
-        // explanation is queued for the next free stage
-        Step4Fixture(0);
-        Tick(1000);
         PawnSettingsRowAdjust(6, 1);
+        Check(g_Pawn.lang == 0 && !FileContains("pawnlang=1"), "redesign savefail: the failed flip moves nothing - the old language stands in the value and in the file");
+        Check(g_StatusPostId == POST_CHOICE_SAVE_FAILED, "redesign savefail: the section-10 status note posts at once - the failure is visible on the page immediately");
+        Check(g_LangNote.failOwed && !g_Dlg.active, "redesign savefail: the spoken explanation is owed to the exit slot - nothing speaks on the page");
+        fs::remove_all("settings.txt.tmp", ec);
+        ui = UI_MENU; Tick(1400);
+        Check(g_Dlg.active && strcmp(DlgId(), "lang_savefail") == 0 && g_Dlg.lang == 0, "redesign savefail: after the exit he explains the failure, in the language that stands");
+        DismissViaClicks(); Tick(1800);
+        Check(!g_LangNote.failOwed && !g_Dlg.active, "redesign savefail: explained once, nothing remains owed");
+
+        // a failure outranks a later success's announcement
+        Step4Fixture(0);
+        ui = UI_SETTINGS; Tick(1000);
         fs::create_directory("settings.txt.tmp", ec);
-        PawnSpeak("optin_ask", PRIO_ONBOARD, 1100);
-        Check(g_Pawn.lang == 0 && !g_LangTrans.pending && FileContains("pawnlang=0"),
-              "step4 v2.1: the interrupted commit failed and the old language stands");
-        Check(strcmp(DlgId(), "optin_ask") == 0 && g_Dlg.lang == 0,
-              "step4 v2.1: the interrupting line snapshots the OLD language - the switch did not take");
-        Check(g_LangTrans.failQueued, "step4 v2.1: the failure explanation is queued, not spoken over the interrupting line");
+        PawnSettingsRowAdjust(6, 1); // fails
         fs::remove_all("settings.txt.tmp", ec);
-        DismissViaClicks(); // the interrupting line leaves
-        Tick(1500); // the next eligible opportunity
-        Check(strcmp(DlgId(), "lang_savefail") == 0 && g_Dlg.lang == 0 && !g_LangTrans.failQueued,
-              "step4 v2.1: at the next free stage the queued explanation is delivered, in the old language");
-        TickRange(1600, 3000, 200);
-        Check(g_Pawn.lang == 0 && !g_LangTrans.pending, "step4 v2.1: the failed switch is never retried on its own");
-        DismissViaClicks();
+        PawnSettingsRowAdjust(6, 1); // lands: Arabic
+        Check(g_Pawn.lang == 1 && g_LangNote.failOwed, "redesign savefail: the success lands, and the failure is still owed its explanation");
+        ui = UI_MENU; Tick(1400);
+        Check(g_Dlg.active && strcmp(DlgId(), "lang_savefail") == 0 && g_Dlg.lang == 1, "redesign savefail: the explanation speaks first - snapshotting the language now standing, as any line does");
+        DismissViaClicks(); Tick(1800);
+        Check(!g_Dlg.active && !g_LangNote.noteOwed, "redesign savefail: the announcement yields to the explanation - one note for the visit, the failure's");
 
-        // exit while pending discards: the abort seam the
-        // designed exits share (switch-off's PawnSilence, the
-        // Reset's runtime clear - both driven below) drops the
-        // request; the old language remains, persisted and shown
-        Step4Fixture(0);
-        Tick(1000);
-        PawnSettingsRowAdjust(6, 1);
-        Check(g_LangTrans.pending && strcmp(DlgId(), "lang_switch") == 0, "step4 exit: setup - the switch line stands");
-        PawnLangTransitionAbort();
-        Check(!g_LangTrans.pending && !g_Dlg.active && g_Pawn.lang == 0 && FileContains("pawnlang=0"),
-              "step4 exit: discarding a pending switch leaves the old language standing, in the value and in the file");
-        PawnSettingsRowAdjust(6, 1);
-        PawnSilence(1200);
-        Check(!g_LangTrans.pending && g_Pawn.lang == 0, "step4 invariant: switch-off aborts a pending switch - it never commits unannounced");
-        PawnSettingsRowAdjust(6, 1);
-        PawnRuntimeClear();
-        Check(!g_LangTrans.pending && g_Pawn.lang == 0, "step4 invariant: the Reset's clear aborts a pending switch - no stale request survives it");
-
-        // a landed flip by another checked writer resolves a
-        // pending request: satisfied when it lands the target,
-        // superseded when it lands the other value (the note is
-        // the writers' shared seam - its production callers are
-        // the chips, pinned by the flow chapters, and the guide
-        // beat's flip-back, pinned by the self-return chapter)
-        Step4Fixture(0);
-        Tick(1000);
-        PawnSpeak("optin_ask", PRIO_ONBOARD, 1000); // hold the stage so the request pends unspoken
-        PawnSettingsRowAdjust(6, 1);
-        Check(g_LangTrans.pending && !g_LangTrans.spoken && strcmp(DlgId(), "optin_ask") == 0,
-              "step4 external: setup - the request pends unspoken behind a held stage");
-        g_Pawn.lang = 1; SaveSettings(); // a checked writer lands the target...
-        PawnLangTransitionNoteExternalFlip(1); // ...and reports it, as both writers do
-        Check(!g_LangTrans.pending && g_Pawn.lang == 1, "step4 external: a landed flip to the target satisfies the request - the switch line never speaks");
-        PawnDialogueStop();
-        PawnSettingsRowAdjust(6, 1); // back toward English
-        Check(g_LangTrans.pending && g_LangTrans.target == 0, "step4 external: setup - the return switch pends");
-        g_Pawn.lang = 1; SaveSettings(); // a checked writer lands the OTHER value (a re-pick of Arabic)
-        PawnLangTransitionNoteExternalFlip(1);
-        Check(!g_LangTrans.pending && g_Pawn.lang == 1, "step4 external: a landed flip to the other value supersedes the request - the newer explicit choice wins");
-        PawnDialogueStop();
-
-        // he cannot speak: switched off, the row's press lands
-        // the plain checked write at once, as it always did -
-        // no line, no pending; and its failure rolls back with
-        // the row's own failure note
+        // with him off, the flip lands at once and silently -
+        // and no note is owed on exit: there is no voice
         Step4Fixture(0);
         g_Pawn.enabled = 0; SaveSettings();
+        ui = UI_SETTINGS; Tick(1000);
         PawnSettingsRowAdjust(6, 1);
-        Check(g_Pawn.lang == 1 && !g_LangTrans.pending && !g_Dlg.active && FileContains("pawnlang=1"),
-              "step4 off: with him off, the switch lands at once and silently - there is no voice to announce it");
+        Check(g_Pawn.lang == 1 && !g_Dlg.active, "redesign off: with him off, the switch lands at once and silently");
+        ui = UI_MENU; Tick(1400);
+        Check(!g_Dlg.active && !g_LangNote.noteOwed, "redesign off: no note follows - he is not there to announce it");
+
+        // Declined, the same
+        Step4Fixture(0);
+        g_Pawn.consent = 2; g_Pawn.enabled = 0; SaveSettings();
+        ui = UI_SETTINGS; Tick(1000);
+        PawnSettingsRowAdjust(6, 1);
+        Check(g_Pawn.lang == 1 && !g_Dlg.active, "redesign declined: with him Declined, the switch lands at once and silently - no ceremony");
+        ui = UI_MENU; Tick(1400);
+        Check(!g_Dlg.active && !g_LangNote.noteOwed, "redesign declined: no note follows a Declined flip");
+
+        // D4, the return-to-present cases (fix round): eligibility
+        // is judged at the flip's own moment - a change made while
+        // he is absent earns no note, and his return before the
+        // exit cannot retroactively earn one for it
+
+        // a failed flip while off, then he is enabled again
+        // before the exit: no explanation is owed or spoken
+        Step4Fixture(0);
+        g_Pawn.enabled = 0; SaveSettings();
+        ui = UI_SETTINGS; Tick(1000);
         fs::create_directory("settings.txt.tmp", ec);
         PawnSettingsRowAdjust(6, 1);
-        Check(g_Pawn.lang == 1 && FileContains("pawnlang=1"), "step4 off: a failed silent save rolls back like the row always did");
+        Check(g_Pawn.lang == 0 && !g_LangNote.failOwed, "redesign D4: a save failure while he is off owes no explanation - the debt is never booked");
         fs::remove_all("settings.txt.tmp", ec);
+        g_Pawn.enabled = 1; SaveSettings();
+        ui = UI_MENU; Tick(1400);
+        Check(!g_Dlg.active && !g_LangNote.failOwed && !g_LangNote.noteOwed, "redesign D4: his return before the exit does not revive the silent failure - no note speaks");
 
-        // he cannot speak: Declined - R-1 names this state
-        // alongside off (both route through !PawnPresent to
-        // the same direct write); the off case above pins the
-        // write, this pins the state the onboarding's No
-        // leaves behind, once his farewell line is done
+        // a successful flip while off, then enabled again before
+        // the exit: the flip he never heard earns no announcement
         Step4Fixture(0);
-        g_Pawn.consent = 2; SaveSettings();
-        Check(!PawnPresent(), "step4 declined: setup - Declined and past his farewell, he is absent");
+        g_Pawn.enabled = 0; SaveSettings();
+        ui = UI_SETTINGS; Tick(1000);
         PawnSettingsRowAdjust(6, 1);
-        Check(g_Pawn.lang == 1 && !g_LangTrans.pending && !g_Dlg.active && FileContains("pawnlang=1"),
-              "step4 declined: with him Declined, the switch lands at once and silently - the direct write, no ceremony");
-        fs::create_directory("settings.txt.tmp", ec);
-        PawnSettingsRowAdjust(6, 1);
-        Check(g_Pawn.lang == 1 && FileContains("pawnlang=1"), "step4 declined: a failed silent save rolls back like the row always did");
-        fs::remove_all("settings.txt.tmp", ec);
+        Check(g_Pawn.lang == 1 && !g_Dlg.active, "redesign D4: the off-state flip lands silently, as before");
+        g_Pawn.enabled = 1; SaveSettings();
+        ui = UI_MENU; Tick(1400);
+        Check(!g_Dlg.active && !g_LangNote.noteOwed, "redesign D4: no announcement follows the off-state flip, even though he is back for the exit");
 
-        // animations off: the switch line is born complete, and
-        // its completion - the commit - runs at its birth
+        // the control: a flip made while present keeps its
+        // announcement through an off-and-on with no flip between
+        // them - the toggles are not what eligibility sees
         Step4Fixture(0);
-        settings.uianim = false;
-        Tick(1000);
-        PawnSettingsRowAdjust(6, 1);
-        Check(g_Pawn.lang == 1 && !g_LangTrans.pending && g_Dlg.active && g_Dlg.complete,
-              "step4 noanim: with animations off the switch commits as its line is born complete - the finished announcement still lingers for dismissal");
+        ui = UI_SETTINGS; Tick(1000);
+        PawnSettingsRowAdjust(6, 1); // to Arabic, while he is present
+        g_Pawn.enabled = 0; SaveSettings();
+        g_Pawn.enabled = 1; SaveSettings();
+        ui = UI_MENU; Tick(1400);
+        Check(g_Dlg.active && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.lang == 1, "redesign D4 control: a flip he was present for still announces - presence at the flip is what counts");
         DismissViaClicks();
 
-        // Step 5 fix (owner's ZBook re-play, 8 Dec): a completed
-        // line whose show has closed still occupies the stage and
-        // refuses the switch line at equal priority - the request
-        // pended forever and the row stayed locked. The service
-        // now clears a finished line no live show owns; a line a
-        // show still owns defers the switch exactly as before.
-        Step4Fixture(1); // Arabic committed
-        Tick(1000);
-        Check(PawnSpeak("tut_done", PRIO_TOUR, 1000), "step5 orphan: setup - a tour-priority line speaks with no show owning it");
-        PawnCompleteLine(1100); // delivered; it lingers for a dismissal its closed show will never give
-        PawnSettingsRowAdjust(6, 1); // Arabic -> English requested
-        Check(g_LangTrans.pending && !g_LangTrans.spoken && !PawnSettingsRowAdjustable(6),
-              "step5 orphan: at the click the request pends behind the finished line and the row locks - the re-play's exact state");
-        Tick(1200); // one service tick
-        Check(g_LangTrans.spoken && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.lang == 0,
-              "step5 orphan: the service clears the unowned finished line and the switch line speaks in the target language");
-        PawnCompleteLine(1300);
-        Tick(1400);
-        Check(g_Pawn.lang == 0 && !g_LangTrans.pending && PawnSettingsRowAdjustable(6),
-              "step5 orphan: the switch commits and the row is free again");
-        DismissViaClicks();
-
-        // the owned half: while a live show owns the standing
-        // completed line, nothing is cleared and the switch
-        // waits. Driven at the service seam directly: a full
-        // PawnTick would run the tour's own housekeeping over a
-        // show this fixture staged without its machine.
-        Step4Fixture(1);
-        Check(PawnSpeak("tut_done", PRIO_TOUR, 2000), "step5 owned: setup - a line speaks");
-        PawnCompleteLine(2100);
-        g_TourShow = TSHOW_DONE; g_TourShowId = "tut_done"; g_TourShowSeen = true; // a live show owns it now
-        Check(PawnLangStandingLineOwned(), "step5 owned: the predicate sees the show's claim on the line");
-        PawnSettingsRowAdjust(6, 1);
-        PawnLangTransitionService(2200);
-        Check(g_LangTrans.pending && !g_LangTrans.spoken && strcmp(DlgId(), "tut_done") == 0,
-              "step5 owned: a show-owned finished line is never cleared - the switch defers as designed");
-        PawnTourClearShow(); // the show closes: the line is orphaned from here
-        Check(!PawnLangStandingLineOwned(), "step5 owned: with the show closed the line stands unowned");
-        PawnLangTransitionService(2400);
-        Check(g_LangTrans.spoken && strcmp(DlgId(), "lang_switch") == 0,
-              "step5 owned: once the show closes, the orphan clear lets the switch line speak");
-        PawnCompleteLine(2500);
-        PawnLangTransitionService(2600);
-        Check(g_Pawn.lang == 0 && !g_LangTrans.pending, "step5 owned: the deferred switch commits after all");
-        DismissViaClicks();
-
-        // the Settings guide's record, at the service seam as
-        // above: its done line's dismissal completes the guide,
-        // so the switch defers while the record points at it
-        Step4Fixture(1);
-        Check(PawnSpeak("guide_done", PRIO_TOUR, 3000), "step5 owned-S: setup - the guide's done line speaks");
-        PawnCompleteLine(3100);
-        g_GuideRtS.show = GSHOW_DONE; g_GuideRtS.showId = "guide_done";
-        Check(PawnLangStandingLineOwned(), "step5 owned-S: the predicate sees the Settings guide's claim");
-        PawnSettingsRowAdjust(6, 1);
-        PawnLangTransitionService(3200);
-        Check(g_LangTrans.pending && !g_LangTrans.spoken && strcmp(DlgId(), "guide_done") == 0,
-              "step5 owned-S: a guide-owned finished line is never cleared - the switch defers");
-        g_GuideRtS.show = GSHOW_NONE; g_GuideRtS.showId = nullptr; // the guide completes: the line is orphaned
-        PawnLangTransitionService(3400);
-        Check(g_LangTrans.spoken && strcmp(DlgId(), "lang_switch") == 0,
-              "step5 owned-S: once the guide's record clears, the switch line speaks");
-        PawnCompleteLine(3500);
-        PawnLangTransitionService(3600);
-        Check(g_Pawn.lang == 0 && !g_LangTrans.pending, "step5 owned-S: the deferred switch commits after all");
-        DismissViaClicks();
-
-        // the remaining owners, pinned at the predicate: the
-        // Graphics guide's record, the crossroads' record,
-        // tut_ended's show flag, and the flow's current line
-        Step4Fixture(1);
-        Check(PawnSpeak("guide_done_gfx", PRIO_TOUR, 4000), "step5 owned-G: setup - a line speaks");
-        PawnCompleteLine(4100);
-        g_GuideRtG.show = GSHOW_DONE; g_GuideRtG.showId = "guide_done_gfx";
-        Check(PawnLangStandingLineOwned(), "step5 owned-G: the predicate sees the Graphics guide's claim");
-        g_GuideRtG.show = GSHOW_NONE; g_GuideRtG.showId = nullptr;
-        Check(!PawnLangStandingLineOwned(), "step5 owned-G: record cleared, the line stands unowned");
-
-        Step4Fixture(1);
-        Check(PawnSpeak("crossroads_tour", PRIO_TOUR, 5000), "step5 owned-X: setup - the crossroads question speaks");
-        PawnCompleteLine(5100);
-        g_XRoadShow = XSHOW_QUESTION; g_XRoadShowId = "crossroads_tour";
-        Check(PawnLangStandingLineOwned(), "step5 owned-X: the predicate sees the crossroads' claim");
-        g_XRoadShow = XSHOW_NONE; g_XRoadShowId = nullptr;
-        Check(!PawnLangStandingLineOwned(), "step5 owned-X: show closed, the line stands unowned");
-
-        Step4Fixture(1);
-        Check(PawnSpeak("tut_ended", PRIO_TOUR, 6000), "step5 owned-T: setup - tut_ended speaks");
-        PawnCompleteLine(6100);
-        g_TutEndedShow = true;
-        Check(PawnLangStandingLineOwned(), "step5 owned-T: the predicate sees tut_ended's show flag");
-        g_TutEndedShow = false;
-        Check(!PawnLangStandingLineOwned(), "step5 owned-T: flag down, the line stands unowned");
-
+        // animations off: the flip is instant as ever, and the
+        // exit note is born complete like any line
         Step4Fixture(0);
-        g_Flow = FLOW_GREET;
-        Check(PawnSpeak("greet_first", PRIO_ONBOARD, 7000), "step5 owned-F: setup - the flow's greet speaks");
-        PawnCompleteLine(7100);
-        Check(PawnLangStandingLineOwned(), "step5 owned-F: the predicate sees the flow's claim on its current line");
-        g_Flow = FLOW_NONE;
-        Check(!PawnLangStandingLineOwned(), "step5 owned-F: flow over, the line stands unowned");
+        settings.uianim = 0;
+        ui = UI_SETTINGS; Tick(1000);
+        PawnSettingsRowAdjust(6, 1);
+        Check(g_Pawn.lang == 1, "redesign noanim: the flip lands at the press");
+        ui = UI_MENU; Tick(1400);
+        Check(g_Dlg.active && strcmp(DlgId(), "lang_switch") == 0 && g_Dlg.complete, "redesign noanim: the note speaks on exit, born complete with animations off");
+        settings.uianim = 1;
+        DismissViaClicks();
+
+        // the no-work seam: a flip request for the standing
+        // language is nothing at all - no write, no line, no note
+        Step4Fixture(1);
+        ui = UI_SETTINGS; Tick(1000);
+        PawnLangFlip(1, 1100); // Arabic is already the language
+        Check(g_Pawn.lang == 1 && !g_Dlg.active && !g_LangNote.failOwed, "redesign no-work: asking for the standing language earns nothing - the binary row cannot even ask");
+        ui = UI_MENU; Tick(1400);
+        Check(!g_Dlg.active && !g_LangNote.noteOwed, "redesign no-work: and no note follows it out");
 
         // the staged write itself: the serializer emits the
         // CANDIDATE while the committed value still stands
@@ -1132,22 +1001,22 @@ int main(int argc, char** argv) {
             FILE* rf = fopen("step4_stage_probe.txt", "r");
             char buf[1024]; size_t n = rf ? fread(buf, 1, sizeof(buf) - 1, rf) : 0; if (rf) fclose(rf); buf[n] = 0;
             Check(strstr(buf, "pawnlang=1") != nullptr && g_Pawn.lang == 0,
-                  "step4 staged: the staged write serializes the candidate language while the committed value stands untouched");
+                  "redesign staged: the staged write serializes the candidate language while the committed value stands untouched");
             fs::remove("step4_stage_probe.txt", ec);
         }
 
         // first launch stays immediate (D9 regression): the
-        // chips flip at once, no transition pends, no switch
-        // line speaks - the flow chapters pin the path itself;
-        // this pins its Step 4 innocence
+        // chips flip at once, no note is owed, no switch line
+        // speaks - the flow chapters pin the path itself; this
+        // pins its innocence of the note machinery
         ResetPawnWorld();
         fs::remove("settings.txt", ec);
         Tick(1000);
         DismissAndAdvance(1100); // greet_first dismissed - the language step stands, chips up
-        Check(PawnFlowStep() == FLOW_LANGUAGE && PawnChipsVisible(), "step4 first launch: setup - the language step stands");
-        Check(ClickChip(1), "step4 first launch: the Arabic chip takes its click");
-        Check(g_Pawn.lang == 1 && !g_LangTrans.pending && strcmp(DlgId(), "lang_switch") != 0,
-              "step4 first launch: the chip pick flips at once - no pending request, no switch line");
+        Check(PawnFlowStep() == FLOW_LANGUAGE && PawnChipsVisible(), "redesign first launch: setup - the language step stands");
+        Check(ClickChip(1), "redesign first launch: the Arabic chip takes its click");
+        Check(g_Pawn.lang == 1 && !g_LangNote.noteOwed && !g_LangNote.failOwed && strcmp(DlgId(), "lang_switch") != 0,
+              "redesign first launch: the chip pick flips at once - no note owed, no switch line");
         ResetPawnWorld();
     }
 
