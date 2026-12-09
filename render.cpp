@@ -2523,14 +2523,62 @@ void DrawShadowCasters(const float m[16], bool includeTrays) {
 // DrawVisiblePieceSet too and are never inside the window, so no shadow
 // pass ever sees the rim.
 const float PIECE_RIM_POS[4] = {0.0f, 6.5f, -7.5f, 1.0f};
+// (9 Dec 2026, Garden brightness fix): the Classic side of the piece
+// gain - the same per-scene exposure as Rich's uPieceGain, expressed
+// in fixed function inside this window: LIGHT0's diffuse, ambient
+// and specular and the rim's specular are scaled, then restored at
+// the window's end (the cached terms below are the state audit's
+// restore). Classic has no IBL stacking, so its Garden reads less
+// hot than Rich's - whites 0.440 against the 0.420 Study line,
+// blacks 0.032 against 0.028 - and its Garden factor is the gentler
+// 0.90 to Rich's 0.65, landing both renderers on the same measured
+// outcome. Rich never takes this branch (its shader gain is armed
+// by RichRimBegin), so the two paths cannot stack.
+// Coverage audit (ChatGPT's review ask, verified in source the same
+// day): LIGHT0's specular is never set anywhere in the tree, so it
+// holds the GL default (1,1,1,1) and DOES reach the pieces through
+// SetPieceMaterial's specular - it is scaled here like the other
+// LIGHT0 terms. Material emission is never set (default black).
+// LIGHT1 is disabled and zeroed every frame in OnDisplay and is
+// enabled only by the Study's floor lamp, 30 units from the board -
+// nothing in the Garden. The one unscaled term is the light-model
+// ambient: glLightModel is never called, so the GL default 0.2 x
+// the piece colour lifts every Classic surface in EVERY scene
+// equally - a scene-independent floor that is part of Classic's
+// base look (it is why Classic blacks sit at ~0.031 where Rich
+// reaches 0.028), not part of the Garden's excess, and scaling it
+// only here would make the Garden's blacks darker than the same
+// pieces elsewhere. Deliberately untouched.
+static const float CLASSIC_PIECE_GAIN_BY_SCENE[4] = {1.0f, 1.0f, 0.90f, 1.0f};
+static float gPieceGainL0[12];
+static bool gPieceGainArmed = false;
 void PieceRimBegin() {
+    float gain = 1.0f;
+    if (!RichActive()) { int sc = settings.scene < 0 ? 0 : (settings.scene > 3 ? 3 : settings.scene); gain = CLASSIC_PIECE_GAIN_BY_SCENE[sc]; }
     glLightfv(GL_LIGHT2, GL_POSITION, PIECE_RIM_POS);
-    { float spec[4] = {0.8f, 0.77f, 0.72f, 1.0f}; glLightfv(GL_LIGHT2, GL_SPECULAR, spec); } // warm white
+    { float spec[4] = {0.8f * gain, 0.77f * gain, 0.72f * gain, 1.0f}; glLightfv(GL_LIGHT2, GL_SPECULAR, spec); } // warm white
     { float z[4] = {0.0f, 0.0f, 0.0f, 1.0f}; glLightfv(GL_LIGHT2, GL_DIFFUSE, z); glLightfv(GL_LIGHT2, GL_AMBIENT, z); }
     glEnable(GL_LIGHT2);
+    if (gain != 1.0f) {
+        glGetLightfv(GL_LIGHT0, GL_DIFFUSE, gPieceGainL0);
+        glGetLightfv(GL_LIGHT0, GL_AMBIENT, gPieceGainL0 + 4);
+        glGetLightfv(GL_LIGHT0, GL_SPECULAR, gPieceGainL0 + 8);
+        float d[4], a[4], s[4];
+        for (int i = 0; i < 4; i++) { d[i] = gPieceGainL0[i] * gain; a[i] = gPieceGainL0[4 + i] * gain; s[i] = gPieceGainL0[8 + i] * gain; }
+        glLightfv(GL_LIGHT0, GL_DIFFUSE, d);
+        glLightfv(GL_LIGHT0, GL_AMBIENT, a);
+        glLightfv(GL_LIGHT0, GL_SPECULAR, s);
+        gPieceGainArmed = true;
+    }
     RichRimBegin();
 }
 void PieceRimEnd() {
+    if (gPieceGainArmed) {
+        glLightfv(GL_LIGHT0, GL_DIFFUSE, gPieceGainL0);
+        glLightfv(GL_LIGHT0, GL_AMBIENT, gPieceGainL0 + 4);
+        glLightfv(GL_LIGHT0, GL_SPECULAR, gPieceGainL0 + 8);
+        gPieceGainArmed = false;
+    }
     glDisable(GL_LIGHT2);
     RichRimEnd();
 }

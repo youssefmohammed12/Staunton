@@ -56,7 +56,7 @@ static GLint uLocTex = -1, uLocNor = -1, uLocArm = -1, uLocFlat = -1,
              uLocFog = -1, uLocUp = -1, uLocLampDir = -1, uLocNorStr = -1,
              uLocEnvMap = -1, uLocEnvIrr = -1, uLocEnvOK = -1, uLocLampW = -1,
              uLocMatte = -1, uLocHasNor = -1, uLocExpo = -1, uLocPost = -1,
-             uLocRim = -1, uLocRimPos = -1, uLocRimCol = -1,
+             uLocRim = -1, uLocRimPos = -1, uLocRimCol = -1, uLocPieceGain = -1,
              uLocAmb = -1, uLocRough = -1, uLocEnvAmt = -1, uLocIblAmt = -1, uLocIblOK = -1,
              uLocAtten = -1, uLocEnvScale = -1, uLocEnvMaxLod = -1, uLocEnvSize = -1,
              uLocViewRot = -1, uLocViewT = -1,
@@ -107,6 +107,7 @@ static const char* RICH_FS_BODY = // the version line and the LOD extension are 
     "uniform float uIblOK;\n" // the irradiance texture's own availability - the two uploads can fail independently, so each env term is gated on its own texture
     "uniform float uPost;\n" // output mode - 0 = the original finish in-shader (ACES + gamma); 1 = linear HDR out, the composite applies the curve once at the end
     "uniform float uRim; uniform vec3 uRimPos; uniform vec3 uRimCol;\n" // v1.99.0 (Contrast Brief v4 section 6): the piece rim - strength, eye-space position, linear colour; armed only around the visible piece draw
+    "uniform float uPieceGain;\n" // (9 Dec 2026, Garden brightness fix): per-scene exposure for the visible piece draw only, armed by RichRimBegin from RICH_PIECE_GAIN_BY_SCENE; 1.0 everywhere outside the piece window
     "uniform float uAtten; uniform float uEnvScale;\n"
     "uniform float uEnvOK;\n"
     "uniform float uEnvMaxLod;\n" // the prefiltered env chain's LOD range (levels - 1)
@@ -333,6 +334,7 @@ static const char* RICH_FS_BODY = // the version line and the LOD extension are 
     "            float f = 1.0 - exp(-gl_Fog.density * gl_Fog.density * vFogDepth * vFogDepth);\n"
     "            col = mix(col, pow(gl_Fog.color.rgb, vec3(2.2)), clamp(f, 0.0, 1.0));\n"
     "        }\n"
+    "        col *= uPieceGain;\n" // the piece gain is the last word on the assembled colour, before the output split: every light term (sun, ambient, IBL, env, rim) is inside it, and the fog blend above has already had its say at board distances (f < 0.01), so distance air is not dimmed twice
     "        if (uPost > 0.5) {\n"
     "            outCol = vec4(col, vColor.a);\n" // linear HDR out - exposure is NOT applied here; the composite applies the same ACES at the same exposure once, at the end. Every RichBegin/RichSetSurface call site passes 1.30, so the single composite exposure is exact
     "        } else {\n"
@@ -896,6 +898,7 @@ void InitRichRenderer() {
     uLocRim = pGetUniformLocation(richProg, "uRim");
     uLocRimPos = pGetUniformLocation(richProg, "uRimPos");
     uLocRimCol = pGetUniformLocation(richProg, "uRimCol");
+    uLocPieceGain = pGetUniformLocation(richProg, "uPieceGain");
     uLocViewRot = pGetUniformLocation(richProg, "uViewInvRot");
     uLocViewT = pGetUniformLocation(richProg, "uViewT");
     uLocAtten = pGetUniformLocation(richProg, "uAtten");
@@ -955,6 +958,7 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     }
     pUniform1f(uLocFlat, 0.0f);
     pUniform1f(uLocRim, 0.0f); // v1.99.0: the rim starts every frame off; PieceRimBegin arms it only around the visible piece draw
+    pUniform1f(uLocPieceGain, 1.0f); // the piece gain likewise starts every frame at unity; RichRimBegin arms the scene's value only around the visible piece draw
     pUniform1f(uLocFog, fogOn ? 1.0f : 0.0f);
     pUniform1f(uLocNorStr, 1.0f);
     pUniform1f(uLocMatte, 1.0f); // the world is matte by default; gloss is opt-in (the board and pieces ask for it)
@@ -1054,6 +1058,20 @@ void ShaderLit() { if (RichActive()) pUniform1f(uLocFlat, 0.0f); }
 // to the same measured outcome (T2), not shared with the fixed-function
 // path's specular colour.
 static const float RICH_RIM_STRENGTH = 0.35f;
+// (9 Dec 2026, Garden brightness fix): the piece gain per scene, Rich
+// side - tuned per renderer to the same measured outcome, the rim's
+// own pattern. The Garden stacks the strongest sun, the highest scene
+// ambient (0.36) and a bright-sky IBL, and at the standard camera its
+// white piece bodies measured 0.555 display luminance against the
+// Study's 0.420 (blacks 0.045 against 0.028 - the ambient lift washing
+// them). The gain acts in linear light, so the display response is
+// softer than the factor: 0.75 measured 0.466, and 0.65 lands the
+// whites on the Study line at 0.432 with blacks at 0.033 (from
+// 0.555 / 0.045). Every other scene is unity: the complaint, and
+// the measurement, are the Garden's alone. The scene's own light,
+// lawn and sky are never touched - only the pieces' response, and
+// only inside this window.
+static const float RICH_PIECE_GAIN_BY_SCENE[4] = {1.0f, 1.0f, 0.65f, 1.0f};
 void RichRimBegin() {
     if (!RichActive() || uLocRim < 0) return;
     float m[16];
@@ -1065,8 +1083,9 @@ void RichRimBegin() {
     pUniform3f(uLocRimPos, ex, ey, ez);
     pUniform3f(uLocRimCol, 1.0f, 0.90f, 0.76f); // warm white, linear
     pUniform1f(uLocRim, RICH_RIM_STRENGTH);
+    { int sc = settings.scene < 0 ? 0 : (settings.scene > 3 ? 3 : settings.scene); pUniform1f(uLocPieceGain, RICH_PIECE_GAIN_BY_SCENE[sc]); }
 }
-void RichRimEnd() { if (RichActive() && uLocRim >= 0) pUniform1f(uLocRim, 0.0f); }
+void RichRimEnd() { if (!RichActive()) return; if (uLocRim >= 0) pUniform1f(uLocRim, 0.0f); if (uLocPieceGain >= 0) pUniform1f(uLocPieceGain, 1.0f); }
 
 // per-surface terms for the lit path: matte = a mapless
 // flat-colour material (the furniture kit) - no normal perturbation,
