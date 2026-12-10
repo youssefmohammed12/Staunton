@@ -6135,10 +6135,7 @@ static void PawnDrawFigure(const PawnLayout& L) {
         glTranslatef(0.0f, bob, 0.0f);
         if (tilt != 0.0f) glRotatef(tilt, 1, 0, 0);
         glRotatef(-22.0f, 0, 1, 0); // turned a little toward the room
-        bool savedArm = gMarkersArm;
-        gMarkersArm = false; // not a board piece: the instrumentation must not record him
-        DrawShapeOnly(PAWN);
-        gMarkersArm = savedArm;
+        DrawShapeOnly(PAWN); // the Pawn himself (the marker-recording guard that used to wrap this call was removed with the record machinery in the 9 Dec 2026 rework - the draw itself is the character and stays)
     glPopMatrix();
     glMatrixMode(GL_MODELVIEW);
     glPopMatrix();

@@ -128,26 +128,6 @@ static bool LoadRoomModel(const char* objPath, RoomModel& out) {
     out.bc[2] = (minZ + maxZ) * 0.5f;
     { float dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
       out.br = 0.5f * sqrtf(dx * dx + dy * dy + dz * dz); }
-    { // marker-pass support points - the extreme vertex in each of 160
-      // Fibonacci-sphere directions, the same construction LoadObjHull uses
-      // for the piece models, so a furniture hull inscribes its model
-      // exactly the way a piece hull inscribes its piece (the pass
-      // inflates by 3 px)
-        const int DIRS = 160;
-        out.hullPts.clear();
-        for (int i = 0; i < DIRS; i++) {
-            double yy = 1.0 - (i / (double)(DIRS - 1)) * 2.0;
-            double rad = sqrt(fmax(0.0, 1.0 - yy * yy));
-            double th = i * 2.39996322972865332;
-            double dx = cos(th) * rad, dz = sin(th) * rad;
-            float best = -1e30f; size_t bi = 0;
-            for (size_t j = 0; j < vs.size(); j++) {
-                float d = (float)(vs[j][0] * dx + vs[j][1] * yy + vs[j][2] * dz);
-                if (d > best) { best = d; bi = j; }
-            }
-            out.hullPts.push_back(vs[bi][0]); out.hullPts.push_back(vs[bi][1]); out.hullPts.push_back(vs[bi][2]);
-        }
-    }
     for (map<string, vector<array<Idx, 3> > >::iterator it = groupTris.begin(); it != groupTris.end(); ++it) {
         RoomGroup g; g.list = 0; g.tex = 0; g.texNor = 0; g.texArm = 0; g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
         map<string, RoomGroup>::iterator mi = mats.find(it->first);
@@ -295,19 +275,12 @@ void DrawRoomModel(const RoomModel& m) {
 
 bool baseLoaded = false, hiLoaded = false, loLoaded = false;
 
-static bool HullValidateWanted() {
-    static int c = -1;
-    if (c < 0) { const char* e = getenv("STAUNTON_HULL_VALIDATE"); c = (e && e[0] == '1') ? 1 : 0; }
-    return c == 1;
-}
-
 void LoadTierBase() {
     const char* paths[7] = {"", "models/pawn.obj", "models/knight.obj", "models/bishop.obj",
                             "models/rook.obj", "models/queen.obj", "models/king.obj"};
-    bool wantFull = HullValidateWanted();
     for (int t = 1; t <= 6; t++) {
         GLuint list = glGenLists(1);
-        if (LoadObjListAndHull(paths[t], list, gHullModel[GEO_BASE][t], wantFull ? &gHullFull[GEO_BASE][t] : nullptr))
+        if (LoadObjList(paths[t], list))
             pieceLists[t] = list;
         else if (list) glDeleteLists(list, 1);
     }
@@ -317,10 +290,9 @@ void LoadTierBase() {
 void LoadTierHi() {
     const char* pathsHi[7] = {"", "models-hi/pawn.obj", "models-hi/knight.obj", "models-hi/bishop.obj",
                               "models-hi/rook.obj", "models-hi/queen.obj", "models-hi/king.obj"};
-    bool wantFull = HullValidateWanted();
     for (int t = 1; t <= 6; t++) {
         GLuint list = glGenLists(1);
-        if (LoadObjListAndHull(pathsHi[t], list, gHullModel[GEO_HI][t], wantFull ? &gHullFull[GEO_HI][t] : nullptr))
+        if (LoadObjList(pathsHi[t], list))
             pieceListsHi[t] = list;
         else if (list) glDeleteLists(list, 1);
     }
@@ -330,10 +302,9 @@ void LoadTierHi() {
 void LoadTierLo() {
     const char* pathsLo[7] = {"", "models-lo/pawn.obj", "models-lo/knight.obj", "models-lo/bishop.obj",
                               "models-lo/rook.obj", "models-lo/queen.obj", "models-lo/king.obj"};
-    bool wantFull = HullValidateWanted();
     for (int t = 1; t <= 6; t++) {
         GLuint list = glGenLists(1);
-        if (LoadObjListAndHull(pathsLo[t], list, gHullModel[GEO_LO][t], wantFull ? &gHullFull[GEO_LO][t] : nullptr))
+        if (LoadObjList(pathsLo[t], list))
             pieceListsLo[t] = list;
         else if (list) glDeleteLists(list, 1);
     }
@@ -401,12 +372,10 @@ void DrawShapeOnly(int code) {
     if (lst != 0) {
         // models are baked facing +Z (Black's direction); White turns around
         glRotatef(MODEL_ROT[t] + (code > 0 ? 180.0f : 0.0f), 0, 1, 0);
-        if (gMarkersArm) MarkersRecordInstance(code, lst == pieceListsHi[t] ? GEO_HI : lst == pieceListsLo[t] ? GEO_LO : GEO_BASE); // recorded AFTER the facing rotation, at the emission point
         glCallList(lst);
         if (settings.quality >= 1) glDisable(GL_TEXTURE_2D);
         return;
     }
-    if (gMarkersArm) MarkersRecordInstance(code, GEO_FALLBACK); // the fallback shapes emit in exactly this local space
     switch (t) {
         case PAWN:   PawnShape();           break;
         case ROOK:   RookShape();           break;
@@ -626,7 +595,7 @@ void PlaceRoomModel(const RoomModel& m, float x, float y, float z, float yawDeg,
         glRotatef(yawDeg, 0, 1, 0);
         glScalef(sx, sy, sz);
         glTranslatef(-m.cx, 0, -m.cz);
-        if (!CullSkipLocal(m.bc, m.br)) { if (gFurnArm && !g_roomShadowPass) { static int fdOn = -1; if (fdOn < 0) { const char* fe = getenv("STAUNTON_FURN_DEBUG"); fdOn = (fe && fe[0] == '1') ? 1 : 0; } if (fdOn) { static int fdN = 0; if (fdN < 60) { fdN++; printf("[furnrec] %s at (%.2f, %.2f, %.2f) scale (%.2f, %.2f, %.2f)\n", FurnModelName(m), (double)x, (double)y, (double)z, (double)sx, (double)sy, (double)sz); fflush(stdout); } } MarkersRecordFurniture(m); } DrawRoomModel(m); } // the full placement transform is on the stack, so the model's own bounding sphere is tested exactly where it would be drawn (a no-op unless the tight cull box is armed); the placement is also recorded for the marker pass - visible pass only, never a shadow caster (g_roomShadowPass), and only when the model is actually drawn (not culled)
+        if (!CullSkipLocal(m.bc, m.br)) { if (!g_roomShadowPass) { static int fdOn = -1; if (fdOn < 0) { const char* fe = getenv("STAUNTON_FURN_DEBUG"); fdOn = (fe && fe[0] == '1') ? 1 : 0; } if (fdOn) { static int fdN = 0; if (fdN < 60) { fdN++; printf("[furndbg] %s at (%.2f, %.2f, %.2f) scale (%.2f, %.2f, %.2f)\n", FurnModelName(m), (double)x, (double)y, (double)z, (double)sx, (double)sy, (double)sz); fflush(stdout); } } } DrawRoomModel(m); } // the full placement transform is on the stack, so the model's own bounding sphere is tested exactly where it would be drawn (a no-op unless the tight cull box is armed); the STAUNTON_FURN_DEBUG placement print runs on the visible pass only, never a shadow caster (g_roomShadowPass), and only when the model is actually drawn (not culled)
     glPopMatrix();
 }
 

@@ -164,7 +164,7 @@ typedef void (*PFNDELETEPROGRAM)(GLuint);
 struct ObjCorner { float px, py, pz, nx, ny, nz, tu, tv; };
 struct ObjCacheHdr { char magic[4]; unsigned ver; long long objSize; long long objMtime; unsigned corners; unsigned recSize; }; // recSize = sizeof(ObjCorner) at write time, so a cache written by a build with a different record layout is rejected instead of silently misread
 struct RoomGroup { GLuint list; GLuint tex; GLuint texNor; GLuint texArm; float kd[3]; };
-struct RoomModel { vector<RoomGroup> groups; bool ok; float h; float minY; float cx; float cz; float bc[3]; float br; vector<float> hullPts; }; // bc/br = the local bounding sphere (centre + radius) from the parsed extents, for tight-cascade caster culling; hullPts = marker-pass support points (model space), filled by LoadRoomModel
+struct RoomModel { vector<RoomGroup> groups; bool ok; float h; float minY; float cx; float cz; float bc[3]; float br; }; // bc/br = the local bounding sphere (centre + radius) from the parsed extents, for tight-cascade caster culling. (The hullPts support points the old marker pass consumed were removed with it, 9 Dec 2026.)
 struct SceneDef {
     const char* name;
     float bg[3];
@@ -854,7 +854,7 @@ bool ParseObjFast(const char* path, vector<ObjCorner>& out);
 bool LoadObjCache(const char* path, vector<ObjCorner>& out);
 void SaveObjCache(const char* path, const vector<ObjCorner>& corners);
 bool LoadObjAsList(const char* path, GLuint list);
-bool LoadObjListAndHull(const char* path, GLuint list, vector<float>& hullOut, vector<float>* fullOut);
+bool LoadObjList(const char* path, GLuint list); // parse/cache/compile an OBJ into a display list (render.cpp)
 bool MarkersGetCapturedMatrices(GLdouble mv[16], GLdouble proj[16], GLint vp[4]);
 void LoadRoomModels();
 void DrawRoomModel(const RoomModel& m);
@@ -866,29 +866,17 @@ void LoadModels();
 GLuint ActivePieceList(int t);
 bool UsingNewSet(int t);
 // -------------------- selection & highlights: the marker pass --------------------
-// Display-space marker pass (render.cpp). While the recorder is armed
-// (the visible colour pass only - set around DrawVisiblePieceSet in
-// OnDisplay), every piece instance records its final modelview at the
-// DrawShapeOnly emission point; the pass then draws every marker in
-// screen space and clips whole primitives against the recorded pieces'
-// 3 px-inflated screen hulls, so no marker paint can cross a piece
-// silhouette - board, tray, flight and animation instances alike.
-enum { GEO_BASE = 0, GEO_LO = 1, GEO_HI = 2, GEO_FALLBACK = 3 };
-extern vector<float> gHullModel[3][7];    // compact local hull point sets (xyz triples): model tier [GEO_BASE/LO/HI] x piece type
-extern vector<float> gHullFallback[7][2]; // the same for the procedural shapes: type x colour (knight/bishop are colour-specific)
-extern bool gMarkersArm;                  // recording armed (visible colour pass only)
-extern bool gFurnArm;                     // furniture recording armed (around DrawScene only; its own flag because DrawScene's shadow casters re-run the piece draw)
-void MarkersRecordFurniture(const RoomModel& m); // reads the CURRENT modelview - called by PlaceRoomModel at the draw point, visible pass only (never under g_roomShadowPass)
+// World-space marker pass (render.cpp). The pass runs inside
+// OnDisplay's world render - after the board, the dressing, the
+// pieces and the coordinates, before PostComposite - and draws every
+// marker in the world on the board plane with the depth test on and
+// depth write off, so the world's own depth buffer cuts every marker
+// per-pixel against whatever stands in front of it.
 extern bool gMarkersSuppress;             // diagnostics: STAUNTON_NO_MARKERS, and the A/B pair's second render
-void MarkersRecordInstance(int code, int geoKind); // reads the CURRENT modelview - call at the emission point only
 void MarkersCaptureWorld();               // capture this frame's base modelview/projection/viewport (called after SetTransformations)
-void DrawMarkersPass();                   // the display-space pass (called at the end of OnDisplay, after PostComposite)
-bool LoadObjHull(const char* path, vector<float>& out, vector<float>* fullOut); // support-point hull set from an OBJ's vertices (render.cpp); fullOut (optional) receives every unique vertex position for the hull validation
-extern vector<float> gHullFull[3][7];              // [geo][type] complete vertex positions, filled alongside gHullModel (render.cpp)
-void BuildFallbackHulls();                // one-time construction of gHullFallback from the shape profiles (render.cpp)
+void DrawMarkersPass();                   // the world-space pass (called in OnDisplay, before PostComposite)
 double MarkersPassAvgUs();                // measured mean CPU cost of the pass (report/diagnostics)
-void MarkersPhaseAvgs(double& hullUs, double& emitUs, double& primsTested, double& primsEmitted); // cost-diagnosis split: hull build vs emission, prims per frame
-void MarkersDumpHulls(const char* path);  // A/B diagnostic: write the last pass's protected hulls (image coordinates)
+void MarkersPhaseAvgs(double& genUs, double& drawUs, double& primsTested, double& primsEmitted); // cost-diagnosis split: generation+state vs the draw call, prims per frame
 void MarkersDumpPlan(const char* path);   // capture diagnostic: write the last pass's per-square marker plan + projected square centres (image coordinates)
 
 void DrawShapeOnly(int code);

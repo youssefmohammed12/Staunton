@@ -81,7 +81,7 @@ void SetPieceMaterial(int code) {
 
 //the fallback shapes' lathe profiles live here as shared
 // constants - the shapes below AND the marker pass's hull point sets
-// (BuildFallbackHulls) read the same arrays, so the hull geometry can
+// (the removed hull builder) read the same arrays, so the hull geometry could
 // never drift from the rendered geometry.
 static const float PAWN_PROF[][2] = {
     {0.315f, 0.00f}, {0.315f, 0.025f}, {0.29f, 0.045f}, {0.25f, 0.07f},
@@ -1065,43 +1065,32 @@ bool LoadObjAsList(const char* path, GLuint list) {
 
 // -------------------- marker pass --------------------
 // Every marker (last move, check, selection, hover, legal moves, hint)
-// is drawn in DISPLAY space at the end of OnDisplay - after the world
-// render, the coordinates and PostComposite, before the HUD - with
-// plain GL 1.1 fixed function. Marker geometry is generated in world
-// space on the board plane (so radii and lanes are exact), projected
-// through the frame's captured matrices, and every primitive is
-// tested against the screen hull of EVERY piece instance drawn that
-// frame (board, gliding, castling rook, capture flight, tray pieces):
-// a primitive that intersects a 3 px-inflated hull at all is dropped
-// whole, so no marker pixel can land on a piece silhouette.
+// is drawn IN THE WORLD at the end of OnDisplay's world render - after
+// the board, the dressing, the pieces and the coordinates, before
+// PostComposite - lying on the board plane with the depth test ON and
+// depth write OFF, unlit and fog-free, with plain GL 1.1 fixed
+// function. Occlusion is not computed: the depth buffer the world
+// already wrote cuts every marker per-pixel against whatever stands
+// in front of it (pieces, gliding pieces, tray pieces, furniture,
+// trees - anything depth-writing drawn earlier). This replaced the
+// display-space hull/SAT pass (removed 9 Dec 2026, Marker Rework):
+// its convex hulls approximated silhouettes, dropped primitives
+// whole, and surrendered on near-camera furniture by design.
 #include <chrono>
 #include <algorithm>
 
-vector<float> gHullModel[3][7];
-vector<float> gHullFallback[7][2];
-bool gMarkersArm = false;
 bool gMarkersSuppress = false;
 
 namespace {
-struct PieceRec { int code; int geo; float mv[16]; };
-vector<PieceRec> gRecs;
-// furniture records for the marker pass - the room models a marker
-// must also respect (quiet discs once painted over a lounge chair
-// standing between the camera and the board). A record is one
-// PlaceRoomModel placement in the visible pass: the model's support
-// points plus the exact modelview it was drawn with.
-struct FurnRec { const vector<float>* pts; float mv[16]; };
-vector<FurnRec> gFurnRecs;
 GLdouble gCapMV[16], gCapProj[16];
 GLint gCapVP[4] = {0, 0, 0, 0};
 bool gCapValid = false;
-vector<vector<pair<float, float>>> gLastHulls; // protected hulls of the last pass, display pixels (x right, y up)
 int gPlanI[64], gPlanO[64]; // the last pass's composition plan (lane codes as in DrawMarkersPass), for the capture diagnostic
 bool gPlanDisc[64], gPlanGlow[64], gPlanAccent[64];
 float gSqX[64], gSqY[64]; // projected square centres of the last pass, display pixels (y up)
 bool gPlanValid = false;
 double gMarkerUsTotal = 0.0;
-double gHullUsTotal = 0.0, gEmitUsTotal = 0.0, gDrawUsTotal = 0.0; // phase split for the cost diagnosis
+double gEmitUsTotal = 0.0, gDrawUsTotal = 0.0; // phase split for the cost diagnosis (generation+state vs the draw call itself)
 long gMarkerUsFrames = 0;
 long gPrimsTested = 0, gPrimsEmitted = 0; // pass diagnostics (read via MarkersPhaseAvgs)
 
@@ -1111,136 +1100,22 @@ bool NoMarkersEnv() {
     return c == 1;
 }
 
-// ---- hull point sets: EXACT tessellation vertices ----
-// The fallback sets contain the actual vertices the GLU/GLUT primitives
-// emit, at the same subdivisions the shape functions use, transformed by
-// the shapes' own matrix stacks (replayed under an identity modelview
-// and read back, so the transform arithmetic is GL's, not a hand copy).
-// The convex hull of a mesh's vertices contains the mesh, so a hull
-// built from these sets contains the rendered fallback piece exactly -
-// no sampling-gap argument is needed. The dense ideal-surface samples
-// remain as the validation regression in BuildFallbackSamples: the ideal
-// surface contains the tessellated mesh, and its measured deviation
-// from these hulls is reported there.
-void HullXfPush(vector<float>& s, const float m[16], float x, float y, float z) {
-    s.push_back(m[0] * x + m[4] * y + m[8] * z + m[12]);
-    s.push_back(m[1] * x + m[5] * y + m[9] * z + m[13]);
-    s.push_back(m[2] * x + m[6] * y + m[10] * z + m[14]);
-}
-void HullBeginXf() { glPushMatrix(); glLoadIdentity(); }
-void HullEndXf(float m[16]) { glGetFloatv(GL_MODELVIEW_MATRIX, m); glPopMatrix(); }
-void HullMul(const float a[16], const float b[16], float out[16]) {   // out = a * b (b applies to vertices first), column-major
-    for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) { float v = 0; for (int k = 0; k < 4; k++) v += a[k * 4 + r] * b[c * 4 + k]; out[c * 4 + r] = v; }
-}
-void HullAddGlutSphere(vector<float>& s, float r, int slices, int stacks, const float m[16]) {
-    // glutSolidSphere's vertex set is the lat/lon grid at its slices/stacks
-    for (int i = 0; i <= stacks; i++) {
-        float ph = -1.5707963f + (float)i * 3.14159265f / (float)stacks, cp = cosf(ph), sp = sinf(ph);
-        for (int k = 0; k < slices; k++) {
-            float a = (float)k * 6.2831853f / (float)slices;
-            HullXfPush(s, m, r * cp * cosf(a), r * sp, r * cp * sinf(a));
-        }
-    }
-}
-void HullAddGlutCone(vector<float>& s, float baseR, float h, int slices, int stacks, const float m[16]) {
-// glutSolidCone is oriented along local +Z (GLUT spec): the base ring
-// lies in the XY plane at z = 0 and the apex is at z = h. Rings at each
-// stack level (radius shrinking linearly to the apex) at its slices
-// angles, plus the base fan centre. This helper must model +Z: the
-// bishop-tip and knight-ear hulls are built from it, and the rendered
-// cones run along +Z.
-    for (int i = 0; i <= stacks; i++) {
-        float t = (float)i / (float)stacks, rr = baseR * (1.0f - t), zz = h * t;
-        for (int k = 0; k < slices; k++) {
-            float a = (float)k * 6.2831853f / (float)slices;
-            HullXfPush(s, m, rr * cosf(a), rr * sinf(a), zz);
-        }
-    }
-    HullXfPush(s, m, 0, 0, 0);
-}
-void HullAddCubeVerts(vector<float>& s, const float m[16]) {   // glutSolidCube(1.0): the 8 corners
-    for (int i = 0; i < 8; i++) HullXfPush(s, m, (i & 1) ? 0.5f : -0.5f, (i & 2) ? 0.5f : -0.5f, (i & 4) ? 0.5f : -0.5f);
-}
-void HullAddLatheVerts(vector<float>& s, const float prof[][2], int n) {
-    // Lathe() emits gluCylinder(gQuad, r1, r2, h, 36, 1) per segment: the
-    // vertices are the profile rings at exactly 36 angles (identity xf)
-    for (int i = 0; i < n; i++)
-        for (int k = 0; k < 36; k++) {
-            float a = (float)k * 6.2831853f / 36.0f;
-            s.push_back(prof[i][0] * cosf(a)); s.push_back(prof[i][1]); s.push_back(prof[i][0] * sinf(a));
-        }
-}
 } // namespace
 
-//the furniture recording entry points live at global scope (declared
-// in Staunton.h) - scenes.cpp arms nothing itself, but PlaceRoomModel calls
-// MarkersRecordFurniture and main.cpp sets gFurnArm; the record store above
-// (gFurnRecs) stays file-local to this translation unit.
-bool gFurnArm = false;
-void MarkersRecordFurniture(const RoomModel& m) {
-    if (m.hullPts.empty()) return;
-    FurnRec r;
-    r.pts = &m.hullPts;
-    glGetFloatv(GL_MODELVIEW_MATRIX, r.mv);
-    gFurnRecs.push_back(r);
-}
 
-// Support-point hull set for one OBJ: for each of 160 Fibonacci-sphere
-// directions, the vertex farthest along it (a true hull vertex). The
-// convex hull of the support set inscribes the true hull with a
-// sub-percent radial gap - far inside the 3 px protection margin.
-vector<float> gHullFull[3][7]; //every unique vertex position of each tier model, kept for the hull-conservatism validation (STAUNTON_HULL_VALIDATE)
-static bool BuildHullFromCorners(const vector<ObjCorner>& corners, vector<float>& out, vector<float>* fullOut) {
-    out.clear();
-    if (corners.empty()) return false;
-    if (fullOut) {  // the complete vertex set (deduplicated), for the validation diagnostic only
-        vector<array<float, 3>> vp;
-        vp.reserve(corners.size());
-        for (size_t j = 0; j < corners.size(); j++) vp.push_back({corners[j].px, corners[j].py, corners[j].pz});
-        sort(vp.begin(), vp.end());
-        vp.erase(unique(vp.begin(), vp.end()), vp.end());
-        fullOut->clear();
-        for (size_t j = 0; j < vp.size(); j++) { fullOut->push_back(vp[j][0]); fullOut->push_back(vp[j][1]); fullOut->push_back(vp[j][2]); }
-    }
-    const int ND = 160;
-    vector<char> used(corners.size(), 0);
-    vector<int> keep;
-    for (int i = 0; i < ND; i++) {
-        float dy = 1.0f - (i / (float)(ND - 1)) * 2.0f;
-        float rad = sqrtf(fmaxf(0.0f, 1.0f - dy * dy));
-        float th = i * 2.399963f;
-        float dx = cosf(th) * rad, dz = sinf(th) * rad;
-        float best = -1e30f; int bi = -1;
-        for (size_t j = 0; j < corners.size(); j++) {
-            float d = corners[j].px * dx + corners[j].py * dy + corners[j].pz * dz;
-            if (d > best) { best = d; bi = (int)j; }
-        }
-        if (bi >= 0 && !used[bi]) { used[bi] = 1; keep.push_back(bi); }
-    }
-    for (size_t i = 0; i < keep.size(); i++) {
-        out.push_back(corners[keep[i]].px); out.push_back(corners[keep[i]].py); out.push_back(corners[keep[i]].pz);
-    }
-    return !out.empty();
-}
-
-bool LoadObjHull(const char* path, vector<float>& out, vector<float>* fullOut) {
-    out.clear();
-    vector<ObjCorner> corners;
-    if (!LoadObjCache(path, corners)) {
-        if (!ParseObjFast(path, corners)) return false;
-        SaveObjCache(path, corners);
-    }
-    return BuildHullFromCorners(corners, out, fullOut);
-}
-
-bool LoadObjListAndHull(const char* path, GLuint list, vector<float>& hullOut, vector<float>* fullOut) {
+bool LoadObjList(const char* path, GLuint list) {
+    // the hull-free model load (9 Dec 2026): this function used to also
+    // extract the pieces' hull point sets for the old marker pass
+    // (LoadObjListAndHull / BuildHullFromCorners / LoadObjHull, all
+    // removed with it) - the depth-tested marker pass needs no
+    // outlines, and nothing else read the sets. Parse, cache and
+    // list-compile are unchanged, as are the failure returns.
     vector<ObjCorner> corners;
     if (!LoadObjCache(path, corners)) {
         if (!ParseObjFast(path, corners)) return false;
         SaveObjCache(path, corners);
     }
     CompileCornersAsList(corners, list);
-    BuildHullFromCorners(corners, hullOut, fullOut);
     return true;
 }
 
@@ -1249,88 +1124,6 @@ bool LoadObjListAndHull(const char* path, GLuint list, vector<float>& hullOut, v
 // functions' own calls; the profiles are the shared *_PROF constants.
 // If a shape function changes, its block here must change with it - the
 // dense-sample validation (BuildFallbackSamples) is the measured guard.
-void BuildFallbackHulls() {
-    float m[16], loc[16], g[16], mm[16];
-    {   // PAWN: lathe + glutSolidSphere(0.16, 28, 20) at (0, 0.505, 0)
-        vector<float>& s = gHullFallback[PAWN][0];
-        HullAddLatheVerts(s, PAWN_PROF, 12);
-        HullBeginXf(); glTranslatef(0, 0.505f, 0); HullEndXf(m);
-        HullAddGlutSphere(s, 0.16f, 28, 20, m);
-        gHullFallback[PAWN][1] = s;
-    }
-    {   // ROOK: lathe + 4x glutSolidCube scaled (0.12, 0.10, 0.12) at (+-0.155, 0.65, +-0.155)
-        vector<float>& s = gHullFallback[ROOK][0];
-        HullAddLatheVerts(s, ROOK_PROF, 13);
-        for (int i = 0; i < 4; i++) {
-            float sx = (i % 2 == 0) ? -0.155f : 0.155f, sz = (i < 2) ? -0.155f : 0.155f;
-            HullBeginXf(); glTranslatef(sx, 0.65f, sz); glScalef(0.12f, 0.10f, 0.12f); HullEndXf(m);
-            HullAddCubeVerts(s, m);
-        }
-        gHullFallback[ROOK][1] = s;
-    }
-    for (int w = 0; w < 2; w++) {   // KNIGHT (colour-specific head group)
-        bool white = (w == 1);
-        vector<float>& s = gHullFallback[KNIGHT][w];
-        HullAddLatheVerts(s, KNIGHT_PROF, 10);
-        HullBeginXf(); glTranslatef(0, 0.30f, 0); if (white) glRotatef(180.0f, 0, 1, 0); glScalef(0.9f, 0.9f, 0.9f); HullEndXf(g);
-        for (int i = 0; i < 8; i++) {   // KnightHead outline, extruded +-0.105 in x
-            HullXfPush(s, g, 0.105f, KNIGHT_HEAD_PROF[i][1], KNIGHT_HEAD_PROF[i][0]);
-            HullXfPush(s, g, -0.105f, KNIGHT_HEAD_PROF[i][1], KNIGHT_HEAD_PROF[i][0]);
-        }
-        HullBeginXf(); glTranslatef(0, 0.10f, 0.16f); glScalef(0.075f, 0.065f, 0.13f); HullEndXf(loc); HullMul(g, loc, mm);
-        HullAddGlutSphere(s, 1.0f, 16, 12, mm);          // muzzle
-        HullBeginXf(); glTranslatef(-0.045f, 0.46f, -0.10f); glRotatef(-15.0f, 1, 0, 0); HullEndXf(loc); HullMul(g, loc, mm);
-        HullAddGlutCone(s, 0.032f, 0.10f, 10, 3, mm);    // ear L
-        HullBeginXf(); glTranslatef(0.045f, 0.46f, -0.10f); glRotatef(-15.0f, 1, 0, 0); HullEndXf(loc); HullMul(g, loc, mm);
-        HullAddGlutCone(s, 0.032f, 0.10f, 10, 3, mm);    // ear R
-        HullBeginXf(); glTranslatef(-0.108f, 0.36f, 0.04f); HullEndXf(loc); HullMul(g, loc, mm);
-        HullAddGlutSphere(s, 0.018f, 10, 8, mm);         // eye L
-        HullBeginXf(); glTranslatef(0.108f, 0.36f, 0.04f); HullEndXf(loc); HullMul(g, loc, mm);
-        HullAddGlutSphere(s, 0.018f, 10, 8, mm);         // eye R
-    }
-    for (int w = 0; w < 2; w++) {   // BISHOP (mitre cube on the colour's side)
-        float dir = (w == 1) ? -1.0f : 1.0f;
-        vector<float>& s = gHullFallback[BISHOP][w];
-        HullAddLatheVerts(s, BISHOP_PROF, 14);
-        HullBeginXf(); glTranslatef(0, 0.585f, 0); glScalef(0.88f, 1.32f, 0.88f); HullEndXf(m);
-        HullAddGlutSphere(s, 0.15f, 28, 20, m);          // bulb
-        HullBeginXf(); glTranslatef(0, 0.585f, dir * 0.082f); glRotatef(-32.0f, 0, 0, 1); glScalef(0.26f, 0.05f, 0.12f); HullEndXf(m);
-        HullAddCubeVerts(s, m);                          // mitre cut, exact rotated cube
-        HullBeginXf(); glTranslatef(0, 0.775f, 0); HullEndXf(m);
-        HullAddGlutCone(s, 0.045f, 0.07f, 14, 3, m);     // tip
-        HullBeginXf(); glTranslatef(0, 0.855f, 0); HullEndXf(m);
-        HullAddGlutSphere(s, 0.038f, 14, 10, m);         // tip ball
-    }
-    {   // QUEEN: lathe + 8x glutSolidSphere(0.035, 10, 8) crown balls + glutSolidSphere(0.058, 14, 10)
-        vector<float>& s = gHullFallback[QUEEN][0];
-        HullAddLatheVerts(s, QUEEN_PROF, 16);
-        for (int i = 0; i < 8; i++) {
-            float a = i * 45.0f * 3.14159f / 180.0f;
-            HullBeginXf(); glTranslatef(0.185f * cosf(a), 0.815f, 0.185f * sinf(a)); HullEndXf(m);
-            HullAddGlutSphere(s, 0.035f, 10, 8, m);
-        }
-        HullBeginXf(); glTranslatef(0, 0.845f, 0); HullEndXf(m);
-        HullAddGlutSphere(s, 0.058f, 14, 10, m);
-        gHullFallback[QUEEN][1] = s;
-    }
-    {   // KING: lathe + cross cubes scaled (0.075, 0.25, 0.075) and (0.20, 0.075, 0.075)
-        vector<float>& s = gHullFallback[KING][0];
-        HullAddLatheVerts(s, KING_PROF, 16);
-        HullBeginXf(); glTranslatef(0, 0.925f, 0); glScalef(0.075f, 0.25f, 0.075f); HullEndXf(m);
-        HullAddCubeVerts(s, m);
-        HullBeginXf(); glTranslatef(0, 0.955f, 0); glScalef(0.20f, 0.075f, 0.075f); HullEndXf(m);
-        HullAddCubeVerts(s, m);
-        gHullFallback[KING][1] = s;
-    }
-}
-
-void MarkersRecordInstance(int code, int geoKind) {
-    PieceRec r;
-    r.code = code; r.geo = geoKind;
-    glGetFloatv(GL_MODELVIEW_MATRIX, r.mv);
-    gRecs.push_back(r);
-}
-
 void MarkersCaptureWorld() {
     float mv[16], pj[16];
     glGetFloatv(GL_MODELVIEW_MATRIX, mv);
@@ -1340,8 +1133,6 @@ void MarkersCaptureWorld() {
     for (int i = 0; i < 16; i++) { gCapMV[i] = mv[i]; gCapProj[i] = pj[i]; }
     for (int i = 0; i < 4; i++) gCapVP[i] = vp[i];
     gCapValid = true;
-    gRecs.clear(); // a record whose pass never ran dies with its frame
-    gFurnRecs.clear(); //same rule for the furniture records
 }
 
 bool MarkersGetCapturedMatrices(GLdouble mv[16], GLdouble proj[16], GLint vp[4]) {
@@ -1352,9 +1143,9 @@ bool MarkersGetCapturedMatrices(GLdouble mv[16], GLdouble proj[16], GLint vp[4])
 }
 
 double MarkersPassAvgUs() { return gMarkerUsFrames > 0 ? gMarkerUsTotal / (double)gMarkerUsFrames : 0.0; }
-void MarkersPhaseAvgs(double& hullUs, double& emitUs, double& primsTested, double& primsEmitted) {
-    hullUs = gMarkerUsFrames > 0 ? gHullUsTotal / (double)gMarkerUsFrames : 0.0;
-    emitUs = gMarkerUsFrames > 0 ? gDrawUsTotal / (double)gMarkerUsFrames : 0.0; // the draw call itself; generation+SAT = total - hull - draw
+void MarkersPhaseAvgs(double& genUs, double& drawUs, double& primsTested, double& primsEmitted) {
+    genUs = gMarkerUsFrames > 0 ? (gEmitUsTotal - gDrawUsTotal) / (double)gMarkerUsFrames : 0.0; // generation + state setup/restore
+    drawUs = gMarkerUsFrames > 0 ? gDrawUsTotal / (double)gMarkerUsFrames : 0.0; // the draw call itself
     primsTested = gMarkerUsFrames > 0 ? (double)gPrimsTested / (double)gMarkerUsFrames : 0.0;
     primsEmitted = gMarkerUsFrames > 0 ? (double)gPrimsEmitted / (double)gMarkerUsFrames : 0.0;
 }
@@ -1369,92 +1160,7 @@ void MarkersDumpPlan(const char* path) {
     fclose(f);
 }
 
-void MarkersDumpHulls(const char* path) {
-    FILE* f = fopen(path, "wb");
-    if (!f) return;
-    fprintf(f, "# protected hulls, image coords (x right, y DOWN), one per line: n x1 y1 x2 y2 ...\n");
-    for (size_t i = 0; i < gLastHulls.size(); i++) {
-        fprintf(f, "%d", (int)gLastHulls[i].size());
-        for (size_t j = 0; j < gLastHulls[i].size(); j++)
-            fprintf(f, " %.2f %.2f", (double)gLastHulls[i][j].first, (double)(winH - gLastHulls[i][j].second));
-        fprintf(f, "\n");
-    }
-    fclose(f);
-}
-
 namespace {
-// ---- 2D geometry: hulls, inflation, SAT ----
-float Cross2(const pair<float, float>& o, const pair<float, float>& a, const pair<float, float>& b) {
-    return (a.first - o.first) * (b.second - o.second) - (a.second - o.second) * (b.first - o.first);
-}
-vector<pair<float, float>> ConvexHull2D(vector<pair<float, float>> pts) {
-    sort(pts.begin(), pts.end());
-    pts.erase(unique(pts.begin(), pts.end()), pts.end());
-    if (pts.size() < 3) return pts;
-    vector<pair<float, float>> lo, hi;
-    for (size_t i = 0; i < pts.size(); i++) {
-        while (lo.size() >= 2 && Cross2(lo[lo.size() - 2], lo.back(), pts[i]) <= 0) lo.pop_back();
-        lo.push_back(pts[i]);
-    }
-    for (int i = (int)pts.size() - 1; i >= 0; i--) {
-        while (hi.size() >= 2 && Cross2(hi[hi.size() - 2], hi.back(), pts[i]) <= 0) hi.pop_back();
-        hi.push_back(pts[i]);
-    }
-    lo.pop_back(); hi.pop_back();
-    lo.insert(lo.end(), hi.begin(), hi.end());
-    return lo; // CCW in y-up space
-}
-vector<pair<float, float>> InflateHull(const vector<pair<float, float>>& h, float d) {
-    int n = (int)h.size();
-    if (n < 3) { // degenerate projection: protect a small box around whatever there is
-        float mnx = 1e30f, mny = 1e30f, mxx = -1e30f, mxy = -1e30f;
-        for (int i = 0; i < n; i++) {
-            mnx = fminf(mnx, h[i].first); mxx = fmaxf(mxx, h[i].first);
-            mny = fminf(mny, h[i].second); mxy = fmaxf(mxy, h[i].second);
-        }
-        if (n == 0) { mnx = mny = 0; mxx = mxy = 0; }
-        vector<pair<float, float>> box;
-        box.push_back(make_pair(mnx - d, mny - d)); box.push_back(make_pair(mxx + d, mny - d));
-        box.push_back(make_pair(mxx + d, mxy + d)); box.push_back(make_pair(mnx - d, mxy + d));
-        return box;
-    }
-    vector<pair<float, float>> out;
-    for (int i = 0; i < n; i++) {
-        pair<float, float> p0 = h[(i + n - 1) % n], p1 = h[i], p2 = h[(i + 1) % n];
-        // offset lines of edges (p0->p1) and (p1->p2): outward normal for a CCW polygon is (ey, -ex)
-        float e1x = p1.first - p0.first, e1y = p1.second - p0.second;
-        float e2x = p2.first - p1.first, e2y = p2.second - p1.second;
-        float l1 = sqrtf(e1x * e1x + e1y * e1y), l2 = sqrtf(e2x * e2x + e2y * e2y);
-        if (l1 < 1e-9f || l2 < 1e-9f) { out.push_back(p1); continue; }
-        float n1x = e1y / l1, n1y = -e1x / l1, n2x = e2y / l2, n2y = -e2x / l2;
-        float c1 = n1x * p0.first + n1y * p0.second + d;
-        float c2 = n2x * p1.first + n2y * p1.second + d;
-        float det = n1x * n2y - n1y * n2x;
-        if (fabsf(det) < 1e-9f) { out.push_back(make_pair(p1.first + (n1x + n2x) * 0.5f * d, p1.second + (n1y + n2y) * 0.5f * d)); continue; }
-        out.push_back(make_pair((c1 * n2y - c2 * n1y) / det, (n1x * c2 - n2x * c1) / det));
-    }
-    return out;
-}
-struct Hull2D { vector<pair<float, float>> p; float mnx, mny, mxx, mxy; };
-bool SatIntersect(const float q[][2], int nq, const vector<pair<float, float>>& h) {
-    int nh = (int)h.size();
-    for (int pass = 0; pass < 2; pass++) {
-        int n = (pass == 0) ? nq : nh;
-        for (int i = 0; i < n; i++) {
-            float ax, ay, bx, by;
-            if (pass == 0) { ax = q[i][0]; ay = q[i][1]; bx = q[(i + 1) % nq][0]; by = q[(i + 1) % nq][1]; }
-            else { ax = h[i].first; ay = h[i].second; bx = h[(i + 1) % nh].first; by = h[(i + 1) % nh].second; }
-            float nx = -(by - ay), ny = (bx - ax);
-            if (nx == 0.0f && ny == 0.0f) continue;
-            float qmn = 1e30f, qmx = -1e30f, hmn = 1e30f, hmx = -1e30f;
-            for (int j = 0; j < nq; j++) { float dd = q[j][0] * nx + q[j][1] * ny; if (dd < qmn) qmn = dd; if (dd > qmx) qmx = dd; }
-            for (int j = 0; j < nh; j++) { float dd = h[j].first * nx + h[j].second * ny; if (dd < hmn) hmn = dd; if (dd > hmx) hmx = dd; }
-            if (qmx < hmn || hmx < qmn) return false; // a separating axis exists
-        }
-    }
-    return true; // touching counts as intersecting: the primitive is dropped
-}
-
 // ---- projection: world/object point -> display pixels ----
 // The combined matrix (projection x modelview) is built ONCE per frame
 // (and once per recorded instance); projecting is then a single
@@ -1469,30 +1175,6 @@ void MatMulD(const GLdouble* a, const GLdouble* b, GLdouble* out) { // out = a *
             out[c * 4 + r] = s;
         }
 }
-bool MatInvD(const GLdouble* m, GLdouble* out) { // general 4x4 inverse (cofactor), column-major - for the furniture board-space transform
-    double inv[16];
-    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
-    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
-    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
-    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
-    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
-    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
-    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
-    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
-    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
-    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
-    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
-    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
-    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
-    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
-    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
-    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
-    double det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
-    if (det == 0.0) return false;
-    det = 1.0 / det;
-    for (int i = 0; i < 16; i++) out[i] = inv[i] * det;
-    return true;
-}
 bool ProjectPt(double ox, double oy, double oz, const GLdouble* comb, float& sx, float& sy) {
     double cx = comb[0] * ox + comb[4] * oy + comb[8] * oz + comb[12];
     double cy = comb[1] * ox + comb[5] * oy + comb[9] * oz + comb[13];
@@ -1506,58 +1188,120 @@ bool ProjectPt(double ox, double oy, double oz, const GLdouble* comb, float& sx,
 }
 
 // ---- primitive emission with complete-primitive clipping ----
-struct MVert { float x, y, a; };
+struct MVert { float x, y, z, a; };
 // Surviving primitives are BATCHED into one triangle list and drawn
 // with a single glDrawArrays: per-primitive glBegin/glEnd measured
 // ~26 us each under software GL (hundreds of prims = milliseconds per
 // frame), while the SAT work itself is tens of microseconds.
-vector<float> gBatchPos, gBatchCol; // x,y per vertex; r,g,b,a per vertex
-void EmitPrim(const MVert* v, int nv, float r, float g, float b, const vector<Hull2D>& hulls) {
+vector<float> gBatchPos, gBatchCol; // x,y,z per vertex (world space); r,g,b,a per vertex
+void EmitPrim(const MVert* v, int nv, float r, float g, float b) {
     gPrimsTested++;
-    float q[4][2];
-    float mnx = 1e30f, mny = 1e30f, mxx = -1e30f, mxy = -1e30f;
-    for (int i = 0; i < nv; i++) {
-        q[i][0] = v[i].x; q[i][1] = v[i].y;
-        mnx = fminf(mnx, v[i].x); mxx = fmaxf(mxx, v[i].x);
-        mny = fminf(mny, v[i].y); mxy = fmaxf(mxy, v[i].y);
-    }
-    for (size_t i = 0; i < hulls.size(); i++) {
-        const Hull2D& h = hulls[i];
-        if (mxx < h.mnx || h.mxx < mnx || mxy < h.mny || h.mxy < mny) continue; // broad phase
-        if (SatIntersect(q, nv, h.p)) return; // intersects a protected hull at all: dropped whole
-    }
     gPrimsEmitted++;
     static const int TRI[6] = {0, 1, 2, 0, 2, 3}; // a quad becomes two triangles; a fan triangle uses the first three
     int n = (nv == 3) ? 3 : 6;
     for (int i = 0; i < n; i++) {
         const MVert& mv = v[TRI[i]];
-        gBatchPos.push_back(mv.x); gBatchPos.push_back(mv.y);
+        gBatchPos.push_back(mv.x); gBatchPos.push_back(mv.y); gBatchPos.push_back(mv.z);
         gBatchCol.push_back(r); gBatchCol.push_back(g); gBatchCol.push_back(b); gBatchCol.push_back(mv.a);
     }
 }
+// glBindBuffer is GL 1.5 - beyond the owner's GL 1.1 headers - so it
+// is resolved once through the same GetProc route rich.cpp uses, and
+// the two buffer tokens carry #ifndef guards. Whether buffer objects
+// exist at all is a property of the CONTEXT, not of the loader: a
+// non-null GetProc result does not establish support (Khronos' loading
+// guidance is explicit on this), so FlushMarkerBatch asks
+// MarkerBufferObjectsSupported() first - core GL 1.5 or
+// GL_ARB_vertex_buffer_object - and only then touches the binding.
+#ifndef GL_ARRAY_BUFFER
+#define GL_ARRAY_BUFFER 0x8892
+#endif
+#ifndef GL_ARRAY_BUFFER_BINDING
+#define GL_ARRAY_BUFFER_BINDING 0x8894
+#endif
+typedef void (APIENTRY *PFNMarkerBindBuffer)(GLenum, GLuint);
+static bool MarkerBufferObjectsSupported() {
+    static int supported = -1; // the game renders into one context; cache the answer
+    if (supported >= 0) return supported == 1;
+    supported = 0;
+    const char* ver = (const char*)glGetString(GL_VERSION);
+    if (ver) {
+        int maj = 0, min = 0;
+        if (sscanf(ver, "%d.%d", &maj, &min) == 2 && (maj > 1 || (maj == 1 && min >= 5))) supported = 1;
+    }
+    if (!supported) {
+        const char* ext = (const char*)glGetString(GL_EXTENSIONS);
+        if (ext) {
+            const char* hit = strstr(ext, "GL_ARB_vertex_buffer_object");
+            // token-boundary check: the name must stand alone in the list
+            if (hit && (hit == ext || hit[-1] == ' ') && (hit[sizeof("GL_ARB_vertex_buffer_object") - 1] == ' ' || hit[sizeof("GL_ARB_vertex_buffer_object") - 1] == '\0')) supported = 1;
+        }
+    }
+    return supported == 1;
+}
+static PFNMarkerBindBuffer MarkerBindBuffer() {
+    static PFNMarkerBindBuffer fn = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+#ifdef _WIN32
+        void* p = (void*)wglGetProcAddress("glBindBuffer");
+        if (p == (void*)1 || p == (void*)2 || p == (void*)3 || p == (void*)-1) p = nullptr;
+#else
+        void* p = (void*)glXGetProcAddress((const GLubyte*)"glBindBuffer");
+#endif
+        fn = (PFNMarkerBindBuffer)p;
+    }
+    return fn;
+}
 void FlushMarkerBatch() {
     if (gBatchPos.empty()) return;
+// The pointers below are client-memory addresses; with an array
+// buffer bound they would be read as byte offsets into it instead.
+// Nothing in the game binds one today (models are display lists, the
+// Rich path draws through shaders and FBOs), but the batch does not
+// rely on that - and it does not touch the binding blindly either:
+//   - capability comes first (MarkerBufferObjectsSupported: core 1.5
+//     or GL_ARB_vertex_buffer_object). On a context without buffer
+//     objects the binding token does not exist, nothing can be bound,
+//     and the pointers are addresses by construction - no query.
+//   - on a capable context the incoming binding is saved, zero is
+//     bound for the draw, and the binding is restored afterwards.
+//   - if the context is capable but the entry point cannot be
+//     resolved, the batch is SKIPPED: drawing anyway would risk the
+//     driver reading the pointers as offsets into a bound buffer.
+// The capability check and the skip sit BEFORE the client-attrib
+// push below, so the skip path can never strand a pushed entry on
+// the client attribute stack (round-4 review catch: the skip used
+// to return after the push, leaking one entry per skipped frame).
+    const bool bufSupported = MarkerBufferObjectsSupported();
+    PFNMarkerBindBuffer bindBuffer = bufSupported ? MarkerBindBuffer() : nullptr;
+    if (bufSupported && !bindBuffer) { gBatchPos.clear(); gBatchCol.clear(); return; }
 // Client vertex-array state (enables AND pointer definitions) is not
 // covered by glPushAttrib; GL 1.1's glPushClientAttrib saves and
 // restores it as a block, so no stale client-array state can escape
 // into the HUD/UI drawing that follows the pass.
     glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+    GLint arrayBufferWas = 0;
+    if (bufSupported) {
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &arrayBufferWas);
+        if (arrayBufferWas != 0) bindBuffer(GL_ARRAY_BUFFER, 0);
+    }
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_COLOR_ARRAY);
-    glVertexPointer(2, GL_FLOAT, 0, gBatchPos.data());
+    glVertexPointer(3, GL_FLOAT, 0, gBatchPos.data());
     glColorPointer(4, GL_FLOAT, 0, gBatchCol.data());
-    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(gBatchPos.size() / 2));
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(gBatchPos.size() / 3));
+    if (bufSupported && arrayBufferWas != 0) bindBuffer(GL_ARRAY_BUFFER, (GLuint)arrayBufferWas);
     glPopClientAttrib();
     gBatchPos.clear(); gBatchCol.clear();
 }
 GLdouble gCapComb[16]; // projection x base modelview for this frame, built once by the pass
 bool RingPt(float cx, float cz, float my, float rad, float ang, MVert& out, float alpha) {
-    float sx, sy;
-    if (!ProjectPt(cx + rad * cosf(ang), my, cz + rad * sinf(ang), gCapComb, sx, sy)) return false;
-    out.x = sx; out.y = sy; out.a = alpha;
-    return true;
+    out.x = cx + rad * cosf(ang); out.y = my; out.z = cz + rad * sinf(ang); out.a = alpha;
+    return true; // world space: the GPU clips against the frustum and the depth buffer decides occlusion - no CPU projection, no behind-camera rejection
 }
-void DrawAnnulusM(float cx, float cz, float my, float rIn, float rOut, float r, float g, float b, float alpha, const vector<Hull2D>& hulls) {
+void DrawAnnulusM(float cx, float cz, float my, float rIn, float rOut, float r, float g, float b, float alpha) {
     const int SEG = 128; // annuli are 3 bands x 128 segments
     const float BW[3] = {0.45f, 1.0f, 0.45f}; // band weights; the middle band is the peak (measurement region)
     for (int band = 0; band < 3; band++) {
@@ -1571,11 +1315,11 @@ void DrawAnnulusM(float cx, float cz, float my, float rIn, float rOut, float r, 
             if (!RingPt(cx, cz, my, ra, t1, v[1], a)) continue;
             if (!RingPt(cx, cz, my, rb, t1, v[2], a)) continue;
             if (!RingPt(cx, cz, my, rb, t0, v[3], a)) continue;
-            EmitPrim(v, 4, r, g, b, hulls);
+            EmitPrim(v, 4, r, g, b);
         }
     }
 }
-void DrawDiscM(float cx, float cz, float my, float rad, float r, float g, float b, float alpha, const float prof[4], const vector<Hull2D>& hulls) {
+void DrawDiscM(float cx, float cz, float my, float rad, float r, float g, float b, float alpha, const float prof[4]) {
     const int SEG = 48;
     const float F[4] = {0.0f, 0.5f, 0.78f, 1.0f};
     MVert c;
@@ -1586,7 +1330,7 @@ void DrawDiscM(float cx, float cz, float my, float rad, float r, float g, float 
         if (!RingPt(cx, cz, my, rad * F[1], t0, p1, alpha * prof[1])) continue;
         if (!RingPt(cx, cz, my, rad * F[1], t1, p2, alpha * prof[1])) continue;
         MVert tri[3] = {c, p1, p2};
-        EmitPrim(tri, 3, r, g, b, hulls);
+        EmitPrim(tri, 3, r, g, b);
     }
     for (int band = 1; band < 3; band++) {
         for (int i = 0; i < SEG; i++) {
@@ -1596,7 +1340,7 @@ void DrawDiscM(float cx, float cz, float my, float rad, float r, float g, float 
             if (!RingPt(cx, cz, my, rad * F[band], t1, v[1], alpha * prof[band])) continue;
             if (!RingPt(cx, cz, my, rad * F[band + 1], t1, v[2], alpha * prof[band + 1])) continue;
             if (!RingPt(cx, cz, my, rad * F[band + 1], t0, v[3], alpha * prof[band + 1])) continue;
-            EmitPrim(v, 4, r, g, b, hulls);
+            EmitPrim(v, 4, r, g, b);
         }
     }
 }
@@ -1626,285 +1370,9 @@ static double PassNowUs() {
 #endif
 }
 
-// ---- hull-conservatism validation ----
-// The A/B gate proves markers never paint inside the CALCULATED hulls;
-// it cannot prove the calculated hulls contain the whole rendered piece,
-// because the hulls are built from 160 support points (models) or sparse
-// primitive samples (fallback) - both inscribed approximations. This
-// diagnostic projects the COMPLETE geometry - every unique OBJ vertex
-// for models, dense surface samples for the fallback primitives - through
-// each recorded instance's own transform and tests every projected point
-// for containment in the 3 px-inflated hull the pass actually used.
-// Armed by STAUNTON_HULL_VALIDATE=1; runs once, on a settled frame.
-vector<float> gFallbackSamples[7][2];
-bool gFallbackSamplesReady = false;
-// the knight head group transform from KnightShape: translate(0,0.30,0) * rotY(white?180:0) * scale(0.9) - used by the dense sampler below
-void HullKnightXf(vector<float>& s, float x, float y, float z, bool white) {
-    float px = x * 0.9f, pz = z * 0.9f;
-    if (white) { px = -px; pz = -pz; }
-    s.push_back(px); s.push_back(y * 0.9f + 0.30f); s.push_back(pz);
-}
-void HullKnightHeadPart(vector<float>& s, const vector<float>& local, bool white) {
-    for (size_t i = 0; i + 2 < local.size(); i += 3) HullKnightXf(s, local[i], local[i + 1], local[i + 2], white);
-}
-void DenseConeSurf(vector<float>& s, float bx, float by, float bz, float dx, float dy, float dz, float baseR, float h) {
-    // dense samples of a cone's slant surface + base disc (axis d is unit):
-    // rings at 8 heights x 64 angles, built on a basis perpendicular to d
-    float ux = 1, uy = 0, uz = 0;
-    if (fabsf(dx) > 0.9f) { ux = 0; uy = 1; }
-    float vx = dy * uz - dz * uy, vy = dz * ux - dx * uz, vz = dx * uy - dy * ux;
-    float vl = sqrtf(vx * vx + vy * vy + vz * vz); vx /= vl; vy /= vl; vz /= vl;
-    float wx = dy * vz - dz * vy, wy = dz * vx - dx * vz, wz = dx * vy - dy * vx;
-    for (int i = 0; i <= 8; i++) {
-        float t = (float)i / 8.0f, rr = baseR * (1.0f - t);
-        float cx = bx + dx * h * t, cy = by + dy * h * t, cz = bz + dz * h * t;
-        for (int k = 0; k < 64; k++) {
-            float a = (float)k * 6.2831853f / 64.0f, ca = cosf(a), sa = sinf(a);
-            s.push_back(cx + rr * (ca * vx + sa * wx)); s.push_back(cy + rr * (ca * vy + sa * wy)); s.push_back(cz + rr * (ca * vz + sa * wz));
-        }
-    }
-    for (int k = 0; k < 32; k++) {   // base disc interior points, in the plane perpendicular to the axis (built on the same v/w basis as the rings - laying the disc in the XZ plane is only correct for a +Y cone)
-        float a = (float)k * 6.2831853f / 32.0f, ca = cosf(a), sa = sinf(a);
-        s.push_back(bx + baseR * 0.5f * (ca * vx + sa * wx)); s.push_back(by + baseR * 0.5f * (ca * vy + sa * wy)); s.push_back(bz + baseR * 0.5f * (ca * vz + sa * wz));
-    }
-    s.push_back(bx); s.push_back(by); s.push_back(bz);
-}
-void DenseLathe(vector<float>& s, const float prof[][2], int n) {
-    for (int i = 0; i < n; i++) {
-        int subs = (i + 1 < n) ? 4 : 1;
-        for (int sub = 0; sub < subs; sub++) {
-            float r = prof[i][0], y = prof[i][1];
-            if (i + 1 < n) { float t = sub / 4.0f; r += (prof[i + 1][0] - prof[i][0]) * t; y += (prof[i + 1][1] - prof[i][1]) * t; }
-            for (int k = 0; k < 128; k++) { float a = (float)k * 6.2831853f / 128.0f; s.push_back(r * cosf(a)); s.push_back(y); s.push_back(r * sinf(a)); }
-        }
-    }
-}
-void DenseEllipsoid(vector<float>& s, float cx, float cy, float cz, float rx, float ry, float rz) {
-    for (int i = 0; i <= 24; i++) {
-        float ph = -1.5707963f + (float)i * 3.14159265f / 24.0f, cp = cosf(ph), sp2 = sinf(ph);
-        for (int k = 0; k < 48; k++) { float a = (float)k * 6.2831853f / 48.0f; s.push_back(cx + rx * cp * cosf(a)); s.push_back(cy + ry * sp2); s.push_back(cz + rz * cp * sinf(a)); }
-    }
-}
-void DenseSphereV(vector<float>& s, float cx, float cy, float cz, float r) { DenseEllipsoid(s, cx, cy, cz, r, r, r); }
-void DenseBox(vector<float>& s, float cx, float cy, float cz, float hx, float hy, float hz, float rotZdeg) {
-    float a = rotZdeg * 3.14159265f / 180.0f, ca = cosf(a), sa = sinf(a);
-    for (int f = 0; f <= 4; f++) for (int g = 0; g <= 4; g++) {   // face grids (the box is convex; grids are belt-and-braces)
-        float u = -1.0f + f * 0.5f, v = -1.0f + g * 0.5f;
-        const float P[6][3] = {{u*hx, v*hy, hz}, {u*hx, v*hy, -hz}, {u*hx, hy, v*hz}, {u*hx, -hy, v*hz}, {hx, u*hy, v*hz}, {-hx, u*hy, v*hz}};
-        for (int q = 0; q < 6; q++) s.push_back(cx + P[q][0] * ca - P[q][1] * sa), s.push_back(cy + P[q][0] * sa + P[q][1] * ca), s.push_back(cz + P[q][2]);
-    }
-}
-void BuildFallbackSamples() {   // the BuildFallbackHulls inventory as continuous ideal surfaces, densely sampled
-    {   vector<float>& s = gFallbackSamples[PAWN][0];
-        DenseLathe(s, PAWN_PROF, 12); DenseSphereV(s, 0, 0.505f, 0, 0.16f); gFallbackSamples[PAWN][1] = s; }
-    {   vector<float>& s = gFallbackSamples[ROOK][0];
-        DenseLathe(s, ROOK_PROF, 13);
-        for (int i = 0; i < 4; i++) { float sx = (i % 2 == 0) ? -0.155f : 0.155f, sz = (i < 2) ? -0.155f : 0.155f; DenseBox(s, sx, 0.75f, sz, 0.06f, 0.05f, 0.06f, 0.0f); } // v1.99.0: rook cube centre 0.65 -> 0.75, in step with RookShape (section 7.1 build note)
-        gFallbackSamples[ROOK][1] = s; }
-    for (int w = 0; w < 2; w++) {
-        bool white = (w == 1); vector<float>& s = gFallbackSamples[KNIGHT][w];
-        DenseLathe(s, KNIGHT_PROF, 10);
-        for (int e = 0; e < 8; e++) for (int sub = 0; sub <= 8; sub++) {   // head outline edges, densely, at both extrusion faces
-            float t = sub / 8.0f, hz = KNIGHT_HEAD_PROF[e][0] + (KNIGHT_HEAD_PROF[(e + 1) % 8][0] - KNIGHT_HEAD_PROF[e][0]) * t, hy = KNIGHT_HEAD_PROF[e][1] + (KNIGHT_HEAD_PROF[(e + 1) % 8][1] - KNIGHT_HEAD_PROF[e][1]) * t;
-            HullKnightXf(s, 0.105f, hy, hz, white); HullKnightXf(s, -0.105f, hy, hz, white); }
-        vector<float> tmp;
-        DenseEllipsoid(tmp, 0, 0.10f, 0.16f, 0.075f, 0.065f, 0.13f);
-        DenseConeSurf(tmp, -0.045f, 0.46f, -0.10f, 0, 0.25882f, 0.96593f, 0.032f, 0.10f);   // ears: the RENDERED cone axis - glutSolidCone runs along +Z and the shape's RotX(-15) takes +Z to (0, sin15, cos15); sampling any other axis would validate a cone the game never draws
-        DenseConeSurf(tmp, 0.045f, 0.46f, -0.10f, 0, 0.25882f, 0.96593f, 0.032f, 0.10f);
-        DenseSphereV(tmp, -0.108f, 0.36f, 0.04f, 0.018f); DenseSphereV(tmp, 0.108f, 0.36f, 0.04f, 0.018f);
-        HullKnightHeadPart(s, tmp, white); }
-    for (int w = 0; w < 2; w++) {
-        float dir = (w == 1) ? -1.0f : 1.0f; vector<float>& s = gFallbackSamples[BISHOP][w];
-        const float (*prof)[2] = BISHOP_PROF;
-        DenseLathe(s, prof, 14);
-        DenseEllipsoid(s, 0, 0.585f, 0, 0.132f, 0.198f, 0.132f);
-        DenseBox(s, 0, 0.585f, dir * 0.082f, 0.13f, 0.025f, 0.06f, -32.0f);
-        DenseConeSurf(s, 0, 0.775f, 0, 0, 0, 1, 0.045f, 0.07f); DenseSphereV(s, 0, 0.855f, 0, 0.038f); }   // tip cone axis (0,0,1): glutSolidCone is +Z and BishopShape applies no rotation
-    {   vector<float>& s = gFallbackSamples[QUEEN][0];
-        const float (*prof)[2] = QUEEN_PROF;
-        DenseLathe(s, prof, 16);
-        for (int i = 0; i < 8; i++) { float a = i * 45.0f * 3.14159f / 180.0f; DenseSphereV(s, 0.185f * cosf(a), 0.815f, 0.185f * sinf(a), 0.035f); }
-        DenseSphereV(s, 0, 0.845f, 0, 0.058f); gFallbackSamples[QUEEN][1] = s; }
-    {   vector<float>& s = gFallbackSamples[KING][0];
-        const float (*prof)[2] = KING_PROF;
-        DenseLathe(s, prof, 16);
-        DenseBox(s, 0, 0.925f, 0, 0.0375f, 0.125f, 0.0375f, 0.0f); DenseBox(s, 0, 0.955f, 0, 0.10f, 0.0375f, 0.0375f, 0.0f);
-        gFallbackSamples[KING][1] = s; }
-    gFallbackSamplesReady = true;
-}
-struct VStat { long instances = 0, points = 0, outside = 0; float maxPoke = 0; };
-VStat gVStats[4]; VStat gVTypeStats[7]; bool gValidateArmed = false, gValidateDone = false; // gVTypeStats: per piece type, for diagnosing a failing geometry kind
-// the fallback hull sets hold the shapes' exact tessellation vertices
-// (BuildFallbackHulls), so containment of the rendered mesh holds by
-// construction. The fallback validation below therefore measures the
-// hulls against the DENSE samples of the continuous ideal surfaces
-// (BuildFallbackSamples): the ideal surface contains the tessellated
-// mesh (its facets are chords inside it), and at 128-angle sampling
-// the surface-to-sample sagitta is ~0.0003 x r - under 0.05 px even
-// at 3840x2160 - so a zero-outside result against the samples plus
-// the construction identity closes the claim.
-bool ConvexContains(const vector<pair<float, float>>& p, float x, float y, float& poke) {
-    int n = (int)p.size();
-    for (int i = 0; i < n; i++) {
-        float ax = p[i].first, ay = p[i].second, bx = p[(i + 1) % n].first, by = p[(i + 1) % n].second;
-        if ((bx - ax) * (y - ay) - (by - ay) * (x - ax) < -1e-3f) {
-            float best = 1e30f;
-            for (int j = 0; j < n; j++) {
-                float ex = p[j].first, ey = p[j].second, fx = p[(j + 1) % n].first, fy = p[(j + 1) % n].second;
-                float dx = fx - ex, dy = fy - ey, L2 = dx * dx + dy * dy;
-                float t = L2 > 0 ? ((x - ex) * dx + (y - ey) * dy) / L2 : 0; t = fmaxf(0.0f, fminf(1.0f, t));
-                float qx = ex + t * dx - x, qy = ey + t * dy - y, d = sqrtf(qx * qx + qy * qy);
-                if (d < best) best = d;
-            }
-            poke = best; return false;
-        }
-    }
-    poke = 0; return true;
-}
-void ValidateSource(const PieceRec& r, const Hull2D& h, const GLdouble comb[16], const vector<float>& src, VStat& st, VStat* tst) {
-    for (size_t k = 0; k + 2 < src.size(); k += 3) {
-        float sx, sy;
-        if (!ProjectPt(src[k], src[k + 1], src[k + 2], comb, sx, sy)) continue;
-        st.points++; if (tst) tst->points++;
-        float poke; if (!ConvexContains(h.p, sx, sy, poke)) { st.outside++; if (poke > st.maxPoke) st.maxPoke = poke; if (tst) { tst->outside++; if (poke > tst->maxPoke) tst->maxPoke = poke; } }
-    }
-}
-void ValidateInstance(const PieceRec& r, const Hull2D& h, const GLdouble comb[16]) {
-    int type = abs(r.code); if (type < 1 || type > 6) return;
-    VStat& st = gVStats[r.geo]; st.instances++;
-    VStat& tst = gVTypeStats[type]; tst.instances++;
-    if (r.geo == GEO_FALLBACK) {
-        if (!gFallbackSamplesReady) BuildFallbackSamples();
-        ValidateSource(r, h, comb, gFallbackSamples[type][r.code > 0 ? 1 : 0], st, &tst); // dense ideal-surface samples vs the exact-vertex hulls (see the note above)
-    } else {
-        if (gHullFull[r.geo][type].empty()) return;
-        ValidateSource(r, h, comb, gHullFull[r.geo][type], st, &tst);
-    }
-}
-
-// -------------------- pixel-truth silhouette validation (diagnostic) --------------------
-// STAUNTON_PIXEL_VALIDATE=1: once per boot, DrawMarkersPass calls this
-// after it has consumed the frame's records and built the fallback
-// hulls, and returns immediately afterwards. Every piece type in both
-// colours is drawn ALONE under this frame's camera on a magenta clear;
-// the framebuffer is read back and every non-magenta pixel centre must
-// lie inside the piece's protected hull, built by the very
-// construction the pass ships. The point of the exercise:
-// STAUNTON_HULL_VALIDATE checks hulls against geometry samples
-// produced by the same assumptions that built the hulls, so a shared
-// wrong assumption passes silently (the cone-axis bug: hull builder
-// and sampler both modelled GLUT cones on the wrong axis, and
-// "0 outside" was vacuous). Here the measurement side is the
-// rasterizer itself; nothing about what GLUT draws is assumed on the
-// measuring side, so a hull that fails to cover the drawn piece fails
-// here. The claim is narrow: for the tested piece, colour, geometry
-// tier and captured camera, every detected non-magenta pixel centre
-// lies inside the generated hull - it does not prove every internal
-// component of a model is represented. Frame effect, stated plainly:
-// the run replaces the framebuffer, so the one presented frame is
-// the test image under the HUD - not a normal scene frame. State:
-// the function has a single exit and restores everything it changes
-// before it (settings.shadows, the clear colour, gMarkersArm, the
-// DEPTH_TEST / LIGHTING / BLEND / DITHER enables, the unit-0 texture
-// enable and binding, and both matrix stacks). It never touches the
-// viewport, the read buffer, the pixel-pack alignment (an RGBA
-// readback's rows are winW*4 bytes - always 4-divisible, so the
-// ambient alignment cannot skew it), the scissor state (the game
-// never enables scissor), or the colour / depth write masks. The
-// framebuffer contents of the hijacked frame are the one thing not
-// restored, by design.
-static bool gPixelValidateArmed = false, gPixelValidateDone = false;
-static void PixelValidateRun() {
-    const char* gn[4] = {"base", "lo", "hi", "fallback"};
-    float savedClear[4];
-    glGetFloatv(GL_COLOR_CLEAR_VALUE, savedClear);
-    int savedShadows = settings.shadows;
-    settings.shadows = 0; // DrawPieceWorld's blob shadow is not part of the piece hull; restored at the single exit below
-    bool savedArm = gMarkersArm;
-    bool enDepth = glIsEnabled(GL_DEPTH_TEST), enLight = glIsEnabled(GL_LIGHTING);
-    bool enBlend = glIsEnabled(GL_BLEND), enDither = glIsEnabled(GL_DITHER);
-    bool enTex = glIsEnabled(GL_TEXTURE_2D);
-    GLint savedTexBind = 0;
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &savedTexBind);
-    glMatrixMode(GL_PROJECTION); glPushMatrix();
-    glMatrixMode(GL_MODELVIEW); glPushMatrix();
-    vector<unsigned char> fb((size_t)winW * winH * 4);
-    long totPix = 0, totOut = 0;
-    for (int ci = 0; ci < 12; ci++) {
-        int code = (ci < 6) ? (ci + 1) : -(ci - 5);
-        int type = abs(code);
-        glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        glMatrixMode(GL_PROJECTION);
-        glLoadMatrixd(gCapProj);
-        glMatrixMode(GL_MODELVIEW);
-        glLoadMatrixd(gCapMV);
-        glEnable(GL_DEPTH_TEST);
-        glEnable(GL_LIGHTING);
-        glDisable(GL_BLEND);
-        glDisable(GL_DITHER);
-        gRecs.clear();
-        gMarkersArm = true;
-        DrawPieceAt(code, 4, 4);
-        gMarkersArm = savedArm;
-        if (gRecs.empty()) { printf("[pixelvalidate] code=%+d: NO RECORD\n", code); totOut++; continue; }
-        PieceRec rec = gRecs.back();
-        gRecs.clear();
-        glReadPixels(0, 0, winW, winH, GL_RGBA, GL_UNSIGNED_BYTE, fb.data());
-        const vector<float>* pts = nullptr;
-        if (rec.geo != GEO_FALLBACK && !gHullModel[rec.geo][type].empty()) pts = &gHullModel[rec.geo][type];
-        else if (!gHullFallback[type][code > 0 ? 1 : 0].empty()) pts = &gHullFallback[type][code > 0 ? 1 : 0];
-        if (!pts) { printf("[pixelvalidate] code=%+d: NO HULL POINTS\n", code); totOut++; continue; }
-        GLdouble mvD[16], combD[16];
-        for (int k = 0; k < 16; k++) mvD[k] = rec.mv[k];
-        MatMulD(gCapProj, mvD, combD);
-        vector<pair<float, float>> sp;
-        for (size_t k = 0; k + 2 < pts->size(); k += 3) {
-            float sx, sy;
-            if (ProjectPt((*pts)[k], (*pts)[k + 1], (*pts)[k + 2], combD, sx, sy)) sp.push_back(make_pair(sx, sy));
-        }
-        Hull2D h;
-        h.p = ConvexHull2D(InflateHull(ConvexHull2D(sp), 3.0f));
-        long pixels = 0, outside = 0; float maxPoke = 0;
-        for (int gy = 0; gy < winH; gy++) {
-            for (int gx = 0; gx < winW; gx++) {
-                const unsigned char* px = &fb[((size_t)gy * winW + gx) * 4];
-                if (px[0] == 255 && px[1] == 0 && px[2] == 255) continue; // the magenta clear itself
-                pixels++;
-                float poke;
-                if (!ConvexContains(h.p, gx + 0.5f, gy + 0.5f, poke)) { outside++; if (poke > maxPoke) maxPoke = poke; }
-            }
-        }
-        printf("[pixelvalidate] code=%+d geo=%s pixels=%ld outside=%ld maxpoke=%.3f\n", code, gn[rec.geo], pixels, outside, (double)maxPoke);
-        fflush(stdout);
-        totPix += pixels; totOut += outside;
-    }
-    settings.shadows = savedShadows;
-    gMarkersArm = savedArm;
-    glClearColor(savedClear[0], savedClear[1], savedClear[2], savedClear[3]);
-    if (enDepth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-    if (enLight) glEnable(GL_LIGHTING); else glDisable(GL_LIGHTING);
-    if (enBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-    if (enDither) glEnable(GL_DITHER); else glDisable(GL_DITHER);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)savedTexBind);
-    if (enTex) glEnable(GL_TEXTURE_2D); else glDisable(GL_TEXTURE_2D);
-    glMatrixMode(GL_PROJECTION); glPopMatrix();
-    glMatrixMode(GL_MODELVIEW); glPopMatrix();
-    printf("[pixelvalidate] DONE pixels=%ld outside=%ld %s\n", totPix, totOut, totOut == 0 ? "PASS" : "FAIL");
-    fflush(stdout);
-}
-
 void DrawMarkersPass() {
     double t0 = PassNowUs();
-    vector<PieceRec> recs;
-    recs.swap(gRecs); // consume this frame's records whatever happens next
-    vector<FurnRec> frecs;
-    frecs.swap(gFurnRecs); //the furniture placements, consumed the same way
     if (!gCapValid || gMarkersSuppress || NoMarkersEnv()) return;
-    static bool fbReady = false;
-    if (!fbReady) { BuildFallbackHulls(); fbReady = true; }
-    { static int pvInit = 0; if (!pvInit) { pvInit = 1; const char* ve = getenv("STAUNTON_PIXEL_VALIDATE"); gPixelValidateArmed = (ve && ve[0] == '1'); } }
-    if (gPixelValidateArmed && !gPixelValidateDone && glutGet(GLUT_ELAPSED_TIME) > 2000) { gPixelValidateDone = true; PixelValidateRun(); return; } // diagnostic: placed after the record swap and the fallback build, so the run's scratch records can never touch a real frame's, and the fallback sets come from the pass's own initialization - never a second path. The return drops this frame's records: the frame is the test image, not a marker frame (see PixelValidateRun).
     MatMulD(gCapProj, gCapMV, gCapComb); // this frame's combined matrix for all world-space marker points
 
 // ---- predicates: copied from the in-world marker block this pass replaces ----
@@ -1913,114 +1381,45 @@ void DrawMarkersPass() {
     bool hintActive = (hintTo >= 0 && glutGet(GLUT_ELAPSED_TIME) < hintUntilMs);
     bool hoverLive = (hoverSq >= 0 && ui == UI_GAME && !paused && !gameOver && !anim.active && !(aiEnabled && state.wt == aiPlaysWhite));
     bool movesLive = (selectedFrom >= 0 && !gameOver && !anim.active);
+    // Midnight under the HDR grade (measured, the 9 Dec §6.2 matrix): the
+    // warm grade eats cool separation and inflates warm readings, so three
+    // families carry a Midnight-Rich-only calibration - the hover ivory is
+    // cooled (Δwarmth was +28.3 against the < +15 cap; Δlum +32.2 in the
+    // round-2 matrix keeps its margin), the check red is deepened
+    // (Δred was +9.3 against > +10), and the hint cool is the deepest
+    // step of the Rich hint family below.
+    // The hint family is deepened for Rich in EVERY scene (round 4, on
+    // ChatGPT's F3 direction): on light squares the base tint read Δcool
+    // +10.2/+11.0/+7.9 in Study/Garden/Midnight Rich against the approved
+    // >= +12 floor (hint-to already carried the same family and cleared
+    // at +13.5; both directions share this one colour, so both are
+    // re-measured after the change). Classic keeps the base tint, whose
+    // light-square readings (+54.6 and up) already clear its >= +40.
+    // Every other scene/renderer uses the base colours below.
+    bool richMode = RichActive();
+    bool midRich = richMode && settings.scene == 3;
+    float hintR = midRich ? 0.12f : (richMode ? 0.28f : 0.45f), hintG = midRich ? 0.50f : (richMode ? 0.66f : 0.80f);
+    float hovR = midRich ? 0.45f : 0.93f, hovG = midRich ? 0.70f : 0.96f;
+    float chkR = midRich ? 0.96f : 0.92f, chkG = midRich ? 0.05f : 0.10f, chkB = midRich ? 0.02f : 0.05f;
+    // The HDR grade eats the gold family's warmth on light squares
+    // (measured, §6.2 matrix): in Study Rich it inverts outright (disc
+    // core Δwarmth -17..-27, selection ring -13.4, against the F1 Rich
+    // floor of +25), and in Classroom/Garden Rich the selection ring
+    // reads only +17..+20. So the Rich colour path carries a deepened
+    // gold: a more saturated core (also slightly larger and fully
+    // opaque, so less of the square bleeds through it) and a deepened
+    // selection ring. Classic keeps the base gold; dark squares are
+    // luminance-carried with large margins in both paths.
+    bool richGold = RichActive();
+    float goldG = richGold ? 0.66f : 0.80f, goldB = richGold ? 0.10f : 0.38f;
+    float goldA = richGold ? 1.00f : 0.85f, goldRad = richGold ? 0.15f : 0.13f;
+    float selG = richGold ? 0.62f : 0.78f, selB = richGold ? 0.08f : 0.36f;
+    float selA = richGold ? 1.00f : 0.90f;
+    float accG = richGold ? 0.64f : 0.80f, accB = richGold ? 0.10f : 0.42f; // last-move accents are gold family too
     bool anyMarker = lastMoveFrom >= 0 || checkSq >= 0 || selectedFrom >= 0 || hintActive || hoverLive;
     if (!anyMarker) return;
 
-    // ---- protected hulls: every recorded instance, deduplicated ----
-    { static int armInit = 0; if (!armInit) { armInit = 1; const char* ve = getenv("STAUNTON_HULL_VALIDATE"); gValidateArmed = (ve && ve[0] == '1'); } } 
-    vector<Hull2D> hulls;
-    for (size_t i = 0; i < recs.size(); i++) {
-        bool dup = false;
-        for (size_t j = 0; j < i; j++)
-            if (recs[j].code == recs[i].code && recs[j].geo == recs[i].geo && memcmp(recs[j].mv, recs[i].mv, sizeof(recs[i].mv)) == 0) { dup = true; break; }
-        if (dup) continue;
-        int type = abs(recs[i].code);
-        if (type < 1 || type > 6) continue;
-        const vector<float>* pts = nullptr;
-        if (recs[i].geo != GEO_FALLBACK && !gHullModel[recs[i].geo][type].empty()) pts = &gHullModel[recs[i].geo][type];
-        else if (!gHullFallback[type][recs[i].code > 0 ? 1 : 0].empty()) pts = &gHullFallback[type][recs[i].code > 0 ? 1 : 0];
-        if (!pts) continue;
-        GLdouble mvD[16], combD[16];
-        for (int k = 0; k < 16; k++) mvD[k] = recs[i].mv[k];
-        MatMulD(gCapProj, mvD, combD);
-        vector<pair<float, float>> sp;
-        for (size_t k = 0; k + 2 < pts->size(); k += 3) {
-            float sx, sy;
-            if (ProjectPt((*pts)[k], (*pts)[k + 1], (*pts)[k + 2], combD, sx, sy)) sp.push_back(make_pair(sx, sy));
-        }
-        if (sp.empty()) continue;
-        Hull2D h;
-        h.p = ConvexHull2D(InflateHull(ConvexHull2D(sp), 3.0f)); //re-hull after inflation - offset-line intersection can dent the polygon at a near-collinear vertex beside a short edge (found by the hull validation on the fallback rook's crenellation), and a dented hull is both non-convex for SAT and smaller than intended; the convex hull of the inflated vertices restores a convex, conservative outline
-        h.mnx = h.mny = 1e30f; h.mxx = h.mxy = -1e30f;
-        for (size_t k = 0; k < h.p.size(); k++) {
-            h.mnx = fminf(h.mnx, h.p[k].first); h.mxx = fmaxf(h.mxx, h.p[k].first);
-            h.mny = fminf(h.mny, h.p[k].second); h.mxy = fmaxf(h.mxy, h.p[k].second);
-        }
-        hulls.push_back(h);
-        if (gValidateArmed && !gValidateDone && glutGet(GLUT_ELAPSED_TIME) > 2000) ValidateInstance(recs[i], h, combD); //complete-geometry containment test against this very hull
-    }
-// ---- furniture hulls, the same construction as the piece hulls,
-// each keeping its support points' screen positions and eye depths. A
-// furniture hull clips a square's markers only when the LOCAL depth gate
-// (in the per-square clip-list build below) finds the furniture actually
-// in front of that square: furniture behind the board - shelves, the far
-// lounge - can never take a marker down, and furniture in front clips
-// exactly like a piece does. ----
-    vector<Hull2D> furnHulls;
-    vector<float> furnNear;
-    vector<int> furnSrc; // diagnostic: which record built each hull
-    GLdouble invCapD[16];
-    bool invOk = MatInvD(gCapMV, invCapD); //world -> board space, for the marker-plane filter below
-    vector<vector<array<float, 3>>> furnPts; //per-hull support points in screen space (x, y, eye depth) - the depth gate is LOCAL (see the clip-list build below), so the points are kept, not just the nearest depth
-    for (size_t i = 0; i < frecs.size(); i++) {
-        bool dup = false;
-        for (size_t j = 0; j < i; j++)
-            if (frecs[j].pts == frecs[i].pts && memcmp(frecs[j].mv, frecs[i].mv, sizeof(frecs[i].mv)) == 0) { dup = true; break; }
-        if (dup) continue;
-        const vector<float>* pts = frecs[i].pts;
-        GLdouble mvD[16], combD[16], boardMvD[16];
-        for (int k = 0; k < 16; k++) mvD[k] = frecs[i].mv[k];
-        MatMulD(gCapProj, mvD, combD);
-        MatMulD(invCapD, mvD, boardMvD); // this record's points in board space (the marker plane is y = 0 there)
-        vector<pair<float, float>> sp;
-        vector<array<float, 3>> sp3;
-        float nearD = 1e30f;
-        for (size_t k = 0; k + 2 < pts->size(); k += 3) {
-// marker-plane filter: the camera always orbits above the
-// board plane, so a sightline to a marker (which lies ON the
-// plane) never dips below it - a furniture point below the plane
-// can therefore never occlude a marker, whatever its hull does in
-// projection. Only above-plane points enter the hull: the rug and
-// the board's own support tables (entirely below) vanish, and a
-// chair contributes exactly the part that can cover a marker -
-// its back above the board's surface.
-            if (invOk) {
-                double by = boardMvD[1] * (*pts)[k] + boardMvD[5] * (*pts)[k + 1] + boardMvD[9] * (*pts)[k + 2] + boardMvD[13];
-                if (by < -0.02) continue;
-            }
-            double ez = mvD[2] * (*pts)[k] + mvD[6] * (*pts)[k + 1] + mvD[10] * (*pts)[k + 2] + mvD[14];
-            if ((float)(-ez) < nearD) nearD = (float)(-ez);
-            float sx, sy;
-            if (ProjectPt((*pts)[k], (*pts)[k + 1], (*pts)[k + 2], combD, sx, sy)) { sp.push_back(make_pair(sx, sy)); sp3.push_back({sx, sy, (float)(-ez)}); }
-        }
-        if (sp.size() < 3) continue;
-        if (nearD < 1.5f) continue; // the camera is inside (or grazing) this furniture - the near lounge at minimum orbit distance is the case in point: its support points surround the camera and project wildly, so its "hull" is not a silhouette and must not clip anything
-        Hull2D h;
-        h.p = ConvexHull2D(InflateHull(ConvexHull2D(sp), 3.0f));
-        h.mnx = h.mny = 1e30f; h.mxx = h.mxy = -1e30f;
-        for (size_t k = 0; k < h.p.size(); k++) {
-            h.mnx = fminf(h.mnx, h.p[k].first); h.mxx = fmaxf(h.mxx, h.p[k].first);
-            h.mny = fminf(h.mny, h.p[k].second); h.mxy = fmaxf(h.mxy, h.p[k].second);
-        }
-        furnHulls.push_back(h);
-        furnNear.push_back(nearD);
-        furnPts.push_back(sp3);
-        furnSrc.push_back((int)i);
-    }
-    gLastHulls.clear();
-    for (size_t i = 0; i < hulls.size(); i++) gLastHulls.push_back(hulls[i].p);
-    for (size_t i = 0; i < furnHulls.size(); i++) gLastHulls.push_back(furnHulls[i].p); // the A/B dump's hulls.txt covers the furniture too, so the silhouette gate measures marker paint inside them as well
-    if (gValidateArmed && !gValidateDone && glutGet(GLUT_ELAPSED_TIME) > 2000) {
-        gValidateDone = true;
-        const char* gn[4] = {"base", "lo", "hi", "fallback"};
-        for (int g = 0; g < 4; g++) if (gVStats[g].instances > 0)
-            printf("[hullvalidate] geo=%s instances=%ld points=%ld outside=%ld maxpoke=%.3f px (window %dx%d)\n", gn[g], gVStats[g].instances, gVStats[g].points, gVStats[g].outside, (double)gVStats[g].maxPoke, winW, winH);
-        if (gVStats[GEO_FALLBACK].outside > 0) { const char* tn[7] = {"-", "pawn", "knight", "bishop", "rook", "queen", "king"}; for (int t = 1; t <= 6; t++) if (gVTypeStats[t].outside > 0) printf("[hullvalidate]   fallback %s: points=%ld outside=%ld maxpoke=%.3f px\n", tn[t], gVTypeStats[t].points, gVTypeStats[t].outside, (double)gVTypeStats[t].maxPoke); }
-        { const char* xe = getenv("STAUNTON_HULL_VALIDATE_EXIT"); if (xe && xe[0] == '1') exit(0); } //bounded runs at 3840x2160, where a frame is slow
-        fflush(stdout);
-    }
     double tH = PassNowUs();
-    gHullUsTotal += tH - t0;
 
 // ---- composition plan: per-square lanes, priority by value ----
     enum { L_NONE = 0, L_HOVER = 1, L_HINTFROM = 2, L_SELECT = 3 };        // Lane I, low to high
@@ -2055,90 +1454,55 @@ void DrawMarkersPass() {
     }
 
     // ---- record the plan for the capture diagnostics ----
-    float sqDepth[64] = {0}; //eye-space depth of each square's centre, for the furniture depth gate
-    float sqBox[64][4];      //each square's screen bbox (minx, miny, maxx, maxy), for the gate's locality test
     {
-        float my0 = (settings.quality == 2) ? 0.016f : 0.004f;
+        float my0 = 0.016f; // the D3 lift, uniform at every tier (see the state block)
         for (int sq = 0; sq < 64; sq++) {
             gPlanI[sq] = laneI[sq]; gPlanO[sq] = laneO[sq];
             gPlanDisc[sq] = quietDisc[sq]; gPlanGlow[sq] = underGlow[sq];
             gPlanAccent[sq] = (lastMoveFrom >= 0 && (sq == lastMoveFrom || sq == lastMoveTo));
             float px, py;
             if (ProjectPt(sq % 8 - 4 + 0.5f, my0, sq / 8 - 4 + 0.5f, gCapComb, px, py)) { gSqX[sq] = px; gSqY[sq] = py; }
-            double bx = sq % 8 - 4 + 0.5, bz = sq / 8 - 4 + 0.5;
-            sqDepth[sq] = (float)(-(gCapMV[2] * bx + gCapMV[6] * my0 + gCapMV[10] * bz + gCapMV[14]));
-            float mnx = 1e30f, mny = 1e30f, mxx = -1e30f, mxy = -1e30f;
-            for (int c = 0; c < 4; c++) {
-                float cx2, cy2;
-                if (ProjectPt(sq % 8 - 4 + (c & 1), my0, sq / 8 - 4 + ((c & 2) ? 1 : 0), gCapComb, cx2, cy2)) {
-                    mnx = fminf(mnx, cx2); mxx = fmaxf(mxx, cx2); mny = fminf(mny, cy2); mxy = fmaxf(mxy, cy2);
-                }
-            }
-            if (mnx > mxx) { mnx = gSqX[sq] - 40; mxx = gSqX[sq] + 40; mny = gSqY[sq] - 40; mxy = gSqY[sq] + 40; } // a corner behind the camera: fall back to a centre box
-            sqBox[sq][0] = mnx; sqBox[sq][1] = mny; sqBox[sq][2] = mxx; sqBox[sq][3] = mxy;
         }
         gPlanValid = true;
     }
 
-// ---- per-square clip lists - every piece hull, plus the
-// furniture hulls that pass this square's LOCAL depth gate: a furniture
-// hull is admitted only if one of its own support points projects over
-// this square's screen area (bbox grown by 48 px, so a part covering a
-// marker at the square's edge counts) at a depth nearer than the
-// square's centre (by 5 cm in board units). A global nearest-depth test
-// is NOT enough for furniture: the rug's near edge is nearer than the
-// far squares, yet the rug never covers them - its hull bridges over
-// the board in projection while its surface stays beneath it. Locality
-// in both screen space and depth is what makes the gate mean
-// "this furniture is in front of this square, here". ----
-    vector<Hull2D> sqClip[64];
-    vector<int> sqAdmit[64]; // diagnostic bookkeeping: which furniture hulls each square's clip list admitted
-    for (int sq = 0; sq < 64; sq++) {
-        bool has = laneI[sq] != L_NONE || laneO[sq] != O_NONE || quietDisc[sq] || underGlow[sq]
-                || (lastMoveFrom >= 0 && (sq == lastMoveFrom || sq == lastMoveTo));
-        if (!has) continue;
-        sqClip[sq] = hulls;
-        for (size_t f = 0; f < furnHulls.size(); f++) {
-            bool admit = false;
-            for (size_t k = 0; k < furnPts[f].size(); k++) {
-                const array<float, 3>& P = furnPts[f][k];
-                if (P[0] >= sqBox[sq][0] - 48 && P[0] <= sqBox[sq][2] + 48 && P[1] >= sqBox[sq][1] - 48 && P[1] <= sqBox[sq][3] + 48
-                    && P[2] < sqDepth[sq] - 0.05f) { admit = true; break; }
-            }
-            if (admit) { sqClip[sq].push_back(furnHulls[f]); sqAdmit[sq].push_back((int)f); }
-        }
-    }
-    { static bool fdInit = false, fdOn = false; // STAUNTON_FURN_DEBUG=1: one frame's furniture gate record (inert otherwise, like the other STAUNTON_* diagnostics)
-      if (!fdInit) { fdInit = true; const char* e = getenv("STAUNTON_FURN_DEBUG"); fdOn = (e && e[0] == '1'); }
-      if (fdOn) { static bool fdDone = false;
-        if (!fdDone && glutGet(GLUT_ELAPSED_TIME) > 2000) { fdDone = true;
-          printf("[furndebug] records=%d hulls=%d\n", (int)frecs.size(), (int)furnHulls.size());
-          for (size_t f = 0; f < furnHulls.size(); f++) printf("[furndebug] hull %d (rec %d) near=%.3f bbox=(%.0f,%.0f)-(%.0f,%.0f)\n", (int)f, furnSrc[f], (double)furnNear[f], (double)furnHulls[f].mnx, (double)furnHulls[f].mny, (double)furnHulls[f].mxx, (double)furnHulls[f].mxy);
-          for (int sq = 0; sq < 64; sq++) if (!sqAdmit[sq].empty())
-            { printf("[furndebug] sq %d depth=%.3f admits:", sq, (double)sqDepth[sq]); for (size_t k = 0; k < sqAdmit[sq].size(); k++) printf(" %d", sqAdmit[sq][k]); printf("\n"); }
-          fflush(stdout);
-        } } }
-
-// ---- GL state: display-space ortho, everything saved and restored ----
-    float my = (settings.quality == 2) ? 0.016f : 0.004f; // the marker height offset, preserved
+// ---- GL state: the frame's own world matrices, depth test ON ----
+// Marker rework (9 Dec 2026): the pass draws IN THE WORLD now - the
+// captured projection/modelview are loaded, the depth test is enabled
+// (depth write stays off), and the depth buffer cuts every marker
+// per-pixel against whatever the world already drew. Polygon offset
+// -1/-1 plus the preserved height lift resolve board-plane precision
+// only; the offset is far too small to pull a marker in front of a
+// piece - the D6 fixtures in the build report are the proof. Every
+// state item touched is saved above and restored below, as before.
+    float my = 0.016f; // the marker height offset - the approved D3 value at EVERY tier (the old pass inherited a quality split, 0.016 High / 0.004 below, with no measured reason; ChatGPT's review flagged it and the uniform value follows the brief)
     GLint matrixMode = 0;
     glGetIntegerv(GL_MATRIX_MODE, &matrixMode);
     GLboolean wasLight = glIsEnabled(GL_LIGHTING), wasTex = glIsEnabled(GL_TEXTURE_2D);
     GLboolean wasDepth = glIsEnabled(GL_DEPTH_TEST), wasFog = glIsEnabled(GL_FOG), wasBlend = glIsEnabled(GL_BLEND);
+    GLboolean wasCull = glIsEnabled(GL_CULL_FACE); // the marker primitives do not share one winding (disc fans, annulus strips and corner accents are wound differently), so the pass must not inherit the scene's cull state - it is disabled below and restored after the draw
+    GLint depthFuncWas = GL_LESS; glGetIntegerv(GL_DEPTH_FUNC, &depthFuncWas);
+    GLboolean wasPolyOff = glIsEnabled(GL_POLYGON_OFFSET_FILL);
+    GLfloat polyFactorWas = 0.0f, polyUnitsWas = 0.0f;
+    glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &polyFactorWas); glGetFloatv(GL_POLYGON_OFFSET_UNITS, &polyUnitsWas);
     GLint vpNow[4];
     glGetIntegerv(GL_VIEWPORT, vpNow);
     GLfloat curCol[4]; glGetFloatv(GL_CURRENT_COLOR, curCol); // the state contract names the current colour explicitly: saved here, restored after the draw (the batch itself colours per-vertex and never touches it)
     GLint blendSrc = GL_SRC_ALPHA, blendDst = GL_ONE_MINUS_SRC_ALPHA; glGetIntegerv(GL_BLEND_SRC, &blendSrc); glGetIntegerv(GL_BLEND_DST, &blendDst); // the pass sets its own blend factors below, so the incoming pair is saved and restored like the rest
     GLboolean depthMaskWas = GL_TRUE; glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMaskWas); //same for the depth mask - it was previously restored to a hard-coded GL_TRUE
-    bool vpChanged = !(vpNow[0] == 0 && vpNow[1] == 0 && vpNow[2] == winW && vpNow[3] == winH);
-    if (vpChanged) glViewport(0, 0, winW, winH);
-    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, winW, 0, winH, -1, 1);
-    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
-    glDisable(GL_LIGHTING); glDisable(GL_TEXTURE_2D); glDisable(GL_DEPTH_TEST); glDisable(GL_FOG);
+    bool vpChanged = !(vpNow[0] == gCapVP[0] && vpNow[1] == gCapVP[1] && vpNow[2] == gCapVP[2] && vpNow[3] == gCapVP[3]);
+    if (vpChanged) glViewport(gCapVP[0], gCapVP[1], gCapVP[2], gCapVP[3]); // the captured world viewport, not an assumed full window: the loaded matrices (gCapProj/gCapMV) and gCapVP are one consistent set from MarkersCaptureWorld - if the world rendered into a sub-rectangle or a differently-sized target, the markers must land in that same rectangle
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadMatrixd(gCapProj);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadMatrixd(gCapMV);
+    glDisable(GL_LIGHTING); glDisable(GL_TEXTURE_2D); glDisable(GL_FOG);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
+    glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-1.0f, -1.0f);
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
 
     const float DISC_PROF[4] = {1.0f, 0.88f, 0.5f, 0.12f};
+    const float CORE_PROF[4] = {1.0f, 1.0f, 1.0f, 1.0f}; // D5 clarity core: flat alpha across its small radius - a definite centre inside the feathered glow (\"light with a heart\", Marker_Rework_Brief.md)
     const float GLOW_PROF[4] = {1.0f, 0.95f, 0.6f, 0.15f};
     // last-move corner accents (inset 0.06, arms 0.16, every point >= 0.52 from the centre)
     if (lastMoveFrom >= 0) {
@@ -2161,14 +1525,12 @@ void DrawMarkersPass() {
                     if (dup) continue; // accents are deduplicated per board corner
                     if (nSeen < 16) { seen[nSeen][0] = w[0]; seen[nSeen][1] = w[1]; seen[nSeen][2] = w[2]; seen[nSeen][3] = w[3]; nSeen++; }
                     float wx[4] = {w[0], w[2], w[2], w[0]}, wz[4] = {w[1], w[1], w[3], w[3]};
+                    MVert fv[4];
+                    for (int k = 0; k < 4; k++) { fv[k].x = cx + (wx[k] - cx) * 1.18f; fv[k].y = my; fv[k].z = cz + (wz[k] - cz) * 1.18f; fv[k].a = 0.22f; }
+                    EmitPrim(fv, 4, 1.0f, accG, accB); // the feather: the arm scaled 1.18x about the square's centre at low alpha, beneath the solid arm (D5: solid arms INSIDE their feather - the old accents had no feather at all)
                     MVert v[4];
-                    bool ok = true;
-                    for (int k = 0; k < 4; k++) {
-                        float px, py;
-                        if (!ProjectPt(wx[k], my, wz[k], gCapComb, px, py)) { ok = false; break; }
-                        v[k].x = px; v[k].y = py; v[k].a = 0.55f;
-                    }
-                    if (ok) EmitPrim(v, 4, 1.0f, 0.80f, 0.42f, sqClip[sqs[s]]);
+                    for (int k = 0; k < 4; k++) { v[k].x = wx[k]; v[k].y = my; v[k].z = wz[k]; v[k].a = 0.85f; } // the solid arm itself
+                    EmitPrim(v, 4, 1.0f, accG, accB);
                 }
             }
         }
@@ -2176,24 +1538,25 @@ void DrawMarkersPass() {
     // centre discs: the hover under-glow first (beneath), then the quiet discs at full strength
     for (int sq = 0; sq < 64; sq++) {
         float cx = sq % 8 - 4 + 0.5f, cz = sq / 8 - 4 + 0.5f;
-        if (underGlow[sq]) DrawDiscM(cx, cz, my, 0.34f, 0.93f, 0.96f, 1.00f, 0.10f, GLOW_PROF, sqClip[sq]); //same near-neutral white as the hover ring (one ivory family)
-        if (quietDisc[sq]) DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.82f, 0.45f, 0.60f, DISC_PROF, sqClip[sq]);
+        if (underGlow[sq]) DrawDiscM(cx, cz, my, 0.34f, 0.93f, 0.96f, 1.00f, 0.10f, GLOW_PROF); //same near-neutral white as the hover ring (one ivory family)
+        if (sq == checkSq) DrawDiscM(cx, cz, my, 0.42f, chkR, chkG, chkB, 0.50f, CORE_PROF); // D5's check core: a solid red pool at the king's base - the centre lies under the king (base ~0.345), the rim reads as a solid ring of red hugging the base inside the Lane O annulus
+        if (quietDisc[sq]) { DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.82f, 0.45f, 0.60f, DISC_PROF); DrawDiscM(cx, cz, my, goldRad, 1.0f, goldG, goldB, goldA, CORE_PROF); } // the core: saturated gold at high alpha, small enough that the feather still reads as light, not paint
     }
     // Lane I annuli (0.40-0.45), then Lane O annuli (0.45-0.50)
     for (int sq = 0; sq < 64; sq++) {
         if (laneI[sq] == L_NONE) continue;
         float cx = sq % 8 - 4 + 0.5f, cz = sq / 8 - 4 + 0.5f;
-        if (laneI[sq] == L_SELECT) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 1.0f, 0.78f, 0.36f, 0.90f, sqClip[sq]);
-        else if (laneI[sq] == L_HINTFROM) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 0.45f, 0.80f, 1.00f, 0.85f, sqClip[sq]); // stronger, more saturated cool - a weaker tint measured Δcool 5.0 in Rich Midnight (knight hull drops most segments; scene grade eats the rest)
-        else if (laneI[sq] == L_HOVER) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 0.93f, 0.96f, 1.00f, 0.75f, sqClip[sq]); // brighter, near-neutral white - Δlum must clear +8 in every scene while Δwarmth stays < +15. The warmth difference is background-driven (marker minus a cool Midnight board), so even a neutral ivory reads warm there: a warm ivory (1.0,0.95,0.85) at 0.35 measured Δlum 3.9-9.9 with Midnight Rich warmth already 13.6; the same tint at 0.60 cleared Δlum but pushed Midnight Rich warmth to 17.2; this near-neutral tint at 0.60 put warmth at -18.6..+8.7 everywhere but left scene-2 Rich Δlum at 7.0, so the alpha rises to 0.75 - both bounds then hold with margin
-        else if (laneI[sq] == -1) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 0.45f, 0.80f, 1.00f, 0.80f, sqClip[sq]); // hint-to, dropped a lane (same hint family colour)
+        if (laneI[sq] == L_SELECT) { DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, 1.0f, selG, selB, selA); DrawAnnulusM(cx, cz, my, 0.413f, 0.437f, 1.0f, selG, selB, 1.0f); } // the edge ring: a thin solid band at the lane's peak radius, so the selected square has a boundary the eye can hold
+        else if (laneI[sq] == L_HINTFROM) { DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, hintR, hintG, 1.00f, 0.85f); DrawAnnulusM(cx, cz, my, 0.413f, 0.437f, hintR, hintG, 1.00f, 1.0f); } // the hint's core treatment (D5): the same edge ring as selection, in the cool family - the pair's rings both carry a core now // stronger, more saturated cool - a weaker tint measured Δcool 5.0 in Rich Midnight under the scene grade; the Rich family was deepened again in round 4 and reads +63.0 there in the round-4 matrix
+        else if (laneI[sq] == L_HOVER) DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, hovR, hovG, 1.00f, 0.75f); // brighter, near-neutral white - Δlum must clear +8 in every scene while Δwarmth stays < +15. The warmth difference is background-driven (marker minus a cool Midnight board), so even a neutral ivory reads warm there: a warm ivory (1.0,0.95,0.85) at 0.35 measured Δlum 3.9-9.9 with Midnight Rich warmth already 13.6; the same tint at 0.60 cleared Δlum but pushed Midnight Rich warmth to 17.2; this near-neutral tint at 0.60 put warmth at -18.6..+8.7 everywhere but left scene-2 Rich Δlum at 7.0, so the alpha rises to 0.75 - both bounds then hold with margin
+        else if (laneI[sq] == -1) { DrawAnnulusM(cx, cz, my, 0.40f, 0.45f, hintR, hintG, 1.00f, 0.80f); DrawAnnulusM(cx, cz, my, 0.413f, 0.437f, hintR, hintG, 1.00f, 1.0f); } // hint-to, dropped a lane (same hint family colour, same core ring)
     }
     for (int sq = 0; sq < 64; sq++) {
         if (laneO[sq] == O_NONE) continue;
         float cx = sq % 8 - 4 + 0.5f, cz = sq / 8 - 4 + 0.5f;
-        if (laneO[sq] == O_CHECK) DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.92f, 0.10f, 0.05f, 0.95f, sqClip[sq]);
-        else if (laneO[sq] == O_CAPTURE) DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.92f, 0.10f, 0.05f, 0.85f, sqClip[sq]);
-        else if (laneO[sq] == O_HINTTO) DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.45f, 0.80f, 1.00f, 0.80f, sqClip[sq]);
+        if (laneO[sq] == O_CHECK) { DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, chkR, chkG, chkB, 0.95f); DrawAnnulusM(cx, cz, my, 0.463f, 0.487f, chkR, chkG, chkB, 1.0f); } // solid band at the peak - the visible core of the check ring (its centre is under the king)
+        else if (laneO[sq] == O_CAPTURE) { DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, 0.92f, 0.10f, 0.05f, 0.85f); DrawAnnulusM(cx, cz, my, 0.463f, 0.487f, 0.92f, 0.10f, 0.05f, 1.0f); } // solid band at the peak, same treatment as check
+        else if (laneO[sq] == O_HINTTO) { DrawAnnulusM(cx, cz, my, 0.45f, 0.50f, hintR, hintG, 1.00f, 0.80f); DrawAnnulusM(cx, cz, my, 0.463f, 0.487f, hintR, hintG, 1.00f, 1.0f); } // solid band at the peak - the hint's core. Both hint rings carry a full-strength core like every other marker (D5: a suggestion never reads as fainter than a move); only the surrounding GLOW is softer than a move's - the cores are equals, the feathers are not
     }
 
     double tE1 = PassNowUs();
@@ -2201,10 +1564,14 @@ void DrawMarkersPass() {
     gDrawUsTotal += PassNowUs() - tE1;
     glColor4fv(curCol); // current colour restored (see the save at state setup)
     glDepthMask(depthMaskWas); //the incoming mask, not a hard-coded GL_TRUE
+    glDepthFunc((GLenum)depthFuncWas);
+    glPolygonOffset(polyFactorWas, polyUnitsWas);
+    if (!wasPolyOff) glDisable(GL_POLYGON_OFFSET_FILL);
     glBlendFunc((GLenum)blendSrc, (GLenum)blendDst); //the incoming blend factors
     if (!wasBlend) glDisable(GL_BLEND);
+    if (wasCull) glEnable(GL_CULL_FACE);
     if (wasFog) glEnable(GL_FOG);
-    if (wasDepth) glEnable(GL_DEPTH_TEST);
+    if (!wasDepth) glDisable(GL_DEPTH_TEST);
     if (wasTex) glEnable(GL_TEXTURE_2D);
     if (wasLight) glEnable(GL_LIGHTING);
     glMatrixMode(GL_MODELVIEW); glPopMatrix();
@@ -2258,10 +1625,10 @@ void DrawBoard() {
         glMaterialf(GL_FRONT, GL_SHININESS, 0.0f);
     }
 // the flat in-world marker overlays that used to live here are gone -
-// every marker is now drawn by the display-space pass
-// (DrawMarkersPass, below) at the end of OnDisplay, clipped against
-// the pieces' screen hulls. The visibility predicates moved there
-// unchanged.
+// every marker is now drawn by the world-space pass
+// (DrawMarkersPass, below) inside OnDisplay's world render, cut
+// per-pixel by the depth buffer. The visibility predicates moved
+// there unchanged.
 }
 
 void DrawCapturedTrays() {

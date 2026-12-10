@@ -1305,9 +1305,7 @@ void OnDisplay() {
 
     RichBegin(sc.fogDensity > 0.0f, LS.lightPos[0], LS.lightPos[1], LS.lightPos[2]);
     PerfTimerBegin(PT_SCENE); //the scene draw, shadow-map passes included (they are timed separately inside it)
-    gFurnArm = true; //record furniture placements for the marker pass - its own flag, armed only here: PlaceRoomModel itself refuses shadow-caster draws (g_roomShadowPass), and the piece recording stays on its own arm around DrawVisiblePieceSet below
     DrawScene();
-    gFurnArm = false;
     PerfTimerEnd(PT_SCENE); 
     if (soloIdx >= 0) { RichEnd(); PerfTimerFrameEnd(); return; } // solo stage: no board, no pieces
     PerfTimerBegin(PT_POST); //the fallback shadow passes, frame, board and pieces
@@ -1365,17 +1363,15 @@ void OnDisplay() {
 
     RichSetMaterial(0.38f, 0.5f); // the pieces keep the full lacquer
     PieceRimBegin(); // v1.99.0: the rim window - the board, frame and shadows are already drawn; only the visible pieces catch it
-    gMarkersArm = true; // record piece instances for the marker pass - ONLY around this visible draw; the shadow casters call the same function and must not record
     DrawVisiblePieceSet(); //the piece placement lives in ONE shared function (render.cpp) - the visible draw and the shadow-map casters both call it, so a shadow can never drift from its piece
-    gMarkersArm = false;
     PieceRimEnd();
     PerfTimerEnd(PT_POST); 
     RichEnd();
     glDisable(GL_TEXTURE_2D);
     DrawCoordinates(); //still fixed-function and still here - but with the HDR target bound it lands inside the world image and is finished with it (its colours convert at the source, in DrawCoordinates itself)
     if (msWorld) { if (settings.quality >= 1) glEnable(GL_MULTISAMPLE); else glDisable(GL_MULTISAMPLE); } //restore the quality-based state for everything after the world pass (the coordinates above drew into the MS target too, so the restore belongs here, not at the resolve)
+    DrawMarkersPass(); //marker rework (9 Dec 2026): the markers draw IN THE WORLD now - after the pieces and coordinates, before the composite, depth-tested against the world the frame already drew. The HUD and menus still draw after everything in DisplayAll
     if (postBound) { PerfTimerBegin(PT_COMP); PostComposite(); PerfTimerEnd(PT_COMP); } //bloom, the one tone map, gamma and vignette into the LDR intermediate, then FXAA to the screen. The HUD and menus draw after this in DisplayAll, untouched. PT_COMP brackets the composite - a no-op unless perftiming=1
-    DrawMarkersPass(); //the display-space marker pass - after the world and the composite, before the HUD in DisplayAll
     PerfTimerFrameEnd(); 
 }
 
@@ -2121,7 +2117,6 @@ static void DumpHook() {
         char p[512];
         OnDisplay(); // with markers, frozen
         snprintf(p, sizeof p, "%s/with.ppm", abDir); WritePPM(p);
-        snprintf(p, sizeof p, "%s/hulls.txt", abDir); MarkersDumpHulls(p);
         gMarkersSuppress = true;
         OnDisplay(); // without markers, same frozen state
         snprintf(p, sizeof p, "%s/without.ppm", abDir); WritePPM(p);
@@ -2131,7 +2126,7 @@ static void DumpHook() {
     WritePPM(dumpPath);
     { char p[512]; snprintf(p, sizeof p, "%s.plan.txt", dumpPath); MarkersDumpPlan(p); }
     { double h, e, pt, pe; MarkersPhaseAvgs(h, e, pt, pe);
-      printf("[dump] %s (marker pass avg %.0f us: hull %.0f + gen/SAT %.0f + draw %.0f; prims %.0f tested, %.0f emitted per frame; perf %.1f fps)\n", dumpPath, MarkersPassAvgUs(), h, MarkersPassAvgUs() - h - e, e, pt, pe, (double)perfFps); } //perf fps for the end-to-end pass-cost comparison (markers on vs STAUNTON_NO_MARKERS)
+      printf("[dump] %s (marker pass avg %.0f us: gen %.0f + draw %.0f; prims %.0f generated, %.0f emitted per frame; perf %.1f fps)\n", dumpPath, MarkersPassAvgUs(), h, e, pt, pe, (double)perfFps); } //perf fps for the end-to-end pass-cost comparison (markers on vs STAUNTON_NO_MARKERS)
     exit(0);
 }
 
