@@ -1076,9 +1076,30 @@ void OnlineAdjust(int dir) {
     glutPostRedisplay();
 }
 
+// Commits the active text edit, exactly as Enter does. Shared
+// by Enter, by paste (a pasted code applies directly - the
+// owner's direction after his first live test), and by any
+// row activation, so Connect / Start hosting can never act on
+// a stale uncommitted value.
+static void OnlineCommitEdit() {
+    if (editField == 0) { if (OnlineValidateName(editBuf)) joinName = editBuf; }
+    else if (editField == 1) {
+        string t;
+        for (char c : editBuf) if (!isspace((unsigned char)c)) t += c;
+        joinCodeText = t;
+    } else if (editField == 2) {
+        int p = atoi(editBuf.c_str());
+        if (p >= 1024 && p <= 65535) onlinePort = p;
+    } else if (editField == 3) {
+        if (editBuf.empty() || OnlineValidIpv4(editBuf)) onlineManualIp = editBuf;
+    }
+    editField = -1; editBuf.clear();
+}
+
 void OnlineActivate() {
     std::vector<OnRow> rows = OnlineRows();
     if (onlineSel < 0 || onlineSel >= (int)rows.size()) return;
+    if (editField >= 0) OnlineCommitEdit();
     switch (rows[onlineSel]) {
         case ON_MODE: case ON_COLOUR: case ON_TC: case ON_CONN: OnlineAdjust(1); break;
         case ON_PORT: editField = 2; editBuf = std::to_string(onlinePort); break;
@@ -1111,18 +1132,7 @@ void OnlineActivate() {
 static bool OnlineEditKey(unsigned char key) {
     if (editField < 0) return false;
     if (key == 13) {
-        if (editField == 0) { if (OnlineValidateName(editBuf)) joinName = editBuf; }
-        else if (editField == 1) {
-            string t;
-            for (char c : editBuf) if (!isspace((unsigned char)c)) t += c;
-            joinCodeText = t;
-        } else if (editField == 2) {
-            int p = atoi(editBuf.c_str());
-            if (p >= 1024 && p <= 65535) onlinePort = p;
-        } else if (editField == 3) {
-            if (editBuf.empty() || OnlineValidIpv4(editBuf)) onlineManualIp = editBuf;
-        }
-        editField = -1; editBuf.clear();
+        OnlineCommitEdit();
     } else if (key == 27) {
         editField = -1; editBuf.clear();
     } else if (key == 8 || key == 127) {
@@ -1131,6 +1141,9 @@ static bool OnlineEditKey(unsigned char key) {
         string clip;
         if (OnlineClipboardGet(clip)) {
             for (char c : clip) if (c != '\r' && c != '\n') editBuf += c;
+            // A pasted name/code applies directly - no Enter
+            // needed before Connect (the owner's direction).
+            if (editField == 0 || editField == 1) OnlineCommitEdit();
         }
     } else if (key >= 32 && key < 127) {
         size_t cap = editField == 0 ? 24 : editField == 1 ? 90 : editField == 3 ? 15 : 5;
@@ -2870,15 +2883,21 @@ static ShellLayout ComputeShellLayout(int w, int h, int kind) {
     L.cardX[1] = L.cardX[0] + (196 + 12) * s;
     L.cardTop = L.top - 112 * s;
     L.cardBot = L.cardTop - 76 * s;
-    L.hintBase = L.py0 + 44 * s;
-    L.verBase = L.py0 + 24 * s;
+    L.hintBase = L.py0 + 38 * s;
+    L.verBase = L.py0 + 18 * s;
     if (kind == 0) {
         L.stops = MAIN_STOPS;
-        for (int stop = 1; stop < MAIN_STOPS; stop++) L.rowBase[stop] = L.top - (240 + (stop - 1) * 36) * s;
+        // Rows start at 224 (was 240): the Online row pushed
+        // Quit onto the footer hint's baseline - the owner's
+        // screenshot. With the footer 6s lower, Quit clears
+        // the hint by 22s and the first row tile still clears
+        // the cards by 10.5s (the validator holds both).
+        for (int stop = 1; stop < MAIN_STOPS; stop++) L.rowBase[stop] = L.top - (224 + (stop - 1) * 36) * s;
         // the music control lives at the screen's bottom-left,
         // BELOW the panel - the panel's own footer band is fully
-        // occupied (Quit tile, hint/status, version, all measured
-        // in ValidateShellLayout), so the control takes the empty
+        // occupied (Quit tile, hint/status at py0 + 38s, version
+        // at py0 + 18s, all measured in ValidateShellLayout), so
+        // the control takes the empty
         // strip under the panel, in the rhythm of the footer's
         // own baselines. Its width is set by the LONGEST stepper
         // line ("< name >"), measured with the live text backend
@@ -2960,9 +2979,13 @@ static int ShellCardAt(const ShellLayout& L, float mx, float gy) {
 static float MusHitTol(float s) { return 14 * s; }
 
 static void ValidateShellLayout(int kind, const ShellLayout& L) {
-    static int seenKind[3] = { 0, 0, 0 }, seenW[3] = { 0, 0, 0 }, seenH[3] = { 0, 0, 0 };
-    if (seenKind[kind] && seenW[kind] == winW && seenH[kind] == winH) return;
-    seenKind[kind] = 1; seenW[kind] = winW; seenH[kind] = winH;
+    // Kind 1 serves two pages with different row contracts;
+    // the once-per-size cache keys on the page as well, or
+    // whichever page drew first would silence the other.
+    int slot = (kind == 1 && menuPage == MenuPage::Online) ? 3 : kind;
+    static int seenKind[4] = { 0, 0, 0, 0 }, seenW[4] = { 0, 0, 0, 0 }, seenH[4] = { 0, 0, 0, 0 };
+    if (seenKind[slot] && seenW[slot] == winW && seenH[slot] == winH) return;
+    seenKind[slot] = 1; seenW[slot] = winW; seenH[slot] = winH;
     const char* fail = nullptr;
     float s = L.s;
     if (L.px0 < 0 || L.px1 > winW || L.py0 < 0 || L.py1 > winH) fail = "panel outside window";
@@ -2977,6 +3000,12 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
         float prevBottom = L.rowBase[stop - 1] - 10.5f * s, thisTop = L.rowBase[stop] + 25.5f * s;
         if (fabsf(prevBottom - thisTop) > 0.6f) fail = "row tiles do not tile exactly (overlap or gap)";
     }
+    // The footer hint must clear the last row: when the Online
+    // row joined the Main page, Quit landed exactly on the
+    // hint's baseline and no check here noticed (the owner's
+    // screenshot). 20s below the last baseline keeps the
+    // hint's ascent clear of the row tile's bottom edge.
+    if (!fail && L.hintBase > L.rowBase[L.stops - 1] - 20 * s) fail = "footer hint crowds the last row";
     if (!fail && kind == 0) {
         if (L.cardBot < L.py0 || L.cardTop > L.py1) fail = "cards escape the panel";
         else if (L.cardBot <= L.rowBase[1] + 25.5f * s) fail = "cards overlap the first row tile";
@@ -2994,7 +3023,7 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
         // the music control, measured like everything else here
         // - inside the window; clear of the panel (whose
         // lowest occupants, the hint/status and version lines,
-        // sit at py0 + 44s and py0 + 24s, so a control top at
+        // sit at py0 + 38s and py0 + 18s, so a control top at
         // least 12s below py0 clears them, the cards and every
         // row at once); arrow zones inside the control, mutually
         // exclusive, and clear of the track name's drawn span
@@ -3022,8 +3051,20 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
         }
     }
     if (!fail && kind == 1) {
+        // The arrow-zone contract, per page: kind 1 geometry
+        // serves both New Game and Online, but their setting
+        // rows differ - checking stops 2..6 unconditionally
+        // read past the Online page's shorter row list and
+        // false-failed on the empty label (found in the first
+        // live online test's boot log).
         float tol = 26 * s; // the historical 52-ref-px-wide arrow target, scaled with the layout (not a fixed 26 screen px)
-        for (int stop = 2; stop <= 6 && !fail; stop++) {
+        int first = 2, last = 6;
+        if (menuPage == MenuPage::Online) {
+            first = 0;
+            last = OnlineStopCount() - 1;
+        }
+        for (int stop = first; stop <= last && !fail; stop++) {
+            if (menuPage == MenuPage::Online && !OnlineRowIsSetting(stop)) continue;
             float lc, rc;
             MenuArrowCentres(winW / 2.0f, MenuRowLabel(stop), lc, rc);
             if (lc - tol < L.px0 + 28 * s || rc + tol > L.px1 - 28 * s) fail = "an arrow click zone escapes the row region";
@@ -3031,7 +3072,9 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
             else if (lc + tol >= winW / 2.0f || rc - tol <= winW / 2.0f) fail = "an arrow click zone reaches the label centre";
         }
     }
-    printf("[menu-layout] %s %dx%d %s%s\n", kind == 0 ? "Main" : kind == 1 ? "NewGame" : "Pause",
+    printf("[menu-layout] %s %dx%d %s%s\n",
+           kind == 0 ? "Main" : kind == 2 ? "Pause" :
+           menuPage == MenuPage::Online ? "Online" : "NewGame",
            winW, winH, fail ? "FAIL: " : "OK", fail ? fail : "");
     fflush(stdout);
 }
@@ -3320,6 +3363,24 @@ void DrawMenu() {
             string label = OnlineRowLabel(stop);
             if (OnlineRowIsSetting(stop)) {
                 DrawMenuSettingRow(L, y, label, stop == onlineSel, stop);
+            } else if (rows[stop] == ON_CODE || rows[stop] == ON_CODE_EDIT) {
+                // The connect code is longer than the panel at
+                // menu size (the owner's first live test: it
+                // spilled past both edges, host and guest
+                // alike). Fit the whole line inside the wash
+                // span by scaling the text down, measured as
+                // drawn - shaped under Arabic, like every row.
+                string vis = RowVisual(label);
+                float usable = (L.px1 - L.px0) - 56 * L.s;
+                float w = UITextWidth(vis.c_str(), MENU_TEXT_SIZE, 0);
+                float size = w > usable ? MENU_TEXT_SIZE * usable / w
+                                        : MENU_TEXT_SIZE;
+                if (stop == onlineSel) {
+                    ShellWash(L, y);
+                    UITextDrawCentered(cx, y, size, 0, 1.0f, 0.98f, 0.92f, 1.0f, vis.c_str());
+                } else {
+                    UITextDrawCentered(cx, y, size, 0, 0.80f, 0.80f, 0.74f, 1.0f, vis.c_str());
+                }
             } else if (stop == onlineSel) {
                 ShellWash(L, y);
                 UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, RowVisual(label).c_str());
