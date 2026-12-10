@@ -368,7 +368,7 @@ extern UiState ui;
 extern bool paused;
 // the main menu is two pages inside UI_MENU, each with its own
 // remembered selection. mainMenuSel starts on New Game.
-enum class MenuPage { Main, NewGame };
+enum class MenuPage { Main, NewGame, Online };
 extern MenuPage menuPage;
 extern int mainMenuSel;
 extern int newGameSel;
@@ -1089,6 +1089,21 @@ enum UiStrId {
     // as GameOverParts parse remainders. Payloads are the ST-25 /
     // ST-23 tails verbatim. Appended last so no existing id moves.
     UIS_GO_S_AGREED, UIS_GO_S_AGREED_AI,
+    // Online pages (Phase B): appended last so no existing id moves.
+    UIS_MENU_ONLINE,
+    UIS_ON_TITLE, UIS_ON_SUBTITLE, UIS_ON_MODE, UIS_ON_HOST, UIS_ON_JOIN,
+    UIS_ON_RANDOM, UIS_ON_PORT, UIS_ON_START_HOSTING, UIS_ON_CODE,
+    UIS_ON_NAME, UIS_ON_CONNECT, UIS_ON_START_GAME, UIS_ON_REJECT,
+    UIS_ON_CANCEL_HOSTING, UIS_ON_WAITING_PEER, UIS_ON_WAITING_START,
+    UIS_ON_COPIED, UIS_ON_UPNP_FAIL, UIS_ON_CGNAT, UIS_ON_PEER_GONE,
+    UIS_ON_RECONNECT, UIS_ON_LEAVE, UIS_ON_BAD_CODE, UIS_ON_CONNECT_FAILED,
+    UIS_ON_DESYNC, UIS_ON_AUTH_FAILED, UIS_ON_HOST_ENDED, UIS_ON_CONNECTED,
+    UIS_ON_OPPONENT,
+    // Online chapter, Round 4 additions (manual public IP / LAN-
+    // Public choice): appended after the Phase B block so no
+    // existing id moves.
+    UIS_ON_CONNECTION, UIS_ON_PUBLIC, UIS_ON_LAN, UIS_ON_PUBLIC_IP,
+    UIS_ON_AUTOMATIC, UIS_ON_MANUAL_FWD, UIS_ON_ADDR_MISMATCH,
     UIS_COUNT
 };
 int UiCommittedLang(); // the ONE committed language: 1 Arabic, 0 English (the Pawn's persisted selector, read through PawnStateRef - never a second state)

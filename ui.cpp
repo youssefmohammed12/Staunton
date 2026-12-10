@@ -1,5 +1,7 @@
 // Staunton - ui.cpp
 #include "Staunton.h"
+#include "online_game.h"
+#include "online_proto.h"
 #include <cctype> // tolower for RecommendTier's renderer-string matching
 
 // ----------------------------- HUD -----------------------------
@@ -427,6 +429,10 @@ void DrawHUD() {
     int eval = EvalBoard(state);
     {
         auto sideName = [&](bool whiteSide) -> string {
+            if (OnlineActive()) {
+                if (whiteSide == gOnline.localIsWhite) return RowVisual(UiString(UIS_HUD_YOU));
+                return RowVisual(gOnline.peerName.empty() ? string(UiString(UIS_ON_OPPONENT)) : gOnline.peerName);
+            }
             // Step 2 (HUD-N1/N2/N3): the plate names come from the
             // table; the composed forms are stored SHAPED (the HUD
             // draws its content fields verbatim), as are all the
@@ -450,6 +456,7 @@ void DrawHUD() {
             hc.status = hb;
         }
         else if (!gameOver && !(gameStatus.code == GS_SIDE_TO_MOVE && !gameStatus.payload.inCheck)) hc.status = GameStatusDisplay(gameStatus, gameEnd); // the suppression is a CODE comparison (spec §4 site 3): a bare side-to-move stays silent, its check variant does not
+        if (OnlineActive() && gOnline.peerGone) hc.status = UiString(UIS_ON_PEER_GONE);
         hc.status = RowVisual(hc.status);
         const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
         const int val[7] = {0, 100, 320, 330, 500, 900, 0};
@@ -735,18 +742,36 @@ const int PAUSE_ROWS = 7;
 // New Game page stops: 0 = Play vs AI, 1 = Two Players, 2..6 =
 // the five setting rows, 7 = Back. Everything dispatches on
 // (page, stop) through these helpers.
-const int MAIN_STOPS = 7;
+const int MAIN_STOPS = 8;
 const int NEWGAME_STOPS = 8;
 // The Main page's music switcher is a focus stop of its own,
 // below the rows - MAIN_STOPS stays the row count, and the
 // keyboard count adds the music stop.
-const int MAIN_MUSIC_STOP = 7;
+const int MAIN_MUSIC_STOP = 8;
 static int musPopDir = 0, musPopStartMs = 0; // the switcher's arrow pop (the setting rows have their own)
 
-int MenuStopCount() { return menuPage == MenuPage::Main ? MAIN_STOPS + 1 : NEWGAME_STOPS; }
-int& MenuSelRef() { return menuPage == MenuPage::Main ? mainMenuSel : newGameSel; }
+static int onlineSel = 0;
+int OnlineStopCount();
+string OnlineRowLabel(int i);
+bool OnlineRowIsSetting(int i);
+void OnlineAdjust(int dir);
+void OnlineActivate();
 
-bool MenuRowIsSetting(int i) { return menuPage == MenuPage::NewGame && i >= 2 && i <= 6; }
+int MenuStopCount() {
+    if (menuPage == MenuPage::Main) return MAIN_STOPS + 1;
+    if (menuPage == MenuPage::Online) return OnlineStopCount();
+    return NEWGAME_STOPS;
+}
+int& MenuSelRef() {
+    if (menuPage == MenuPage::Main) return mainMenuSel;
+    if (menuPage == MenuPage::Online) return onlineSel;
+    return newGameSel;
+}
+
+bool MenuRowIsSetting(int i) {
+    if (menuPage == MenuPage::Online) return OnlineRowIsSetting(i);
+    return menuPage == MenuPage::NewGame && i >= 2 && i <= 6;
+}
 
 // The time-control value as a row shows it (full-game Arabic,
 // Step 1): the notations are names and stay; "No clock" is a
@@ -758,6 +783,7 @@ static const char* TcDisplayName(int idx) {
 string MenuRowLabel(int i) {
     // (full-game Arabic, Step 1: every label and value routes
     // through the UI string table; proper names stay)
+    if (menuPage == MenuPage::Online) return OnlineRowLabel(i);
     if (menuPage == MenuPage::Main) {
         switch (i) {
             case 1: return UiString(UIS_MENU_NEW_GAME);
@@ -765,7 +791,8 @@ string MenuRowLabel(int i) {
             case 3: return UiString(UIS_MENU_SETTINGS);
             case 4: return UiString(UIS_MENU_GRAPHICS);
             case 5: return UiString(UIS_MENU_CONTROLS);
-            case 6: return UiString(UIS_MENU_QUIT);
+            case 6: return UiString(UIS_MENU_ONLINE);
+            case 7: return UiString(UIS_MENU_QUIT);
         }
         return ""; // stop 0 is the Look group - drawn as cards, not a text row
     }
@@ -845,6 +872,7 @@ void MusicAutoToggle() {
 }
 
 void MenuAdjust(int dir) {
+    if (menuPage == MenuPage::Online) { OnlineAdjust(dir); return; }
     if (menuPage == MenuPage::Main) {
         if (mainMenuSel == 0) MenuSetLook(dir > 0); // the Look group: Left = Classic, Right = Rich
         else if (mainMenuSel == MAIN_MUSIC_STOP) MusicStepTrack(dir); // Left/Right step tracks
@@ -873,6 +901,7 @@ void StartGame(bool vsAI) {
 }
 
 void MenuActivate() {
+    if (menuPage == MenuPage::Online) { OnlineActivate(); glutPostRedisplay(); return; }
     if (menuPage == MenuPage::Main) {
         switch (mainMenuSel) {
             case 0: MenuSetLook(!RichActive()); break; // Enter on the Look group toggles it (the setting rows' Enter = adjust precedent)
@@ -885,7 +914,8 @@ void MenuActivate() {
             case 3: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the page opens on row 0: the initial focus is a focus event (the guide's seam)
             case 4: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
             case 5: controlsReturn = 0; ui = UI_CONTROLS; break;
-            case 6: ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
+            case 6: menuPage = MenuPage::Online; onlineSel = 0; break;
+            case 7: OnlineShutdown(); ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
             case MAIN_MUSIC_STOP: MusicStepTrack(1); break; // Enter advances to the next track, like the setting rows
         }
     } else {
@@ -911,10 +941,203 @@ void PauseActivate() {
         case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
         case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
         case 4: Restart(); PawnNoteFreshGame(); paused = false; break; // Restart keeps the current mode: the note re-snapshots it (Stage 3's caller audit)
-        case 5: paused = false; menuPage = MenuPage::Main; ui = UI_MENU; break; // the main menu always reopens on its Main page
-        case 6: ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
+        case 5: if (OnlineActive()) OnlineShutdown(); paused = false; menuPage = MenuPage::Main; ui = UI_MENU; break; // the main menu always reopens on its Main page
+        case 6: OnlineShutdown(); ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
     }
     glutPostRedisplay();
+}
+
+
+// ---------------- Online page (Phase B) ----------------
+// One page, two modes (Host / Join), its rows driven entirely by
+// the manager's state (online_game.h). Text entry is a small
+// modal state on the Name / Code / Port rows: Enter opens it,
+// Enter commits, Esc cancels, Ctrl+V pastes.
+static int onlineMode = 0;        // 0 host, 1 join
+static int onlineColour = 0;      // 0 white, 1 black, 2 random
+static int onlineTcChoice = 1;    // kOnlineTcNames index
+static int onlinePort = 51820;
+static int onlinePublic = 1;      // host: 1 internet, 0 same network
+static string onlineManualIp;     // host: manual public IP ("" = auto)
+static string joinName = "Player";
+static string joinCodeText;
+static int editField = -1;        // 0 name, 1 code, 2 port, 3 public IP
+static string editBuf;
+static string onlineFlash;
+static int onlineFlashUntilMs = 0;
+
+enum OnRow { ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP,
+             ON_START_HOSTING, ON_CODE,
+             ON_STATUS, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL,
+             ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_RECONNECT, ON_LEAVE, ON_BACK };
+
+static std::vector<OnRow> OnlineRows() {
+    using P = OnlinePhase;
+    if (onlineMode == 0) {
+        if (gOnline.role == OnlineRole::Host) {
+            switch (gOnline.phase) {
+                case P::Hosting: return {ON_MODE, ON_CODE, ON_STATUS, ON_CANCEL, ON_BACK};
+                case P::PeerWaiting: return {ON_MODE, ON_CODE, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL, ON_BACK};
+                case P::PeerGone: return {ON_MODE, ON_STATUS, ON_CANCEL, ON_BACK};
+                case P::InGame: return {ON_MODE, ON_STATUS, ON_BACK};
+                default: break;
+            }
+        }
+        if (onlinePublic) return {ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP, ON_START_HOSTING, ON_BACK};
+        return {ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_START_HOSTING, ON_BACK};
+    }
+    if (gOnline.role == OnlineRole::Joiner) {
+        switch (gOnline.phase) {
+            case P::Connecting: case P::WaitingStart: return {ON_MODE, ON_STATUS, ON_CANCEL, ON_BACK};
+            case P::PeerGone: return {ON_MODE, ON_STATUS, ON_RECONNECT, ON_LEAVE, ON_BACK};
+            case P::InGame: return {ON_MODE, ON_STATUS, ON_BACK};
+            default: break;
+        }
+    }
+    return {ON_MODE, ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_STATUS, ON_BACK};
+}
+
+int OnlineStopCount() {
+    int n = (int)OnlineRows().size();
+    if (onlineSel >= n) onlineSel = n - 1;
+    if (onlineSel < 0) onlineSel = 0;
+    return n;
+}
+
+static string OnlineStatusText() {
+    using S = OnlineStatus;
+    switch (gOnline.status) {
+        case S::HostingWait: return UiString(UIS_ON_WAITING_PEER);
+        case S::UpnpFailed: return UiString(UIS_ON_UPNP_FAIL);
+        case S::ManualForward: return UiString(UIS_ON_MANUAL_FWD);
+        case S::AddrMismatch: return UiString(UIS_ON_ADDR_MISMATCH);
+        case S::CgnatWarning: return UiString(UIS_ON_CGNAT);
+        case S::PeerWaiting: return UiString(UIS_ON_WAITING_PEER);
+        case S::Connecting: case S::WaitingStart: return UiString(UIS_ON_WAITING_START);
+        case S::Connected: return UiString(UIS_ON_CONNECTED);
+        case S::PeerGone: return UiString(UIS_ON_PEER_GONE);
+        case S::Reconnecting: return UiString(UIS_ON_WAITING_START);
+        case S::BadCode: return UiString(UIS_ON_BAD_CODE);
+        case S::ConnectFailed: return UiString(UIS_ON_CONNECT_FAILED);
+        case S::AuthFailed: return UiString(UIS_ON_AUTH_FAILED);
+        case S::Rejected: return UiString(UIS_ON_AUTH_FAILED);
+        case S::Desync: return UiString(UIS_ON_DESYNC);
+        case S::HostEnded: return UiString(UIS_ON_HOST_ENDED);
+        default: return "";
+    }
+}
+
+string OnlineRowLabel(int i) {
+    std::vector<OnRow> rows = OnlineRows();
+    if (i < 0 || i >= (int)rows.size()) return "";
+    switch (rows[i]) {
+        case ON_MODE: return string(UiString(UIS_ON_MODE)) + ": " + UiString(onlineMode == 0 ? UIS_ON_HOST : UIS_ON_JOIN);
+        case ON_COLOUR: return string(UiString(UIS_NG_PLAY_AS)) + ": " + UiString(onlineColour == 0 ? UIS_VAL_WHITE : onlineColour == 1 ? UIS_VAL_BLACK : UIS_ON_RANDOM);
+        case ON_TC: return string(UiString(UIS_NG_TIME_CONTROL)) + ": " + (onlineTcChoice == 0 ? string(UiString(UIS_VAL_NO_CLOCK)) : string(kOnlineTcNames[onlineTcChoice]));
+        case ON_PORT: return string(UiString(UIS_ON_PORT)) + ": " + (editField == 2 ? editBuf + "_" : std::to_string(onlinePort));
+        case ON_CONN: return string(UiString(UIS_ON_CONNECTION)) + ": " + UiString(onlinePublic ? UIS_ON_PUBLIC : UIS_ON_LAN);
+        case ON_PUBIP: return string(UiString(UIS_ON_PUBLIC_IP)) + ": " + (editField == 3 ? editBuf + "_" : onlineManualIp.empty() ? string(UiString(UIS_ON_AUTOMATIC)) : onlineManualIp);
+        case ON_START_HOSTING: return UiString(UIS_ON_START_HOSTING);
+        case ON_CODE: return string(UiString(UIS_ON_CODE)) + ": " + gOnline.connectCode;
+        case ON_STATUS: return OnlineStatusText();
+        case ON_PEER: return string(UiString(UIS_ON_OPPONENT)) + ": " + gOnline.peerName;
+        case ON_START_GAME: return UiString(UIS_ON_START_GAME);
+        case ON_REJECT: return UiString(UIS_ON_REJECT);
+        case ON_CANCEL: return UiString(UIS_ON_CANCEL_HOSTING);
+        case ON_NAME: return string(UiString(UIS_ON_NAME)) + ": " + (editField == 0 ? editBuf + "_" : joinName);
+        case ON_CODE_EDIT: return string(UiString(UIS_ON_CODE)) + ": " + (editField == 1 ? editBuf + "_" : joinCodeText);
+        case ON_CONNECT: return UiString(UIS_ON_CONNECT);
+        case ON_RECONNECT: return UiString(UIS_ON_RECONNECT);
+        case ON_LEAVE: return UiString(UIS_ON_LEAVE);
+        case ON_BACK: return UiString(UIS_BACK);
+    }
+    return "";
+}
+
+bool OnlineRowIsSetting(int i) {
+    std::vector<OnRow> rows = OnlineRows();
+    if (i < 0 || i >= (int)rows.size()) return false;
+    OnRow r = rows[i];
+    return r == ON_MODE || r == ON_COLOUR || r == ON_TC || r == ON_PORT || r == ON_CONN;
+}
+
+void OnlineAdjust(int dir) {
+    std::vector<OnRow> rows = OnlineRows();
+    if (onlineSel < 0 || onlineSel >= (int)rows.size()) return;
+    arrowPopRow = onlineSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
+    switch (rows[onlineSel]) {
+        case ON_MODE: OnlineShutdown(); onlineMode = onlineMode == 0 ? 1 : 0; onlineSel = 0; break;
+        case ON_COLOUR: onlineColour = (onlineColour + dir + 3) % 3; break;
+        case ON_TC: onlineTcChoice = (onlineTcChoice + dir + 4) % 4; break;
+        case ON_PORT: onlinePort += dir; if (onlinePort < 1024) onlinePort = 1024; if (onlinePort > 65535) onlinePort = 65535; break;
+        case ON_CONN: onlinePublic = onlinePublic ? 0 : 1; break;
+        default: break;
+    }
+    glutPostRedisplay();
+}
+
+void OnlineActivate() {
+    std::vector<OnRow> rows = OnlineRows();
+    if (onlineSel < 0 || onlineSel >= (int)rows.size()) return;
+    switch (rows[onlineSel]) {
+        case ON_MODE: case ON_COLOUR: case ON_TC: case ON_CONN: OnlineAdjust(1); break;
+        case ON_PORT: editField = 2; editBuf = std::to_string(onlinePort); break;
+        case ON_PUBIP: editField = 3; editBuf = onlineManualIp; break;
+        case ON_NAME: editField = 0; editBuf = joinName; break;
+        case ON_CODE_EDIT: editField = 1; editBuf = joinCodeText; break;
+        case ON_START_HOSTING: OnlineHostBegin(onlineColour, onlineTcChoice, onlinePort, onlinePublic != 0, onlineManualIp); onlineSel = 0; break;
+        case ON_CODE:
+            if (OnlineClipboardSet(gOnline.connectCode)) {
+                onlineFlash = UiString(UIS_ON_COPIED);
+                onlineFlashUntilMs = glutGet(GLUT_ELAPSED_TIME) + 2500;
+            }
+            break;
+        case ON_START_GAME: OnlineHostStartGame(); break;
+        case ON_REJECT: OnlineHostRejectPeer(); break;
+        case ON_CANCEL:
+            if (gOnline.role == OnlineRole::Host) OnlineHostCancel();
+            else OnlineJoinCancel();
+            break;
+        case ON_CONNECT: OnlineJoinBegin(joinCodeText, joinName); break;
+        case ON_RECONNECT: OnlineReconnect(); break;
+        case ON_LEAVE: OnlineJoinCancel(); break;
+        case ON_STATUS: case ON_PEER: break;
+        case ON_BACK: menuPage = MenuPage::Main; break;
+    }
+    glutPostRedisplay();
+}
+
+// Returns true when the key was consumed by text entry.
+static bool OnlineEditKey(unsigned char key) {
+    if (editField < 0) return false;
+    if (key == 13) {
+        if (editField == 0) { if (OnlineValidateName(editBuf)) joinName = editBuf; }
+        else if (editField == 1) {
+            string t;
+            for (char c : editBuf) if (!isspace((unsigned char)c)) t += c;
+            joinCodeText = t;
+        } else if (editField == 2) {
+            int p = atoi(editBuf.c_str());
+            if (p >= 1024 && p <= 65535) onlinePort = p;
+        } else if (editField == 3) {
+            if (editBuf.empty() || OnlineValidIpv4(editBuf)) onlineManualIp = editBuf;
+        }
+        editField = -1; editBuf.clear();
+    } else if (key == 27) {
+        editField = -1; editBuf.clear();
+    } else if (key == 8 || key == 127) {
+        if (!editBuf.empty()) editBuf.pop_back();
+    } else if (key == 22) {  // Ctrl+V
+        string clip;
+        if (OnlineClipboardGet(clip)) {
+            for (char c : clip) if (c != '\r' && c != '\n') editBuf += c;
+        }
+    } else if (key >= 32 && key < 127) {
+        size_t cap = editField == 0 ? 24 : editField == 1 ? 90 : editField == 3 ? 15 : 5;
+        if (editBuf.size() < cap) editBuf += char(key);
+    }
+    glutPostRedisplay();
+    return true;
 }
 
 const int SETTINGS_ROWS = 12; // the six player rows, the five Guider rows (6..10 - Language first since the expansion's Step 3, then Guider, Reset, tour, guide), and Back
@@ -3087,6 +3310,23 @@ void DrawMenu() {
                 UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(label).c_str());
             }
         }
+    } else if (menuPage == MenuPage::Online) {
+        UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_ON_TITLE)).c_str());
+        const char* sub = (onlineFlashUntilMs > glutGet(GLUT_ELAPSED_TIME)) ? onlineFlash.c_str() : UiString(UIS_ON_SUBTITLE);
+        UITextDrawCentered(cx, L.subBase, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, RowVisual(sub).c_str());
+        std::vector<OnRow> rows = OnlineRows();
+        for (int stop = 0; stop < (int)rows.size(); stop++) {
+            float y = L.rowBase[stop];
+            string label = OnlineRowLabel(stop);
+            if (OnlineRowIsSetting(stop)) {
+                DrawMenuSettingRow(L, y, label, stop == onlineSel, stop);
+            } else if (stop == onlineSel) {
+                ShellWash(L, y);
+                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, RowVisual(label).c_str());
+            } else {
+                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(label).c_str());
+            }
+        }
     } else {
         UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_NG_TITLE)).c_str());
         UITextDrawCentered(cx, L.subBase, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_NG_SUBTITLE)).c_str());
@@ -3845,6 +4085,7 @@ void PickSquare(int x, int y) {
     if (ui != UI_GAME || paused) return;
     if (reviewing) return;
     if (gameOver || promoPending || anim.active) return;
+    if (OnlineActive() && !OnlineHumanTurn()) return; // online: only the local player's own turn takes board input
     if (aiEnabled && state.wt == aiPlaysWhite) return;
     int sq = SquareAtPixel(x, y);
     if (sq < 0) return;
@@ -3868,6 +4109,7 @@ void PickSquare(int x, int y) {
         }
         if (has) {
             if (isPromo) { promoPending = true; promoFrom = selectedFrom; promoTo = sq; }
+            else if (OnlineActive()) OnlineLocalMove(found.from, found.to, found.promo); // online: host commits it, joiner proposes it
             else DoMove(found, false, PAWN_SRC_PLAYER); // the live input path: the player's own move (the Guider's notes tag it so)
         } else if (state.b[sq] != 0 && (state.b[sq] > 0) == state.wt) {
             for (size_t i = 0; i < currentLegal.size(); i++)
@@ -3937,6 +4179,7 @@ void OnMouse(int button, int state_, int x, int y) {
                     if (card == -2) { if (mainMenuSel != 0) PawnNoteMainSelectionChanged(); mainMenuSel = 0; leftDown = false; dragging = false; return; } // the gap: focus only
                 }
                 int stop = ShellStopAt(L, (float)x, gy);
+                if (menuPage == MenuPage::Online && stop >= MenuStopCount()) stop = -1;
                 if (stop >= 0) {
                     if (MenuSelRef() != stop) PawnNoteMainSelectionChanged(); // a click that moves the selection restarts the Quit dwell at the change (Stage 3 fix round)
                     MenuSelRef() = stop;
@@ -4032,7 +4275,8 @@ void OnMouse(int button, int state_, int x, int y) {
                         for (size_t j = 0; j < currentLegal.size(); j++) {
                             if (currentLegal[j].from == promoFrom && currentLegal[j].to == promoTo
                                 && currentLegal[j].promo == PromoPieceCode(i)) {
-                                DoMove(currentLegal[j], false, PAWN_SRC_PLAYER); // the player's own move, promotion picker included
+                                if (OnlineActive()) OnlineLocalMove(currentLegal[j].from, currentLegal[j].to, currentLegal[j].promo);
+                                else DoMove(currentLegal[j], false, PAWN_SRC_PLAYER); // the player's own move, promotion picker included
                                 break;
                             }
                         }
@@ -4137,7 +4381,8 @@ void OnKeyboard(unsigned char key, int, int) {
         return;
     }
     if (ui == UI_MENU) {
-        if (key == 27 && menuPage == MenuPage::NewGame) { menuPage = MenuPage::Main; glutPostRedisplay(); } // this handler returns before the generic Escape handling, so the New Game page's Esc-to-main lives here explicitly
+        if (menuPage == MenuPage::Online && OnlineEditKey(key)) return;
+        if (key == 27 && (menuPage == MenuPage::NewGame || menuPage == MenuPage::Online)) { menuPage = MenuPage::Main; glutPostRedisplay(); } // this handler returns before the generic Escape handling, so the sub-pages' Esc-to-main lives here explicitly
         else if (key == 13 || key == ' ') MenuActivate();
         else if (tolower(key) == 'm') { if (!MusicToggle()) PawnStatusPost(POST_MUSIC_NO_RESPONSE); else { PawnStatusDismissIfPost(POST_MUSIC_NO_RESPONSE); PawnNoteMusicToggled(PAWN_SRC_PLAYER); } } // the note is reported here too, for one uniform seam - pawn.cpp itself decides that a menu toggle never completes the tour's music beat (that one is the in-game toggle only)
         else if (tolower(key) == 'a' && menuPage == MenuPage::Main && mainMenuSel == MAIN_MUSIC_STOP) MusicAutoToggle(); // A toggles auto-play while the switcher is focused
@@ -4176,7 +4421,8 @@ void OnKeyboard(unsigned char key, int, int) {
             for (size_t i = 0; i < currentLegal.size(); i++) {
                 if (currentLegal[i].from == promoFrom && currentLegal[i].to == promoTo
                     && currentLegal[i].promo == promo) {
-                    DoMove(currentLegal[i], false, PAWN_SRC_PLAYER); // the player's own move, promotion key included
+                    if (OnlineActive()) OnlineLocalMove(currentLegal[i].from, currentLegal[i].to, currentLegal[i].promo);
+                    else DoMove(currentLegal[i], false, PAWN_SRC_PLAYER); // the player's own move, promotion key included
                     break;
                 }
             }
@@ -4340,6 +4586,7 @@ void OnTimer(int gen) {
     MusPollResult poll = MusicAutoPoll(now); // the music auto-play rotation (a no-op while muted, off, or not yet due)
     PawnNoteMusicPoll(poll); // the poll's completions reach the Pawn between the poll and the tick, so a deferred switch or rotation is processed the tick it lands (Stage 3)
     PawnTick(now); // the Pawn's frame tick: dialogue, duck envelope, idle life (menu-only inside; a near-no-op elsewhere)
+    OnlinePoll((uint64_t)now); // the online manager's per-frame service (accepts, pumps, applies session events)
 
     {   // camera easing: glide to the target
         float k = 1.0f - expf(-dt * 16.0f);
@@ -4375,10 +4622,21 @@ void OnTimer(int gen) {
     }
 
     if (started && !gameOver && !promoPending && !reviewing && clocksOn && ui == UI_GAME && !paused) {
+        if (OnlineActive() && gOnline.role == OnlineRole::Joiner) {
+            // Joiner: display extrapolation only. The host's
+            // snapshots and commits carry the authoritative
+            // values; a flag is never declared on this side, and
+            // a dropped connection freezes the display.
+            if (!gOnline.peerGone) {
+                if (state.wt) state.wc = state.wc > clockDt ? state.wc - clockDt : 0.0f;
+                else state.bc = state.bc > clockDt ? state.bc - clockDt : 0.0f;
+            }
+        } else if (!OnlineActive() || !gOnline.peerGone) {
         if (state.wt) state.wc -= clockDt; else state.bc -= clockDt;
         if (state.wc <= 0.0f) { gameOver = true; gameResult = "0-1"; HintInvalidate(); SetGameStatus(GS_FLAG_FALL); gameStatus.payload.side = Side::Black; gameEnd.kind = GameEndKind::FlagFall; gameEnd.side = Side::Black; Snd(2); }
         if (state.bc <= 0.0f) { gameOver = true; gameResult = "1-0"; HintInvalidate(); SetGameStatus(GS_FLAG_FALL); gameStatus.payload.side = Side::White; gameEnd.kind = GameEndKind::FlagFall; gameEnd.side = Side::White; Snd(2); }
         if (gameOver) PawnNoteGameFinished(); // the recorder's clock-path note (Stage 3): after BOTH flag checks, so a tick where both run records the final settled result, once - a flag-fall is neither a resignation nor a queen capture
+        }
     }
     // The AI thinks on its worker thread (engine.cpp). Thinking
     // starts the moment the turn is owed - overlapping the move

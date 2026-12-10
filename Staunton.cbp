@@ -42,6 +42,8 @@
 			<Add library="freeglut" />
 			<Add library="opengl32" />
 			<Add library="glu32" />
+			<Add library="bcrypt" />
+			<Add library="ws2_32" />
 		</Linker>
 		<Unit filename="Staunton.h" />
 		<Unit filename="main.cpp" />
@@ -53,6 +55,16 @@
 		<Unit filename="ui.cpp" />
 		<Unit filename="ui_text.cpp" />
 		<Unit filename="pawn.cpp" />
+		<Unit filename="online_crypto.h" />
+		<Unit filename="online_proto.h" />
+		<Unit filename="online_net.h" />
+		<Unit filename="online_engine.h" />
+		<Unit filename="online_game.h" />
+		<Unit filename="online_crypto_cng.cpp" />
+		<Unit filename="online_proto.cpp" />
+		<Unit filename="online_net.cpp" />
+		<Unit filename="online_engine.cpp" />
+		<Unit filename="online_game.cpp" />
 		<Unit filename="sheenbidi/Source/SheenBidi.c" />
 		<Extensions />
 	</Project>

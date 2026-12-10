@@ -1,0 +1,1380 @@
+// Staunton online - game integration manager. See online_game.h.
+#include "online_game.h"
+#include "online_proto.h"
+#include "online_net.h"
+#include "online_crypto.h"
+#include "online_engine.h"
+#include "Staunton.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "ws2_32.lib")
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+const char* const kOnlineTcNames[4] = {"No clock", "10+0", "15+10", "30+0"};
+// Online TC index -> local TC_LIST index (engine.cpp). The 30+0
+// case reuses 10+0's row for its zero increment and overrides
+// the base clocks after Restart.
+static const int kOnlineToLocalTc[4] = {5, 0, 4, 0};
+static const float kOnlineBaseSec[4] = {0.0f, 600.0f, 900.0f, 1800.0f};
+
+OnlineGameState gOnline;
+
+// ------------------------------------------------------------------
+static bool GameRng(uint8_t* dst, size_t len) {
+#ifdef _WIN32
+    return BCRYPT_SUCCESS(BCryptGenRandom(nullptr, dst, ULONG(len),
+                                          BCRYPT_USE_SYSTEM_PREFERRED_RNG));
+#else
+    FILE* f = fopen("/dev/urandom", "rb");
+    if (!f) return false;
+    bool ok = fread(dst, 1, len, f) == len;
+    fclose(f);
+    return ok;
+#endif
+}
+
+// ------------------------------------------------------------------
+// Connect code: "IP:PORT#BASE64URL" (secret is 32 bytes -> 43 chars)
+static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+static std::string B64UrlEncode(const uint8_t* data, size_t len) {
+    std::string out;
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t v = uint32_t(data[i]) << 16;
+        int rem = int(len - i);
+        if (rem > 1) v |= uint32_t(data[i + 1]) << 8;
+        if (rem > 2) v |= data[i + 2];
+        out += kB64[(v >> 18) & 63];
+        out += kB64[(v >> 12) & 63];
+        if (rem > 1) out += kB64[(v >> 6) & 63];
+        if (rem > 2) out += kB64[v & 63];
+    }
+    return out;
+}
+static bool B64UrlDecode(const std::string& s, std::vector<uint8_t>& out) {
+    auto val = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '-') return 62;
+        if (c == '_') return 63;
+        return -1;
+    };
+    out.clear();
+    uint32_t acc = 0;
+    int bits = 0;
+    for (char c : s) {
+        int v = val(c);
+        if (v < 0) return false;
+        acc = (acc << 6) | uint32_t(v);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(uint8_t(acc >> bits));
+        }
+    }
+    return true;
+}
+
+struct ParsedCode { std::string ip; int port; uint8_t secret[32]; };
+static bool ParseCode(const std::string& code, ParsedCode& out) {
+    size_t hash = code.rfind('#');
+    size_t colon = code.rfind(':');
+    if (hash == std::string::npos || colon == std::string::npos || colon > hash) return false;
+    out.ip = code.substr(0, colon);
+    std::string portStr = code.substr(colon + 1, hash - colon - 1);
+    std::string secStr = code.substr(hash + 1);
+    if (out.ip.empty() || portStr.empty() || secStr.size() != 43) return false;
+    // dotted IPv4 only
+    int dots = 0;
+    for (char c : out.ip) {
+        if (c == '.') dots++;
+        else if (!isdigit((unsigned char)c)) return false;
+    }
+    if (dots != 3) return false;
+    long p = strtol(portStr.c_str(), nullptr, 10);
+    if (p < 1024 || p > 65535) return false;
+    out.port = int(p);
+    std::vector<uint8_t> sec;
+    if (!B64UrlDecode(secStr, sec) || sec.size() != 32) return false;
+    memcpy(out.secret, sec.data(), 32);
+    return true;
+}
+
+// ------------------------------------------------------------------
+// UPnP: minimal SSDP + SOAP client for the three actions the game
+// needs. Deliberately dependency-free; every step is timeout-
+// bounded and any failure simply means "no mapping" - hosting
+// continues on the LAN address and the UI says so.
+namespace upnp {
+
+static std::string LocalIp() {
+#ifdef _WIN32
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#else
+    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#endif
+    if (s == OnlineInvalidSock()) return "127.0.0.1";
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(53);
+    dst.sin_addr.s_addr = inet_addr("8.8.8.8");
+    std::string ip = "127.0.0.1";
+    if (connect(s, (sockaddr*)&dst, sizeof dst) == 0) {
+        sockaddr_in local{};
+#ifdef _WIN32
+        int len = sizeof local;
+#else
+        socklen_t len = sizeof local;
+#endif
+        if (getsockname(s, (sockaddr*)&local, &len) == 0)
+            ip = inet_ntoa(local.sin_addr);
+    }
+#ifdef _WIN32
+    closesocket(s);
+#else
+    close(s);
+#endif
+    return ip;
+}
+
+static bool ParseUrl(const std::string& url, std::string& host, int& port, std::string& path) {
+    if (url.compare(0, 7, "http://") != 0) return false;
+    size_t slash = url.find('/', 7);
+    std::string authority = url.substr(7, slash == std::string::npos ? std::string::npos : slash - 7);
+    path = slash == std::string::npos ? "/" : url.substr(slash);
+    size_t colon = authority.rfind(':');
+    if (colon != std::string::npos) {
+        host = authority.substr(0, colon);
+        port = atoi(authority.c_str() + colon + 1);
+    } else {
+        host = authority;
+        port = 80;
+    }
+    return !host.empty();
+}
+
+// One small HTTP request/response over a fresh TCP connection.
+static bool Http(const std::string& host, int port, const std::string& request,
+                 std::string& response, int timeoutMs) {
+    OnlineSock s = OnlineConnect(host.c_str(), uint16_t(port), timeoutMs);
+    if (s == OnlineInvalidSock()) return false;
+    bool ok = false;
+#ifdef _WIN32
+    DWORD tv = DWORD(timeoutMs);
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof tv);
+    ok = send(s, request.data(), int(request.size()), 0) == int(request.size());
+#else
+    timeval tv{timeoutMs / 1000, (timeoutMs % 1000) * 1000};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    ok = send(s, request.data(), request.size(), 0) == (ssize_t)request.size();
+#endif
+    if (ok) {
+        char buf[4096];
+        for (;;) {
+#ifdef _WIN32
+            int n = recv(s, buf, sizeof buf, 0);
+#else
+            ssize_t n = recv(s, buf, sizeof buf, 0);
+#endif
+            if (n <= 0) break;
+            response.append(buf, size_t(n));
+            if (response.size() > 262144) break;
+        }
+        ok = !response.empty();
+    }
+    OnlineCloseSock(s);
+    return ok;
+}
+
+static std::string XmlTag(const std::string& xml, const std::string& tag) {
+    std::string open = "<" + tag + ">", close = "</" + tag + ">";
+    size_t a = xml.find(open), b = xml.find(close);
+    if (a == std::string::npos || b == std::string::npos || b < a) return "";
+    return xml.substr(a + open.size(), b - a - open.size());
+}
+
+static bool DiscoverControlUrl(std::string& controlUrl, std::string& serviceType) {
+#ifdef _WIN32
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#else
+    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#endif
+    if (s == OnlineInvalidSock()) return false;
+#ifdef _WIN32
+    DWORD tvWin = 900;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tvWin, sizeof tvWin);
+#else
+    timeval tv{0, 900000};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+#endif
+    sockaddr_in mcast{};
+    mcast.sin_family = AF_INET;
+    mcast.sin_port = htons(1900);
+    mcast.sin_addr.s_addr = inet_addr("239.255.255.250");
+    const char* search =
+        "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
+        "MAN: \"ssdp:discover\"\r\nMX: 1\r\n"
+        "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
+    sendto(s, search, int(strlen(search)), 0, (sockaddr*)&mcast, sizeof mcast);
+    std::string location;
+    char buf[2048];
+    for (int i = 0; i < 3 && location.empty(); i++) {
+#ifdef _WIN32
+        int n = recv(s, buf, sizeof buf - 1, 0);
+#else
+        ssize_t n = recv(s, buf, sizeof buf - 1, 0);
+#endif
+        if (n <= 0) continue;
+        std::string resp(buf, size_t(n));
+        for (size_t k = 0; k + 9 <= resp.size(); k++) {
+            std::string head = resp.substr(k, 9);
+            for (char& c : head) c = char(toupper((unsigned char)c));
+            if (head == "LOCATION:") {
+                size_t a = resp.find_first_not_of(" ", k + 9);
+                size_t b = resp.find_first_of("\r\n", a);
+                if (a != std::string::npos && b != std::string::npos)
+                    location = resp.substr(a, b - a);
+                break;
+            }
+        }
+    }
+#ifdef _WIN32
+    closesocket(s);
+#else
+    close(s);
+#endif
+    if (location.empty()) return false;
+    std::string host, path;
+    int port;
+    if (!ParseUrl(location, host, port, path)) return false;
+    std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
+    std::string desc;
+    if (!Http(host, port, req, desc, 1500)) return false;
+    // find the WANIPConnection (or WANPPPConnection) service block
+    const char* types[2] = {"urn:schemas-upnp-org:service:WANIPConnection:1",
+                            "urn:schemas-upnp-org:service:WANPPPConnection:1"};
+    for (int t = 0; t < 2; t++) {
+        size_t at = desc.find(types[t]);
+        if (at == std::string::npos) continue;
+        size_t blockEnd = desc.find("</service>", at);
+        std::string block = desc.substr(at, blockEnd == std::string::npos ? std::string::npos : blockEnd - at);
+        std::string rel = XmlTag(block, "controlURL");
+        if (rel.empty()) continue;
+        serviceType = types[t];
+        if (rel.compare(0, 7, "http://") == 0) { controlUrl = rel; return true; }
+        if (rel[0] != '/') rel = "/" + rel;
+        controlUrl = "http://" + host + ":" + std::to_string(port) + rel;
+        return true;
+    }
+    return false;
+}
+
+// Three distinguishable SOAP outcomes (Round 6 review): a
+// bare bool cannot tell "the router answered with a fault"
+// from "the router could not be reached", and ownership
+// decisions depend on the difference.
+enum class SoapOutcome { Ok, Fault, Fail };
+
+static SoapOutcome SoapCall(const std::string& controlUrl, const std::string& serviceType,
+                            const std::string& action, const std::string& args,
+                            std::string& outBody, int& faultCode) {
+    faultCode = 0;
+    std::string host, path;
+    int port;
+    if (!ParseUrl(controlUrl, host, port, path)) return SoapOutcome::Fail;
+    std::string body = "<?xml version=\"1.0\"?>\r\n"
+        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
+        "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
+        "<s:Body><u:" + action + " xmlns:u=\"" + serviceType + "\">" + args +
+        "</u:" + action + "></s:Body></s:Envelope>";
+    std::string req = "POST " + path + " HTTP/1.1\r\nHost: " + host + ":" + std::to_string(port) +
+        "\r\nContent-Type: text/xml; charset=\"utf-8\"\r\n"
+        "SOAPAction: \"" + serviceType + "#" + action + "\"\r\n"
+        "Content-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+    std::string resp;
+    if (!Http(host, port, req, resp, 2000)) return SoapOutcome::Fail;
+    outBody = resp;
+    if (resp.find("200 OK") != std::string::npos) return SoapOutcome::Ok;
+    std::string code = XmlTag(resp, "errorCode");
+    if (!code.empty()) {
+        faultCode = atoi(code.c_str());
+        return SoapOutcome::Fault;
+    }
+    return SoapOutcome::Fail;
+}
+
+static bool Soap(const std::string& controlUrl, const std::string& serviceType,
+                 const std::string& action, const std::string& args, std::string& outBody) {
+    int faultCode = 0;
+    return SoapCall(controlUrl, serviceType, action, args, outBody, faultCode) ==
+           SoapOutcome::Ok;
+}
+
+struct Mapping {
+    bool active = false;
+    std::string controlUrl, serviceType;
+    int externalPort = 0;
+    // What the mapping forwards TO, recorded at creation: the
+    // ownership identity re-verified before any deletion
+    // (Round 5 review - a successful AddPortMapping alone does
+    // not prove the entry did not already exist).
+    std::string internalClient;
+    int internalPort = 0;
+    // Session-unique marker placed in the entry's description
+    // at creation (Round 6 review): client+port alone do not
+    // uniquely identify OUR entry - another application could
+    // forward to the same machine and port - so deletion also
+    // requires this marker to match.
+    std::string description;
+};
+static Mapping gMapping;
+
+bool ParseSpecificMappingEntry(const std::string& body,
+                               std::string& clientOut, int& portOut,
+                               std::string& descOut) {
+    clientOut = XmlTag(body, "NewInternalClient");
+    std::string p = XmlTag(body, "NewInternalPort");
+    descOut = XmlTag(body, "NewPortMappingDescription");
+    if (clientOut.empty() || p.empty()) return false;
+    portOut = atoi(p.c_str());
+    return portOut > 0;
+}
+
+MappingQuery ClassifySpecificEntry(bool answered, bool ok, int faultCode,
+                                   const std::string& body,
+                                   std::string& clientOut, int& portOut,
+                                   std::string& descOut) {
+    if (!answered) return MappingQuery::Unknown;
+    if (ok)
+        return ParseSpecificMappingEntry(body, clientOut, portOut, descOut)
+                   ? MappingQuery::Found
+                   : MappingQuery::Unknown;
+    // NotFound is claimed ONLY for the recognised UPnP fault
+    // 714 (NoSuchEntryInArray). Any other fault, and any
+    // unrecognisable response, is Unknown - never evidence
+    // that the port is free or the entry is gone.
+    if (faultCode == 714) return MappingQuery::NotFound;
+    return MappingQuery::Unknown;
+}
+
+static MappingQuery QuerySpecificMapping(const std::string& controlUrl,
+                                         const std::string& serviceType,
+                                         int externalPort,
+                                         std::string& clientOut, int& portOut,
+                                         std::string& descOut) {
+    char args[256];
+    snprintf(args, sizeof args,
+             "<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort>"
+             "<NewProtocol>TCP</NewProtocol>", externalPort);
+    std::string body;
+    int faultCode = 0;
+    SoapOutcome oc = SoapCall(controlUrl, serviceType,
+                              "GetSpecificPortMappingEntry", args, body, faultCode);
+    return ClassifySpecificEntry(oc != SoapOutcome::Fail,
+                                 oc == SoapOutcome::Ok, faultCode, body,
+                                 clientOut, portOut, descOut);
+}
+
+bool RemoveMapping();  // defined below; AddMapping resolves
+                       // an outstanding record through it
+
+// Ensures a forwarding for (port -> this machine) exists.
+// ownedOut is set only when THIS call created the entry and
+// recorded it for later verified deletion; a pre-existing entry
+// that already forwards to us is used but never claimed, and an
+// entry owned by another client is never overwritten. When the
+// pre-check cannot determine whether an entry exists (Unknown),
+// nothing is added: the port's state was not established.
+bool AddMapping(int port, std::string& externalIp, bool& ownedOut,
+                const std::string& marker) {
+    ownedOut = false;
+    // Never overwrite an outstanding ownership record
+    // (Round 7 review): a record retained after an
+    // unverifiable or failed removal must be resolved before
+    // a new mapping may be recorded - otherwise the original
+    // entry becomes untracked and its teardown retries stop.
+    // This early guard refuses before discovery; the
+    // creation core enforces the same invariant at the
+    // record-writing boundary itself.
+    if (gMapping.active && !RemoveMapping()) return false;
+    std::string controlUrl, serviceType;
+    if (!DiscoverControlUrl(controlUrl, serviceType)) return false;
+    std::string body;
+    if (!Soap(controlUrl, serviceType, "GetExternalIPAddress", "", body)) return false;
+    externalIp = XmlTag(body, "NewExternalIPAddress");
+    if (externalIp.empty()) return false;
+    return AddMappingAt(controlUrl, serviceType, port, ownedOut, marker);
+}
+
+// The creation core, against an already-discovered control
+// URL (exposed for the suite's fake-router regression test).
+bool AddMappingAt(const std::string& controlUrl, const std::string& serviceType,
+                  int port, bool& ownedOut, const std::string& marker) {
+    ownedOut = false;
+    // The invariant is enforced HERE, at the record-writing
+    // boundary (Round 9 review): this core is the record's
+    // only writer besides RemoveMapping, and it refuses to
+    // overwrite an unresolved record no matter who calls it -
+    // production path or test seam alike.
+    if (gMapping.active && !RemoveMapping()) return false;
+    std::string local = LocalIp();
+    std::string curClient, curDesc;
+    int curPort = 0;
+    MappingQuery q = QuerySpecificMapping(controlUrl, serviceType, port,
+                                          curClient, curPort, curDesc);
+    if (q == MappingQuery::Found) {
+        if (curClient == local && curPort == port)
+            return true;   // forwards to us already; not ours to delete
+        return false;      // someone else's entry: never claim it
+    }
+    if (q == MappingQuery::Unknown)
+        return false;      // port state not established: do not add
+    // NotFound: the slot is provably free. Record ownership
+    // PROVISIONALLY, before the creation request (Round 8
+    // review): if the router applies the mapping but the
+    // response is lost, the record must already exist so
+    // teardown can resolve it - the record alone authorises
+    // no deletion; RemoveMapping still verifies target and
+    // marker first.
+    gMapping.active = true;
+    gMapping.controlUrl = controlUrl;
+    gMapping.serviceType = serviceType;
+    gMapping.externalPort = port;
+    gMapping.internalClient = local;
+    gMapping.internalPort = port;
+    gMapping.description = marker;
+    char args[640];
+    snprintf(args, sizeof args,
+             "<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort>"
+             "<NewProtocol>TCP</NewProtocol><NewInternalPort>%d</NewInternalPort>"
+             "<NewInternalClient>%s</NewInternalClient><NewEnabled>1</NewEnabled>"
+             "<NewPortMappingDescription>%s</NewPortMappingDescription>"
+             "<NewLeaseDuration>0</NewLeaseDuration>",
+             port, port, local.c_str(), marker.c_str());
+    std::string body;
+    int faultCode = 0;
+    SoapOutcome oc = SoapCall(controlUrl, serviceType,
+                              "AddPortMapping", args, body, faultCode);
+    if (oc == SoapOutcome::Fault) {
+        // The router explicitly refused: nothing was created.
+        gMapping.active = false;
+        return false;
+    }
+    if (oc == SoapOutcome::Fail) {
+        // Ambiguous: the mapping may exist with our marker.
+        // Keep the provisional record for teardown/shutdown
+        // to resolve, but do not report a usable mapping.
+        return false;
+    }
+    ownedOut = true;
+    return true;
+}
+
+bool MappingRecordActive() { return gMapping.active; }
+
+// Deletes the mapping this session created - and only that
+// one. Deletion is attempted only when the verification query
+// PROVES the current entry is still ours (target and marker
+// match). Unknown query state means no deletion at all and
+// the record is retained for a later retry; NotFound clears
+// the record (nothing remains); a verified entry that no
+// longer matches is not ours and is never touched.
+// Accuracy note: the verification is BEST-EFFORT, not atomic.
+// UPnP offers no conditional delete - DeletePortMapping is
+// keyed by external port and protocol alone - so an entry
+// replaced by another router client in the window between
+// the verification query and the delete request could still
+// be removed by that delete. The marker check narrows the
+// exposure to that race window; UPnP cannot close it.
+bool RemoveMapping() {
+    if (!gMapping.active) return true;
+    std::string curClient, curDesc;
+    int curPort = 0;
+    MappingQuery q = QuerySpecificMapping(gMapping.controlUrl,
+                                          gMapping.serviceType,
+                                          gMapping.externalPort,
+                                          curClient, curPort, curDesc);
+    if (q == MappingQuery::NotFound) {
+        gMapping.active = false;  // the entry is already gone
+        return true;
+    }
+    if (q == MappingQuery::Unknown)
+        return false;  // ownership not established: do not
+                       // delete; record retained for retry
+    if (curClient != gMapping.internalClient ||
+        curPort != gMapping.internalPort ||
+        curDesc != gMapping.description) {
+        // The entry at our external port is not provably the
+        // one we created (replaced, or the router does not
+        // return our marker): never delete it.
+        gMapping.active = false;
+        return true;
+    }
+    char args[256];
+    snprintf(args, sizeof args,
+             "<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort>"
+             "<NewProtocol>TCP</NewProtocol>", gMapping.externalPort);
+    std::string body;
+    if (!Soap(gMapping.controlUrl, gMapping.serviceType,
+              "DeletePortMapping", args, body))
+        return false;  // record retained: retried at shutdown
+                       // and at the next session teardown
+    gMapping.active = false;
+    return true;
+}
+
+bool ParseIpv4Strict(const std::string& ip, unsigned octets[4]) {
+    // Exactly four decimal octets, each 0-255, no leading
+    // sign, no trailing characters (Round 7 review: sscanf
+    // accepted trailing junk and out-of-range octets).
+    size_t pos = 0;
+    for (int i = 0; i < 4; i++) {
+        if (pos >= ip.size() || ip[pos] < '0' || ip[pos] > '9') return false;
+        unsigned v = 0;
+        int digits = 0;
+        while (pos < ip.size() && ip[pos] >= '0' && ip[pos] <= '9') {
+            v = v * 10 + unsigned(ip[pos] - '0');
+            if (++digits > 3 || v > 255) return false;
+            pos++;
+        }
+        octets[i] = v;
+        if (i < 3) {
+            if (pos >= ip.size() || ip[pos] != '.') return false;
+            pos++;
+        }
+    }
+    return pos == ip.size();
+}
+
+bool IpIsPrivateOrShared(const std::string& ip) {
+    // Despite the name this is the "not globally routable"
+    // test (Round 6 review): the IANA special-purpose ranges
+    // are excluded positively, so link-local, documentation,
+    // benchmarking, multicast and reserved space are never
+    // mistaken for a public address. Input that is not a
+    // strict dotted quad is not globally routable either.
+    unsigned o[4];
+    if (!ParseIpv4Strict(ip, o)) return true;
+    unsigned a = o[0], b = o[1], c = o[2], d = o[3];
+    if (a == 0) return true;                             // 0.0.0.0/8 this-host
+    if (a == 10 || a == 127) return true;                // private / loopback
+    if (a == 100 && b >= 64 && b <= 127) return true;    // CGNAT shared space
+    if (a == 169 && b == 254) return true;               // link-local
+    if (a == 172 && b >= 16 && b <= 31) return true;     // private
+    if (a == 192 && b == 0 && c == 0) {
+        // 192.0.0.0/24 special registry - except .9 and .10,
+        // which IANA lists as globally reachable.
+        if (d == 9 || d == 10) return false;
+        return true;
+    }
+    if (a == 192 && b == 0 && c == 2) return true;       // TEST-NET-1
+    if (a == 192 && b == 88 && c == 99) return true;     // 6to4 relay anycast (deprecated)
+    if (a == 192 && b == 168) return true;               // private
+    if (a == 198 && (b == 18 || b == 19)) return true;   // benchmarking 198.18.0.0/15
+    if (a == 198 && b == 51 && c == 100) return true;    // TEST-NET-2
+    if (a == 203 && b == 0 && c == 113) return true;     // TEST-NET-3
+    if (a >= 224) return true;                           // multicast / reserved / broadcast
+    return false;
+}
+
+} // namespace upnp
+
+// ------------------------------------------------------------------
+// Manager state
+static uint8_t gSecret[32] = {};
+static uint8_t gSid[16] = {};
+static OnlineSock gListener = OnlineInvalidSock();
+static OnlineSession* gPeer = nullptr;
+static OnlineChannel* gPeerChan = nullptr;
+static bool gNetReady = false;
+static bool gUpnpEnabled = true;
+static bool gEndSent = false;
+static uint32_t gPingCorr = 0;
+static uint64_t gLastPingMs = 0;
+static std::string gJoinIp;
+static int gJoinPort = 0;
+static std::string gJoinName;
+static uint32_t gRejoinPly = 0xFFFFFFFFu;
+
+struct Pending {
+    OnlineSock sock;
+    OnlineSession* sess;
+    OnlineChannel* chan;
+    uint64_t acceptedMs;
+    uint32_t ip;
+};
+static std::vector<Pending> gPending;
+struct Attempt { uint32_t ip; uint64_t ms; };
+static std::vector<Attempt> gAttempts;
+
+static void DestroyPeer() {
+    if (gPeerChan) { OnlineCloseSock(gPeerChan->sock); delete gPeerChan; gPeerChan = nullptr; }
+    if (gPeer) { delete gPeer; gPeer = nullptr; }
+}
+static void DestroyPending(Pending& p) {
+    OnlineCloseSock(p.sock);
+    delete p.chan;
+    delete p.sess;
+}
+static void SetPhase(OnlinePhase ph, OnlineStatus st) {
+    gOnline.phase = ph;
+    gOnline.status = st;
+    glutPostRedisplay();
+}
+
+void OnlineInit() {
+    if (gNetReady) return;
+    gNetReady = OnlineNetInit();
+}
+void OnlineTestDisableUpnp() { gUpnpEnabled = false; }
+
+void OnlineClocksMs(uint32_t& whiteMs, uint32_t& blackMs) {
+    whiteMs = uint32_t(state.wc * 1000.0f);
+    blackMs = uint32_t(state.bc * 1000.0f);
+}
+
+// Build the SYNC move list from the game's coordinate history
+// ("e2e4", "e7e8q") - the same list DoMove maintains for live play.
+static std::vector<uint8_t> SyncMovesFromHistory() {
+    std::vector<uint8_t> out;
+    for (const std::string& co : coordHistory) {
+        if (co.size() < 4) continue;
+        int ff = co[0] - 'a', fr = co[1] - '1';
+        int tf = co[2] - 'a', tr = co[3] - '1';
+        int from = (7 - fr) * 8 + ff, to = (7 - tr) * 8 + tf;
+        int promo = 0;
+        if (co.size() > 4) {
+            promo = co[4] == 'q' ? QUEEN : co[4] == 'r' ? ROOK :
+                    co[4] == 'b' ? BISHOP : KNIGHT;
+        }
+        out.push_back(uint8_t(from));
+        out.push_back(uint8_t(to));
+        out.push_back(uint8_t(promo));
+    }
+    return out;
+}
+
+static void SetupOnlineGame(int onlineTc) {
+    tcIndex = kOnlineToLocalTc[onlineTc];
+    aiEnabled = false;
+    Restart();
+    if (onlineTc == 3) { state.wc = 1800.0f; state.bc = 1800.0f; }
+    gEndSent = false;
+    gOnline.proposalPending = false;
+}
+
+// Forward declaration: the fail-closed teardown lives with the
+// event handlers below, but the SYNC senders here also need it -
+// an identity that cannot be computed is never sent or registered
+// (Round 5 review, Blocker B: every identity call is checked).
+static void FailClosedDesync(OnlineSession* sess, uint64_t nowMs);
+
+static void SendTerminalSyncIfNeeded(uint64_t nowMs) {
+    if (gOnline.role != OnlineRole::Host || !gPeer || !gameOver || gEndSent) return;
+    uint8_t terminal = 0;
+    if (gameEnd.kind == GameEndKind::FlagFall) terminal = 7;
+    else if (gameEnd.kind == GameEndKind::Resignation) terminal = 6;
+    else terminal = 1;
+    std::vector<uint8_t> moves = SyncMovesFromHistory();
+    uint32_t w, b;
+    OnlineClocksMs(w, b);
+    uint8_t drawByte = drawOfferPending ? (drawOfferByWhite ? 1 : 2) : 0;
+    uint8_t id[32], hist[32];
+    if (!OnlineStateId(state, int(moveLog.size()), positionHistory, id) ||
+        !OnlineHistoryDigest(positionHistory, hist)) {
+        FailClosedDesync(gPeer, nowMs);
+        return;
+    }
+    // The terminal SYNC is acknowledged like any other
+    // (Round 6 review): the expected SYNC_ACK is registered
+    // before the send, exactly as in HostSendSync - the
+    // joiner's handler answers every SYNC it reconstructs.
+    gPeer->SetExpectedSyncAck(uint32_t(moveLog.size()), id, hist);
+    gPeer->SendSync(moves, w, b, state.wt, drawByte, terminal,
+                    uint32_t(moveLog.size()), id);
+    gEndSent = true;
+}
+
+static void HostSendSync(OnlineSession* sess, uint64_t nowMs) {
+    std::vector<uint8_t> moves = SyncMovesFromHistory();
+    uint32_t w, b;
+    OnlineClocksMs(w, b);
+    uint8_t drawByte = drawOfferPending ? (drawOfferByWhite ? 1 : 2) : 0;
+    uint8_t terminal = 0;
+    if (gameOver) {
+        if (gameEnd.kind == GameEndKind::FlagFall) terminal = 7;
+        else if (gameEnd.kind == GameEndKind::Resignation) terminal = 6;
+        else terminal = 1;
+    }
+    uint32_t ply = uint32_t(moveLog.size());
+    uint8_t id[32], hist[32];
+    if (!OnlineStateId(state, int(ply), positionHistory, id) ||
+        !OnlineHistoryDigest(positionHistory, hist)) {
+        // A zero-filled identity is not an identity: nothing is
+        // registered, nothing is sent, the session fails closed.
+        FailClosedDesync(sess, nowMs);
+        return;
+    }
+    sess->SetExpectedSyncAck(ply, id, hist);
+    sess->SendSync(moves, w, b, state.wt, drawByte, terminal, ply, id);
+}
+
+// ------------------------------------------------------------------
+OnlineStatus OnlineManualAddrStatus(bool addrPrivate, bool mapped,
+                                    bool addrMatches) {
+    if (addrPrivate) return OnlineStatus::CgnatWarning;
+    if (!mapped) return OnlineStatus::ManualForward;
+    return addrMatches ? OnlineStatus::HostingWait
+                       : OnlineStatus::AddrMismatch;
+}
+
+bool OnlineValidIpv4(const std::string& s) {
+    int parts = 0;
+    size_t i = 0;
+    while (i <= s.size()) {
+        size_t dot = s.find('.', i);
+        std::string part = s.substr(i, dot == std::string::npos ? dot : dot - i);
+        if (part.empty() || part.size() > 3) return false;
+        int v = 0;
+        for (char c : part) {
+            if (c < '0' || c > '9') return false;
+            v = v * 10 + (c - '0');
+        }
+        if (v > 255) return false;
+        parts++;
+        if (dot == std::string::npos) break;
+        i = dot + 1;
+    }
+    return parts == 4;
+}
+
+bool OnlineHostBegin(int colourChoice, int tcIndexOnline, int port,
+                     bool publicMode, const std::string& manualIp) {
+    // Validation lives at the operation boundary, not only in
+    // the UI (Round 4 review): out-of-range values and an invalid
+    // nonempty manual address are rejected outright - an invalid
+    // manual address never silently becomes a different code.
+    if (port < 1024 || port > 65535) return false;
+    if (colourChoice < 0 || colourChoice > 2) return false;
+    if (tcIndexOnline < 0 || tcIndexOnline > 3) return false;
+    if (!manualIp.empty() && !OnlineValidIpv4(manualIp)) return false;
+    OnlineInit();
+    if (!gNetReady) return false;
+    OnlineHostCancel();
+    if (!OnlineSession::MakeSessionParams(GameRng, gSecret, gSid)) return false;
+    uint16_t bound = 0;
+    gListener = OnlineListen(uint16_t(port), &bound);
+    if (gListener == OnlineInvalidSock()) {
+        // The secret was already generated; do not leave it in
+        // the globals with no session to own it.
+        CryptoBurn(gSecret, sizeof gSecret);
+        CryptoBurn(gSid, sizeof gSid);
+        return false;
+    }
+    gOnline = OnlineGameState{};
+    gOnline.role = OnlineRole::Host;
+    gOnline.port = int(bound);
+    gOnline.tcIndex = tcIndexOnline;
+    gOnline.colourChoice = colourChoice;
+    gOnline.publicMode = publicMode;
+    std::string extIp;
+    bool mapped = false, owned = false;
+    if (publicMode && gUpnpEnabled) {
+        // Session-unique ownership marker for the mapping's
+        // description: the full (non-secret) session ID in
+        // hex. A later teardown deletes only an entry still
+        // carrying this exact marker.
+        std::string marker = "Staunton-";
+        char hex[3];
+        for (int i = 0; i < 16; i++) {
+            snprintf(hex, sizeof hex, "%02x", gSid[i]);
+            marker += hex;
+        }
+        mapped = upnp::AddMapping(int(bound), extIp, owned, marker);
+    }
+    gOnline.upnpOk = mapped;
+    // The address the code carries, per Brief v3 (see header).
+    std::string addr;
+    OnlineStatus st;
+    if (!publicMode) {
+        addr = upnp::LocalIp();
+        st = OnlineStatus::HostingWait;
+    } else if (!manualIp.empty()) {
+        // The status judges the address actually placed in the
+        // code and its relationship to the mapping (Round 5
+        // review): a mapping for a DIFFERENT external address
+        // does not make this code reachable, and the user is
+        // told so instead of seeing ordinary readiness.
+        addr = manualIp;
+        st = OnlineManualAddrStatus(upnp::IpIsPrivateOrShared(manualIp),
+                                    mapped, mapped && extIp == manualIp);
+    } else if (mapped) {
+        addr = extIp;
+        st = upnp::IpIsPrivateOrShared(extIp) ? OnlineStatus::CgnatWarning
+                                              : OnlineStatus::HostingWait;
+    } else {
+        addr = upnp::LocalIp();
+        st = OnlineStatus::UpnpFailed;
+    }
+    gOnline.externalIp = addr;
+    gOnline.cgnat = st == OnlineStatus::CgnatWarning;
+    gOnline.connectCode = addr + ":" + std::to_string(bound) + "#" +
+                          B64UrlEncode(gSecret, 32);
+    SetPhase(OnlinePhase::Hosting, st);
+    return true;
+}
+
+// Overwrite a string's contents before it is released
+// (defence in depth, Round 5 review): the connect code carries
+// the session secret in text form, so plain string destruction
+// is not enough when a session ends.
+static void WipeString(std::string& s) {
+    if (!s.empty()) CryptoBurn(s.data(), s.size());
+    s.clear();
+}
+
+void OnlineHostCancel() {
+    if (gPeer) { gPeer->SendBye(OB_HOST_EXIT); if (gPeerChan) gPeerChan->Flush(0, 300); }
+    DestroyPeer();
+    for (auto& p : gPending) DestroyPending(p);
+    gPending.clear();
+    if (gListener != OnlineInvalidSock()) { OnlineCloseSock(gListener); gListener = OnlineInvalidSock(); }
+    upnp::RemoveMapping();
+    // The invitation secret dies with the session (Round 4
+    // review): it must not linger in the manager's globals.
+    CryptoBurn(gSecret, sizeof gSecret);
+    CryptoBurn(gSid, sizeof gSid);
+    WipeString(gOnline.connectCode);
+    if (gOnline.role == OnlineRole::Host) gOnline = OnlineGameState{};
+}
+
+void OnlineHostStartGame() {
+    if (gOnline.role != OnlineRole::Host || !gPeer) return;
+    if (gOnline.phase != OnlinePhase::PeerWaiting) return;
+    bool hostWhite;
+    if (gOnline.colourChoice == 0) hostWhite = true;
+    else if (gOnline.colourChoice == 1) hostWhite = false;
+    else { uint8_t r = 0; GameRng(&r, 1); hostWhite = (r & 1) == 0; }
+    gOnline.localIsWhite = hostWhite;
+    SetupOnlineGame(gOnline.tcIndex);
+    uint8_t id0[32];
+    if (!OnlineStateId(state, 0, positionHistory, id0)) {
+        // Cannot establish the initial identity: START is never
+        // sent and the waiting peer is refused; hosting itself
+        // stays up so the player can try again.
+        gPeer->SendBye(OB_PROTOCOL);
+        if (gPeerChan) gPeerChan->Flush(0, 100);
+        DestroyPeer();
+        SetPhase(OnlinePhase::Hosting, OnlineStatus::Desync);
+        return;
+    }
+    gPeer->SetAuthoritativeState(0, id0);
+    uint32_t w, b;
+    OnlineClocksMs(w, b);
+    gPeer->SendStart(hostWhite, gOnline.tcIndex, id0, w, b);
+    gOnline.sessionLive = false;  // until the joiner's START_ACK
+    gOnline.peerGone = false;
+    ui = UI_GAME;
+    SetPhase(OnlinePhase::InGame, OnlineStatus::Connected);
+}
+
+void OnlineHostRejectPeer() {
+    if (!gPeer) return;
+    gPeer->SendBye(OB_REJECTED);
+    if (gPeerChan) gPeerChan->Flush(0, 300);
+    DestroyPeer();
+    SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
+}
+
+// ------------------------------------------------------------------
+static bool JoinConnect(uint32_t lastPly) {
+    OnlineSock s = OnlineConnect(gJoinIp.c_str(), uint16_t(gJoinPort), 3000);
+    if (s == OnlineInvalidSock()) return false;
+    uint8_t zeroSid[16] = {};
+    gPeer = new OnlineSession(false, gSecret, zeroSid, GameRng, gJoinName);
+    gPeer->SetLastKnownPly(lastPly);
+    gPeerChan = new OnlineChannel{s, gPeer};
+    gPeer->BeginJoin();
+    return true;
+}
+
+bool OnlineJoinBegin(const std::string& code, const std::string& name) {
+    OnlineInit();
+    if (!gNetReady) return false;
+    ParsedCode pc;
+    if (!ParseCode(code, pc)) {
+        gOnline.status = OnlineStatus::BadCode;
+        return false;
+    }
+    OnlineJoinCancel();
+    memcpy(gSecret, pc.secret, 32);
+    gJoinIp = pc.ip;
+    gJoinPort = pc.port;
+    gJoinName = name;
+    gRejoinPly = 0xFFFFFFFFu;
+    gOnline = OnlineGameState{};
+    gOnline.role = OnlineRole::Joiner;
+    gOnline.port = pc.port;
+    if (!JoinConnect(gRejoinPly)) {
+        SetPhase(OnlinePhase::Failed, OnlineStatus::ConnectFailed);
+        return false;
+    }
+    SetPhase(OnlinePhase::Connecting, OnlineStatus::Connecting);
+    return true;
+}
+
+void OnlineJoinCancel() {
+    if (gPeer) { gPeer->SendBye(OB_HOST_EXIT); if (gPeerChan) gPeerChan->Flush(0, 300); }
+    DestroyPeer();
+    CryptoBurn(gSecret, sizeof gSecret);
+    WipeString(gOnline.connectCode);
+    if (gOnline.role == OnlineRole::Joiner) gOnline = OnlineGameState{};
+}
+
+void OnlineReconnect() {
+    if (gOnline.role != OnlineRole::Joiner) return;
+    DestroyPeer();
+    gRejoinPly = uint32_t(moveLog.size());
+    if (!JoinConnect(gRejoinPly)) {
+        SetPhase(OnlinePhase::PeerGone, OnlineStatus::ConnectFailed);
+        return;
+    }
+    SetPhase(OnlinePhase::PeerGone, OnlineStatus::Reconnecting);
+}
+
+void OnlineShutdown() {
+    if (gOnline.role == OnlineRole::Host) OnlineHostCancel();
+    else if (gOnline.role == OnlineRole::Joiner) OnlineJoinCancel();
+    upnp::RemoveMapping();
+}
+
+// ------------------------------------------------------------------
+bool OnlineActive() {
+    return gOnline.role != OnlineRole::Off &&
+           (gOnline.phase == OnlinePhase::InGame || gOnline.phase == OnlinePhase::PeerGone);
+}
+bool OnlineHumanTurn() {
+    if (!OnlineActive() || gOnline.peerGone || gameOver) return false;
+    // The host plays only once the peer has confirmed the state
+    // (START_ACK / SYNC_ACK): a commit sent before that is one the
+    // joiner must reject, so the move waits the few milliseconds
+    // for the acknowledgement instead. The joiner needs no such
+    // wait - it acknowledges inside its Start/Sync handlers,
+    // before its phase ever becomes InGame.
+    if (gOnline.role == OnlineRole::Host && !gOnline.sessionLive) return false;
+    return state.wt == gOnline.localIsWhite;
+}
+
+bool OnlineLocalMove(int from, int to, int promo) {
+    if (!OnlineActive() || !gPeer) return false;
+    if (!OnlineHumanTurn()) return true;  // swallowed: not our turn
+    if (gOnline.role == OnlineRole::Host) {
+        GameState scratch = state;
+        Move applied;
+        if (!OnlineTryMove(scratch, from, to, promo, &applied)) return true;
+        DoMove(applied, false, PAWN_SRC_PLAYER);
+        uint32_t ply = uint32_t(moveLog.size());
+        uint8_t id[32];
+        if (!OnlineStateId(state, int(ply), positionHistory, id)) {
+            FailClosedDesync(gPeer, uint64_t(glutGet(GLUT_ELAPSED_TIME)));
+            return true;
+        }
+        gPeer->SetAuthoritativeState(ply, id);
+        uint32_t w, b;
+        OnlineClocksMs(w, b);
+        gPeer->SendCommit(from, to, promo, ply, id, w, b);
+        return true;
+    }
+    if (gOnline.proposalPending) return true;
+    uint8_t id[32];
+    if (!OnlineStateId(state, int(moveLog.size()), positionHistory, id)) {
+        FailClosedDesync(gPeer, uint64_t(glutGet(GLUT_ELAPSED_TIME)));
+        return true;
+    }
+    gPeer->SendPropose(from, to, promo, uint32_t(moveLog.size()), id);
+    gOnline.proposalPending = true;
+    return true;
+}
+
+void OnlineLocalResign() { if (gPeer) gPeer->SendResign(); }
+void OnlineLocalDrawOffer() { if (gPeer) gPeer->SendDrawOffer(); }
+void OnlineLocalDrawAnswer(bool accept) {
+    if (!gPeer) return;
+    if (accept) gPeer->SendDrawAccept();
+    else gPeer->SendDrawDecline();
+}
+
+// ------------------------------------------------------------------
+static void EndGameByPeerResign() {
+    gameOver = true;
+    gameResult = gOnline.localIsWhite ? "1-0" : "0-1";
+    HintInvalidate();
+    SetGameStatus(GS_RESIGNED);
+    gameStatus.payload.side = SideOfWt(!gOnline.localIsWhite);
+    gameEnd.kind = GameEndKind::Resignation;
+    gameEnd.side = gameStatus.payload.side;
+    Snd(2);
+    glutPostRedisplay();
+}
+static void EndGameByAgreedDraw() {
+    gameOver = true;
+    gameResult = "1/2-1/2";
+    HintInvalidate();
+    SetGameStatus(GS_DRAW_AGREED);
+    gameEnd.kind = GameEndKind::DrawAgreement;
+    Snd(2);
+    glutPostRedisplay();
+}
+
+// Fail closed on a state divergence: a committed move that cannot
+// be applied, a commit whose resulting identity does not match, or
+// a SYNC snapshot that does not rebuild to its claimed identity.
+// The latch is set first so no later event from this session -
+// including events already queued in the same drain batch - is
+// processed against a registration the protocol has already
+// advanced; then the session is closed with a protocol BYE and
+// the poll loop tears the peer down this same tick. Recovery is
+// only through a fresh reconnect + SYNC rebuild.
+static void FailClosedDesync(OnlineSession* sess, uint64_t nowMs) {
+    gOnline.desynced = true;
+    gOnline.sessionLive = false;
+    gOnline.peerGone = true;
+    gOnline.status = OnlineStatus::Desync;
+    sess->SendBye(OB_PROTOCOL);
+    if (gPeerChan) gPeerChan->Flush(nowMs, 100);
+}
+
+static void HandlePeerEvent(OnlineSession* sess, const OnlineEvent& e, uint64_t nowMs) {
+    (void)nowMs;
+    // Global desync guard (Round 4 review): once the fail-closed
+    // latch is set, no ordinary event from this session may touch
+    // the game again - including events that were already queued
+    // behind the diverging commit in the same drain batch. Only
+    // the Closed notification still runs, for teardown bookkeeping.
+    if (gOnline.desynced && e.kind != OnlineEventKind::Closed) return;
+    switch (e.kind) {
+    case OnlineEventKind::Authenticated:
+        gOnline.peerName = e.peerName;
+        if (gOnline.role == OnlineRole::Host) {
+            if (gOnline.phase == OnlinePhase::Hosting) {
+                SetPhase(OnlinePhase::PeerWaiting, OnlineStatus::PeerWaiting);
+            } else if ((gOnline.phase == OnlinePhase::InGame ||
+                        gOnline.phase == OnlinePhase::PeerGone) &&
+                       e.peerLastPly != 0xFFFFFFFFu) {
+                HostSendSync(sess, nowMs);
+                gOnline.peerGone = false;
+                SetPhase(OnlinePhase::InGame, OnlineStatus::Connected);
+            } else {
+                sess->SendBye(OB_REJECTED);  // a second fresh joiner mid-game
+            }
+        } else {
+            if (gOnline.phase == OnlinePhase::Connecting)
+                SetPhase(OnlinePhase::WaitingStart, OnlineStatus::WaitingStart);
+            else if (gOnline.phase == OnlinePhase::PeerGone)
+                gOnline.status = OnlineStatus::Reconnecting;
+        }
+        break;
+    case OnlineEventKind::AuthFailed:
+        if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::Connecting)
+            SetPhase(OnlinePhase::Failed, OnlineStatus::AuthFailed);
+        break;
+    case OnlineEventKind::StartReceived:
+        gOnline.tcIndex = e.tcIndex;
+        SetupOnlineGame(e.tcIndex);
+        state.wc = e.whiteClockMs / 1000.0f;
+        state.bc = e.blackClockMs / 1000.0f;
+        gOnline.localIsWhite = !e.hostColourIsWhite;
+        // No SetAuthoritativeState here: the protocol registered
+        // the START state atomically, and this event may be
+        // drained after the first commit already advanced it -
+        // re-registering ply 0 would rewind the gate.
+        sess->SendStartAck(0, e.positionId);
+        gOnline.peerGone = false;
+        ui = UI_GAME;
+        SetPhase(OnlinePhase::InGame, OnlineStatus::Connected);
+        break;
+    case OnlineEventKind::ProposeReceived: {
+        GameState scratch = state;
+        Move applied;
+        if (!OnlineTryMove(scratch, e.from, e.to, e.promo, &applied)) {
+            sess->SendReject(OR_ILLEGAL);
+            break;
+        }
+        DoMove(applied, false, 2);
+        uint32_t ply = uint32_t(moveLog.size());
+        uint8_t id[32];
+        if (!OnlineStateId(state, int(ply), positionHistory, id)) {
+            FailClosedDesync(sess, nowMs);
+            break;
+        }
+        sess->SetAuthoritativeState(ply, id);
+        uint32_t w, b;
+        OnlineClocksMs(w, b);
+        sess->SendCommit(e.from, e.to, e.promo, ply, id, w, b);
+        break;
+    }
+    case OnlineEventKind::MoveCommitted: {
+        if (gOnline.desynced) break;  // failed closed: never process
+                                       // a later commit against this
+                                       // session's advanced registration
+        Move found;
+        bool have = false;
+        for (const Move& m : LegalMoves(state, state.wt))
+            if (m.from == e.from && m.to == e.to && m.promo == e.promo) { found = m; have = true; break; }
+        gOnline.proposalPending = false;
+        if (!have) { FailClosedDesync(sess, nowMs); break; }
+        DoMove(found, false, 2);
+        state.wc = e.whiteClockMs / 1000.0f;
+        state.bc = e.blackClockMs / 1000.0f;
+        uint8_t id[32];
+        if (!OnlineStateId(state, int(moveLog.size()), positionHistory, id) ||
+            memcmp(id, e.positionId, 32) != 0)
+            FailClosedDesync(sess, nowMs);
+        break;
+    }
+    case OnlineEventKind::MoveRejected:
+        gOnline.proposalPending = false;
+        break;
+    case OnlineEventKind::Resigned:
+        EndGameByPeerResign();
+        break;
+    case OnlineEventKind::DrawOffered:
+        drawOfferPending = true;
+        drawOfferByWhite = !gOnline.localIsWhite;
+        SetGameStatus(GS_DRAW_OFFER_OPEN);
+        gameStatus.payload.side = SideOfWt(gOnline.localIsWhite);
+        glutPostRedisplay();
+        break;
+    case OnlineEventKind::DrawAccepted:
+        EndGameByAgreedDraw();
+        break;
+    case OnlineEventKind::DrawDeclined:
+        drawOfferPending = false;
+        lastDrawDeclinePly = int(moveLog.size());
+        SetGameStatus(GS_SIDE_TO_MOVE);
+        glutPostRedisplay();
+        break;
+    case OnlineEventKind::ClockSnapshot:
+        if (gOnline.role == OnlineRole::Joiner) {
+            state.wc = e.whiteClockMs / 1000.0f;
+            state.bc = e.blackClockMs / 1000.0f;
+        }
+        break;
+    case OnlineEventKind::SyncReceived: {
+        if (gOnline.desynced) break;  // failed closed earlier in this
+                                       // drain batch: do not rebuild
+        aiEnabled = false;
+        Restart();
+        bool okSync = e.syncMoves.size() % 3 == 0;
+        for (size_t i = 0; okSync && i + 3 <= e.syncMoves.size(); i += 3) {
+            int f = e.syncMoves[i], t = e.syncMoves[i + 1], pr = e.syncMoves[i + 2];
+            bool applied = false;
+            for (const Move& m : LegalMoves(state, state.wt))
+                if (m.from == f && m.to == t && m.promo == pr) { DoMove(m, true, 2); applied = true; break; }
+            if (!applied) { okSync = false; break; }
+        }
+        state.wc = e.whiteClockMs / 1000.0f;
+        state.bc = e.blackClockMs / 1000.0f;
+        drawOfferPending = e.syncDrawOffer != 0;
+        drawOfferByWhite = e.syncDrawOffer == 1;
+        if (e.syncTerminal == 7) {
+            gameOver = true;
+            bool whiteFlagged = e.whiteClockMs == 0;
+            gameResult = whiteFlagged ? "0-1" : "1-0";
+            HintInvalidate();
+            SetGameStatus(GS_FLAG_FALL);
+            gameStatus.payload.side = whiteFlagged ? Side::Black : Side::White;
+            gameEnd.kind = GameEndKind::FlagFall;
+            gameEnd.side = gameStatus.payload.side;
+            Snd(2);
+        }
+        uint8_t id[32], hist[32];
+        bool idOk = OnlineStateId(state, int(e.ply), positionHistory, id);
+        bool histOk = OnlineHistoryDigest(positionHistory, hist);
+        if (okSync && idOk && histOk && memcmp(id, e.positionId, 32) == 0) {
+            sess->SendSyncAck(e.ply, e.positionId, hist);
+            gOnline.peerGone = false;
+            SetPhase(OnlinePhase::InGame, OnlineStatus::Connected);
+        } else {
+            FailClosedDesync(sess, nowMs);
+        }
+        glutPostRedisplay();
+        break;
+    }
+    case OnlineEventKind::StartAcked:
+        gOnline.sessionLive = true;
+        break;
+    case OnlineEventKind::SyncAcked:
+        gOnline.sessionLive = true;
+        gOnline.status = OnlineStatus::Connected;
+        break;
+    case OnlineEventKind::Closed:
+        if (gOnline.phase == OnlinePhase::InGame) {
+            gOnline.peerGone = true; gOnline.sessionLive = false;
+            SetPhase(OnlinePhase::PeerGone, OnlineStatus::PeerGone);
+        } else if (gOnline.role == OnlineRole::Host && gOnline.phase == OnlinePhase::PeerWaiting) {
+            SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
+        } else if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::WaitingStart) {
+            SetPhase(OnlinePhase::Failed, OnlineStatus::HostEnded);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static uint32_t PeerIp(OnlineSock s) {
+    sockaddr_in addr{};
+#ifdef _WIN32
+    int len = sizeof addr;
+#else
+    socklen_t len = sizeof addr;
+#endif
+    if (getpeername(s, (sockaddr*)&addr, &len) != 0) return 0;
+    return addr.sin_addr.s_addr;
+}
+
+void OnlinePoll(uint64_t nowMs) {
+    if (!gNetReady) return;
+    // --- host: accept + service pending connections ---
+    if (gOnline.role == OnlineRole::Host && gListener != OnlineInvalidSock()) {
+        for (int guard = 0; guard < 8; guard++) {
+            bool slotWanted = !gPeer || gOnline.peerGone;
+            if (!slotWanted && gPending.empty()) break;
+            OnlineSock c = OnlineAccept(gListener, 0);
+            if (c == OnlineInvalidSock()) break;
+            uint32_t ip = PeerIp(c);
+            gAttempts.push_back({ip, nowMs});
+            int recent = 0;
+            for (auto& a : gAttempts) if (a.ip == ip && nowMs - a.ms < 60000) recent++;
+            if ((int)gPending.size() >= 4 || recent > 5) { OnlineCloseSock(c); continue; }
+            auto* sess = new OnlineSession(true, gSecret, gSid, GameRng, "Host");
+            auto* chan = new OnlineChannel{c, sess};
+            sess->BeginHost();
+            gPending.push_back({c, sess, chan, nowMs, ip});
+        }
+        for (size_t i = 0; i < gPending.size();) {
+            Pending& p = gPending[i];
+            bool alive = p.chan->Pump(nowMs, 0);
+            bool promoted = false;
+            for (auto& e : p.sess->DrainEvents()) {
+                if (e.kind == OnlineEventKind::Authenticated && !gPeer) {
+                    gPeer = p.sess;
+                    gPeerChan = p.chan;
+                    gPending.erase(gPending.begin() + i);
+                    promoted = true;
+                    HandlePeerEvent(gPeer, e, nowMs);
+                    break;
+                }
+                if (e.kind == OnlineEventKind::Authenticated && gPeer) {
+                    p.sess->SendBye(OB_REJECTED);
+                }
+            }
+            if (promoted) continue;
+            bool expired = nowMs - p.acceptedMs > 10000;
+            if (!alive || expired || p.sess->IsClosed()) {
+                DestroyPending(p);
+                gPending.erase(gPending.begin() + i);
+                continue;
+            }
+            i++;
+        }
+        // prune old attempts
+        gAttempts.erase(std::remove_if(gAttempts.begin(), gAttempts.end(),
+                                       [&](const Attempt& a) { return nowMs - a.ms >= 60000; }),
+                        gAttempts.end());
+    }
+    // --- service the peer channel ---
+    if (gPeer && gPeerChan) {
+        OnlineSession* sess = gPeer;
+        if (gOnline.role == OnlineRole::Host && gOnline.phase == OnlinePhase::InGame)
+            sess->SetClockSnapshot(uint32_t(state.wc * 1000.0f), uint32_t(state.bc * 1000.0f));
+        bool alive = gPeerChan->Pump(nowMs, 0);
+        for (auto& e : sess->DrainEvents()) HandlePeerEvent(sess, e, nowMs);
+        if (gPeer != sess) {
+            // an event handler replaced the peer (not expected in
+            // v1 flows); skip cleanup for the new session
+        } else if (!alive || sess->IsClosed()) {
+            bool wasInGame = gOnline.phase == OnlinePhase::InGame;
+            DestroyPeer();
+            if (wasInGame) {
+                gOnline.peerGone = true; gOnline.sessionLive = false;
+                SetPhase(OnlinePhase::PeerGone,
+                         gOnline.desynced ? OnlineStatus::Desync
+                                          : OnlineStatus::PeerGone);
+            } else if (gOnline.role == OnlineRole::Host && gOnline.phase == OnlinePhase::PeerWaiting) {
+                SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
+            } else if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::WaitingStart) {
+                SetPhase(OnlinePhase::Failed,
+                         gOnline.desynced ? OnlineStatus::Desync
+                                          : OnlineStatus::HostEnded);
+            } else if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::Connecting) {
+                SetPhase(OnlinePhase::Failed, OnlineStatus::ConnectFailed);
+            }
+        } else if (gOnline.phase == OnlinePhase::InGame && nowMs - gLastPingMs >= 2000) {
+            gLastPingMs = nowMs;
+            gPeer->SendPing(++gPingCorr);
+        }
+    }
+    SendTerminalSyncIfNeeded(nowMs);
+}
+
+// ------------------------------------------------------------------
+// Clipboard
+bool OnlineClipboardSet(const std::string& text) {
+#ifdef _WIN32
+    if (!OpenClipboard(nullptr)) return false;
+    EmptyClipboard();
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1);
+    if (!h) { CloseClipboard(); return false; }
+    memcpy(GlobalLock(h), text.c_str(), text.size() + 1);
+    GlobalUnlock(h);
+    bool ok = SetClipboardData(CF_TEXT, h) != nullptr;
+    CloseClipboard();
+    return ok;
+#else
+    (void)text;
+    return false;
+#endif
+}
+bool OnlineClipboardGet(std::string& out) {
+#ifdef _WIN32
+    if (!OpenClipboard(nullptr)) return false;
+    HANDLE h = GetClipboardData(CF_TEXT);
+    bool ok = false;
+    if (h) {
+        const char* p = (const char*)GlobalLock(h);
+        if (p) { out = p; GlobalUnlock(h); ok = true; }
+    }
+    CloseClipboard();
+    return ok;
+#else
+    (void)out;
+    return false;
+#endif
+}
+
+void OnlineTestDropConnection() {
+    if (gPeerChan) OnlineCloseSock(gPeerChan->sock);
+    DestroyPeer();
+    gOnline.peerGone = true; gOnline.sessionLive = false;
+    if (gOnline.phase == OnlinePhase::InGame)
+        gOnline.phase = OnlinePhase::PeerGone;
+    gOnline.status = OnlineStatus::PeerGone;
+}

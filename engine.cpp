@@ -1,5 +1,6 @@
 // Staunton - engine.cpp
 #include "Staunton.h"
+#include "online_game.h"
 #include <thread>
 #include <atomic>
 #include <mutex>
@@ -1025,6 +1026,7 @@ void Resign() {
         return;
     }
     resignArmed = false;
+    if (OnlineActive()) OnlineLocalResign(); // the peer ends its side from the event
     gameOver = true;
     gameResult = state.wt ? "0-1" : "1-0";
     aiPending = false;
@@ -1039,6 +1041,33 @@ void Resign() {
 
 void OfferDraw() {
     if (gameOver || reviewing || promoPending || anim.active) return;
+    if (OnlineActive()) {
+        // online: a standing offer from the peer is accepted by
+        // offering back; otherwise our offer goes on the wire.
+        // Moving still declines, exactly as in local play (DoMove
+        // clears the pending flag, the commit clears the peer's).
+        if (drawOfferPending && drawOfferByWhite != gOnline.localIsWhite) {
+            OnlineLocalDrawAnswer(true);
+            drawOfferPending = false;
+            gameOver = true;
+            gameResult = "1/2-1/2";
+            HintInvalidate();
+            SetGameStatus(GS_DRAW_AGREED);
+            gameEnd.kind = GameEndKind::DrawAgreement;
+            PawnNoteGameFinished();
+            Snd(2);
+        } else if (drawOfferPending) {
+            SetGameStatus(GS_DRAW_OFFER_WAITING);
+        } else {
+            OnlineLocalDrawOffer();
+            drawOfferPending = true;
+            drawOfferByWhite = gOnline.localIsWhite;
+            SetGameStatus(GS_DRAW_OFFER_OPEN);
+            gameStatus.payload.side = SideOfWt(!gOnline.localIsWhite);
+        }
+        glutPostRedisplay();
+        return;
+    }
     if (aiEnabled) {
         if (state.wt == aiPlaysWhite) return; // offers only on the human's turn
         if ((int)moveLog.size() == lastDrawDeclinePly) {

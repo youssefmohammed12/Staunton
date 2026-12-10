@@ -1,0 +1,174 @@
+// Staunton online - game integration manager (Phase B). Owns the
+// listener/connection state machine, the UPnP mapping, the
+// connect code, and the bridge between OnlineSession events and
+// the live game (DoMove, clocks, position history). ui.cpp talks
+// to this header only; the protocol/transport layers stay below.
+#pragma once
+#include <cstdint>
+#include <string>
+
+// Online time controls (protocol START carries this index):
+//   0 = None, 1 = 10+0, 2 = 15+10, 3 = 30+0
+extern const char* const kOnlineTcNames[4];
+
+enum class OnlineRole { Off, Host, Joiner };
+enum class OnlinePhase {
+    Idle, Hosting, PeerWaiting, Connecting, WaitingStart,
+    InGame, PeerGone, Failed
+};
+// UI-facing status, mapped to bilingual strings by ui.cpp.
+enum class OnlineStatus {
+    Clear, HostingWait, UpnpFailed, CgnatWarning, PeerWaiting,
+    Connecting, WaitingStart, Connected, PeerGone, Reconnecting,
+    BadCode, ConnectFailed, AuthFailed, Rejected, Desync, HostEnded,
+    ManualForward, AddrMismatch
+};
+
+struct OnlineGameState {
+    OnlineRole role = OnlineRole::Off;
+    OnlinePhase phase = OnlinePhase::Idle;
+    OnlineStatus status = OnlineStatus::Clear;
+    bool localIsWhite = true;
+    bool peerGone = false;
+    bool upnpOk = false;
+    bool cgnat = false;
+    bool publicMode = true;    // host: the code targets internet
+                               // play (false = same-network only)
+    std::string peerName;
+    std::string connectCode;   // host: the code to share
+    std::string externalIp;    // host: as encoded in the code
+    int port = 51820;
+    int tcIndex = 1;           // online TC table index 0..3
+    int colourChoice = 0;      // host: 0 white, 1 black, 2 random
+    bool proposalPending = false;  // joiner: a proposal awaits its commit
+    bool sessionLive = false;  // host: the peer has confirmed the
+                               // state it plays from (START_ACK on a
+                               // fresh game, SYNC_ACK on a reconnect);
+                               // the host must not move before it
+    bool desynced = false;     // latched when a committed move or a
+                               // SYNC snapshot fails to apply or
+                               // verify locally: the session has been
+                               // failed closed and no later commit is
+                               // processed against it
+};
+extern OnlineGameState gOnline;
+
+// Lifecycle (OnlineInit is idempotent; OnlineShutdown sends BYE,
+// closes sockets and removes the UPnP mapping).
+void OnlineInit();
+void OnlineShutdown();
+
+// Strict dotted-quad IPv4 validation for the manual public-IP
+// field (four decimal octets 0-255, nothing else).
+bool OnlineValidIpv4(const std::string& s);
+
+// The status shown for a hosting session whose code carries a
+// manually entered address (Round 5 review): the address IN THE
+// CODE is judged, not the router's - a private/shared manual
+// address warns, a UPnP mapping for a DIFFERENT address warns
+// differently, an agreeing mapping is ordinary readiness, and
+// no mapping means the user forwards the port by hand.
+OnlineStatus OnlineManualAddrStatus(bool addrPrivate, bool mapped,
+                                    bool addrMatches);
+
+namespace upnp {
+// True when the address is NOT globally routable (private,
+// loopback, CGNAT shared space, link-local, documentation,
+// benchmarking, multicast, reserved). Exposed for the suite.
+bool IpIsPrivateOrShared(const std::string& ip);
+
+// Strict dotted-quad parser: exactly four decimal octets,
+// each 0-255, no trailing characters. Exposed for the suite.
+bool ParseIpv4Strict(const std::string& ip, unsigned octets[4]);
+
+// The three outcomes of asking the router about one exact
+// mapping (Round 6 review). NotFound is claimed only for the
+// recognised UPnP fault 714 (NoSuchEntryInArray); everything
+// else that is not a parseable entry is Unknown, and Unknown
+// never authorises adding or deleting anything.
+enum class MappingQuery { Found, NotFound, Unknown };
+
+// Parses a GetSpecificPortMappingEntry response body into the
+// internal client/port/description it names. Exposed for the
+// test suite, together with the classifier below.
+bool ParseSpecificMappingEntry(const std::string& body,
+                               std::string& clientOut, int& portOut,
+                               std::string& descOut);
+MappingQuery ClassifySpecificEntry(bool answered, bool ok, int faultCode,
+                                   const std::string& body,
+                                   std::string& clientOut, int& portOut,
+                                   std::string& descOut);
+
+// The mapping-creation core against a discovered control URL,
+// and whether an ownership record (confirmed or provisional)
+// is currently held. Exposed for the suite's fake-router
+// regression test of the lost-creation-response path.
+bool AddMappingAt(const std::string& controlUrl, const std::string& serviceType,
+                  int port, bool& ownedOut, const std::string& marker);
+bool RemoveMapping();
+bool MappingRecordActive();
+} // namespace upnp
+
+// Host flow. OnlineHostBegin creates the session secret, opens
+// the listener and, for public play, attempts the UPnP mapping
+// (short timeouts; a failure never blocks hosting). The address
+// encoded in the connect code follows Brief v3: LAN mode uses
+// the local address and skips UPnP entirely; public mode uses a
+// manually entered public IP when one is given, else the UPnP
+// external address, else the LAN address with the failure
+// reported. Address choice is independent of forwarding method:
+// the forward-it-yourself status is shown only when a manual
+// address is used AND no UPnP mapping was created. Invalid
+// arguments (port outside 1024-65535, bad colour/time-control
+// index, an invalid nonempty manual address) are rejected.
+// Returns false on invalid arguments or when the listener
+// itself cannot be opened.
+bool OnlineHostBegin(int colourChoice, int tcIndex, int port,
+                     bool publicMode, const std::string& manualIp);
+void OnlineHostCancel();              // stop hosting / end the session
+void OnlineHostStartGame();           // the Start button (PeerWaiting)
+void OnlineHostRejectPeer();          // the Reject button (PeerWaiting)
+
+// Joiner flow. The code is "IP:PORT#SECRET" (IPv4). The name is
+// the display name sent in HELLO_PROOF.
+bool OnlineJoinBegin(const std::string& code, const std::string& name);
+void OnlineJoinCancel();
+void OnlineReconnect();               // PeerGone -> rejoin with lastKnownPly
+
+// Per-frame service: accepts, pumps channels, enforces the
+// pending-connection limits, and applies session events to the
+// game. Call from the game's tick with a monotonic millisecond
+// clock.
+void OnlinePoll(uint64_t nowMs);
+
+// Move routing for the input path. OnlineActive() is true while
+// an online game exists (InGame or PeerGone). OnlineHumanTurn()
+// is true when the local player may move right now.
+// OnlineLocalMove consumes a human move attempt: the host
+// validates, commits and applies it; the joiner proposes it and
+// applies it when the commit returns. Returns true when the
+// online layer took the move (the caller must not apply it too).
+bool OnlineActive();
+bool OnlineHumanTurn();
+bool OnlineLocalMove(int from, int to, int promo);
+
+// Local player's game-ending actions, routed online when active.
+void OnlineLocalResign();
+void OnlineLocalDrawOffer();
+void OnlineLocalDrawAnswer(bool accept);
+
+// The host's authoritative clocks in milliseconds, for commits
+// and PONG snapshots.
+void OnlineClocksMs(uint32_t& whiteMs, uint32_t& blackMs);
+
+// Clipboard (Windows implementation; a no-op pair elsewhere).
+bool OnlineClipboardSet(const std::string& text);
+bool OnlineClipboardGet(std::string& out);
+
+// Test hook: skip UPnP (headless match driver).
+void OnlineTestDisableUpnp();
+
+// Test hook: drop the peer connection abruptly (no BYE), as a
+// crash or a pulled cable would. The local phase becomes
+// PeerGone; OnlineReconnect() rejoins.
+void OnlineTestDropConnection();

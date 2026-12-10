@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
         Check(SettingsRowLabel(5) == "UI animations: On", "uistr: Settings row 5 composes in English");
         Check(SettingsRowLabel(11) == "Back", "uistr: Settings Back in English");
         menuPage = MenuPage::Main;
-        Check(MenuRowLabel(1) == "New Game" && MenuRowLabel(6) == "Quit", "uistr: Main rows in English");
+        Check(MenuRowLabel(1) == "New Game" && MenuRowLabel(6) == "Online" && MenuRowLabel(7) == "Quit", "uistr: Main rows in English");
         menuPage = MenuPage::NewGame;
         aiLevel = 2; playAsBlack = true;
         Check(MenuRowLabel(2) == "Difficulty: Hard", "uistr: New Game difficulty in English");
