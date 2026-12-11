@@ -1467,6 +1467,7 @@ const UiStrPair kUiStrings[UIS_COUNT] = {
     { "Automatic", "تلقائي" },
     { "Public IP entered by hand - make sure the port is forwarded in your router", "تم إدخال العنوان العام يدويًا - تأكد من تحويل المنفذ في الراوتر" },
     { "Address mismatch - the router reports a different public address than the one in the code, so the code may not be reachable", "عدم تطابق العنوان - يُبلغ الراوتر عن عنوان عام مختلف عن العنوان الموجود في الرمز، لذا قد لا يمكن الوصول إلى الرمز" },
+    { "Port forwarding lost - reconnect may fail", "فُقد تحويل المنفذ - قد تفشل إعادة الاتصال" },
 };
 } // namespace
 

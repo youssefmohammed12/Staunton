@@ -368,6 +368,13 @@ extern UiState ui;
 extern bool paused;
 // the main menu is two pages inside UI_MENU, each with its own
 // remembered selection. mainMenuSel starts on New Game.
+// Main page stop order: 0 Look cards, 1 New Game, 2 Online,
+// 3 Load PGN, 4 Settings, 5 Graphics, 6 Controls, 7 Quit
+// (8 = the music switcher). The Quit stop is named here
+// because the Pawn's quit dwell and its tests key on it -
+// when the Online row joined, a bare 6 silently moved the
+// dwell onto Online.
+const int MAIN_QUIT_STOP = 7;
 enum class MenuPage { Main, NewGame, Online };
 extern MenuPage menuPage;
 extern int mainMenuSel;
@@ -498,7 +505,8 @@ bool ResAboveCeiling(int w, int h, int& ceilW, int& ceilH); // the size exceeds 
 bool ResWindowedCapped(); // the stored windowed size does not fit the current monitor's work area
 float UiScale();
 void UpdateUiScale(bool startup = false);
-void ShutdownGame(); // display restoration, then AIThinkShutdown - every exit path and the window close go through it
+void ShutdownGame();
+void OnlineUiShutdown(); // burns UI-owned online secret copies (ui.cpp); called by ShutdownGame // display restoration, then AIThinkShutdown - every exit path and the window close go through it
 void DrawResConfirmOverlay(); // ui.cpp: the modal confirmation prompt, drawn over everything
 void MapSizeOverrideClear(); // an explicit mapsize change (Graphics row / preset) ends the STAUNTON_MAPSIZE session override
 bool MapSizeOverrideActive(); // Wave 2 (§9.4): the session override's state, for GraphicsAdjust's whole-settings snapshot around the forestall's unified commit
@@ -1104,6 +1112,7 @@ enum UiStrId {
     // existing id moves.
     UIS_ON_CONNECTION, UIS_ON_PUBLIC, UIS_ON_LAN, UIS_ON_PUBLIC_IP,
     UIS_ON_AUTOMATIC, UIS_ON_MANUAL_FWD, UIS_ON_ADDR_MISMATCH,
+    UIS_ON_FWD_LOST, // appended last (1A round 3): in-game forwarding-lost warning
     UIS_COUNT
 };
 int UiCommittedLang(); // the ONE committed language: 1 Arabic, 0 English (the Pawn's persisted selector, read through PawnStateRef - never a second state)

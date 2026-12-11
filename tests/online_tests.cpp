@@ -1794,6 +1794,267 @@ int main(int, char**) {
         fr.Join();
         CheckTrue("r9: record cleared after clean removal",
                   !upnp::MappingRecordActive());
+        // Batch 1A (audit M2): creation asks for a finite
+        // lease, so a crash cannot leave a permanent forward.
+        {
+            bool leaseSeen = false;
+            for (const std::string& r : fr.requests)
+                if (r.find("<NewLeaseDuration>3600</NewLeaseDuration>") !=
+                    std::string::npos)
+                    leaseSeen = true;
+            CheckTrue("1a: creation requests a finite lease", leaseSeen);
+        }
+        // A permanent-only router (fault 725) is refused by
+        // owner policy: no automatic permanent forward, ever.
+        fr.Start({httpFault(714), httpFault(725)});
+        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned,
+                                "Staunton-testmarker");
+        fr.Join();
+        CheckTrue("1a: 725 permanent-only router is refused",
+                  !ok && !owned && !upnp::MappingRecordActive());
+        // A stale Staunton entry forwarding to us (crashed or
+        // window-closed earlier session) is re-adopted under
+        // the current marker with a fresh finite lease, so it
+        // cannot lapse mid-session (1A review).
+        const std::string staleMarker =
+            "Staunton-0123456789abcdef0123456789abcdef";
+        const std::string newMarker =
+            "Staunton-fedcba9876543210fedcba9876543210";
+        fr.capDesc = staleMarker;
+        fr.capPort = 51820;
+        fr.Start({httpOk(entryBody),
+                  httpOk("<u:AddPortMappingResponse/>")});
+        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+        fr.Join();
+        CheckTrue("1a: stale Staunton entry re-adopted with fresh lease",
+                  ok && owned && upnp::MappingRecordActive() &&
+                  fr.requests.back().find(newMarker) != std::string::npos &&
+                  fr.requests.back().find(
+                      "<NewLeaseDuration>3600</NewLeaseDuration>") !=
+                      std::string::npos);
+        // Renewal gates (1A review blockers): not entitled ->
+        // no request at all, even past the deadline.
+        {
+            size_t before = fr.requests.size();
+            upnp::RenewMappingIfDue(1000, true);   // seeds schedule
+            upnp::RenewMappingIfDue(1000 + 3600 * 1000, false);
+            CheckTrue("1a: no renewal without entitlement",
+                      fr.requests.size() == before);
+        }
+        // Entitled at the deadline: ownership query, then renew.
+        fr.capDesc = newMarker;
+        fr.Start({httpOk(entryBody),
+                  httpOk("<u:AddPortMappingResponse/>")});
+        upnp::RenewMappingIfDue(1000 + 1800 * 1000, true);
+        fr.Join();
+        CheckTrue("1a: entitled renewal re-verifies then renews",
+                  fr.requests.size() >= 2 &&
+                  fr.requests.back().find("AddPortMapping") !=
+                      std::string::npos &&
+                  upnp::MappingRecordActive());
+        // Entry replaced under us: renewal refuses, record drops.
+        fr.capDesc = "OtherApplication";
+        fr.Start({httpOk(entryBody)});
+        upnp::RenewMappingIfDue(1000 + 3600 * 1000, true);
+        fr.Join();
+        CheckTrue("1a: renewal refuses a replaced entry",
+                  fr.requests.back().find("AddPortMapping") ==
+                      std::string::npos &&
+                  !upnp::MappingRecordActive());
+        // Pending cleanup: never renewed, removal retried.
+        fr.Start({httpFault(714), httpOk("<u:AddPortMappingResponse/>")});
+        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+        fr.Join();
+        fr.capDesc = newMarker;
+        upnp::MarkPendingCleanup();
+        {
+            size_t before = fr.requests.size();
+            upnp::RenewMappingIfDue(5000, true);
+            upnp::RenewMappingIfDue(5000 + 3600 * 1000, true);
+            CheckTrue("1a: pending cleanup is never renewed",
+                      fr.requests.size() == before &&
+                      upnp::MappingRecordActive());
+        }
+        upnp::RetryPendingRemoval(10000);        // seeds schedule
+        fr.Start({httpOk(entryBody),
+                  httpOk("<u:DeletePortMappingResponse/>")});
+        upnp::RetryPendingRemoval(10000 + 30000);  // backoff elapsed
+        fr.Join();
+        CheckTrue("1a: pending cleanup removal retries and clears",
+                  !upnp::MappingRecordActive() &&
+                  fr.requests.back().find("DeletePortMapping") !=
+                      std::string::npos);
+        // A foreign entry forwarding to us is used, never claimed;
+        // a malformed Staunton- prefix is foreign too.
+        fr.capDesc = "Staunton-nothex";
+        fr.Start({httpOk(entryBody)});
+        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+        fr.Join();
+        CheckTrue("1a: malformed marker is not claimed",
+                  ok && !owned && !upnp::MappingRecordActive());
+        // A disabled foreign entry forwards nothing: not usable.
+        {
+            std::string disabledBody = entryBody;
+            size_t p = disabledBody.find("<NewEnabled>1</NewEnabled>");
+            disabledBody.replace(p, 26, "<NewEnabled>0</NewEnabled>");
+            fr.capDesc = "OtherApplication";
+            fr.Start({httpOk(disabledBody)});
+            ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+            fr.Join();
+            CheckTrue("1a: disabled foreign entry is not usable",
+                      !ok && !owned && !upnp::MappingRecordActive());
+        }
+        // Re-adoption failure is reported as failure even when
+        // the stale entry is enabled (1A review round 2).
+        fr.capDesc = staleMarker;
+        fr.capPort = 51820;
+        fr.Start({httpOk(entryBody), httpFault(718)});
+        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+        fr.Join();
+        CheckTrue("1a: failed re-adoption reports failure",
+                  !ok && !owned && upnp::MappingRecordActive());
+        fr.Start({httpOk(entryBody),
+                  httpOk("<u:DeletePortMappingResponse/>")});
+        CheckTrue("1a: claimed stale entry still deletes",
+                  upnp::RemoveMapping());
+        fr.Join();
+        // Lost re-adoption response: ambiguous, reported as
+        // failure, both markers recorded; renewal resolves.
+        fr.capDesc = staleMarker;
+        fr.Start({httpOk(entryBody), ""});
+        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+        fr.Join();
+        CheckTrue("1a: ambiguous re-adoption reports failure",
+                  !ok && !owned && upnp::MappingRecordActive());
+        fr.capDesc = newMarker;  // the new marker did land
+        fr.Start({httpOk(entryBody),
+                  httpOk("<u:AddPortMappingResponse/>")});
+        upnp::RenewMappingIfDue(2000, true);  // due immediately
+        fr.Join();
+        CheckTrue("1a: renewal resolves ambiguous re-adoption",
+                  fr.requests.back().find("AddPortMapping") !=
+                      std::string::npos &&
+                  upnp::MappingRecordActive());
+        fr.Start({httpOk(entryBody),
+                  httpOk("<u:DeletePortMappingResponse/>")});
+        CheckTrue("1a: resolved entry deletes cleanly",
+                  upnp::RemoveMapping());
+        fr.Join();
+        // Empty description never matches ownership (round 3
+        // blocker): not deleted, not renewed, not promoted.
+        fr.Start({httpFault(714), httpOk("<u:AddPortMappingResponse/>")});
+        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+        fr.Join();
+        {
+            std::string noDesc = entryBody;
+            size_t p = noDesc.find("%DESC%");
+            noDesc.replace(p, 6, "");
+            fr.Start({httpOk(noDesc)});
+            CheckTrue("1a: empty description is not deleted",
+                      upnp::RemoveMapping() &&
+                      !upnp::MappingRecordActive() &&
+                      fr.requests.back().find("DeletePortMapping") ==
+                          std::string::npos);
+            fr.Join();
+        }
+        // Ambiguous re-adoption, old marker remained: prompt
+        // resolution re-adopts under the new marker (round 3).
+        fr.capDesc = staleMarker;
+        fr.capPort = 51820;
+        fr.Start({httpOk(entryBody), ""});
+        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+        fr.Join();
+        CheckTrue("1a: ambiguous re-adoption (old remained) fails first",
+                  !ok && upnp::MappingRecordActive());
+        fr.Start({httpOk(entryBody),
+                  httpOk("<u:AddPortMappingResponse/>")});
+        upnp::RenewMappingIfDue(3000, true);  // due immediately
+        fr.Join();
+        CheckTrue("1a: prompt resolution re-adopts under new marker",
+                  fr.requests.back().find("AddPortMapping") !=
+                      std::string::npos &&
+                  fr.requests.back().find(newMarker) !=
+                      std::string::npos &&
+                  upnp::MappingRecordActive());
+        fr.capDesc = newMarker;
+        fr.Start({httpOk(entryBody),
+                  httpOk("<u:DeletePortMappingResponse/>")});
+        CheckTrue("1a: resolved entry deletes cleanly (old-remained)",
+                  upnp::RemoveMapping());
+        fr.Join();
+        // Ambiguous re-adoption, entry gone: recreation uses
+        // the NEW marker, never the stale one (round 4).
+        fr.capDesc = staleMarker;
+        fr.capPort = 51820;
+        fr.Start({httpOk(entryBody), ""});
+        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+        fr.Join();
+        fr.Start({httpFault(714),
+                  httpOk("<u:AddPortMappingResponse/>")});
+        upnp::RenewMappingIfDue(4000, true);
+        fr.Join();
+        CheckTrue("1a: NotFound recreation uses the new marker",
+                  fr.requests.back().find(newMarker) !=
+                      std::string::npos &&
+                  fr.requests.back().find(staleMarker) ==
+                      std::string::npos &&
+                  upnp::MappingRecordActive());
+        fr.capDesc = newMarker;
+        fr.Start({httpOk(entryBody),
+                  httpOk("<u:DeletePortMappingResponse/>")});
+        CheckTrue("1a: recreated entry deletes cleanly",
+                  upnp::RemoveMapping());
+        fr.Join();
+        // Empty description is not renewed either.
+        fr.Start({httpFault(714), httpOk("<u:AddPortMappingResponse/>")});
+        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+        fr.Join();
+        {
+            std::string noDesc = entryBody;
+            size_t p = noDesc.find("%DESC%");
+            noDesc.replace(p, 6, "");
+            size_t before = fr.requests.size();
+            fr.Start({httpOk(noDesc)});
+            upnp::RenewMappingIfDue(5000, true);
+            upnp::RenewMappingIfDue(5000 + 1800 * 1000, true);
+            fr.Join();
+            CheckTrue("1a: empty description is not renewed",
+                      fr.requests.size() == before + 1 &&
+                      fr.requests.back().find("AddPortMapping") ==
+                          std::string::npos &&
+                      !upnp::MappingRecordActive());
+        }
+        // Second-bind exclusivity: the stale-adoption argument
+        // rests on a successful bind excluding another owner.
+        {
+            uint16_t boundPort = 0;
+            OnlineSock first = OnlineListen(0, &boundPort);
+            CheckTrue("1a: first listener binds",
+                      first != OnlineInvalidSock() && boundPort != 0);
+            uint16_t p2 = 0;
+            OnlineSock second = OnlineListen(boundPort, &p2);
+            CheckTrue("1a: second bind to same port fails",
+                      second == OnlineInvalidSock());
+            if (second != OnlineInvalidSock()) OnlineCloseSock(second);
+#ifdef _WIN32
+            // Even a SO_REUSEADDR bind must fail against the
+            // exclusive listener.
+            OnlineSock raw = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            BOOL reuse = TRUE;
+            CheckTrue("1a: reuse test socket valid and configured",
+                      raw != OnlineInvalidSock() &&
+                      setsockopt(raw, SOL_SOCKET, SO_REUSEADDR,
+                                 (const char*)&reuse, sizeof reuse) == 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_ANY);
+            a.sin_port = htons(boundPort);
+            CheckTrue("1a: SO_REUSEADDR bind also fails (Windows)",
+                      bind(raw, (sockaddr*)&a, sizeof a) != 0);
+            OnlineCloseSock(raw);
+#endif
+            OnlineCloseSock(first);
+        }
         OnlineCloseSock(fr.listener);
     }
 

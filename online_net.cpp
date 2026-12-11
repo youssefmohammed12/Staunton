@@ -47,6 +47,22 @@ static void SetNonBlocking(OnlineSock s, bool on) {
 OnlineSock OnlineListen(uint16_t port, uint16_t* boundPort) {
     OnlineSock s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (!SockValid(s)) return OnlineInvalidSock();
+#ifdef _WIN32
+    // Exclusive bind (Batch 1A review): stale-mapping adoption
+    // infers "no live Staunton host owns this port" from a
+    // successful bind, so the bind must actually exclude
+    // another socket - including one asking for SO_REUSEADDR.
+    {
+        BOOL excl = TRUE;
+        if (setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                       (const char*)&excl, sizeof excl) != 0) {
+            // Exclusivity not established: the stale-adoption
+            // inference would be unsound, so do not listen.
+            OnlineCloseSock(s);
+            return OnlineInvalidSock();
+        }
+    }
+#endif
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);

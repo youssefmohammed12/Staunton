@@ -4723,7 +4723,7 @@ void PawnTick(int nowMs) {
         // latched. The remaining greeting (off_back) follows.
         if (g_PendReturn) { g_PendReturn = false; PawnAmbientProcess("menu_return", nowMs, true); }
         if (g_PendJoke) { g_PendJoke = false; PawnAmbientProcess("dev_bugs_chapters", nowMs, true); }
-        if (mainMenuSel == 6) { if (g_QuitSinceMs < 0) g_QuitSinceMs = nowMs; } // the Quit dwell's START, sampled from the live selection; its RESET is an event at the selection-change paths (PawnNoteMainSelectionChanged) - this sample is only the backstop
+        if (mainMenuSel == MAIN_QUIT_STOP) { if (g_QuitSinceMs < 0) g_QuitSinceMs = nowMs; } // the Quit dwell's START, sampled from the live selection; its RESET is an event at the selection-change paths (PawnNoteMainSelectionChanged) - this sample is only the backstop
         else g_QuitSinceMs = -1; // not on Quit at the sample: no dwell (the event reset above normally lands first)
         if (PawnAmbientGate() && g_QuitSinceMs >= 0 && nowMs - g_QuitSinceMs >= PAWN_QUIT_DWELL_MS && g_MainAmbientVisit[AMBK_QUIT] != g_Visit) {
             g_MainAmbientVisit[AMBK_QUIT] = g_Visit; // observed: consumed, delivered or not

@@ -45,6 +45,9 @@ struct OnlineGameState {
                                // state it plays from (START_ACK on a
                                // fresh game, SYNC_ACK on a reconnect);
                                // the host must not move before it
+    bool fwdLost = false;      // automatic forwarding was
+                               // verified, then lost mid-session:
+                               // reconnect may fail (1A round 3)
     bool desynced = false;     // latched when a committed move or a
                                // SYNC snapshot fails to apply or
                                // verify locally: the session has been
@@ -53,10 +56,18 @@ struct OnlineGameState {
 };
 extern OnlineGameState gOnline;
 
-// Lifecycle (OnlineInit is idempotent; OnlineShutdown sends BYE,
-// closes sockets and removes the UPnP mapping).
+// Lifecycle (OnlineInit is idempotent). OnlineShutdown is the
+// one teardown for every exit route - Leave, Cancel, mode
+// switch, window close, process shutdown: idempotent and
+// role-independent, it sends BYE, destroys peer/pending/
+// listener, removes the UPnP mapping, burns the session secret
+// and resets the manager state, whatever role (if any) was
+// live. OnlineSessionActive is true from Begin until that
+// teardown; the session owns the game for exactly that span
+// (Batch 1A contract, audit 10 Dec 2026).
 void OnlineInit();
 void OnlineShutdown();
+bool OnlineSessionActive();
 
 // Strict dotted-quad IPv4 validation for the manual public-IP
 // field (four decimal octets 0-255, nothing else).
@@ -93,11 +104,13 @@ enum class MappingQuery { Found, NotFound, Unknown };
 // test suite, together with the classifier below.
 bool ParseSpecificMappingEntry(const std::string& body,
                                std::string& clientOut, int& portOut,
-                               std::string& descOut);
+                               std::string& descOut,
+                               bool* enabledOut = nullptr);
 MappingQuery ClassifySpecificEntry(bool answered, bool ok, int faultCode,
                                    const std::string& body,
                                    std::string& clientOut, int& portOut,
-                                   std::string& descOut);
+                                   std::string& descOut,
+                                   bool* enabledOut = nullptr);
 
 // The mapping-creation core against a discovered control URL,
 // and whether an ownership record (confirmed or provisional)
@@ -107,6 +120,17 @@ bool AddMappingAt(const std::string& controlUrl, const std::string& serviceType,
                   int port, bool& ownedOut, const std::string& marker);
 bool RemoveMapping();
 bool MappingRecordActive();
+void MarkPendingCleanup();
+bool ConsumeMappingLost();
+// Finite-lease renewal, driven from OnlinePoll's clock
+// (Batch 1A). Renewal happens only while entitled - an
+// active host session holding its listener - and only after
+// the entry is re-verified as still ours. A mapping whose
+// teardown removal failed is pending cleanup: it is retried
+// for removal with backoff, never renewed, so the finite
+// lease can actually expire it.
+void RenewMappingIfDue(uint64_t nowMs, bool entitled);
+void RetryPendingRemoval(uint64_t nowMs);
 } // namespace upnp
 
 // Host flow. OnlineHostBegin creates the session secret, opens

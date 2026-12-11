@@ -1,6 +1,7 @@
 // Staunton - ui.cpp
 #include "Staunton.h"
 #include "online_game.h"
+#include "online_crypto.h" // CryptoBurn for UI secret wipes
 #include "online_proto.h"
 #include <cctype> // tolower for RecommendTier's renderer-string matching
 
@@ -457,6 +458,8 @@ void DrawHUD() {
         }
         else if (!gameOver && !(gameStatus.code == GS_SIDE_TO_MOVE && !gameStatus.payload.inCheck)) hc.status = GameStatusDisplay(gameStatus, gameEnd); // the suppression is a CODE comparison (spec §4 site 3): a bare side-to-move stays silent, its check variant does not
         if (OnlineActive() && gOnline.peerGone) hc.status = UiString(UIS_ON_PEER_GONE);
+        else if (OnlineActive() && gOnline.fwdLost)
+            hc.status = UiString(UIS_ON_FWD_LOST); // forwarding unverified mid-match: warn without interrupting play (1A round 3)
         hc.status = RowVisual(hc.status);
         const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
         const int val[7] = {0, 100, 320, 330, 500, 900, 0};
@@ -737,8 +740,9 @@ void DrawPromoPicker() {
 const int PAUSE_ROWS = 7;
 
 // The menu is two pages inside UI_MENU. Main page stops: 0 = the
-// Look group (the Classic/Rich cards), 1 = New Game, 2 = Load
-// PGN, 3 = Settings, 4 = Graphics, 5 = Controls, 6 = Quit.
+// Look group (the Classic/Rich cards), 1 = New Game, 2 = Online,
+// 3 = Load PGN, 4 = Settings, 5 = Graphics, 6 = Controls,
+// 7 = Quit (MAIN_QUIT_STOP, Staunton.h).
 // New Game page stops: 0 = Play vs AI, 1 = Two Players, 2..6 =
 // the five setting rows, 7 = Back. Everything dispatches on
 // (page, stop) through these helpers.
@@ -787,11 +791,11 @@ string MenuRowLabel(int i) {
     if (menuPage == MenuPage::Main) {
         switch (i) {
             case 1: return UiString(UIS_MENU_NEW_GAME);
-            case 2: return UiString(UIS_MENU_LOAD_PGN);
-            case 3: return UiString(UIS_MENU_SETTINGS);
-            case 4: return UiString(UIS_MENU_GRAPHICS);
-            case 5: return UiString(UIS_MENU_CONTROLS);
-            case 6: return UiString(UIS_MENU_ONLINE);
+            case 2: return UiString(UIS_MENU_ONLINE);
+            case 3: return UiString(UIS_MENU_LOAD_PGN);
+            case 4: return UiString(UIS_MENU_SETTINGS);
+            case 5: return UiString(UIS_MENU_GRAPHICS);
+            case 6: return UiString(UIS_MENU_CONTROLS);
             case 7: return UiString(UIS_MENU_QUIT);
         }
         return ""; // stop 0 is the Look group - drawn as cards, not a text row
@@ -890,6 +894,11 @@ void MenuAdjust(int dir) {
 }
 
 void StartGame(bool vsAI) {
+    // A live online session owns the game (Batch 1A contract):
+    // a local game never starts under it. Unreachable through
+    // the menus since Back/Esc cannot hide a session; this is
+    // the boundary guard behind that structure.
+    if (OnlineSessionActive()) return;
     aiEnabled = vsAI;
     if (vsAI) aiPlaysWhite = playAsBlack;
     paused = false;
@@ -906,16 +915,17 @@ void MenuActivate() {
         switch (mainMenuSel) {
             case 0: MenuSetLook(!RichActive()); break; // Enter on the Look group toggles it (the setting rows' Enter = adjust precedent)
             case 1: menuPage = MenuPage::NewGame; break;
-            case 2:
+            case 2: menuPage = MenuPage::Online; onlineSel = 0; break;
+            case 3:
+                if (OnlineSessionActive()) break; // session owns the game (1A)
                 aiEnabled = false;
                 if (LoadPGN()) { paused = false; PawnStatusDismiss(); ui = UI_GAME; }
                 else PawnStatusPost(POST_PGN_NOT_FOUND); // posted on ANY LoadPGN failure, as before - the site carries the identity, not the failure's taxonomy
                 break;
-            case 3: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the page opens on row 0: the initial focus is a focus event (the guide's seam)
-            case 4: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
-            case 5: controlsReturn = 0; ui = UI_CONTROLS; break;
-            case 6: menuPage = MenuPage::Online; onlineSel = 0; break;
-            case 7: OnlineShutdown(); ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
+            case 4: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the page opens on row 0: the initial focus is a focus event (the guide's seam)
+            case 5: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
+            case 6: controlsReturn = 0; ui = UI_CONTROLS; break;
+            case MAIN_QUIT_STOP: OnlineShutdown(); ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
             case MAIN_MUSIC_STOP: MusicStepTrack(1); break; // Enter advances to the next track, like the setting rows
         }
     } else {
@@ -931,6 +941,9 @@ void MenuActivate() {
 
 string PauseRowLabel(int i) {
     const UiStrId L[PAUSE_ROWS] = {UIS_PAUSE_RESUME, UIS_MENU_SETTINGS, UIS_MENU_GRAPHICS, UIS_MENU_CONTROLS, UIS_PAUSE_RESTART, UIS_PAUSE_MAIN_MENU, UIS_MENU_QUIT};
+    // The connected-game exit says what it does (Batch 1A
+    // contract): leaving the session, not just "Main Menu".
+    if (i == 5 && OnlineSessionActive()) return UiString(UIS_ON_LEAVE);
     return UiString(L[i]);
 }
 
@@ -941,7 +954,7 @@ void PauseActivate() {
         case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
         case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
         case 4: Restart(); PawnNoteFreshGame(); paused = false; break; // Restart keeps the current mode: the note re-snapshots it (Stage 3's caller audit)
-        case 5: if (OnlineActive()) OnlineShutdown(); paused = false; menuPage = MenuPage::Main; ui = UI_MENU; break; // the main menu always reopens on its Main page
+        case 5: if (OnlineSessionActive()) OnlineShutdown(); paused = false; menuPage = MenuPage::Main; ui = UI_MENU; break; // the main menu always reopens on its Main page; any live session (not only InGame) ends explicitly here
         case 6: OnlineShutdown(); ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
     }
     glutPostRedisplay();
@@ -963,6 +976,32 @@ static string joinName = "Player";
 static string joinCodeText;
 static int editField = -1;        // 0 name, 1 code, 2 port, 3 public IP
 static string editBuf;
+
+// The UI's copies of the connect code carry the session
+// secret in text form; they die with the session, burned
+// over their full capacity (backspaced tails included), not
+// merely cleared (Batch 1A, audit M4).
+static void BurnUiString(string& s) {
+    // Expand over the full capacity (backspaced tails
+    // included), burn with the project's secure wipe, then
+    // release. Defence in depth, not a portable guarantee.
+    if (s.capacity() > 0) {
+        s.assign(s.capacity(), '\0');
+        CryptoBurn(s.data(), s.size());
+    }
+    s.clear();
+    s.shrink_to_fit();
+}
+static void OnlineUiWipeSecrets() {
+    BurnUiString(joinCodeText);
+    BurnUiString(editBuf);
+    editField = -1;
+}
+// Central-shutdown entry point (Batch 1A fix round, M4):
+// ShutdownGame calls this so the UI-owned secret copies are
+// burned on the window-close path too, not only on the
+// Online page's own exits.
+void OnlineUiShutdown() { OnlineUiWipeSecrets(); }
 static string onlineFlash;
 static int onlineFlashUntilMs = 0;
 
@@ -972,14 +1011,19 @@ enum OnRow { ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP,
              ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_RECONNECT, ON_LEAVE, ON_BACK };
 
 static std::vector<OnRow> OnlineRows() {
+    // Session ownership (Batch 1A contract): while a session
+    // is live there is no Back row - Back must never return
+    // to the main menu with a session running invisibly under
+    // it (audit H4). The way out is the explicit Cancel/Leave
+    // row (or the Mode switch, which tears down first).
     using P = OnlinePhase;
     if (onlineMode == 0) {
         if (gOnline.role == OnlineRole::Host) {
             switch (gOnline.phase) {
-                case P::Hosting: return {ON_MODE, ON_CODE, ON_STATUS, ON_CANCEL, ON_BACK};
-                case P::PeerWaiting: return {ON_MODE, ON_CODE, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL, ON_BACK};
-                case P::PeerGone: return {ON_MODE, ON_STATUS, ON_CANCEL, ON_BACK};
-                case P::InGame: return {ON_MODE, ON_STATUS, ON_BACK};
+                case P::Hosting: return {ON_MODE, ON_CODE, ON_STATUS, ON_CANCEL};
+                case P::PeerWaiting: return {ON_MODE, ON_CODE, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL};
+                case P::PeerGone: return {ON_MODE, ON_STATUS, ON_CANCEL};
+                case P::InGame: return {ON_MODE, ON_STATUS, ON_LEAVE};
                 default: break;
             }
         }
@@ -988,9 +1032,9 @@ static std::vector<OnRow> OnlineRows() {
     }
     if (gOnline.role == OnlineRole::Joiner) {
         switch (gOnline.phase) {
-            case P::Connecting: case P::WaitingStart: return {ON_MODE, ON_STATUS, ON_CANCEL, ON_BACK};
-            case P::PeerGone: return {ON_MODE, ON_STATUS, ON_RECONNECT, ON_LEAVE, ON_BACK};
-            case P::InGame: return {ON_MODE, ON_STATUS, ON_BACK};
+            case P::Connecting: case P::WaitingStart: return {ON_MODE, ON_STATUS, ON_LEAVE};
+            case P::PeerGone: return {ON_MODE, ON_STATUS, ON_RECONNECT, ON_LEAVE};
+            case P::InGame: return {ON_MODE, ON_STATUS, ON_LEAVE};
             default: break;
         }
     }
@@ -1066,7 +1110,7 @@ void OnlineAdjust(int dir) {
     if (onlineSel < 0 || onlineSel >= (int)rows.size()) return;
     arrowPopRow = onlineSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     switch (rows[onlineSel]) {
-        case ON_MODE: OnlineShutdown(); onlineMode = onlineMode == 0 ? 1 : 0; onlineSel = 0; break;
+        case ON_MODE: OnlineShutdown(); OnlineUiWipeSecrets(); onlineMode = onlineMode == 0 ? 1 : 0; onlineSel = 0; break;
         case ON_COLOUR: onlineColour = (onlineColour + dir + 3) % 3; break;
         case ON_TC: onlineTcChoice = (onlineTcChoice + dir + 4) % 4; break;
         case ON_PORT: onlinePort += dir; if (onlinePort < 1024) onlinePort = 1024; if (onlinePort > 65535) onlinePort = 65535; break;
@@ -1115,13 +1159,16 @@ void OnlineActivate() {
             break;
         case ON_START_GAME: OnlineHostStartGame(); break;
         case ON_REJECT: OnlineHostRejectPeer(); break;
-        case ON_CANCEL:
-            if (gOnline.role == OnlineRole::Host) OnlineHostCancel();
-            else OnlineJoinCancel();
+        case ON_CANCEL: OnlineShutdown(); OnlineUiWipeSecrets(); break;
+        case ON_CONNECT:
+            // On success the manager owns the secret; the UI
+            // copy is burned at once (M4). On failure the typed
+            // code stays so the player can correct it.
+            if (OnlineJoinBegin(joinCodeText, joinName))
+                OnlineUiWipeSecrets();
             break;
-        case ON_CONNECT: OnlineJoinBegin(joinCodeText, joinName); break;
         case ON_RECONNECT: OnlineReconnect(); break;
-        case ON_LEAVE: OnlineJoinCancel(); break;
+        case ON_LEAVE: OnlineShutdown(); OnlineUiWipeSecrets(); break;
         case ON_STATUS: case ON_PEER: break;
         case ON_BACK: menuPage = MenuPage::Main; break;
     }
@@ -4443,7 +4490,11 @@ void OnKeyboard(unsigned char key, int, int) {
     }
     if (ui == UI_MENU) {
         if (menuPage == MenuPage::Online && OnlineEditKey(key)) return;
-        if (key == 27 && (menuPage == MenuPage::NewGame || menuPage == MenuPage::Online)) { menuPage = MenuPage::Main; glutPostRedisplay(); } // this handler returns before the generic Escape handling, so the sub-pages' Esc-to-main lives here explicitly
+        // Esc-to-main, except while an online session is live:
+        // Esc must never hide a session under the main menu
+        // (Batch 1A, audit H4) - Cancel/Leave is the way out.
+        if (key == 27 && (menuPage == MenuPage::NewGame ||
+                          (menuPage == MenuPage::Online && !OnlineSessionActive()))) { menuPage = MenuPage::Main; glutPostRedisplay(); }
         else if (key == 13 || key == ' ') MenuActivate();
         else if (tolower(key) == 'm') { if (!MusicToggle()) PawnStatusPost(POST_MUSIC_NO_RESPONSE); else { PawnStatusDismissIfPost(POST_MUSIC_NO_RESPONSE); PawnNoteMusicToggled(PAWN_SRC_PLAYER); } } // the note is reported here too, for one uniform seam - pawn.cpp itself decides that a menu toggle never completes the tour's music beat (that one is the in-game toggle only)
         else if (tolower(key) == 'a' && menuPage == MenuPage::Main && mainMenuSel == MAIN_MUSIC_STOP) MusicAutoToggle(); // A toggles auto-play while the switcher is focused

@@ -4872,7 +4872,7 @@ int main(int argc, char** argv) {
         // a later event on a new visit still fires on schedule
         Stage3Fixture();
         Tick(1000); // arrival (the idle clock starts here)
-        mainMenuSel = 6; // the Quit row
+        mainMenuSel = MAIN_QUIT_STOP; // the Quit row
         Tick(40000); // the dwell begins
         Tick(46000); // dwell 6 s AND idle 45 s, one tick
         Check(strcmp(DlgId(), "menu_quit_hover") == 0 && g_AmbientLastMs == 46000, "ambient: the Quit dwell (6 s, decision D4) fires menu_quit_hover and advances the global timestamp");
@@ -4930,7 +4930,7 @@ int main(int argc, char** argv) {
         Stage3Fixture();
         Tick(1000); // arrival
         g_LastInputMs = 7000; // the idle threshold lands exactly at t=52000
-        mainMenuSel = 6;
+        mainMenuSel = MAIN_QUIT_STOP;
         Tick(46000); // the dwell begins; the idle age here is 39 s - not yet
         Check(!g_Dlg.active, "order: setup - neither event has qualified yet");
         Tick(52000); // dwell 6 s AND idle 45 s, on the same ordinary tick
@@ -4953,7 +4953,7 @@ int main(int argc, char** argv) {
         Check(strcmp(DlgId(), "end_win") == 0 && !g_ResultSlotPending, "recorder: the next Main arrival presents the recorded line and consumes the slot");
         Check(g_ResultVetoVisit == g_Visit, "recorder: the presented result owns its visit");
         PawnCompleteLine(5000); PawnDismissLine(5000);
-        mainMenuSel = 6; Tick(5100); // the dwell begins
+        mainMenuSel = MAIN_QUIT_STOP; Tick(5100); // the dwell begins
         Tick(11100); // the dwell completes inside the result's own visit
         Check(!g_Dlg.active && g_AmbientLastMs == 11100, "recorder: an ambient event in the result's visit is cooldown-processed (the timestamp advances) but never delivered (the veto)");
         mainMenuSel = 0;
@@ -5867,14 +5867,14 @@ int main(int argc, char** argv) {
         Stage3Fixture();
         ui = UI_MENU; menuPage = MenuPage::Main;
         Tick(1000); // the arrival
-        mainMenuSel = 6; // Quit
+        mainMenuSel = MAIN_QUIT_STOP; // Quit
         Tick(2000); // the dwell begins
         Check(g_QuitSinceMs == 2000, "quit dwell: setup - the dwell is running");
         lastTickMs = glutGet(GLUT_ELAPSED_TIME); // keep KickTimer from firing a stray real-time tick inside the key handler
         OnSpecial(GLUT_KEY_UP, 0, 0); // away from Quit, between ticks
         lastTickMs = glutGet(GLUT_ELAPSED_TIME);
         OnSpecial(GLUT_KEY_DOWN, 0, 0); // and back, still between ticks
-        Check(mainMenuSel == 6 && g_QuitSinceMs == -1, "quit dwell: the change itself reset the dwell, before any tick sampled it");
+        Check(mainMenuSel == MAIN_QUIT_STOP && g_QuitSinceMs == -1, "quit dwell: the change itself reset the dwell, before any tick sampled it");
         Tick(8000); // the OLD dwell would have completed here (2000 + 6000)
         Check(strcmp(DlgId(), "menu_quit_hover") != 0 && g_QuitSinceMs == 8000, "quit dwell: no fire from the stale timestamp - the dwell restarted at this tick");
         Tick(14000); // the restarted dwell completes

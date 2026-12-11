@@ -1,4 +1,5 @@
 #include "Staunton.h"
+#include "online_game.h" // OnlineShutdown in ShutdownGame (Batch 1A)
 #include <GL/freeglut_ext.h> // glutCloseFunc
 #include <cerrno> //errno/ENOENT for the first-run test in LoadSettings - included explicitly, not relied on indirectly
 #include <chrono> //steady_clock for the confirmation countdown and the verification deadline (monotonic, never frame counts)
@@ -932,6 +933,13 @@ static UINT_PTR g_heartbeatTimerId = 0;
 #endif
 
 void ShutdownGame() {
+    // Online teardown first (Batch 1A, audit H1): the window X
+    // lands here via glutCloseFunc, and a live session must
+    // send BYE, close its listener and remove its UPnP mapping
+    // on this path exactly as on the menu quit paths.
+    // Idempotent - safe when no session ever started.
+    OnlineShutdown();
+    OnlineUiShutdown();
     RestoreAllDisplayModes();
     AudioShutdown();
     UITextShutdown(); //the font atlases and text program die while the GL context still exists (idempotent - several exit routes land here)
@@ -2108,7 +2116,7 @@ static void DumpHook() {
       if (fpsWin > 0 && gDispT0 > 0 && glutGet(GLUT_ELAPSED_TIME) - gDispT0 >= fpsWin) {
           int el = glutGet(GLUT_ELAPSED_TIME) - gDispT0;
           printf("[fpswin] frames=%ld elapsed=%d ms -> avg frame %.2f ms (%.1f fps)\n", gDispFrames, el, (double)el / (double)gDispFrames, (double)gDispFrames * 1000.0 / (double)el);
-          fflush(stdout); exit(0); } }
+          fflush(stdout); ShutdownGame(); exit(0); } }
     if (!dumpPath && !abDir) return;
     if (glutGet(GLUT_ELAPSED_TIME) < 3000) return;
     if (abDir) {
@@ -2121,13 +2129,13 @@ static void DumpHook() {
         OnDisplay(); // without markers, same frozen state
         snprintf(p, sizeof p, "%s/without.ppm", abDir); WritePPM(p);
         printf("[ab-dump] frozen pair written to %s (marker pass avg %.0f us; perf %.1f fps)\n", abDir, MarkersPassAvgUs(), (double)perfFps); //perf fps for the end-to-end pass-cost comparison
-        exit(0);
+        ShutdownGame(); exit(0); // diagnostics exit through the same shutdown as every other path (Batch 1A)
     }
     WritePPM(dumpPath);
     { char p[512]; snprintf(p, sizeof p, "%s.plan.txt", dumpPath); MarkersDumpPlan(p); }
     { double h, e, pt, pe; MarkersPhaseAvgs(h, e, pt, pe);
       printf("[dump] %s (marker pass avg %.0f us: gen %.0f + draw %.0f; prims %.0f generated, %.0f emitted per frame; perf %.1f fps)\n", dumpPath, MarkersPassAvgUs(), h, e, pt, pe, (double)perfFps); } //perf fps for the end-to-end pass-cost comparison (markers on vs STAUNTON_NO_MARKERS)
-    exit(0);
+    ShutdownGame(); exit(0); // diagnostics exit through the same shutdown as every other path (Batch 1A)
 }
 
 void DisplayAll() {

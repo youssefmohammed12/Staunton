@@ -111,8 +111,12 @@ static bool ParseCode(const std::string& code, ParsedCode& out) {
     if (p < 1024 || p > 65535) return false;
     out.port = int(p);
     std::vector<uint8_t> sec;
-    if (!B64UrlDecode(secStr, sec) || sec.size() != 32) return false;
+    if (!B64UrlDecode(secStr, sec) || sec.size() != 32) {
+        if (!sec.empty()) CryptoBurn(sec.data(), sec.size());
+        return false;
+    }
     memcpy(out.secret, sec.data(), 32);
+    CryptoBurn(sec.data(), sec.size());
     return true;
 }
 
@@ -161,7 +165,14 @@ static bool ParseUrl(const std::string& url, std::string& host, int& port, std::
     size_t colon = authority.rfind(':');
     if (colon != std::string::npos) {
         host = authority.substr(0, colon);
-        port = atoi(authority.c_str() + colon + 1);
+        // Strict port parse (audit A6): the URL comes from the
+        // router, so atoi's wrap-on-overflow could turn a
+        // garbled port into a different valid-looking one.
+        const char* p = authority.c_str() + colon + 1;
+        char* end = nullptr;
+        long v = strtol(p, &end, 10);
+        if (end == p || *end != '\0' || v < 1 || v > 65535) return false;
+        port = int(v);
     } else {
         host = authority;
         port = 80;
@@ -177,11 +188,21 @@ static bool Http(const std::string& host, int port, const std::string& request,
     bool ok = false;
 #ifdef _WIN32
     DWORD tv = DWORD(timeoutMs);
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof tv);
+    if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv,
+                   sizeof tv) != 0 ||
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv,
+                   sizeof tv) != 0) {
+        OnlineCloseSock(s);
+        return false;  // timeout not established: do not block
+    }
     ok = send(s, request.data(), int(request.size()), 0) == int(request.size());
 #else
     timeval tv{timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) != 0 ||
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv) != 0) {
+        OnlineCloseSock(s);
+        return false;  // timeout not established: do not block
+    }
     ok = send(s, request.data(), request.size(), 0) == (ssize_t)request.size();
 #endif
     if (ok) {
@@ -222,6 +243,7 @@ static bool DiscoverControlUrl(std::string& controlUrl, std::string& serviceType
 #else
     timeval tv{0, 900000};
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 #endif
     sockaddr_in mcast{};
     mcast.sin_family = AF_INET;
@@ -336,21 +358,48 @@ struct Mapping {
     // not prove the entry did not already exist).
     std::string internalClient;
     int internalPort = 0;
+    // Finite lease (Batch 1A): the mapping expires on its own
+    // if the process dies without teardown - a permanent
+    // (lease 0) forward must never be the crash outcome.
+    // leaseSeconds 0 means the remaining lease is unknown
+    // (a claimed stale entry not yet re-adopted); Staunton
+    // never creates a permanent mapping (owner policy).
+    int leaseSeconds = 0;
+    uint64_t renewAtMs = 0;  // next renewal, on the poll clock
+    // Pending cleanup: the session ended but removal could
+    // not be confirmed. Retried with backoff while the app
+    // runs; NEVER renewed (renewing an abandoned mapping
+    // would defeat the finite lease - 1A review, blocker 1).
+    bool pendingCleanup = false;
+    uint64_t nextRetryMs = 0;
+    uint64_t retryBackoffMs = 30000;
     // Session-unique marker placed in the entry's description
     // at creation (Round 6 review): client+port alone do not
     // uniquely identify OUR entry - another application could
     // forward to the same machine and port - so deletion also
     // requires this marker to match.
     std::string description;
+    // Ambiguous re-adoption (lost response): the entry may
+    // still carry the stale marker (description) or may have
+    // taken this session's (altDescription). Ownership checks
+    // accept either until a query resolves which is present.
+    std::string altDescription;
+    bool lostFlag = false;  // renewal found it replaced/disabled
 };
 static Mapping gMapping;
 
 bool ParseSpecificMappingEntry(const std::string& body,
                                std::string& clientOut, int& portOut,
-                               std::string& descOut) {
+                               std::string& descOut, bool* enabledOut) {
     clientOut = XmlTag(body, "NewInternalClient");
     std::string p = XmlTag(body, "NewInternalPort");
     descOut = XmlTag(body, "NewPortMappingDescription");
+    if (enabledOut) {
+        // A disabled entry forwards nothing, whatever its
+        // client/port/description say (1A review).
+        std::string e = XmlTag(body, "NewEnabled");
+        *enabledOut = (e == "1" || e == "true");
+    }
     if (clientOut.empty() || p.empty()) return false;
     portOut = atoi(p.c_str());
     return portOut > 0;
@@ -359,10 +408,11 @@ bool ParseSpecificMappingEntry(const std::string& body,
 MappingQuery ClassifySpecificEntry(bool answered, bool ok, int faultCode,
                                    const std::string& body,
                                    std::string& clientOut, int& portOut,
-                                   std::string& descOut) {
+                                   std::string& descOut, bool* enabledOut) {
     if (!answered) return MappingQuery::Unknown;
     if (ok)
-        return ParseSpecificMappingEntry(body, clientOut, portOut, descOut)
+        return ParseSpecificMappingEntry(body, clientOut, portOut, descOut,
+                                         enabledOut)
                    ? MappingQuery::Found
                    : MappingQuery::Unknown;
     // NotFound is claimed ONLY for the recognised UPnP fault
@@ -377,7 +427,8 @@ static MappingQuery QuerySpecificMapping(const std::string& controlUrl,
                                          const std::string& serviceType,
                                          int externalPort,
                                          std::string& clientOut, int& portOut,
-                                         std::string& descOut) {
+                                         std::string& descOut,
+                                         bool* enabledOut = nullptr) {
     char args[256];
     snprintf(args, sizeof args,
              "<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort>"
@@ -388,7 +439,56 @@ static MappingQuery QuerySpecificMapping(const std::string& controlUrl,
                               "GetSpecificPortMappingEntry", args, body, faultCode);
     return ClassifySpecificEntry(oc != SoapOutcome::Fail,
                                  oc == SoapOutcome::Ok, faultCode, body,
-                                 clientOut, portOut, descOut);
+                                 clientOut, portOut, descOut, enabledOut);
+}
+
+// Our ownership marker format: "Staunton-" + the 128-bit
+// session ID as 32 hex characters. Anything else with the
+// prefix is not provably ours (1A review).
+static bool IsStauntonMarker(const std::string& desc) {
+    if (desc.size() != 9 + 32) return false;
+    if (desc.compare(0, 9, "Staunton-") != 0) return false;
+    for (size_t i = 9; i < desc.size(); i++) {
+        char c = desc[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+// One AddPortMapping request. Shared by creation, stale
+// re-adoption and renewal so the argument shape lives once.
+static SoapOutcome AddWithLease(const std::string& controlUrl,
+                                const std::string& serviceType,
+                                int externalPort, int internalPort,
+                                const std::string& internalClient,
+                                const std::string& marker, int lease,
+                                int& faultOut) {
+    char args[640];
+    snprintf(args, sizeof args,
+             "<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort>"
+             "<NewProtocol>TCP</NewProtocol><NewInternalPort>%d</NewInternalPort>"
+             "<NewInternalClient>%s</NewInternalClient><NewEnabled>1</NewEnabled>"
+             "<NewPortMappingDescription>%s</NewPortMappingDescription>"
+             "<NewLeaseDuration>%d</NewLeaseDuration>",
+             externalPort, internalPort, internalClient.c_str(),
+             marker.c_str(), lease);
+    std::string body;
+    faultOut = 0;
+    return SoapCall(controlUrl, serviceType, "AddPortMapping", args, body,
+                    faultOut);
+}
+
+static const int kLeaseSeconds = 3600;
+
+// Ownership match against the recorded marker(s). Empty
+// strings never match: a router response omitting the
+// description must not "match" an empty altDescription
+// (1A review round 3, blocker).
+static bool MatchesRecordedDescription(const std::string& desc) {
+    return (!gMapping.description.empty() &&
+            desc == gMapping.description) ||
+           (!gMapping.altDescription.empty() &&
+            desc == gMapping.altDescription);
 }
 
 bool RemoveMapping();  // defined below; AddMapping resolves
@@ -436,12 +536,70 @@ bool AddMappingAt(const std::string& controlUrl, const std::string& serviceType,
     std::string local = LocalIp();
     std::string curClient, curDesc;
     int curPort = 0;
+    bool curEnabled = false;
     MappingQuery q = QuerySpecificMapping(controlUrl, serviceType, port,
-                                          curClient, curPort, curDesc);
+                                          curClient, curPort, curDesc,
+                                          &curEnabled);
     if (q == MappingQuery::Found) {
-        if (curClient == local && curPort == port)
-            return true;   // forwards to us already; not ours to delete
-        return false;      // someone else's entry: never claim it
+        if (curClient != local || curPort != port)
+            return false;  // someone else's entry: never claim it
+        if (!IsStauntonMarker(curDesc)) {
+            // A foreign entry forwarding to us: used while it
+            // is enabled, never claimed; a disabled one
+            // forwards nothing and is not a usable mapping.
+            return curEnabled;
+        }
+        // Ours: a stale entry from a crashed or window-closed
+        // earlier session (Batch 1A, M2). Safe to adopt
+        // because HostBegin binds the listener before mapping:
+        // holding the port proves no live Staunton host owns
+        // this entry. Re-adopt it under THIS session's marker
+        // with a fresh finite lease (1A review): the stale
+        // entry's remaining lease is unknown and could lapse
+        // mid-session, and a disabled stale entry must be
+        // re-enabled. AddPortMapping overwriting our own
+        // same-client entry is the spec's renewal operation.
+        gMapping.active = true;
+        gMapping.controlUrl = controlUrl;
+        gMapping.serviceType = serviceType;
+        gMapping.externalPort = port;
+        gMapping.internalClient = local;
+        gMapping.internalPort = port;
+        gMapping.description = curDesc;  // until re-adoption lands
+        gMapping.leaseSeconds = 0;
+        gMapping.renewAtMs = 0;
+        gMapping.pendingCleanup = false;
+        gMapping.altDescription.clear();
+        int faultCode = 0;
+        SoapOutcome oc = AddWithLease(controlUrl, serviceType, port, port,
+                                      local, marker, kLeaseSeconds,
+                                      faultCode);
+        // 725 on re-adoption: keep the claim (teardown still
+        // deletes the stale entry) but never re-create it as
+        // a permanent forward under the new marker.
+        int leaseUsed = kLeaseSeconds;
+        if (oc == SoapOutcome::Ok) {
+            gMapping.description = marker;
+            gMapping.altDescription.clear();
+            gMapping.leaseSeconds = leaseUsed;
+            gMapping.renewAtMs = 0;
+            ownedOut = true;
+            return true;
+        }
+        // Re-adoption did not provably succeed (1A review
+        // round 2): an enabled stale entry is not proof. The
+        // claimed record stays for teardown deletion; on an
+        // ambiguous lost response either marker may be on the
+        // router, so both are recorded for resolution.
+        if (oc == SoapOutcome::Fail) {
+            gMapping.altDescription = marker;
+            gMapping.leaseSeconds = leaseUsed;
+            // Resolve promptly on the first poll tick, not at
+            // half-life: if the old marker remained, its
+            // remaining lease is unknown (round 3).
+            gMapping.renewAtMs = 1;
+        }
+        return false;
     }
     if (q == MappingQuery::Unknown)
         return false;      // port state not established: do not add
@@ -459,34 +617,57 @@ bool AddMappingAt(const std::string& controlUrl, const std::string& serviceType,
     gMapping.internalClient = local;
     gMapping.internalPort = port;
     gMapping.description = marker;
-    char args[640];
-    snprintf(args, sizeof args,
-             "<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort>"
-             "<NewProtocol>TCP</NewProtocol><NewInternalPort>%d</NewInternalPort>"
-             "<NewInternalClient>%s</NewInternalClient><NewEnabled>1</NewEnabled>"
-             "<NewPortMappingDescription>%s</NewPortMappingDescription>"
-             "<NewLeaseDuration>0</NewLeaseDuration>",
-             port, port, local.c_str(), marker.c_str());
-    std::string body;
+    gMapping.pendingCleanup = false;
+    gMapping.altDescription.clear();
+    // Finite lease (Batch 1A): if the process dies without
+    // teardown the forward expires by itself instead of
+    // staying on the router forever. Renewed from OnlinePoll
+    // at half-life. Permanent-only routers (fault 725) are
+    // refused: manual forwarding instead (owner policy).
     int faultCode = 0;
-    SoapOutcome oc = SoapCall(controlUrl, serviceType,
-                              "AddPortMapping", args, body, faultCode);
+    SoapOutcome oc = AddWithLease(controlUrl, serviceType, port, port,
+                                  local, marker, kLeaseSeconds, faultCode);
     if (oc == SoapOutcome::Fault) {
         // The router explicitly refused: nothing was created.
+        // Fault 725 (permanent leases only) lands here too, by
+        // owner policy (10 Dec 2026): Staunton never creates a
+        // permanent automatic forward - the player forwards by
+        // hand instead, and the status guidance says so.
         gMapping.active = false;
         return false;
     }
+    int leaseUsed = kLeaseSeconds;
     if (oc == SoapOutcome::Fail) {
         // Ambiguous: the mapping may exist with our marker.
-        // Keep the provisional record for teardown/shutdown
-        // to resolve, but do not report a usable mapping.
+        // Keep the provisional record (with the lease it would
+        // carry) for teardown/renewal to resolve, but do not
+        // report a usable mapping or established ownership.
+        gMapping.leaseSeconds = leaseUsed;
+        gMapping.renewAtMs = 0;
         return false;
     }
+    gMapping.leaseSeconds = leaseUsed;
+    gMapping.renewAtMs = 0;  // set on the first poll tick
     ownedOut = true;
     return true;
 }
 
 bool MappingRecordActive() { return gMapping.active; }
+
+// Teardown could not confirm removal: the record becomes
+// pending cleanup - retried for removal, never renewed.
+bool ConsumeMappingLost() {
+    bool f = gMapping.lostFlag;
+    gMapping.lostFlag = false;
+    return f;
+}
+
+void MarkPendingCleanup() {
+    if (!gMapping.active) return;
+    gMapping.pendingCleanup = true;
+    gMapping.nextRetryMs = 0;      // scheduled on the next poll
+    gMapping.retryBackoffMs = 30000;
+}
 
 // Deletes the mapping this session created - and only that
 // one. Deletion is attempted only when the verification query
@@ -512,6 +693,8 @@ bool RemoveMapping() {
                                           curClient, curPort, curDesc);
     if (q == MappingQuery::NotFound) {
         gMapping.active = false;  // the entry is already gone
+        gMapping.pendingCleanup = false;
+        gMapping.altDescription.clear();
         return true;
     }
     if (q == MappingQuery::Unknown)
@@ -519,11 +702,13 @@ bool RemoveMapping() {
                        // delete; record retained for retry
     if (curClient != gMapping.internalClient ||
         curPort != gMapping.internalPort ||
-        curDesc != gMapping.description) {
+        !MatchesRecordedDescription(curDesc)) {
         // The entry at our external port is not provably the
         // one we created (replaced, or the router does not
         // return our marker): never delete it.
         gMapping.active = false;
+        gMapping.pendingCleanup = false;
+        gMapping.altDescription.clear();
         return true;
     }
     char args[256];
@@ -536,7 +721,114 @@ bool RemoveMapping() {
         return false;  // record retained: retried at shutdown
                        // and at the next session teardown
     gMapping.active = false;
+    gMapping.pendingCleanup = false;
+        gMapping.altDescription.clear();
     return true;
+}
+
+// Renews a finite-lease mapping before it lapses (Batch 1A,
+// fix round). Three gates, in order:
+//  1. Entitlement: only an active host session holding its
+//     listener may renew. A pending-cleanup record (teardown
+//     removal failed) is NEVER renewed - that would defeat
+//     the finite lease it exists to fall back on.
+//  2. Ownership: the entry is re-queried and must still be
+//     ours (client, port, marker, enabled) before any
+//     AddPortMapping, because Add can overwrite a same-client
+//     entry another application has since changed. The
+//     query-to-renew race remains, as with deletion; UPnP
+//     offers no conditional operation. Best-effort, stated.
+//  3. Schedule: half-life renewal, one-minute retry on
+//     transient failure; the hour-long lease absorbs both.
+// Blocking budget, stated accurately: each SOAP stage
+// (connect, send, receive) is bounded at 2 s and the timeout
+// options are verified, but query+renew is two SOAP calls,
+// so a black-hole router can stall one poll by up to ~12 s
+// in the pathological case (once per half-life or retry).
+// A single monotonic deadline or async renewal is the known
+// refinement; not required for 1A.
+void RenewMappingIfDue(uint64_t nowMs, bool entitled) {
+    if (!gMapping.active || gMapping.leaseSeconds <= 0) return;
+    if (!entitled || gMapping.pendingCleanup) return;
+    if (gMapping.renewAtMs == 0) {
+        // First poll tick after creation: schedule from here.
+        gMapping.renewAtMs = nowMs + uint64_t(gMapping.leaseSeconds) * 500;
+        return;
+    }
+    if (nowMs < gMapping.renewAtMs) return;
+    std::string curClient, curDesc;
+    int curPort = 0;
+    bool curEnabled = false;
+    MappingQuery q = QuerySpecificMapping(gMapping.controlUrl,
+                                          gMapping.serviceType,
+                                          gMapping.externalPort,
+                                          curClient, curPort, curDesc,
+                                          &curEnabled);
+    if (q == MappingQuery::Unknown) {
+        gMapping.renewAtMs = nowMs + 60000;  // do not add blind
+        return;
+    }
+    if (q == MappingQuery::Found &&
+        (curClient != gMapping.internalClient ||
+         curPort != gMapping.internalPort ||
+         !MatchesRecordedDescription(curDesc) || !curEnabled)) {
+        // Replaced or disabled under us: not ours to overwrite
+        // or renew. Drop the record; hosting continues and
+        // the status surface owns telling the player.
+        fprintf(stderr, "[online] UPnP mapping changed or disabled; "
+                        "renewal refused\n");
+        gMapping.active = false;
+        gMapping.lostFlag = true;  // surfaced to the host UI
+        return;
+    }
+    // Ambiguous re-adoption resolution: whichever marker the
+    // router actually holds becomes the recorded identity;
+    // if the old one remained, the renewal below re-adopts
+    // under this session's marker immediately.
+    // Invariant: once re-adoption has begun, every successful
+    // recovery ends under THIS session's marker - old marker
+    // found, new marker found, or entry gone entirely
+    // (NotFound recreates under the new marker, never the
+    // stale one).
+    std::string renewMarker = gMapping.altDescription.empty()
+                                  ? gMapping.description
+                                  : gMapping.altDescription;
+    // Found-and-ours renews; NotFound (lapsed) recreates -
+    // both are the same AddPortMapping while entitled.
+    int faultCode = 0;
+    SoapOutcome oc = AddWithLease(gMapping.controlUrl, gMapping.serviceType,
+                                  gMapping.externalPort,
+                                  gMapping.internalPort,
+                                  gMapping.internalClient,
+                                  renewMarker,
+                                  gMapping.leaseSeconds, faultCode);
+    if (oc == SoapOutcome::Ok) {
+        gMapping.description = renewMarker;
+        gMapping.altDescription.clear();
+        gMapping.renewAtMs = nowMs + uint64_t(gMapping.leaseSeconds) * 500;
+    } else {
+        // Confirmed absent (NotFound) and re-creation failed:
+        // forwarding is lost, say so now (round 3).
+        if (q == MappingQuery::NotFound) gMapping.lostFlag = true;
+        gMapping.renewAtMs = nowMs + 60000;  // retry in a minute
+    }
+}
+
+// Pending-cleanup removal retry (Batch 1A fix round): while
+// the application runs with no session, a mapping whose
+// teardown removal failed is retried with bounded backoff
+// instead of waiting for the next session or process exit.
+void RetryPendingRemoval(uint64_t nowMs) {
+    if (!gMapping.active || !gMapping.pendingCleanup) return;
+    if (gMapping.nextRetryMs == 0) {
+        gMapping.nextRetryMs = nowMs + gMapping.retryBackoffMs;
+        return;
+    }
+    if (nowMs < gMapping.nextRetryMs) return;
+    if (RemoveMapping()) return;  // record cleared inside
+    uint64_t doubled = gMapping.retryBackoffMs * 2;
+    gMapping.retryBackoffMs = doubled < 300000 ? doubled : 300000;
+    gMapping.nextRetryMs = nowMs + gMapping.retryBackoffMs;
 }
 
 bool ParseIpv4Strict(const std::string& ip, unsigned octets[4]) {
@@ -776,7 +1068,7 @@ bool OnlineHostBegin(int colourChoice, int tcIndexOnline, int port,
     if (!manualIp.empty() && !OnlineValidIpv4(manualIp)) return false;
     OnlineInit();
     if (!gNetReady) return false;
-    OnlineHostCancel();
+    OnlineShutdown();  // full teardown of any prior role (M1)
     if (!OnlineSession::MakeSessionParams(GameRng, gSecret, gSid)) return false;
     uint16_t bound = 0;
     gListener = OnlineListen(uint16_t(port), &bound);
@@ -849,20 +1141,43 @@ static void WipeString(std::string& s) {
     s.clear();
 }
 
-void OnlineHostCancel() {
+// The one teardown (Batch 1A): idempotent and
+// role-independent. Every exit route lands here - Leave,
+// Cancel, mode switch, cross-role Begin, window close and
+// process shutdown - so no resource's cleanup depends on
+// which role happens to be recorded when it runs. The
+// invitation secret dies with the session (Round 4 review):
+// it must not linger in the manager's globals.
+static void OnlineTeardown() {
     if (gPeer) { gPeer->SendBye(OB_HOST_EXIT); if (gPeerChan) gPeerChan->Flush(0, 300); }
     DestroyPeer();
     for (auto& p : gPending) DestroyPending(p);
     gPending.clear();
     if (gListener != OnlineInvalidSock()) { OnlineCloseSock(gListener); gListener = OnlineInvalidSock(); }
+    // Mapping removal is retried here, at the last moment it
+    // can be: a transient router silence must not strand a
+    // forward. The finite lease is the backstop if even this
+    // fails (Batch 1A, M2).
+    // One immediate attempt only: each SOAP stage can take
+    // its full timeout against a dead router, and Leave /
+    // window-close must not stall on retries the background
+    // pending-cleanup path already provides (round 3).
     upnp::RemoveMapping();
-    // The invitation secret dies with the session (Round 4
-    // review): it must not linger in the manager's globals.
+    if (upnp::MappingRecordActive()) {
+        // Pending cleanup (1A review): removal keeps retrying
+        // with backoff while the app runs, and the record is
+        // never renewed, so a finite lease really can expire.
+        upnp::MarkPendingCleanup();
+        fprintf(stderr, "[online] UPnP mapping removal failed; "
+                        "retrying in background\n");
+    }
     CryptoBurn(gSecret, sizeof gSecret);
     CryptoBurn(gSid, sizeof gSid);
     WipeString(gOnline.connectCode);
-    if (gOnline.role == OnlineRole::Host) gOnline = OnlineGameState{};
+    gOnline = OnlineGameState{};
 }
+
+void OnlineHostCancel() { OnlineTeardown(); }
 
 void OnlineHostStartGame() {
     if (gOnline.role != OnlineRole::Host || !gPeer) return;
@@ -922,8 +1237,9 @@ bool OnlineJoinBegin(const std::string& code, const std::string& name) {
         gOnline.status = OnlineStatus::BadCode;
         return false;
     }
-    OnlineJoinCancel();
+    OnlineShutdown();  // full teardown of any prior role (M1)
     memcpy(gSecret, pc.secret, 32);
+    CryptoBurn(pc.secret, sizeof pc.secret);  // stack copy (M4)
     gJoinIp = pc.ip;
     gJoinPort = pc.port;
     gJoinName = name;
@@ -939,13 +1255,7 @@ bool OnlineJoinBegin(const std::string& code, const std::string& name) {
     return true;
 }
 
-void OnlineJoinCancel() {
-    if (gPeer) { gPeer->SendBye(OB_HOST_EXIT); if (gPeerChan) gPeerChan->Flush(0, 300); }
-    DestroyPeer();
-    CryptoBurn(gSecret, sizeof gSecret);
-    WipeString(gOnline.connectCode);
-    if (gOnline.role == OnlineRole::Joiner) gOnline = OnlineGameState{};
-}
+void OnlineJoinCancel() { OnlineTeardown(); }
 
 void OnlineReconnect() {
     if (gOnline.role != OnlineRole::Joiner) return;
@@ -958,11 +1268,9 @@ void OnlineReconnect() {
     SetPhase(OnlinePhase::PeerGone, OnlineStatus::Reconnecting);
 }
 
-void OnlineShutdown() {
-    if (gOnline.role == OnlineRole::Host) OnlineHostCancel();
-    else if (gOnline.role == OnlineRole::Joiner) OnlineJoinCancel();
-    upnp::RemoveMapping();
-}
+void OnlineShutdown() { OnlineTeardown(); }
+
+bool OnlineSessionActive() { return gOnline.role != OnlineRole::Off; }
 
 // ------------------------------------------------------------------
 bool OnlineActive() {
@@ -1252,6 +1560,22 @@ static uint32_t PeerIp(OnlineSock s) {
 
 void OnlinePoll(uint64_t nowMs) {
     if (!gNetReady) return;
+    // Finite-lease renewal only while this host session owns
+    // its listener; pending-cleanup removal retries while no
+    // session is live (Batch 1A fix round).
+    bool entitled = gOnline.role == OnlineRole::Host &&
+                    gListener != OnlineInvalidSock();
+    upnp::RenewMappingIfDue(nowMs, entitled);
+    if (!entitled) upnp::RetryPendingRemoval(nowMs);
+    if (upnp::ConsumeMappingLost()) {
+        // Automatic forwarding is no longer verified: say so
+        // on the Host page instead of only on stderr.
+        gOnline.upnpOk = false;
+        gOnline.fwdLost = true;
+        if (gOnline.phase == OnlinePhase::Hosting ||
+            gOnline.phase == OnlinePhase::PeerWaiting)
+            SetPhase(gOnline.phase, OnlineStatus::UpnpFailed);
+    }
     // --- host: accept + service pending connections ---
     if (gOnline.role == OnlineRole::Host && gListener != OnlineInvalidSock()) {
         for (int guard = 0; guard < 8; guard++) {
