@@ -597,6 +597,28 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- Batch 1B fix round: StartGame + config keys under a session ----
+    {
+        ui = UI_GAME; paused = false; reviewing = false; promoPending = false;
+        aiEnabled = false; aiPlaysWhite = false; tcIndex = 0; aiLevel = 1;
+        Check(OnlineHostBegin(0, 0, 51998, false, ""), "1b-fix: LAN host session begins (ui)");
+        SetGameStatus(GS_NONE);
+        StartGame(true);
+        Check(!aiEnabled && gameStatus.code == GS_ONLINE_LOCKED,
+              "1b-fix: StartGame refused with locked status, config unchanged");
+        OnKeyboard('a', 0, 0);
+        Check(!aiEnabled && gameStatus.code == GS_ONLINE_LOCKED,
+              "1b-fix: AI toggle key refused, config unchanged");
+        OnKeyboard('c', 0, 0);
+        Check(!aiPlaysWhite, "1b-fix: AI colour key refused, config unchanged");
+        OnKeyboard('k', 0, 0);
+        Check(tcIndex == 0, "1b-fix: time-control key refused, config unchanged");
+        OnKeyboard('3', 0, 0);
+        Check(aiLevel == 1, "1b-fix: difficulty key refused, config unchanged");
+        OnlineShutdown();
+        ui = UI_MENU; menuPage = MenuPage::Main;
+    }
+
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)
 
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);

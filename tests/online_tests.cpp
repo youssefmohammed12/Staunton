@@ -6,6 +6,7 @@
 #include "../online_proto.h"
 #include "../online_engine.h"
 #include "../online_game.h"
+#include "../Staunton.h"
 #include "../online_net.h"
 #include <cstdio>
 #include <cstdlib>
@@ -2024,6 +2025,31 @@ int main(int, char**) {
                           std::string::npos &&
                       !upnp::MappingRecordActive());
         }
+        // Lost then restored: the warning state clears when a
+        // later renewal verifies forwarding again (1B).
+        fr.Start({httpFault(714), httpOk("<u:AddPortMappingResponse/>")});
+        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+        fr.Join();
+        upnp::RenewMappingIfDue(6000, true);  // first tick schedules
+        fr.Start({httpFault(714), httpFault(718)});
+        upnp::RenewMappingIfDue(6000 + 1800000, true);  // due: gone, recreation fails
+        fr.Join();
+        CheckTrue("1b: recreation failure reports mapping lost",
+                  upnp::ConsumeMappingLost() &&
+                  !upnp::ConsumeMappingRestored());
+        fr.Start({httpFault(714),
+                  httpOk("<u:AddPortMappingResponse/>")});
+        upnp::RenewMappingIfDue(6000 + 1800000 + 60000, true);
+        fr.Join();
+        CheckTrue("1b: successful retry reports mapping restored",
+                  upnp::ConsumeMappingRestored() &&
+                  upnp::MappingRecordActive());
+        fr.capDesc = newMarker;
+        fr.Start({httpOk(entryBody),
+                  httpOk("<u:DeletePortMappingResponse/>")});
+        CheckTrue("1b: restored entry deletes cleanly",
+                  upnp::RemoveMapping());
+        fr.Join();
         // Second-bind exclusivity: the stale-adoption argument
         // rests on a successful bind excluding another owner.
         {
@@ -2056,6 +2082,55 @@ int main(int, char**) {
             OnlineCloseSock(first);
         }
         OnlineCloseSock(fr.listener);
+    }
+
+
+    // ---- Batch 1B: mutation firewall + mapping restoration ----
+    {
+        Restart();
+        // e2e4 locally, before any session.
+        for (const Move& m : LegalMoves(state, state.wt))
+            if (m.from == 52 && m.to == 36) { DoMove(m, true); break; }
+        CheckTrue("1b: local move applies with no session",
+                  moveLog.size() == 1);
+        CheckTrue("1b: LAN host session begins",
+                  OnlineHostBegin(0, 0, 51999, false, "") &&
+                  OnlineSessionActive() && OnlineLocalMutationBlocked());
+        Restart();
+        CheckTrue("1b: Restart refused while session owns game",
+                  moveLog.size() == 1);
+        Undo();
+        CheckTrue("1b: Undo refused while session owns game",
+                  moveLog.size() == 1);
+        CheckTrue("1b: ParsePGN refused whole",
+                  !ParsePGN("1. d4 d5") && moveLog.size() == 1);
+        for (const Move& m : LegalMoves(state, state.wt))
+            if (m.from == 12 && m.to == 28) { DoMove(m, true); break; }
+        CheckTrue("1b: direct DoMove refused (AI path)",
+                  moveLog.size() == 1);
+        // Fix round: EnterReview refuses WITH the locked status,
+        // review never begins, live position untouched.
+        SetGameStatus(GS_NONE);
+        EnterReview();
+        CheckTrue("1b-fix: EnterReview refused with locked status",
+                  !reviewing && moveLog.size() == 1 &&
+                  gameStatus.code == GS_ONLINE_LOCKED);
+        // Fix round: LoadPGN entry guard refuses before file read.
+        SetGameStatus(GS_NONE);
+        CheckTrue("1b-fix: LoadPGN refused at entry, locked status",
+                  !LoadPGN() && moveLog.size() == 1 &&
+                  gameStatus.code == GS_ONLINE_LOCKED);
+        // The internal allowance is implementation-private now;
+        // authoritative setup/commit paths are exercised by the
+        // loopback match suite, not by constructing the scope here.
+        OnlineShutdown();
+        CheckTrue("1b: teardown lifts the firewall",
+                  !OnlineSessionActive() && !OnlineLocalMutationBlocked());
+        for (const Move& m : LegalMoves(state, state.wt))
+            if (m.from == 52 && m.to == 36) { DoMove(m, true); break; }
+        Restart();
+        CheckTrue("1b: local play restored after teardown",
+                  moveLog.empty());
     }
 
     printf("online: %d checks, %d failed\n", g_checks, g_failed);

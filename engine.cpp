@@ -461,6 +461,11 @@ void EvaluateEnd() {
 }
 
 void DoMove(const Move& m, bool instant, int moveSource) {
+    // Batch 1B firewall: while a session owns the game, only
+    // the session's own commits (OnlineInternalMutation scope)
+    // may move a piece. Local input routes through
+    // OnlineLocalMove; an AI move here would diverge silently.
+    if (OnlineLocalMutationBlocked()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
     AIInvalidate(); // the position is about to change - any AI think in flight is stale
     bool moverWhite = state.wt;
     resignArmed = false;
@@ -562,6 +567,7 @@ void DoMove(const Move& m, bool instant, int moveSource) {
 }
 
 void Undo() {
+    if (OnlineLocalMutationBlocked()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
     AIInvalidate();
     if (reviewing) { ExitReview(); glutPostRedisplay(); return; }
     if (undoStack.empty()) return;
@@ -600,6 +606,7 @@ void Undo() {
 }
 
 void Restart() {
+    if (OnlineLocalMutationBlocked()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
     AIInvalidate();
     activeTc = tcIndex;
     clocksOn = TC_LIST[tcIndex].base > 0.0f;
@@ -684,6 +691,10 @@ void SavePGN() {
 }
 
 bool ParsePGN(const string& text) {
+    // Refused whole, before any parsing side effect: importing
+    // over a session-owned game is a local mutation (1B). The
+    // status says why, replacing the old not-found post.
+    if (OnlineLocalMutationBlocked()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return false; }
     // strip tag pairs [ ... ] and { ... } comments, then tokenise
     string body;
     bool inTag = false, inTagQuote = false, inTagEsc = false, inBrace = false;
@@ -878,6 +889,10 @@ bool ParsePGN(const string& text) {
 }
 
 bool LoadPGN() {
+    // Entry guard (1B fix round): refuse before any file read,
+    // so a future caller cannot bypass the pre-read refusal the
+    // visible callers already promise. ParsePGN stays guarded too.
+    if (OnlineLocalMutationBlocked()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return false; }
     ifstream in("game.pgn");
     if (!in) { SetGameStatus(GS_PGN_NOT_FOUND); gameStatus.payload.filename = "game.pgn"; glutPostRedisplay(); return false; }
     stringstream ss;
@@ -967,6 +982,7 @@ void ShowPly(int ply) {
 }
 
 void EnterReview() {
+    if (OnlineLocalMutationBlocked()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; } // review swaps the live board out (1B)
     if (reviewing || moveLog.empty() || promoPending || anim.active) return;
     liveBackup = state;
     liveGameOverBackup = gameOver;
@@ -1014,6 +1030,10 @@ void ReviewStep(int d) {
 
 // ----------------------------- resign & draw offers -----------------------------
 void Resign() {
+    // Resigning is a session operation in game; before the
+    // game starts (hosting/connecting) there is nothing to
+    // resign and the local board is session-owned (1B).
+    if (OnlineSessionActive() && !OnlineActive()) return;
     if (gameOver || reviewing || promoPending || anim.active) return;
     if (aiEnabled && state.wt == aiPlaysWhite) return; // cannot resign on the AI's turn
     int now = glutGet(GLUT_ELAPSED_TIME);
@@ -1040,6 +1060,7 @@ void Resign() {
 }
 
 void OfferDraw() {
+    if (OnlineSessionActive() && !OnlineActive()) return;
     if (gameOver || reviewing || promoPending || anim.active) return;
     if (OnlineActive()) {
         // online: a standing offer from the peer is accepted by

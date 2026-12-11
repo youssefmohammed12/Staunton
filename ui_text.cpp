@@ -1468,6 +1468,7 @@ const UiStrPair kUiStrings[UIS_COUNT] = {
     { "Public IP entered by hand - make sure the port is forwarded in your router", "تم إدخال العنوان العام يدويًا - تأكد من تحويل المنفذ في الراوتر" },
     { "Address mismatch - the router reports a different public address than the one in the code, so the code may not be reachable", "عدم تطابق العنوان - يُبلغ الراوتر عن عنوان عام مختلف عن العنوان الموجود في الرمز، لذا قد لا يمكن الوصول إلى الرمز" },
     { "Port forwarding lost - reconnect may fail", "فُقد تحويل المنفذ - قد تفشل إعادة الاتصال" },
+    { "Online game - local changes are locked", "مباراة عبر الإنترنت - التغييرات المحلية مقفلة" },
 };
 } // namespace
 
@@ -1623,6 +1624,7 @@ string GameStatusDisplayIn(const GameStatus& st, const GameEndState& end, int la
         case GS_MUSIC_SWITCH_STOPPED: return UiStringIn(UIS_ST_34, lang);
         case GS_TC_SET: return UiFormat1(UIS_ST_35, lang, TcNameIn(p.tcIndex, lang));
         case GS_TC_NEXT_GAME: return UiFormat1(UIS_ST_36, lang, TcNameIn(p.tcIndex, lang));
+        case GS_ONLINE_LOCKED: return UiStringIn(UIS_ON_LOCKED, lang);
         case GS_FLAG_FALL: return UiStringIn(p.side == Side::White ? UIS_ST_37 : UIS_ST_38, lang);
     }
     return "";

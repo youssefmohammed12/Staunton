@@ -69,6 +69,18 @@ void OnlineInit();
 void OnlineShutdown();
 bool OnlineSessionActive();
 
+// Batch 1B mutation firewall. While a session owns the game,
+// no local-only operation may mutate its board, history,
+// clocks or result. The gate sits at the mutation boundary
+// (engine.cpp: DoMove/Undo/Restart/ParsePGN/EnterReview),
+// not at each shortcut. The session's own mutations - setup,
+// commits, SYNC reconstruction - run inside an
+// an internal-mutation scope, which is the only allowance.
+// That scope type is implementation-private to online_game.cpp
+// (1B fix round): no other translation unit can construct the
+// allowance, only query the gate.
+bool OnlineLocalMutationBlocked();
+
 // Strict dotted-quad IPv4 validation for the manual public-IP
 // field (four decimal octets 0-255, nothing else).
 bool OnlineValidIpv4(const std::string& s);
@@ -122,6 +134,7 @@ bool RemoveMapping();
 bool MappingRecordActive();
 void MarkPendingCleanup();
 bool ConsumeMappingLost();
+bool ConsumeMappingRestored(); // a lost mapping verified again (1B carry-forward)
 // Finite-lease renewal, driven from OnlinePoll's clock
 // (Batch 1A). Renewal happens only while entitled - an
 // active host session holding its listener - and only after

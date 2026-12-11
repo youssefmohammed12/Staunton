@@ -882,6 +882,7 @@ void MenuAdjust(int dir) {
         else if (mainMenuSel == MAIN_MUSIC_STOP) MusicStepTrack(dir); // Left/Right step tracks
         return;
     }
+    if (OnlineSessionActive()) return; // unreachable while a session owns the game; boundary guard (1B)
     arrowPopRow = newGameSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     switch (newGameSel) {
         case 2: aiLevel = (aiLevel + dir + 3) % 3; break;
@@ -898,7 +899,7 @@ void StartGame(bool vsAI) {
     // a local game never starts under it. Unreachable through
     // the menus since Back/Esc cannot hide a session; this is
     // the boundary guard behind that structure.
-    if (OnlineSessionActive()) return;
+    if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
     aiEnabled = vsAI;
     if (vsAI) aiPlaysWhite = playAsBlack;
     paused = false;
@@ -917,7 +918,7 @@ void MenuActivate() {
             case 1: menuPage = MenuPage::NewGame; break;
             case 2: menuPage = MenuPage::Online; onlineSel = 0; break;
             case 3:
-                if (OnlineSessionActive()) break; // session owns the game (1A)
+                if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); break; } // session owns the game (1A/1B)
                 aiEnabled = false;
                 if (LoadPGN()) { paused = false; PawnStatusDismiss(); ui = UI_GAME; }
                 else PawnStatusPost(POST_PGN_NOT_FOUND); // posted on ANY LoadPGN failure, as before - the site carries the identity, not the failure's taxonomy
@@ -953,7 +954,9 @@ void PauseActivate() {
         case 1: settingsReturn = 1; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the initial focus, from the Pause route too
         case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
         case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
-        case 4: Restart(); PawnNoteFreshGame(); paused = false; break; // Restart keeps the current mode: the note re-snapshots it (Stage 3's caller audit)
+        case 4:
+            if (OnlineSessionActive()) { paused = false; Restart(); break; } // refused at the boundary; the locked status shows in game (1B)
+            Restart(); PawnNoteFreshGame(); paused = false; break; // Restart keeps the current mode: the note re-snapshots it (Stage 3's caller audit)
         case 5: if (OnlineSessionActive()) OnlineShutdown(); paused = false; menuPage = MenuPage::Main; ui = UI_MENU; break; // the main menu always reopens on its Main page; any live session (not only InGame) ends explicitly here
         case 6: OnlineShutdown(); ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
     }
@@ -4559,11 +4562,13 @@ void OnKeyboard(unsigned char key, int, int) {
     else if (k == 'f') { camThetaT += 180.0f; glutPostRedisplay(); }
     else if (k == 'h') ShowHint();
     else if (k == 'a') {
+        if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
         aiEnabled = !aiEnabled;
         if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
         glutPostRedisplay();
     }
     else if (k == 'c') {
+        if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
         aiPlaysWhite = !aiPlaysWhite;
         if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
         glutPostRedisplay();
@@ -4571,6 +4576,7 @@ void OnKeyboard(unsigned char key, int, int) {
     else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
     else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); PawnNoteSceneChanged(); glutPostRedisplay(); } // the Guider's scene beat counts the in-game room change itself (review-mode B above never reaches this line)
     else if (k == 'k') {
+        if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
         tcIndex = (tcIndex + 1) % 6;
         if (!started || gameOver) {
             Restart();
@@ -4582,10 +4588,14 @@ void OnKeyboard(unsigned char key, int, int) {
         glutPostRedisplay();
     }
     else if (k == 'p') SavePGN();
-    else if (k == 'l') LoadPGN();
-    else if (key == '1') { aiLevel = 0; glutPostRedisplay(); }
-    else if (key == '2') { aiLevel = 1; glutPostRedisplay(); }
-    else if (key == '3') { aiLevel = 2; glutPostRedisplay(); }
+    else if (k == 'l') {
+        if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); }
+        else LoadPGN();
+    }
+    else if (key == '1' || key == '2' || key == '3') {
+        if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
+        aiLevel = key - '1'; glutPostRedisplay();
+    }
 }
 
 void OnSpecial(int key, int, int) {
@@ -4760,7 +4770,7 @@ void OnTimer(int gen) {
     // The think starts when the turn is OWED (aiAfterAnim counts),
     // so the search genuinely overlaps the opponent's move animation; only
     // the APPLICATION of the move waits for the animation and the pause
-    if (!reviewing && ui == UI_GAME && !paused && aiEnabled && !gameOver && state.wt == aiPlaysWhite
+    if (!reviewing && ui == UI_GAME && !paused && aiEnabled && !OnlineSessionActive() && !gameOver && state.wt == aiPlaysWhite
         && (aiPending || aiAfterAnim)) {
         Move pm; int pms = 0;
         if (!AIPendingMove(pm, pms) && !AIThinkBusy()) AIThinkStart();
@@ -4769,7 +4779,7 @@ void OnTimer(int gen) {
         aiWait += dt;
         Move pendingMove; int pendingMs = 0;
         bool haveMove = AIPendingMove(pendingMove, pendingMs);
-        if (haveMove && aiWait >= 0.5f && aiEnabled && !gameOver && state.wt == aiPlaysWhite) {
+        if (haveMove && aiWait >= 0.5f && aiEnabled && !OnlineSessionActive() && !gameOver && state.wt == aiPlaysWhite) {
             AIPendingConsume();
             aiPending = false;
             aiThinkMs = pendingMs;

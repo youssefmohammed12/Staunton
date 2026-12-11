@@ -222,7 +222,8 @@ enum GameStatusId {
     GS_REVIEWING,
     GS_MUSIC_NO_RESPONSE, GS_MUSIC_SAVE_FAILED, GS_MUSIC_TRACK_UNREADABLE,
     GS_MUSIC_OUTPUT_STUCK, GS_MUSIC_SWITCH_RESTORED, GS_MUSIC_SWITCH_STOPPED,
-    GS_TC_SET, GS_TC_NEXT_GAME
+    GS_TC_SET, GS_TC_NEXT_GAME,
+    GS_ONLINE_LOCKED // Batch 1B: a local-only operation refused while a session owns the game
     // GS_PROMO_CHOICE / GS_HINT fit the census inventory (ST-39/40)
     // but never travel through this channel (spec F3): their
     // identities live at their own draw sites.
@@ -1113,6 +1114,7 @@ enum UiStrId {
     UIS_ON_CONNECTION, UIS_ON_PUBLIC, UIS_ON_LAN, UIS_ON_PUBLIC_IP,
     UIS_ON_AUTOMATIC, UIS_ON_MANUAL_FWD, UIS_ON_ADDR_MISMATCH,
     UIS_ON_FWD_LOST, // appended last (1A round 3): in-game forwarding-lost warning
+    UIS_ON_LOCKED, // Batch 1B: local changes locked during an online game
     UIS_COUNT
 };
 int UiCommittedLang(); // the ONE committed language: 1 Arabic, 0 English (the Pawn's persisted selector, read through PawnStateRef - never a second state)

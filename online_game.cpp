@@ -35,6 +35,17 @@ static const float kOnlineBaseSec[4] = {0.0f, 600.0f, 900.0f, 1800.0f};
 
 OnlineGameState gOnline;
 
+// Batch 1B mutation firewall allowance (see online_game.h).
+// Implementation-private: only this file's authoritative
+// operations (setup, commits, SYNC reconstruction) may open it.
+static int gInternalMutationDepth = 0;
+struct OnlineInternalMutation {
+    OnlineInternalMutation() { gInternalMutationDepth++; }
+    ~OnlineInternalMutation() { gInternalMutationDepth--; }
+    OnlineInternalMutation(const OnlineInternalMutation&) = delete;
+    OnlineInternalMutation& operator=(const OnlineInternalMutation&) = delete;
+};
+
 // ------------------------------------------------------------------
 static bool GameRng(uint8_t* dst, size_t len) {
 #ifdef _WIN32
@@ -385,6 +396,8 @@ struct Mapping {
     // accept either until a query resolves which is present.
     std::string altDescription;
     bool lostFlag = false;  // renewal found it replaced/disabled
+    bool lostReported = false;   // the loss was surfaced; a later
+    bool restoredFlag = false;   // verified renewal restores it (1B)
 };
 static Mapping gMapping;
 
@@ -659,6 +672,13 @@ bool MappingRecordActive() { return gMapping.active; }
 bool ConsumeMappingLost() {
     bool f = gMapping.lostFlag;
     gMapping.lostFlag = false;
+    if (f) gMapping.lostReported = true;
+    return f;
+}
+
+bool ConsumeMappingRestored() {
+    bool f = gMapping.restoredFlag;
+    gMapping.restoredFlag = false;
     return f;
 }
 
@@ -803,6 +823,12 @@ void RenewMappingIfDue(uint64_t nowMs, bool entitled) {
                                   renewMarker,
                                   gMapping.leaseSeconds, faultCode);
     if (oc == SoapOutcome::Ok) {
+        if (gMapping.lostReported) {
+            // Forwarding verified again after a reported loss:
+            // the warning describes current state, so it clears.
+            gMapping.lostReported = false;
+            gMapping.restoredFlag = true;
+        }
         gMapping.description = renewMarker;
         gMapping.altDescription.clear();
         gMapping.renewAtMs = nowMs + uint64_t(gMapping.leaseSeconds) * 500;
@@ -963,6 +989,7 @@ static std::vector<uint8_t> SyncMovesFromHistory() {
 }
 
 static void SetupOnlineGame(int onlineTc) {
+    OnlineInternalMutation internal;
     tcIndex = kOnlineToLocalTc[onlineTc];
     aiEnabled = false;
     Restart();
@@ -1272,6 +1299,11 @@ void OnlineShutdown() { OnlineTeardown(); }
 
 bool OnlineSessionActive() { return gOnline.role != OnlineRole::Off; }
 
+// Batch 1B mutation firewall gate (see online_game.h).
+bool OnlineLocalMutationBlocked() {
+    return OnlineSessionActive() && gInternalMutationDepth == 0;
+}
+
 // ------------------------------------------------------------------
 bool OnlineActive() {
     return gOnline.role != OnlineRole::Off &&
@@ -1296,7 +1328,7 @@ bool OnlineLocalMove(int from, int to, int promo) {
         GameState scratch = state;
         Move applied;
         if (!OnlineTryMove(scratch, from, to, promo, &applied)) return true;
-        DoMove(applied, false, PAWN_SRC_PLAYER);
+        { OnlineInternalMutation internal; DoMove(applied, false, PAWN_SRC_PLAYER); }
         uint32_t ply = uint32_t(moveLog.size());
         uint8_t id[32];
         if (!OnlineStateId(state, int(ply), positionHistory, id)) {
@@ -1370,6 +1402,10 @@ static void FailClosedDesync(OnlineSession* sess, uint64_t nowMs) {
 
 static void HandlePeerEvent(OnlineSession* sess, const OnlineEvent& e, uint64_t nowMs) {
     (void)nowMs;
+    // Every mutation a peer event causes is the session's own
+    // (commits, SYNC reconstruction, terminal state): the 1B
+    // firewall allowance covers the whole handler.
+    OnlineInternalMutation internal;
     // Global desync guard (Round 4 review): once the fail-closed
     // latch is set, no ordinary event from this session may touch
     // the game again - including events that were already queued
@@ -1487,6 +1523,7 @@ static void HandlePeerEvent(OnlineSession* sess, const OnlineEvent& e, uint64_t 
     case OnlineEventKind::SyncReceived: {
         if (gOnline.desynced) break;  // failed closed earlier in this
                                        // drain batch: do not rebuild
+        OnlineInternalMutation internal;
         aiEnabled = false;
         Restart();
         bool okSync = e.syncMoves.size() % 3 == 0;
@@ -1567,6 +1604,10 @@ void OnlinePoll(uint64_t nowMs) {
                     gListener != OnlineInvalidSock();
     upnp::RenewMappingIfDue(nowMs, entitled);
     if (!entitled) upnp::RetryPendingRemoval(nowMs);
+    if (upnp::ConsumeMappingRestored()) {
+        gOnline.fwdLost = false;
+        gOnline.upnpOk = true;
+    }
     if (upnp::ConsumeMappingLost()) {
         // Automatic forwarding is no longer verified: say so
         // on the Host page instead of only on stderr.
