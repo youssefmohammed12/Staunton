@@ -63,6 +63,13 @@ OnlineSock OnlineListen(uint16_t port, uint16_t* boundPort) {
         }
     }
 #endif
+#ifndef _WIN32
+    // Linux harness: allow rebinding a port in TIME_WAIT. The
+    // Windows build keeps SO_EXCLUSIVEADDRUSE above; the
+    // stale-mapping inference is a Windows-host concern.
+    { int reuse = 1;
+      setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse); }
+#endif
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -162,7 +169,7 @@ bool OnlineChannel::Flush(uint64_t nowMs, int budgetMs) {
 }
 
 bool OnlineChannel::Pump(uint64_t nowMs, int timeoutMs) {
-    if (dead) return false;
+    if (dead || !SockValid(sock)) { dead = true; return false; }
     // collect anything the session wants sent
     std::vector<uint8_t> out = session->TakeOutbox();
     pendingOut.insert(pendingOut.end(), out.begin(), out.end());

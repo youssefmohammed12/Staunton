@@ -223,7 +223,8 @@ enum GameStatusId {
     GS_MUSIC_NO_RESPONSE, GS_MUSIC_SAVE_FAILED, GS_MUSIC_TRACK_UNREADABLE,
     GS_MUSIC_OUTPUT_STUCK, GS_MUSIC_SWITCH_RESTORED, GS_MUSIC_SWITCH_STOPPED,
     GS_TC_SET, GS_TC_NEXT_GAME,
-    GS_ONLINE_LOCKED // Batch 1B: a local-only operation refused while a session owns the game
+    GS_ONLINE_LOCKED, // Batch 1B: a local-only operation refused while a session owns the game
+    GS_ONLINE_RECONNECT_FIRST // Batch 1C: resign/draw refused while disconnected - reconnect first
     // GS_PROMO_CHOICE / GS_HINT fit the census inventory (ST-39/40)
     // but never travel through this channel (spec F3): their
     // identities live at their own draw sites.
@@ -934,6 +935,11 @@ void MenuAdjust(int dir);
 void StartGame(bool vsAI);
 void MenuActivate();
 string PauseRowLabel(int i);
+// Role-aware PeerGone HUD status text (1C): joiner gets the
+// Reconnect instruction, host gets waiting + elapsed - in
+// every status, Desync included (1C fix round). Exposed for
+// the ui suite's EN/AR assertions.
+string OnlinePeerGoneHudText(uint64_t nowMs);
 void PauseActivate();
 string SettingsRowLabel(int i);
 void SettingsAdjust(int dir);
@@ -1115,6 +1121,9 @@ enum UiStrId {
     UIS_ON_AUTOMATIC, UIS_ON_MANUAL_FWD, UIS_ON_ADDR_MISMATCH,
     UIS_ON_FWD_LOST, // appended last (1A round 3): in-game forwarding-lost warning
     UIS_ON_LOCKED, // Batch 1B: local changes locked during an online game
+    // Batch 1C reconnect/recovery additions, appended last.
+    UIS_ON_RECONNECTING, UIS_ON_SYNCING, UIS_ON_PEER_GONE_JOINER,
+    UIS_ON_LEGACY, UIS_ON_RECONNECT_FIRST, UIS_ON_WAITING_ELAPSED,
     UIS_COUNT
 };
 int UiCommittedLang(); // the ONE committed language: 1 Arabic, 0 English (the Pawn's persisted selector, read through PawnStateRef - never a second state)

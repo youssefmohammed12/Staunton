@@ -377,6 +377,7 @@ bool OnlineSession::ConsumeOne(uint64_t nowMs) {
     CryptoBurn(want, sizeof want);
     if (!ok) { Close(OB_PROTOCOL, false); return false; }
     recvSeq_++;
+    lastInboundMs_ = nowMs;  // authenticated inbound (MAC verified)
     if (type == OM_BYE) {
         OnlineEvent e; e.kind = OnlineEventKind::Closed;
         e.byeReason = bodyLen >= 1 ? body[0] : uint8_t(OB_PROTOCOL);
@@ -384,7 +385,7 @@ bool OnlineSession::ConsumeOne(uint64_t nowMs) {
         closed_ = true;
         return false;
     }
-    HandleAuthed(type, body, bodyLen);
+    HandleAuthed(type, body, bodyLen, nowMs);
     return !closed_;
 }
 
@@ -515,7 +516,7 @@ bool OnlineSession::GameplayBlocked() const {
     return awaitingStartAck_ || awaitingSync_;
 }
 
-void OnlineSession::HandleAuthed(uint8_t type, const uint8_t* body, size_t len) {
+void OnlineSession::HandleAuthed(uint8_t type, const uint8_t* body, size_t len, uint64_t nowMs) {
     switch (type) {
     case OM_START: {
         if (isHost_ || started_ || len != 1 + 1 + 32 + 4 + 4) { RaiseViolation(); return; }
@@ -644,7 +645,7 @@ void OnlineSession::HandleAuthed(uint8_t type, const uint8_t* body, size_t len) 
         size_t need = 2 + 3 * n + 4 + 4 + 1 + 1 + 1 + 4 + 32;
         if (len != need) { RaiseViolation(); return; }
         const uint8_t* tail = body + 2 + 3 * n;
-        if (tail[8] > 1 || tail[9] > 2 || tail[10] > 7) { RaiseViolation(); return; }  // side, draw-offer, terminal ranges
+        if (tail[8] > 1 || tail[9] > 2 || tail[10] > 7 || tail[10] == 5) { RaiseViolation(); return; }  // side, draw-offer, terminal ranges (5 reserved, 1C)
         OnlineEvent e; e.kind = OnlineEventKind::SyncReceived;
         e.syncMoves.assign(body + 2, body + 2 + 3 * n);
         const uint8_t* p = body + 2 + 3 * n;
@@ -703,6 +704,9 @@ void OnlineSession::HandleAuthed(uint8_t type, const uint8_t* body, size_t len) 
         uint32_t corr = Get32(body);
         if (!pingOutstanding_ || corr != pingCorr_) { RaiseViolation(); return; }
         pingOutstanding_ = false;
+        lastPongMs_ = nowMs;  // round-trip liveness proof (1C)
+        { OnlineEvent pe; pe.kind = OnlineEventKind::PongReceived;
+          pe.correlation = corr; events_.push_back(pe); }
         if (!isHost_) {
             OnlineEvent e; e.kind = OnlineEventKind::ClockSnapshot;
             e.correlation = corr;
@@ -793,38 +797,43 @@ void OnlineSession::SendReject(uint8_t reason) {
     EmitFrame(OM_MOVE_REJECT, body);
 }
 
-void OnlineSession::SendResign() {
+bool OnlineSession::SendResign() {
+    if (gameOver_) return false;
     if (isHost_ ? (syncPending_ || (!startAcked_ && !syncAcked_))
-               : (awaitingStartAck_ || awaitingSync_)) return;
+               : (awaitingStartAck_ || awaitingSync_)) return false;
+    if (!EmitFrame(OM_RESIGN, {})) return false;
     gameOver_ = true;
-    EmitFrame(OM_RESIGN, {});
+    return true;
 }
 
-void OnlineSession::SendDrawOffer() {
-    if (gameOver_ || drawOfferFrom_ != 0) return;
+bool OnlineSession::SendDrawOffer() {
+    if (gameOver_ || drawOfferFrom_ != 0) return false;
     if (isHost_ ? (syncPending_ || (!startAcked_ && !syncAcked_))
-               : (awaitingStartAck_ || awaitingSync_)) return;
+               : (awaitingStartAck_ || awaitingSync_)) return false;
+    if (!EmitFrame(OM_DRAW_OFFER, {})) return false;
     drawOfferFrom_ = isHost_ ? 1 : 2;
-    EmitFrame(OM_DRAW_OFFER, {});
+    return true;
 }
 
-void OnlineSession::SendDrawAccept() {
+bool OnlineSession::SendDrawAccept() {
     int peerSide = isHost_ ? 2 : 1;
-    if (gameOver_ || drawOfferFrom_ != peerSide) return;
+    if (gameOver_ || drawOfferFrom_ != peerSide) return false;
     if (isHost_ ? (syncPending_ || (!startAcked_ && !syncAcked_))
-               : (awaitingStartAck_ || awaitingSync_)) return;
+               : (awaitingStartAck_ || awaitingSync_)) return false;
+    if (!EmitFrame(OM_DRAW_ACCEPT, {})) return false;
     drawOfferFrom_ = 0;
     gameOver_ = true;
-    EmitFrame(OM_DRAW_ACCEPT, {});
+    return true;
 }
 
-void OnlineSession::SendDrawDecline() {
+bool OnlineSession::SendDrawDecline() {
     int peerSide = isHost_ ? 2 : 1;
-    if (gameOver_ || drawOfferFrom_ != peerSide) return;
+    if (gameOver_ || drawOfferFrom_ != peerSide) return false;
     if (isHost_ ? (syncPending_ || (!startAcked_ && !syncAcked_))
-               : (awaitingStartAck_ || awaitingSync_)) return;
+               : (awaitingStartAck_ || awaitingSync_)) return false;
+    if (!EmitFrame(OM_DRAW_DECLINE, {})) return false;
     drawOfferFrom_ = 0;
-    EmitFrame(OM_DRAW_DECLINE, {});
+    return true;
 }
 
 void OnlineSession::SendSync(const std::vector<uint8_t>& moves3, uint32_t whiteClockMs,

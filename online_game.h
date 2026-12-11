@@ -21,7 +21,21 @@ enum class OnlineStatus {
     Clear, HostingWait, UpnpFailed, CgnatWarning, PeerWaiting,
     Connecting, WaitingStart, Connected, PeerGone, Reconnecting,
     BadCode, ConnectFailed, AuthFailed, Rejected, Desync, HostEnded,
-    ManualForward, AddrMismatch
+    ManualForward, AddrMismatch,
+    Syncing,        // reconnect authenticated, SYNC/ACK outstanding (1C)
+    LegacySession   // peer's SYNC terminal semantics predate 1C (1C)
+};
+
+// Explicit peer-connection states (Batch 1C, D4): replacement
+// decisions read THIS, never sessionLive alone - a syncing
+// candidate must not be displaced for not being live yet.
+enum class OnlinePeerState {
+    NoPeer,         // no peer connection (hosting / idle)
+    Authenticating, // connection exists, handshake incomplete
+    Syncing,        // authenticated, SYNC/ACK cycle outstanding
+    Live,           // acknowledged: gameplay may flow
+    Gone,           // peer declared gone; reconnectable
+    Failed          // desync/legacy/timeout poisoned this generation
 };
 
 struct OnlineGameState {
@@ -48,11 +62,18 @@ struct OnlineGameState {
     bool fwdLost = false;      // automatic forwarding was
                                // verified, then lost mid-session:
                                // reconnect may fail (1A round 3)
-    bool desynced = false;     // latched when a committed move or a
-                               // SYNC snapshot fails to apply or
-                               // verify locally: the session has been
-                               // failed closed and no later commit is
-                               // processed against it
+    bool desynced = false;     // generation-scoped (1C): latched
+                               // when a committed move or a SYNC
+                               // snapshot fails to apply or verify;
+                               // poisons that connection only and
+                               // clears when a new generation
+                               // authenticates
+    OnlinePeerState peerState = OnlinePeerState::NoPeer;
+    bool reconnecting = false; // joiner: a reconnect attempt (incl.
+                               // its SYNC cycle) is in progress;
+                               // duplicate Reconnect is refused
+    uint64_t peerGoneSinceMs = 0; // poll clock when PeerGone began
+                                  // (0 = not gone); HUD elapsed (D6)
 };
 extern OnlineGameState gOnline;
 
@@ -189,10 +210,18 @@ bool OnlineActive();
 bool OnlineHumanTurn();
 bool OnlineLocalMove(int from, int to, int promo);
 
-// Local player's game-ending actions, routed online when active.
-void OnlineLocalResign();
-void OnlineLocalDrawOffer();
-void OnlineLocalDrawAnswer(bool accept);
+// Local player's game-ending actions, routed online when
+// active. False = refused BEFORE any local state changed
+// (Batch 1C, D7): a disconnected joiner's resign/draw, and
+// draw actions with no live peer, never record locally. The
+// one asymmetry: a disconnected HOST's resignation is an
+// authoritative terminal action - recorded with the host's
+// own colour, retained without a peer, and carried in the
+// next terminal SYNC. It is an explicitly permitted Online
+// operation; the 1B firewall is not weakened for it.
+bool OnlineLocalResign();
+bool OnlineLocalDrawOffer();
+bool OnlineLocalDrawAnswer(bool accept);
 
 // The host's authoritative clocks in milliseconds, for commits
 // and PONG snapshots.
@@ -209,3 +238,16 @@ void OnlineTestDisableUpnp();
 // crash or a pulled cable would. The local phase becomes
 // PeerGone; OnlineReconnect() rejoins.
 void OnlineTestDropConnection();
+
+// Test hook (1C generation isolation): deliver a synthetic
+// Closed event stamped with a stale generation, as an old
+// worker's queued event would arrive after promotion. It must
+// be discarded without touching board, clocks or status.
+void OnlineTestInjectStaleEvent();
+
+// Test hooks (1C fix round, retained tuple): retain the
+// current (session, generation, Closed event) tuple, replace
+// the peer, then deliver the retained tuple - it must be
+// discarded whole by the generation guard.
+void OnlineTestRetainPeerEvent();
+void OnlineTestDeliverRetainedPeerEvent();

@@ -619,6 +619,99 @@ int main(int argc, char** argv) {
         ui = UI_MENU; menuPage = MenuPage::Main;
     }
 
+
+    // ---- Batch 1C: pause Reconnect row + EN/AR strings ----
+    {
+        // Joiner PeerGone: row 4 is Reconnect, row 5 Leave.
+        gOnline = OnlineGameState{};
+        gOnline.role = OnlineRole::Joiner;
+        gOnline.phase = OnlinePhase::PeerGone;
+        gOnline.peerGone = true;
+        Check(PauseRowLabel(4) == UiStringIn(UIS_ON_RECONNECT, 0),
+              "1c-ui: joiner PeerGone pause row is Reconnect");
+        Check(PauseRowLabel(5) == UiStringIn(UIS_ON_LEAVE, 0),
+              "1c-ui: joiner PeerGone pause keeps Leave session");
+        // Attempt in progress: row reports progress, activation
+        // is a no-op (no duplicate reconnect, pause stays up).
+        gOnline.reconnecting = true;
+        Check(PauseRowLabel(4) == UiStringIn(UIS_ON_RECONNECTING, 0),
+              "1c-ui: attempt in progress label");
+        paused = true; pauseSel = 4;
+        PauseActivate();
+        Check(paused && gOnline.reconnecting,
+              "1c-ui: duplicate Reconnect activation refused");
+        // Host PeerGone: no Reconnect row, Leave only.
+        gOnline.role = OnlineRole::Host;
+        gOnline.reconnecting = false;
+        Check(PauseRowLabel(4) == UiStringIn(UIS_PAUSE_RESTART, 0),
+              "1c-ui: host PeerGone has no Reconnect row");
+        Check(PauseRowLabel(5) == UiStringIn(UIS_ON_LEAVE, 0),
+              "1c-ui: host PeerGone pause keeps Leave session");
+        // Live joiner: unchanged rows.
+        gOnline.role = OnlineRole::Joiner;
+        gOnline.phase = OnlinePhase::InGame;
+        gOnline.peerGone = false;
+        Check(PauseRowLabel(4) == UiStringIn(UIS_PAUSE_RESTART, 0),
+              "1c-ui: live game pause rows unchanged");
+        gOnline = OnlineGameState{};
+        paused = false;
+        // New strings: EN/AR parity, byte-length sane for the
+        // composed HUD buffer, and pause-row labels fit the
+        // shell panel inner width at menu size in both languages.
+        const UiStrId ids[] = {UIS_ON_RECONNECTING, UIS_ON_SYNCING,
+                               UIS_ON_PEER_GONE_JOINER, UIS_ON_LEGACY,
+                               UIS_ON_RECONNECT_FIRST,
+                               UIS_ON_WAITING_ELAPSED};
+        bool parity = true, bytesOk = true;
+        for (UiStrId id : ids) {
+            const char* en = UiStringIn(id, 0);
+            const char* ar = UiStringIn(id, 1);
+            if (!en[0] || !ar[0]) parity = false;
+            if (strlen(en) >= 200 || strlen(ar) >= 200) bytesOk = false;
+        }
+        Check(parity, "1c-ui: new strings present EN+AR");
+        Check(bytesOk, "1c-ui: new strings byte-length within HUD buffer");
+        ShellLayout L = ComputeShellLayout(1280, 800, 2);
+        bool fit = true;
+        for (int lang = 0; lang <= 1; lang++) {
+            PawnStateRef().lang = lang;
+            string row = RowVisual(UiString(UIS_ON_RECONNECTING));
+            if (UITextWidthAtHeight(row.c_str(), MENU_TEXT_SIZE, 0, 1280) >
+                (L.px1 - L.px0 - 48 * L.s)) fit = false;
+        }
+        PawnStateRef().lang = 0;
+        Check(fit, "1c-ui: Reconnecting pause label fits panel EN+AR");
+        // Desync HUD is role-aware (1C fix round): joiner gets
+        // the Reconnect instruction; host gets desync +
+        // waiting/elapsed and never the Reconnect instruction.
+        // Asserted in both languages on the composed text.
+        for (int lang = 0; lang <= 1; lang++) {
+            PawnStateRef().lang = lang;
+            gOnline = OnlineGameState{};
+            gOnline.phase = OnlinePhase::PeerGone;
+            gOnline.peerGone = true;
+            gOnline.status = OnlineStatus::Desync;
+            gOnline.peerGoneSinceMs = 1000;
+            string desync = UiStringIn(UIS_ON_DESYNC, lang);
+            string recon = UiStringIn(UIS_ON_PEER_GONE_JOINER, lang);
+            gOnline.role = OnlineRole::Joiner;
+            string joinerText = OnlinePeerGoneHudText(61000);
+            Check(joinerText.find(desync) != string::npos &&
+                  joinerText.find(recon) != string::npos,
+                  lang ? "1c-fix-ui: joiner Desync HUD instructs Reconnect (AR)"
+                       : "1c-fix-ui: joiner Desync HUD instructs Reconnect (EN)");
+            gOnline.role = OnlineRole::Host;
+            string hostText = OnlinePeerGoneHudText(61000);
+            Check(hostText.find(desync) != string::npos &&
+                  hostText.find(recon) == string::npos &&
+                  hostText.find("1:00") != string::npos,
+                  lang ? "1c-fix-ui: host Desync HUD waits with elapsed (AR)"
+                       : "1c-fix-ui: host Desync HUD waits with elapsed (EN)");
+        }
+        PawnStateRef().lang = 0;
+        gOnline = OnlineGameState{};
+    }
+
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)
 
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);

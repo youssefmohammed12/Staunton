@@ -1037,16 +1037,31 @@ void Resign() {
     if (gameOver || reviewing || promoPending || anim.active) return;
     if (aiEnabled && state.wt == aiPlaysWhite) return; // cannot resign on the AI's turn
     int now = glutGet(GLUT_ELAPSED_TIME);
-    if (!resignArmed || resignArmWhite != state.wt || now > resignArmUntilMs) {
+    // Online, the resigner is the local colour on either turn
+    // (1C): the arm and the record name that colour, not the
+    // side to move.
+    bool resignWhite = OnlineActive() ? gOnline.localIsWhite : state.wt;
+    if (!resignArmed || resignArmWhite != resignWhite || now > resignArmUntilMs) {
         resignArmed = true;
-        resignArmWhite = state.wt;
+        resignArmWhite = resignWhite;
         resignArmUntilMs = now + 4000;
-        SetGameStatus(GS_RESIGN_ARM); gameStatus.payload.side = SideOfWt(state.wt);
+        SetGameStatus(GS_RESIGN_ARM); gameStatus.payload.side = SideOfWt(resignWhite);
         glutPostRedisplay();
         return;
     }
     resignArmed = false;
-    if (OnlineActive()) OnlineLocalResign(); // the peer ends its side from the event
+    if (OnlineActive()) {
+        // The manager records the result itself (local colour),
+        // or refuses before anything changes (disconnected
+        // joiner, 1C D7) - visibly, never silently.
+        if (!OnlineLocalResign()) {
+            SetGameStatus(GS_ONLINE_RECONNECT_FIRST);
+            glutPostRedisplay();
+            return;
+        }
+        PawnNoteGameResigned(gOnline.localIsWhite, (int)moveLog.size());
+        return;
+    }
     gameOver = true;
     gameResult = state.wt ? "0-1" : "1-0";
     aiPending = false;
@@ -1068,7 +1083,11 @@ void OfferDraw() {
         // Moving still declines, exactly as in local play (DoMove
         // clears the pending flag, the commit clears the peer's).
         if (drawOfferPending && drawOfferByWhite != gOnline.localIsWhite) {
-            OnlineLocalDrawAnswer(true);
+            if (!OnlineLocalDrawAnswer(true)) {
+                SetGameStatus(GS_ONLINE_RECONNECT_FIRST);
+                glutPostRedisplay();
+                return;
+            }
             drawOfferPending = false;
             gameOver = true;
             gameResult = "1/2-1/2";
@@ -1080,7 +1099,11 @@ void OfferDraw() {
         } else if (drawOfferPending) {
             SetGameStatus(GS_DRAW_OFFER_WAITING);
         } else {
-            OnlineLocalDrawOffer();
+            if (!OnlineLocalDrawOffer()) {
+                SetGameStatus(GS_ONLINE_RECONNECT_FIRST);
+                glutPostRedisplay();
+                return;
+            }
             drawOfferPending = true;
             drawOfferByWhite = gOnline.localIsWhite;
             SetGameStatus(GS_DRAW_OFFER_OPEN);

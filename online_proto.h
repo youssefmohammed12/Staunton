@@ -88,6 +88,7 @@ enum class OnlineEventKind {
     SyncReceived,    // joiner: full state snapshot to apply
     SyncAcked,       // host: joiner confirmed the restored state
     ClockSnapshot,   // joiner: a host PONG carried authoritative clocks
+    PongReceived,    // valid PONG answering our outstanding PING (1C heartbeat)
     Violation        // authenticated but state-invalid message; ignored
 };
 
@@ -107,7 +108,9 @@ struct OnlineEvent {
     std::vector<uint8_t> syncMoves;  // 3 bytes per move: from,to,promo
     bool syncWhiteToMove = true;
     uint8_t syncDrawOffer = 0;       // 0 none, 1 offered by host, 2 by joiner
-    uint8_t syncTerminal = 0;        // 0 live, else terminal-state code
+    uint8_t syncTerminal = 0;        // 0 live, 1 board-derived, 2 draw agreed,
+                                     // 3 White resigned, 4 Black resigned,
+                                     // 5 reserved, 6 legacy resignation, 7 flag
     // ClockSnapshot payload
     uint32_t correlation = 0;
 };
@@ -151,6 +154,13 @@ public:
     bool IsAuthenticated() const { return authenticated_; }
     bool IsClosed() const { return closed_; }
     bool IsGameOver() const { return gameOver_; }
+    // Heartbeat evidence (Batch 1C): monotonic ms of the last
+    // valid PONG answering a locally issued PING, and of the
+    // last authenticated inbound frame. Only the PONG proves
+    // the return path; arbitrary inbound traffic does not.
+    uint64_t LastPongMs() const { return lastPongMs_; }
+    uint64_t LastInboundMs() const { return lastInboundMs_; }
+    bool PingOutstanding() const { return pingOutstanding_; }
 
     // The game registers the authoritative state after every
     // start/commit/sync it applies; proposals are checked against
@@ -180,10 +190,18 @@ public:
                     const uint8_t resultingPositionId[32],
                     uint32_t whiteClockMs, uint32_t blackClockMs);
     void SendReject(uint8_t reason);
-    void SendResign();
-    void SendDrawOffer();
-    void SendDrawAccept();
-    void SendDrawDecline();
+    // Return false when the send-side gate refused: the caller
+    // must not record a local result/offer the peer never saw.
+    bool SendResign();
+    bool SendDrawOffer();
+    bool SendDrawAccept();
+    bool SendDrawDecline();
+    // Host: seed the standing draw offer (role code 0/1/2) into
+    // a fresh session before SYNC, so a post-reconnect accept/
+    // decline validates against the restored offer (Batch 1C).
+    void SeedDrawOffer(uint8_t roleCode) {
+        if (isHost_ && roleCode <= 2) drawOfferFrom_ = roleCode;
+    }
     void SendSync(const std::vector<uint8_t>& moves3, uint32_t whiteClockMs,
                   uint32_t blackClockMs, bool whiteToMove, uint8_t drawOffer,
                   uint8_t terminal, uint32_t ply, const uint8_t positionId[32]);
@@ -216,7 +234,7 @@ private:
     void Close(uint8_t byeReason, bool sendBye);
     void RaiseViolation();
     void HandleHello(const uint8_t* body, size_t len);
-    void HandleAuthed(uint8_t type, const uint8_t* body, size_t len);
+    void HandleAuthed(uint8_t type, const uint8_t* body, size_t len, uint64_t nowMs);
     bool ConsumeOne(uint64_t nowMs);  // false: stop feeding (closed)
     // True when the receiving side must refuse gameplay messages:
     // the game is not fully live on this session yet (no START,
@@ -284,6 +302,7 @@ private:
     // only honoured when it answers that ping
     bool pingOutstanding_ = false;
     uint32_t pingCorr_ = 0;
+    uint64_t lastPongMs_ = 0, lastInboundMs_ = 0;
 
     // rate limiting: timestamps (ms) of recent received messages
     std::vector<uint64_t> rxTimes_;

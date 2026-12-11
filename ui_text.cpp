@@ -1469,6 +1469,13 @@ const UiStrPair kUiStrings[UIS_COUNT] = {
     { "Address mismatch - the router reports a different public address than the one in the code, so the code may not be reachable", "عدم تطابق العنوان - يُبلغ الراوتر عن عنوان عام مختلف عن العنوان الموجود في الرمز، لذا قد لا يمكن الوصول إلى الرمز" },
     { "Port forwarding lost - reconnect may fail", "فُقد تحويل المنفذ - قد تفشل إعادة الاتصال" },
     { "Online game - local changes are locked", "مباراة عبر الإنترنت - التغييرات المحلية مقفلة" },
+    // Batch 1C reconnect/recovery
+    { "Reconnecting...", "جارٍ إعادة الاتصال..." },
+    { "Syncing game...", "جارٍ مزامنة المباراة..." },
+    { "Connection lost - pause and choose Reconnect", "فُقد الاتصال - أوقف مؤقتًا واختر إعادة الاتصال" },
+    { "The other copy is too old to restore this game - both players need the same version", "النسخة الأخرى قديمة جدًا لاستعادة هذه المباراة - يحتاج اللاعبان إلى نفس النسخة" },
+    { "Opponent disconnected - reconnect before resigning or offering a draw", "انقطع اتصال الخصم - أعد الاتصال قبل الاستسلام أو عرض التعادل" },
+    { "Opponent disconnected - waiting %s", "انقطع اتصال الخصم - في الانتظار %s" },
 };
 } // namespace
 
@@ -1625,6 +1632,7 @@ string GameStatusDisplayIn(const GameStatus& st, const GameEndState& end, int la
         case GS_TC_SET: return UiFormat1(UIS_ST_35, lang, TcNameIn(p.tcIndex, lang));
         case GS_TC_NEXT_GAME: return UiFormat1(UIS_ST_36, lang, TcNameIn(p.tcIndex, lang));
         case GS_ONLINE_LOCKED: return UiStringIn(UIS_ON_LOCKED, lang);
+        case GS_ONLINE_RECONNECT_FIRST: return UiStringIn(UIS_ON_RECONNECT_FIRST, lang);
         case GS_FLAG_FALL: return UiStringIn(p.side == Side::White ? UIS_ST_37 : UIS_ST_38, lang);
     }
     return "";

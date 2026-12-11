@@ -936,7 +936,29 @@ struct Pending {
     OnlineChannel* chan;
     uint64_t acceptedMs;
     uint32_t ip;
+    uint64_t gen;  // this connection's identity, stamped at
+                   // accept time (1C): its events route to this
+                   // record until promotion makes it current
 };
+
+// ---- Batch 1C peer-generation state ----
+// Every connection (pending or promoted, host or joiner) owns
+// a generation token assigned when the connection is created.
+// Events are handled only when stamped with the CURRENT peer
+// generation (or routed through their pending record before
+// promotion); a queued event from a replaced generation is
+// discarded, never re-stamped at dequeue time.
+static uint64_t gNextGen = 1;
+static uint64_t gPeerGen = 0;      // generation of gPeer (0 = none)
+static uint64_t gDesyncGen = 0;    // generation the desync latch poisons
+static uint64_t gNowMs = 0;        // last OnlinePoll clock
+static uint64_t gAttemptStartMs = 0;  // joiner connect/reconnect start
+static uint64_t gSyncDeadlineMs = 0;  // SYNC cycle deadline (0 = none)
+static uint64_t gPeerSinceMs = 0;  // when gPeer authenticated
+static const uint64_t kHandshakeTimeoutMs = 10000;
+static const uint64_t kSyncTimeoutMs = 10000;
+static const uint64_t kStalePeerMs = 10000;  // missed-PONG threshold
+static const uint64_t kPingCadenceMs = 2000;
 static std::vector<Pending> gPending;
 struct Attempt { uint32_t ip; uint64_t ms; };
 static std::vector<Attempt> gAttempts;
@@ -944,6 +966,34 @@ static std::vector<Attempt> gAttempts;
 static void DestroyPeer() {
     if (gPeerChan) { OnlineCloseSock(gPeerChan->sock); delete gPeerChan; gPeerChan = nullptr; }
     if (gPeer) { delete gPeer; gPeer = nullptr; }
+    gPeerGen = 0;
+    gSyncDeadlineMs = 0;
+}
+
+// Enter/refresh PeerGone: clocks and input freeze (peerGone),
+// the session and secret survive, Reconnect/Leave are the
+// exits. peerGoneSinceMs is set once per outage (HUD elapsed).
+static void EnterPeerGone(OnlineStatus st, uint64_t nowMs,
+                          OnlinePeerState ps = OnlinePeerState::Gone) {
+    gOnline.peerGone = true;
+    gOnline.sessionLive = false;
+    gOnline.reconnecting = false;
+    gOnline.peerState = ps;
+    if (gOnline.peerGoneSinceMs == 0) gOnline.peerGoneSinceMs = nowMs ? nowMs : 1;
+    gOnline.phase = OnlinePhase::PeerGone;
+    gOnline.status = st;
+    glutPostRedisplay();
+}
+
+// A generation authenticated: the previous generation's desync
+// latch dies with it (desync poisons the connection, not the
+// session). proposalPending deliberately does NOT clear here -
+// it is session-level and clears only after SYNC + ACK (1C).
+static void NoteGenerationAuthenticated(uint64_t nowMs) {
+    gOnline.desynced = false;
+    gDesyncGen = 0;
+    gPeerSinceMs = nowMs;
+    gLastPingMs = nowMs;
 }
 static void DestroyPending(Pending& p) {
     OnlineCloseSock(p.sock);
@@ -1004,16 +1054,54 @@ static void SetupOnlineGame(int onlineTc) {
 // (Round 5 review, Blocker B: every identity call is checked).
 static void FailClosedDesync(OnlineSession* sess, uint64_t nowMs);
 
+// SYNC terminal code (Batch 1C extension, ChatGPT-approved):
+// 0 live, 1 board-derived (replay must itself end the game),
+// 2 draw agreement, 3 White resigned, 4 Black resigned,
+// 5 reserved (never sent), 6 legacy resignation (never sent;
+// receiving it fails closed), 7 flag fall. Returns false for
+// endings that cannot occur online (AI draw, imported PGN
+// result): the caller fails closed rather than encoding a
+// meaning the payload does not carry.
+static bool TerminalCode(uint8_t& out) {
+    if (!gameOver) { out = 0; return true; }
+    switch (gameEnd.kind) {
+    case GameEndKind::FlagFall: out = 7; return true;
+    case GameEndKind::Resignation:
+        out = gameEnd.side == Side::White ? 3 : 4; return true;
+    case GameEndKind::DrawAgreement: out = 2; return true;
+    case GameEndKind::Checkmate:
+    case GameEndKind::Stalemate:
+    case GameEndKind::FiftyMove:
+    case GameEndKind::InsufficientMaterial:
+    case GameEndKind::Threefold:
+        out = 1; return true;
+    default: return false;  // DrawAgreementAI / ImportedResult / NoEnd
+    }
+}
+
+// Draw-offer byte on the wire is ROLE-based (0 none, 1 host
+// offered, 2 joiner offered); the manager's drawOfferByWhite
+// stays colour-based. Translation happens exactly here and at
+// the joiner's SYNC decode (Batch 1C draw-byte fix).
+static uint8_t DrawOfferRoleByte() {
+    if (!drawOfferPending) return 0;
+    bool offererIsWhite = drawOfferByWhite;
+    bool hostIsWhite = gOnline.localIsWhite;  // host side only
+    return (offererIsWhite == hostIsWhite) ? 1 : 2;
+}
+
 static void SendTerminalSyncIfNeeded(uint64_t nowMs) {
     if (gOnline.role != OnlineRole::Host || !gPeer || !gameOver || gEndSent) return;
+    // Only on an acknowledged live generation: during a
+    // reconnect SYNC cycle HostSendSync already carries the
+    // terminal state, and a second SYNC would race its ACK.
+    if (!gOnline.sessionLive) return;
     uint8_t terminal = 0;
-    if (gameEnd.kind == GameEndKind::FlagFall) terminal = 7;
-    else if (gameEnd.kind == GameEndKind::Resignation) terminal = 6;
-    else terminal = 1;
+    if (!TerminalCode(terminal)) { FailClosedDesync(gPeer, nowMs); return; }
     std::vector<uint8_t> moves = SyncMovesFromHistory();
     uint32_t w, b;
     OnlineClocksMs(w, b);
-    uint8_t drawByte = drawOfferPending ? (drawOfferByWhite ? 1 : 2) : 0;
+    uint8_t drawByte = DrawOfferRoleByte();
     uint8_t id[32], hist[32];
     if (!OnlineStateId(state, int(moveLog.size()), positionHistory, id) ||
         !OnlineHistoryDigest(positionHistory, hist)) {
@@ -1024,23 +1112,22 @@ static void SendTerminalSyncIfNeeded(uint64_t nowMs) {
     // (Round 6 review): the expected SYNC_ACK is registered
     // before the send, exactly as in HostSendSync - the
     // joiner's handler answers every SYNC it reconstructs.
+    gPeer->SeedDrawOffer(drawByte);
     gPeer->SetExpectedSyncAck(uint32_t(moveLog.size()), id, hist);
     gPeer->SendSync(moves, w, b, state.wt, drawByte, terminal,
                     uint32_t(moveLog.size()), id);
     gEndSent = true;
+    gOnline.peerState = OnlinePeerState::Syncing;
+    gSyncDeadlineMs = nowMs + kSyncTimeoutMs;
 }
 
 static void HostSendSync(OnlineSession* sess, uint64_t nowMs) {
     std::vector<uint8_t> moves = SyncMovesFromHistory();
     uint32_t w, b;
     OnlineClocksMs(w, b);
-    uint8_t drawByte = drawOfferPending ? (drawOfferByWhite ? 1 : 2) : 0;
+    uint8_t drawByte = DrawOfferRoleByte();
     uint8_t terminal = 0;
-    if (gameOver) {
-        if (gameEnd.kind == GameEndKind::FlagFall) terminal = 7;
-        else if (gameEnd.kind == GameEndKind::Resignation) terminal = 6;
-        else terminal = 1;
-    }
+    if (!TerminalCode(terminal)) { FailClosedDesync(sess, nowMs); return; }
     uint32_t ply = uint32_t(moveLog.size());
     uint8_t id[32], hist[32];
     if (!OnlineStateId(state, int(ply), positionHistory, id) ||
@@ -1050,8 +1137,15 @@ static void HostSendSync(OnlineSession* sess, uint64_t nowMs) {
         FailClosedDesync(sess, nowMs);
         return;
     }
+    // Seed the fresh session with the standing offer (role
+    // code) so the joiner's post-reconnect accept/decline
+    // validates host-side (Batch 1C).
+    sess->SeedDrawOffer(drawByte);
     sess->SetExpectedSyncAck(ply, id, hist);
     sess->SendSync(moves, w, b, state.wt, drawByte, terminal, ply, id);
+    if (terminal != 0) gEndSent = true;  // carried by this SYNC
+    gOnline.peerState = OnlinePeerState::Syncing;
+    gSyncDeadlineMs = nowMs + kSyncTimeoutMs;
 }
 
 // ------------------------------------------------------------------
@@ -1202,6 +1296,13 @@ static void OnlineTeardown() {
     CryptoBurn(gSid, sizeof gSid);
     WipeString(gOnline.connectCode);
     gOnline = OnlineGameState{};
+    gDesyncGen = 0;
+    gAttemptStartMs = 0;
+    gSyncDeadlineMs = 0;
+    gPeerSinceMs = 0;
+    gEndSent = false;
+    gRejoinPly = 0xFFFFFFFFu;
+    gAttempts.clear();  // rate-limit window is per session
 }
 
 void OnlineHostCancel() { OnlineTeardown(); }
@@ -1231,9 +1332,21 @@ void OnlineHostStartGame() {
     OnlineClocksMs(w, b);
     gPeer->SendStart(hostWhite, gOnline.tcIndex, id0, w, b);
     gOnline.sessionLive = false;  // until the joiner's START_ACK
-    gOnline.peerGone = false;
+    gOnline.peerState = OnlinePeerState::Syncing;  // ack window:
+    // a second candidate cannot displace it (1C D4)
+    gSyncDeadlineMs = gNowMs + kSyncTimeoutMs;
+    // Clock and status freeze until START_ACK verifies (1C fix
+    // round): peerGone is the clock/input freeze the UI tick
+    // reads, and Connected is claimed only on acknowledgement -
+    // the same rule reconnect SYNC already followed. The
+    // joiner, which acknowledges inside its Start handler,
+    // extrapolates its display from the START snapshot; the
+    // host's authoritative clock does not run against a peer
+    // that has not yet confirmed the state.
+    gOnline.peerGone = true;
+    gOnline.peerGoneSinceMs = gNowMs ? gNowMs : 1;
     ui = UI_GAME;
-    SetPhase(OnlinePhase::InGame, OnlineStatus::Connected);
+    SetPhase(OnlinePhase::InGame, OnlineStatus::Syncing);
 }
 
 void OnlineHostRejectPeer() {
@@ -1241,6 +1354,7 @@ void OnlineHostRejectPeer() {
     gPeer->SendBye(OB_REJECTED);
     if (gPeerChan) gPeerChan->Flush(0, 300);
     DestroyPeer();
+    gOnline.peerState = OnlinePeerState::NoPeer;
     SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
 }
 
@@ -1250,6 +1364,8 @@ static bool JoinConnect(uint32_t lastPly) {
     if (s == OnlineInvalidSock()) return false;
     uint8_t zeroSid[16] = {};
     gPeer = new OnlineSession(false, gSecret, zeroSid, GameRng, gJoinName);
+    gPeerGen = gNextGen++;  // this connection's identity (1C)
+    gOnline.peerState = OnlinePeerState::Authenticating;
     gPeer->SetLastKnownPly(lastPly);
     gPeerChan = new OnlineChannel{s, gPeer};
     gPeer->BeginJoin();
@@ -1274,6 +1390,7 @@ bool OnlineJoinBegin(const std::string& code, const std::string& name) {
     gOnline = OnlineGameState{};
     gOnline.role = OnlineRole::Joiner;
     gOnline.port = pc.port;
+    gAttemptStartMs = gNowMs ? gNowMs : uint64_t(glutGet(GLUT_ELAPSED_TIME));
     if (!JoinConnect(gRejoinPly)) {
         SetPhase(OnlinePhase::Failed, OnlineStatus::ConnectFailed);
         return false;
@@ -1286,13 +1403,22 @@ void OnlineJoinCancel() { OnlineTeardown(); }
 
 void OnlineReconnect() {
     if (gOnline.role != OnlineRole::Joiner) return;
+    if (gOnline.phase != OnlinePhase::PeerGone) return;
+    if (gOnline.reconnecting) return;  // one attempt at a time (D2):
+    // a second press during the attempt (incl. its SYNC cycle)
+    // is refused, never a parallel connection
     DestroyPeer();
     gRejoinPly = uint32_t(moveLog.size());
+    gAttemptStartMs = gNowMs ? gNowMs : uint64_t(glutGet(GLUT_ELAPSED_TIME));
+    gOnline.reconnecting = true;
     if (!JoinConnect(gRejoinPly)) {
-        SetPhase(OnlinePhase::PeerGone, OnlineStatus::ConnectFailed);
+        EnterPeerGone(OnlineStatus::ConnectFailed, gAttemptStartMs,
+                      gOnline.desynced ? OnlinePeerState::Failed
+                                       : OnlinePeerState::Gone);
         return;
     }
-    SetPhase(OnlinePhase::PeerGone, OnlineStatus::Reconnecting);
+    gOnline.status = OnlineStatus::Reconnecting;
+    glutPostRedisplay();
 }
 
 void OnlineShutdown() { OnlineTeardown(); }
@@ -1352,12 +1478,51 @@ bool OnlineLocalMove(int from, int to, int promo) {
     return true;
 }
 
-void OnlineLocalResign() { if (gPeer) gPeer->SendResign(); }
-void OnlineLocalDrawOffer() { if (gPeer) gPeer->SendDrawOffer(); }
-void OnlineLocalDrawAnswer(bool accept) {
-    if (!gPeer) return;
-    if (accept) gPeer->SendDrawAccept();
-    else gPeer->SendDrawDecline();
+// Record the local player's resignation with the LOCAL colour
+// as resigner (never state.wt: online, either side may resign
+// on either turn). Runs inside the internal-mutation scope:
+// an explicitly permitted authoritative Online operation (1C
+// D7), not a weakening of the 1B firewall.
+static void RecordLocalResign() {
+    OnlineInternalMutation internal;
+    gameOver = true;
+    gameResult = gOnline.localIsWhite ? "0-1" : "1-0";
+    aiPending = false;
+    aiAfterAnim = false;
+    HintInvalidate();
+    SetGameStatus(GS_RESIGNED);
+    gameStatus.payload.side = SideOfWt(gOnline.localIsWhite);
+    gameEnd.kind = GameEndKind::Resignation;
+    gameEnd.side = gameStatus.payload.side;
+    drawOfferPending = false;
+    Snd(2);
+    glutPostRedisplay();
+}
+
+bool OnlineLocalResign() {
+    if (!OnlineActive() || gameOver) return false;
+    if (gOnline.peerGone || !gPeer) {
+        // Disconnected: joiner refused (nothing recorded); host
+        // resignation is authoritative and retained for the
+        // next terminal SYNC, independent of any peer object.
+        if (gOnline.role != OnlineRole::Host) return false;
+        RecordLocalResign();
+        gEndSent = false;
+        return true;
+    }
+    if (!gPeer->SendResign()) return false;  // gate refused: no record
+    RecordLocalResign();
+    return true;
+}
+bool OnlineLocalDrawOffer() {
+    if (!OnlineActive() || gameOver || gOnline.peerGone || !gPeer)
+        return false;  // no live peer to receive it (both roles)
+    return gPeer->SendDrawOffer();
+}
+bool OnlineLocalDrawAnswer(bool accept) {
+    if (!OnlineActive() || gameOver || gOnline.peerGone || !gPeer)
+        return false;
+    return accept ? gPeer->SendDrawAccept() : gPeer->SendDrawDecline();
 }
 
 // ------------------------------------------------------------------
@@ -1385,58 +1550,114 @@ static void EndGameByAgreedDraw() {
 // Fail closed on a state divergence: a committed move that cannot
 // be applied, a commit whose resulting identity does not match, or
 // a SYNC snapshot that does not rebuild to its claimed identity.
-// The latch is set first so no later event from this session -
-// including events already queued in the same drain batch - is
-// processed against a registration the protocol has already
-// advanced; then the session is closed with a protocol BYE and
-// the poll loop tears the peer down this same tick. Recovery is
-// only through a fresh reconnect + SYNC rebuild.
+// Batch 1C: the latch poisons THIS GENERATION only. It is set
+// first so no later event from this connection - including events
+// already queued in the same drain batch - is processed against a
+// registration the protocol has already advanced; then the
+// connection is closed with a protocol BYE and the poll loop
+// tears the peer down this same tick. Recovery is a fresh
+// generation: reconnect + fresh authentication + SYNC rebuild,
+// whose events the old latch must not discard.
 static void FailClosedDesync(OnlineSession* sess, uint64_t nowMs) {
+    if (sess != gPeer) return;  // a stale generation cannot
+                                // poison its successor
     gOnline.desynced = true;
+    gDesyncGen = gPeerGen;
     gOnline.sessionLive = false;
     gOnline.peerGone = true;
+    gOnline.peerState = OnlinePeerState::Failed;
     gOnline.status = OnlineStatus::Desync;
     sess->SendBye(OB_PROTOCOL);
     if (gPeerChan) gPeerChan->Flush(nowMs, 100);
 }
 
-static void HandlePeerEvent(OnlineSession* sess, const OnlineEvent& e, uint64_t nowMs) {
-    (void)nowMs;
+// Legacy terminal semantics (pre-1C resignation code 6): fail
+// closed WITHOUT a SYNC_ACK and with an honest unsupported
+// status - never guess the resigning side, and never present
+// it as an ordinary desync inviting endless retries (1C).
+static void FailLegacyTerminal(OnlineSession* sess, uint64_t nowMs) {
+    if (sess != gPeer) return;
+    gOnline.desynced = true;
+    gDesyncGen = gPeerGen;
+    gOnline.sessionLive = false;
+    gOnline.peerGone = true;
+    gOnline.peerState = OnlinePeerState::Failed;
+    gOnline.status = OnlineStatus::LegacySession;
+    sess->SendBye(OB_PROTOCOL);
+    if (gPeerChan) gPeerChan->Flush(nowMs, 100);
+}
+
+static void HandlePeerEvent(OnlineSession* sess, uint64_t gen,
+                            const OnlineEvent& e, uint64_t nowMs) {
+    // Generation isolation (1C): only the current peer
+    // generation's events may touch the game. An event queued
+    // by a replaced connection is discarded whole - board,
+    // clocks, status and the new generation's state unchanged.
+    if (sess != gPeer || gen != gPeerGen) return;
     // Every mutation a peer event causes is the session's own
     // (commits, SYNC reconstruction, terminal state): the 1B
     // firewall allowance covers the whole handler.
     OnlineInternalMutation internal;
-    // Global desync guard (Round 4 review): once the fail-closed
-    // latch is set, no ordinary event from this session may touch
-    // the game again - including events that were already queued
-    // behind the diverging commit in the same drain batch. Only
-    // the Closed notification still runs, for teardown bookkeeping.
-    if (gOnline.desynced && e.kind != OnlineEventKind::Closed) return;
+    // Desync guard, generation-scoped: once this generation
+    // failed closed, no ordinary event from it may touch the
+    // game again - including events queued behind the diverging
+    // commit in the same drain batch. Only Closed still runs,
+    // for teardown bookkeeping. A NEW generation's events are
+    // not subject to the old latch (its Authenticated clears it).
+    if (gOnline.desynced && gen == gDesyncGen &&
+        e.kind != OnlineEventKind::Closed) return;
     switch (e.kind) {
     case OnlineEventKind::Authenticated:
-        gOnline.peerName = e.peerName;
+        gOnline.peerName = e.peerName;  // display only; the secret
+                                        // is identity, name may
+                                        // change on reconnect (D5)
+        NoteGenerationAuthenticated(nowMs);
         if (gOnline.role == OnlineRole::Host) {
             if (gOnline.phase == OnlinePhase::Hosting) {
+                gOnline.peerState = OnlinePeerState::Live;
                 SetPhase(OnlinePhase::PeerWaiting, OnlineStatus::PeerWaiting);
             } else if ((gOnline.phase == OnlinePhase::InGame ||
                         gOnline.phase == OnlinePhase::PeerGone) &&
                        e.peerLastPly != 0xFFFFFFFFu) {
+                // Rejoiner: SYNC first, Connected only after the
+                // ACK verifies. Until then peerGone stays true -
+                // clocks frozen, input gated, status Syncing.
+                gOnline.peerGone = true;
+                gOnline.sessionLive = false;
+                gOnline.phase = OnlinePhase::PeerGone;
+                gOnline.status = OnlineStatus::Syncing;
                 HostSendSync(sess, nowMs);
-                gOnline.peerGone = false;
-                SetPhase(OnlinePhase::InGame, OnlineStatus::Connected);
+                glutPostRedisplay();
             } else {
                 sess->SendBye(OB_REJECTED);  // a second fresh joiner mid-game
             }
         } else {
-            if (gOnline.phase == OnlinePhase::Connecting)
+            if (gOnline.phase == OnlinePhase::Connecting) {
+                gOnline.peerState = OnlinePeerState::Syncing;
+                gSyncDeadlineMs = nowMs + kSyncTimeoutMs;  // START bound
                 SetPhase(OnlinePhase::WaitingStart, OnlineStatus::WaitingStart);
-            else if (gOnline.phase == OnlinePhase::PeerGone)
-                gOnline.status = OnlineStatus::Reconnecting;
+            } else if (gOnline.phase == OnlinePhase::PeerGone) {
+                // Reconnect authenticated; the SYNC cycle is the
+                // remaining gate. Attempt stays "in progress"
+                // (no duplicate Reconnect) until it resolves.
+                gOnline.peerState = OnlinePeerState::Syncing;
+                gOnline.status = OnlineStatus::Syncing;
+                gSyncDeadlineMs = nowMs + kSyncTimeoutMs;
+                glutPostRedisplay();
+            }
         }
         break;
     case OnlineEventKind::AuthFailed:
-        if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::Connecting)
+        if (gOnline.role == OnlineRole::Joiner &&
+            gOnline.phase == OnlinePhase::Connecting)
             SetPhase(OnlinePhase::Failed, OnlineStatus::AuthFailed);
+        else if (gOnline.role == OnlineRole::Joiner &&
+                 gOnline.phase == OnlinePhase::PeerGone)
+            // Stale secret / host restarted: honest failure,
+            // Reconnect + Leave still offered, never a hang.
+            EnterPeerGone(OnlineStatus::AuthFailed, nowMs,
+                          gOnline.desynced ? OnlinePeerState::Failed
+                                           : OnlinePeerState::Gone);
         break;
     case OnlineEventKind::StartReceived:
         gOnline.tcIndex = e.tcIndex;
@@ -1448,8 +1669,14 @@ static void HandlePeerEvent(OnlineSession* sess, const OnlineEvent& e, uint64_t 
         // the START state atomically, and this event may be
         // drained after the first commit already advanced it -
         // re-registering ply 0 would rewind the gate.
-        sess->SendStartAck(0, e.positionId);
+        if (!sess->SendStartAck(0, e.positionId)) {
+            FailClosedDesync(sess, nowMs);
+            break;
+        }
         gOnline.peerGone = false;
+        gOnline.peerGoneSinceMs = 0;
+        gOnline.peerState = OnlinePeerState::Live;
+        gSyncDeadlineMs = 0;
         ui = UI_GAME;
         SetPhase(OnlinePhase::InGame, OnlineStatus::Connected);
         break;
@@ -1474,22 +1701,21 @@ static void HandlePeerEvent(OnlineSession* sess, const OnlineEvent& e, uint64_t 
         break;
     }
     case OnlineEventKind::MoveCommitted: {
-        if (gOnline.desynced) break;  // failed closed: never process
-                                       // a later commit against this
-                                       // session's advanced registration
         Move found;
         bool have = false;
         for (const Move& m : LegalMoves(state, state.wt))
             if (m.from == e.from && m.to == e.to && m.promo == e.promo) { found = m; have = true; break; }
-        gOnline.proposalPending = false;
         if (!have) { FailClosedDesync(sess, nowMs); break; }
         DoMove(found, false, 2);
         state.wc = e.whiteClockMs / 1000.0f;
         state.bc = e.blackClockMs / 1000.0f;
         uint8_t id[32];
         if (!OnlineStateId(state, int(moveLog.size()), positionHistory, id) ||
-            memcmp(id, e.positionId, 32) != 0)
+            memcmp(id, e.positionId, 32) != 0) {
             FailClosedDesync(sess, nowMs);
+            break;
+        }
+        gOnline.proposalPending = false;
         break;
     }
     case OnlineEventKind::MoveRejected:
@@ -1515,18 +1741,23 @@ static void HandlePeerEvent(OnlineSession* sess, const OnlineEvent& e, uint64_t 
         glutPostRedisplay();
         break;
     case OnlineEventKind::ClockSnapshot:
-        if (gOnline.role == OnlineRole::Joiner) {
+        if (gOnline.role == OnlineRole::Joiner && !gOnline.peerGone) {
             state.wc = e.whiteClockMs / 1000.0f;
             state.bc = e.blackClockMs / 1000.0f;
         }
         break;
+    case OnlineEventKind::PongReceived:
+        break;  // liveness timestamp lives in the session
     case OnlineEventKind::SyncReceived: {
-        if (gOnline.desynced) break;  // failed closed earlier in this
-                                       // drain batch: do not rebuild
-        OnlineInternalMutation internal;
+        // Full authoritative reconstruction (1C): replay, verify
+        // identity + history + terminal semantics, and only then
+        // ACK. proposalPending (session-level) clears exactly
+        // when the ACK has been successfully queued - the SYNC
+        // move list, committed proposal or not, is the truth.
         aiEnabled = false;
         Restart();
-        bool okSync = e.syncMoves.size() % 3 == 0;
+        bool okSync = e.syncMoves.size() % 3 == 0 &&
+                      e.ply == e.syncMoves.size() / 3;
         for (size_t i = 0; okSync && i + 3 <= e.syncMoves.size(); i += 3) {
             int f = e.syncMoves[i], t = e.syncMoves[i + 1], pr = e.syncMoves[i + 2];
             bool applied = false;
@@ -1534,46 +1765,162 @@ static void HandlePeerEvent(OnlineSession* sess, const OnlineEvent& e, uint64_t 
                 if (m.from == f && m.to == t && m.promo == pr) { DoMove(m, true, 2); applied = true; break; }
             if (!applied) { okSync = false; break; }
         }
+        if (okSync && state.wt != e.syncWhiteToMove) okSync = false;
+        // Terminal semantics: each code must reconstruct, or
+        // the SYNC is refused whole (no ACK).
+        bool legacy = false;
+        if (okSync) {
+            switch (e.syncTerminal) {
+            case 0:
+                if (gameOver) okSync = false;  // replay ended, code says live
+                break;
+            case 1:  // board-derived: replay must itself end it;
+                     // a live replay is never ACKed as terminal
+                if (!gameOver) okSync = false;
+                break;
+            case 2:
+                if (gameOver) { okSync = false; break; }
+                gameOver = true;
+                gameResult = "1/2-1/2";
+                HintInvalidate();
+                SetGameStatus(GS_DRAW_AGREED);
+                gameEnd.kind = GameEndKind::DrawAgreement;
+                break;
+            case 3: case 4: {
+                if (gameOver) { okSync = false; break; }
+                bool whiteResigned = e.syncTerminal == 3;
+                gameOver = true;
+                gameResult = whiteResigned ? "0-1" : "1-0";
+                HintInvalidate();
+                SetGameStatus(GS_RESIGNED);
+                gameStatus.payload.side = SideOfWt(whiteResigned);
+                gameEnd.kind = GameEndKind::Resignation;
+                gameEnd.side = gameStatus.payload.side;
+                break;
+            }
+            case 6:
+                legacy = true;  // resigning side unknowable
+                break;
+            case 7: {
+                // A board-derived ending from replay cannot be
+                // overwritten by a flag claim (1C fix round):
+                // inconsistent snapshots fail closed, no ACK.
+                if (gameOver) { okSync = false; break; }
+                // Exactly one expired clock; both-zero and
+                // both-positive snapshots are ambiguous.
+                bool wZero = e.whiteClockMs == 0, bZero = e.blackClockMs == 0;
+                if (wZero == bZero) { okSync = false; break; }
+                gameOver = true;
+                gameResult = wZero ? "0-1" : "1-0";
+                HintInvalidate();
+                SetGameStatus(GS_FLAG_FALL);
+                gameStatus.payload.side = wZero ? Side::Black : Side::White;
+                gameEnd.kind = GameEndKind::FlagFall;
+                gameEnd.side = gameStatus.payload.side;
+                break;
+            }
+            default:
+                okSync = false;  // 5 reserved / out of range
+                break;
+            }
+        }
         state.wc = e.whiteClockMs / 1000.0f;
         state.bc = e.blackClockMs / 1000.0f;
-        drawOfferPending = e.syncDrawOffer != 0;
-        drawOfferByWhite = e.syncDrawOffer == 1;
-        if (e.syncTerminal == 7) {
-            gameOver = true;
-            bool whiteFlagged = e.whiteClockMs == 0;
-            gameResult = whiteFlagged ? "0-1" : "1-0";
-            HintInvalidate();
-            SetGameStatus(GS_FLAG_FALL);
-            gameStatus.payload.side = whiteFlagged ? Side::Black : Side::White;
-            gameEnd.kind = GameEndKind::FlagFall;
-            gameEnd.side = gameStatus.payload.side;
-            Snd(2);
+        if (e.syncTerminal == 0) {
+            // Role byte -> colour state: 1 = host offered,
+            // 2 = joiner offered (1C draw-byte fix).
+            bool hostIsWhite = !gOnline.localIsWhite;
+            drawOfferPending = e.syncDrawOffer != 0;
+            drawOfferByWhite = e.syncDrawOffer == 1 ? hostIsWhite
+                               : e.syncDrawOffer == 2 ? !hostIsWhite
+                                                      : drawOfferByWhite;
+            if (drawOfferPending) {
+                SetGameStatus(GS_DRAW_OFFER_OPEN);
+                // payload.side is the RESPONDER (the side that
+                // did not offer, who may accept): the display
+                // string reads "Black/White: D accepts" - the
+                // same convention as engine.cpp OfferDraw and
+                // the DrawOffered handler above (1C fix round).
+                gameStatus.payload.side =
+                    SideOfWt(drawOfferByWhite != gOnline.localIsWhite
+                                 ? gOnline.localIsWhite
+                                 : !gOnline.localIsWhite);
+            }
+        } else {
+            drawOfferPending = false;
         }
         uint8_t id[32], hist[32];
         bool idOk = OnlineStateId(state, int(e.ply), positionHistory, id);
         bool histOk = OnlineHistoryDigest(positionHistory, hist);
-        if (okSync && idOk && histOk && memcmp(id, e.positionId, 32) == 0) {
-            sess->SendSyncAck(e.ply, e.positionId, hist);
+        if (legacy) {
+            FailLegacyTerminal(sess, nowMs);  // no SYNC_ACK sent
+        } else if (okSync && idOk && histOk &&
+                   memcmp(id, e.positionId, 32) == 0) {
+            // D3 ordering: the ACK enters the same ordered
+            // outbound FIFO any later MOVE_PROPOSE uses, so the
+            // host necessarily processes ACK before proposal.
+            if (!sess->SendSyncAck(e.ply, e.positionId, hist)) {
+                FailClosedDesync(sess, nowMs);
+                break;
+            }
+            gOnline.proposalPending = false;
             gOnline.peerGone = false;
+            gOnline.peerGoneSinceMs = 0;
+            gOnline.reconnecting = false;
+            gOnline.peerState = OnlinePeerState::Live;
+            gSyncDeadlineMs = 0;
+            if (gameOver) Snd(2);
             SetPhase(OnlinePhase::InGame, OnlineStatus::Connected);
         } else {
-            FailClosedDesync(sess, nowMs);
+            FailClosedDesync(sess, nowMs);  // no SYNC_ACK sent
         }
         glutPostRedisplay();
         break;
     }
     case OnlineEventKind::StartAcked:
         gOnline.sessionLive = true;
+        gOnline.peerGone = false;
+        gOnline.peerGoneSinceMs = 0;
+        gOnline.peerState = OnlinePeerState::Live;
+        gSyncDeadlineMs = 0;
+        gOnline.status = OnlineStatus::Connected;
+        glutPostRedisplay();
         break;
     case OnlineEventKind::SyncAcked:
+        // The host's gate opens only here: status, clocks and
+        // input were frozen through authentication and SYNC.
         gOnline.sessionLive = true;
+        gOnline.peerGone = false;
+        gOnline.peerGoneSinceMs = 0;
+        gOnline.peerState = OnlinePeerState::Live;
+        gSyncDeadlineMs = 0;
+        if (gOnline.phase == OnlinePhase::PeerGone)
+            gOnline.phase = OnlinePhase::InGame;
         gOnline.status = OnlineStatus::Connected;
+        glutPostRedisplay();
         break;
     case OnlineEventKind::Closed:
         if (gOnline.phase == OnlinePhase::InGame) {
-            gOnline.peerGone = true; gOnline.sessionLive = false;
-            SetPhase(OnlinePhase::PeerGone, OnlineStatus::PeerGone);
+            EnterPeerGone(gOnline.desynced ? OnlineStatus::Desync
+                                           : OnlineStatus::PeerGone,
+                          nowMs,
+                          gOnline.desynced ? OnlinePeerState::Failed
+                                           : OnlinePeerState::Gone);
+        } else if (gOnline.phase == OnlinePhase::PeerGone) {
+            // A reconnect/sync attempt ended: back to a
+            // reconnectable PeerGone with the honest reason.
+            OnlineStatus st = gOnline.status == OnlineStatus::LegacySession
+                ? OnlineStatus::LegacySession
+                : gOnline.desynced ? OnlineStatus::Desync
+                : e.byeReason == OB_REJECTED ? OnlineStatus::Rejected
+                : e.byeReason == OB_AUTH ? OnlineStatus::AuthFailed
+                : e.byeReason == OB_HOST_EXIT ? OnlineStatus::HostEnded
+                                              : OnlineStatus::PeerGone;
+            EnterPeerGone(st, nowMs,
+                          gOnline.desynced ? OnlinePeerState::Failed
+                                           : OnlinePeerState::Gone);
         } else if (gOnline.role == OnlineRole::Host && gOnline.phase == OnlinePhase::PeerWaiting) {
+            gOnline.peerState = OnlinePeerState::NoPeer;
             SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
         } else if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::WaitingStart) {
             SetPhase(OnlinePhase::Failed, OnlineStatus::HostEnded);
@@ -1595,8 +1942,72 @@ static uint32_t PeerIp(OnlineSock s) {
     return addr.sin_addr.s_addr;
 }
 
+// Is the current peer generation provably stale? Only a valid
+// PONG answering our PING proves the return path (1C); a
+// successful local send, or arbitrary inbound traffic, does
+// not. Before the first PONG, the authentication time is the
+// baseline.
+static bool PeerStale(uint64_t nowMs) {
+    if (!gPeer) return true;
+    uint64_t last = gPeer->LastPongMs();
+    if (last == 0) last = gPeerSinceMs;
+    return last != 0 && nowMs > last && nowMs - last > kStalePeerMs;
+}
+
+// Service the current peer channel: pump the socket and
+// process its authenticated events. OnlinePoll calls this
+// BEFORE any stale-peer, replacement or deadline decision
+// (1C fix round): a valid PONG (or SYNC_ACK) already waiting
+// in the receive buffer must be read before the threshold
+// that would destroy the peer for not having sent it.
+static void ServicePeerChannel(uint64_t nowMs) {
+    if (gPeer && gPeerChan) {
+        OnlineSession* sess = gPeer;
+        uint64_t gen = gPeerGen;
+        if (gOnline.role == OnlineRole::Host && gOnline.phase == OnlinePhase::InGame)
+            sess->SetClockSnapshot(uint32_t(state.wc * 1000.0f), uint32_t(state.bc * 1000.0f));
+        bool alive = gPeerChan->Pump(nowMs, 0);
+        for (auto& e : sess->DrainEvents()) HandlePeerEvent(sess, gen, e, nowMs);
+        if (gPeer != sess) {
+            // an event handler replaced the peer; skip cleanup
+            // for the new session
+        } else if (!alive || sess->IsClosed()) {
+            DestroyPeer();
+            if (gOnline.phase == OnlinePhase::InGame ||
+                gOnline.phase == OnlinePhase::PeerGone) {
+                // Preserve the specific status the event handler
+                // set (Desync/Legacy/AuthFailed/...); a bare
+                // transport drop is plain PeerGone.
+                OnlineStatus st = gOnline.status;
+                if (st == OnlineStatus::Connected ||
+                    st == OnlineStatus::Syncing ||
+                    st == OnlineStatus::Reconnecting)
+                    st = OnlineStatus::PeerGone;
+                EnterPeerGone(st, nowMs,
+                              gOnline.desynced ? OnlinePeerState::Failed
+                                               : OnlinePeerState::Gone);
+            } else if (gOnline.role == OnlineRole::Host && gOnline.phase == OnlinePhase::PeerWaiting) {
+                gOnline.peerState = OnlinePeerState::NoPeer;
+                SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
+            } else if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::WaitingStart) {
+                SetPhase(OnlinePhase::Failed,
+                         gOnline.desynced ? OnlineStatus::Desync
+                                          : OnlineStatus::HostEnded);
+            } else if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::Connecting) {
+                SetPhase(OnlinePhase::Failed, OnlineStatus::ConnectFailed);
+            }
+        } else if ((gOnline.phase == OnlinePhase::InGame ||
+                    gOnline.peerState == OnlinePeerState::Syncing) &&
+                   nowMs - gLastPingMs >= kPingCadenceMs) {
+            gLastPingMs = nowMs;
+            gPeer->SendPing(++gPingCorr);
+        }
+    }
+}
+
 void OnlinePoll(uint64_t nowMs) {
     if (!gNetReady) return;
+    gNowMs = nowMs;
     // Finite-lease renewal only while this host session owns
     // its listener; pending-cleanup removal retries while no
     // session is live (Batch 1A fix round).
@@ -1617,11 +2028,17 @@ void OnlinePoll(uint64_t nowMs) {
             gOnline.phase == OnlinePhase::PeerWaiting)
             SetPhase(gOnline.phase, OnlineStatus::UpnpFailed);
     }
+    // Current peer first (1C fix round): its buffered PONG /
+    // ACK is evidence in every decision below - replacement
+    // eligibility, handshake/SYNC deadlines, heartbeat stale.
+    ServicePeerChannel(nowMs);
     // --- host: accept + service pending connections ---
     if (gOnline.role == OnlineRole::Host && gListener != OnlineInvalidSock()) {
         for (int guard = 0; guard < 8; guard++) {
-            bool slotWanted = !gPeer || gOnline.peerGone;
-            if (!slotWanted && gPending.empty()) break;
+            // Always accept (within caps): a reconnect candidate
+            // must be able to authenticate even while a half-open
+            // peer still occupies the slot - replacement is
+            // decided on authentication, by peer state (1C D4).
             OnlineSock c = OnlineAccept(gListener, 0);
             if (c == OnlineInvalidSock()) break;
             uint32_t ip = PeerIp(c);
@@ -1632,27 +2049,49 @@ void OnlinePoll(uint64_t nowMs) {
             auto* sess = new OnlineSession(true, gSecret, gSid, GameRng, "Host");
             auto* chan = new OnlineChannel{c, sess};
             sess->BeginHost();
-            gPending.push_back({c, sess, chan, nowMs, ip});
+            gPending.push_back({c, sess, chan, nowMs, ip, gNextGen++});
         }
         for (size_t i = 0; i < gPending.size();) {
             Pending& p = gPending[i];
             bool alive = p.chan->Pump(nowMs, 0);
             bool promoted = false;
             for (auto& e : p.sess->DrainEvents()) {
-                if (e.kind == OnlineEventKind::Authenticated && !gPeer) {
+                if (e.kind != OnlineEventKind::Authenticated) continue;
+                // Replacement state machine (1C D4). The first
+                // eligible candidate promoted for SYNC wins; a
+                // syncing/authenticating peer is never displaced,
+                // a live peer only when provably stale, a gone/
+                // failed peer freely. Fresh joiners never enter
+                // a started game.
+                bool inGame = gOnline.phase == OnlinePhase::InGame ||
+                              gOnline.phase == OnlinePhase::PeerGone;
+                bool eligible = false;
+                if (!gPeer) eligible = true;
+                else if (inGame && e.peerLastPly != 0xFFFFFFFFu) {
+                    if (gOnline.peerState == OnlinePeerState::Gone ||
+                        gOnline.peerState == OnlinePeerState::Failed)
+                        eligible = true;
+                    else if (gOnline.peerState == OnlinePeerState::Live &&
+                             PeerStale(nowMs))
+                        eligible = true;
+                }
+                if (eligible) {
+                    if (gPeer) DestroyPeer();  // stale generation:
+                    // its queued events die with its token
                     gPeer = p.sess;
                     gPeerChan = p.chan;
+                    gPeerGen = p.gen;
                     gPending.erase(gPending.begin() + i);
                     promoted = true;
-                    HandlePeerEvent(gPeer, e, nowMs);
-                    break;
-                }
-                if (e.kind == OnlineEventKind::Authenticated && gPeer) {
+                    HandlePeerEvent(gPeer, gPeerGen, e, nowMs);
+                } else {
                     p.sess->SendBye(OB_REJECTED);
+                    if (p.chan) p.chan->Flush(nowMs, 100);
                 }
+                break;
             }
             if (promoted) continue;
-            bool expired = nowMs - p.acceptedMs > 10000;
+            bool expired = nowMs - p.acceptedMs > kHandshakeTimeoutMs;
             if (!alive || expired || p.sess->IsClosed()) {
                 DestroyPending(p);
                 gPending.erase(gPending.begin() + i);
@@ -1665,37 +2104,45 @@ void OnlinePoll(uint64_t nowMs) {
                                        [&](const Attempt& a) { return nowMs - a.ms >= 60000; }),
                         gAttempts.end());
     }
-    // --- service the peer channel ---
-    if (gPeer && gPeerChan) {
-        OnlineSession* sess = gPeer;
-        if (gOnline.role == OnlineRole::Host && gOnline.phase == OnlinePhase::InGame)
-            sess->SetClockSnapshot(uint32_t(state.wc * 1000.0f), uint32_t(state.bc * 1000.0f));
-        bool alive = gPeerChan->Pump(nowMs, 0);
-        for (auto& e : sess->DrainEvents()) HandlePeerEvent(sess, e, nowMs);
-        if (gPeer != sess) {
-            // an event handler replaced the peer (not expected in
-            // v1 flows); skip cleanup for the new session
-        } else if (!alive || sess->IsClosed()) {
-            bool wasInGame = gOnline.phase == OnlinePhase::InGame;
-            DestroyPeer();
-            if (wasInGame) {
-                gOnline.peerGone = true; gOnline.sessionLive = false;
-                SetPhase(OnlinePhase::PeerGone,
-                         gOnline.desynced ? OnlineStatus::Desync
-                                          : OnlineStatus::PeerGone);
-            } else if (gOnline.role == OnlineRole::Host && gOnline.phase == OnlinePhase::PeerWaiting) {
-                SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
-            } else if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::WaitingStart) {
-                SetPhase(OnlinePhase::Failed,
-                         gOnline.desynced ? OnlineStatus::Desync
-                                          : OnlineStatus::HostEnded);
-            } else if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::Connecting) {
-                SetPhase(OnlinePhase::Failed, OnlineStatus::ConnectFailed);
-            }
-        } else if (gOnline.phase == OnlinePhase::InGame && nowMs - gLastPingMs >= 2000) {
-            gLastPingMs = nowMs;
-            gPeer->SendPing(++gPingCorr);
-        }
+    // --- deadlines: handshake, reconnect attempt, SYNC cycle ---
+    // Each expiry poisons only that generation and returns both
+    // sides to a reconnectable state - never a half-live game.
+    if (gPeer && gOnline.role == OnlineRole::Joiner &&
+        gAttemptStartMs != 0 && nowMs > gAttemptStartMs &&
+        nowMs - gAttemptStartMs > kHandshakeTimeoutMs &&
+        gOnline.peerState == OnlinePeerState::Authenticating) {
+        bool wasReconnect = gOnline.phase == OnlinePhase::PeerGone;
+        DestroyPeer();
+        gAttemptStartMs = 0;
+        if (wasReconnect)
+            EnterPeerGone(OnlineStatus::ConnectFailed, nowMs,
+                          gOnline.desynced ? OnlinePeerState::Failed
+                                           : OnlinePeerState::Gone);
+        else
+            SetPhase(OnlinePhase::Failed, OnlineStatus::ConnectFailed);
+    }
+    if (gPeer && gSyncDeadlineMs != 0 && nowMs > gSyncDeadlineMs &&
+        gOnline.peerState == OnlinePeerState::Syncing) {
+        // SYNC/ACK (or START_ACK) never completed. Host: back to
+        // PeerGone awaiting a fresh reconnect. Joiner: same.
+        // A terminal SYNC to a live peer timing out likewise
+        // returns to PeerGone; gEndSent clears so the terminal
+        // state is re-carried by the next SYNC.
+        DestroyPeer();
+        gEndSent = false;
+        if (gOnline.phase == OnlinePhase::InGame ||
+            gOnline.phase == OnlinePhase::PeerGone)
+            EnterPeerGone(OnlineStatus::PeerGone, nowMs);
+        else if (gOnline.role == OnlineRole::Host)
+            SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
+        else
+            SetPhase(OnlinePhase::Failed, OnlineStatus::HostEnded);
+    }
+    // --- heartbeat: missed PONGs declare the peer gone ---
+    if (gPeer && gOnline.peerState == OnlinePeerState::Live &&
+        (gOnline.phase == OnlinePhase::InGame) && PeerStale(nowMs)) {
+        DestroyPeer();
+        EnterPeerGone(OnlineStatus::PeerGone, nowMs);
     }
     SendTerminalSyncIfNeeded(nowMs);
 }
@@ -1738,8 +2185,44 @@ bool OnlineClipboardGet(std::string& out) {
 void OnlineTestDropConnection() {
     if (gPeerChan) OnlineCloseSock(gPeerChan->sock);
     DestroyPeer();
-    gOnline.peerGone = true; gOnline.sessionLive = false;
-    if (gOnline.phase == OnlinePhase::InGame)
-        gOnline.phase = OnlinePhase::PeerGone;
-    gOnline.status = OnlineStatus::PeerGone;
+    if (gOnline.phase == OnlinePhase::InGame ||
+        gOnline.phase == OnlinePhase::PeerGone)
+        EnterPeerGone(OnlineStatus::PeerGone,
+                      gNowMs ? gNowMs
+                             : uint64_t(glutGet(GLUT_ELAPSED_TIME)));
+}
+
+void OnlineTestInjectStaleEvent() {
+    if (!gPeer) return;
+    OnlineEvent e;
+    e.kind = OnlineEventKind::Closed;
+    e.byeReason = OB_PROTOCOL;
+    // Stamped with a generation that is not current, exactly as
+    // a replaced connection's queued event would arrive.
+    HandlePeerEvent(gPeer, gPeerGen + 1000000, e, gNowMs);
+}
+
+// Retained-tuple generation test (1C fix round): capture the
+// CURRENT (session, generation, event) exactly as a queued
+// event from this connection would be retained, so a test can
+// replace the peer and then deliver the old tuple. The session
+// pointer is only ever compared against gPeer in the handler
+// guard, never dereferenced after replacement (and if a new
+// allocation reuses the address, the generation still differs).
+static OnlineSession* gRetainedSess = nullptr;
+static uint64_t gRetainedGen = 0;
+static OnlineEvent gRetainedEvent;
+void OnlineTestRetainPeerEvent() {
+    gRetainedSess = gPeer;
+    gRetainedGen = gPeerGen;
+    gRetainedEvent = OnlineEvent{};
+    gRetainedEvent.kind = OnlineEventKind::Closed;
+    gRetainedEvent.byeReason = OB_PROTOCOL;
+}
+void OnlineTestDeliverRetainedPeerEvent() {
+    if (!gRetainedSess) return;
+    HandlePeerEvent(gRetainedSess, gRetainedGen, gRetainedEvent,
+                    gNowMs);
+    gRetainedSess = nullptr;
+    gRetainedGen = 0;
 }

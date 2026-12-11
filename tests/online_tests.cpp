@@ -13,11 +13,13 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <chrono>
 #include <utility>
 #include <vector>
 #ifndef _WIN32
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 // ---- inert doubles for engine.cpp's cross-module dependencies,
@@ -2131,6 +2133,894 @@ int main(int, char**) {
         Restart();
         CheckTrue("1b: local play restored after teardown",
                   moveLog.empty());
+    }
+
+
+    // ================= Batch 1C: reconnect + recovery =================
+    {
+        // ---- helpers: raw peer over a real socket against the
+        // manager (host or joiner side), driven on a synthetic
+        // monotonic clock. Loopback only: real-network gates are
+        // owner tests, not established here.
+        static uint64_t tNow = 1000000;
+        auto tick = [&](uint64_t ms) {
+            tNow += ms;
+#ifndef _WIN32
+            g_testElapsedMs = int(tNow & 0x7fffffff);
+#endif
+        };
+        auto b64dec = [](const std::string& s, uint8_t out[32]) {
+            auto val = [](char ch) -> int {
+                if (ch >= 'A' && ch <= 'Z') return ch - 'A';
+                if (ch >= 'a' && ch <= 'z') return ch - 'a' + 26;
+                if (ch >= '0' && ch <= '9') return ch - '0' + 52;
+                if (ch == '-') return 62;
+                if (ch == '_') return 63;
+                return -1;
+            };
+            uint32_t acc = 0; int bits = 0, n = 0;
+            for (char ch : s) {
+                int v = val(ch); if (v < 0) return false;
+                acc = (acc << 6) | uint32_t(v); bits += 6;
+                if (bits >= 8) { bits -= 8; if (n < 32) out[n++] = uint8_t(acc >> bits); }
+            }
+            return n == 32;
+        };
+        auto b64enc = [](const uint8_t* d, size_t len) {
+            static const char* T =
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            std::string out;
+            for (size_t i = 0; i < len; i += 3) {
+                uint32_t v = uint32_t(d[i]) << 16;
+                int rem = int(len - i);
+                if (rem > 1) v |= uint32_t(d[i + 1]) << 8;
+                if (rem > 2) v |= d[i + 2];
+                out += T[(v >> 18) & 63]; out += T[(v >> 12) & 63];
+                if (rem > 1) out += T[(v >> 6) & 63];
+                if (rem > 2) out += T[v & 63];
+            }
+            return out;
+        };
+        struct RawPeer {
+            OnlineSock sock = OnlineInvalidSock();
+            OnlineSession* sess = nullptr;
+            OnlineChannel* chan = nullptr;
+            std::vector<OnlineEvent> ev;
+            void PumpRaw(uint64_t now) {
+                if (!chan) return;
+                chan->Pump(now, 0);
+                auto e = sess->DrainEvents();
+                ev.insert(ev.end(), e.begin(), e.end());
+            }
+            bool Has(OnlineEventKind k) const { return HasKind(ev, k); }
+            const OnlineEvent* Find(OnlineEventKind k) const { return FindKind(ev, k); }
+            void Clear() { ev.clear(); }
+            void Drop() {
+                if (sock != OnlineInvalidSock()) OnlineCloseSock(sock);
+                sock = OnlineInvalidSock();
+                delete chan; chan = nullptr;
+                delete sess; sess = nullptr;
+            }
+        };
+        auto drive = [&](RawPeer* raw, int rounds = 60) {
+            for (int i = 0; i < rounds; i++) {
+                OnlinePoll(tNow);
+                if (raw) raw->PumpRaw(tNow);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            OnlinePoll(tNow);
+            if (raw) raw->PumpRaw(tNow);
+        };
+        auto computeId = [](const std::vector<uint8_t>& moves,
+                            uint8_t id[32], uint8_t hist[32]) {
+            GameState s = InitialState();
+            std::vector<std::string> h{PositionKey(s)};
+            for (size_t i = 0; i + 3 <= moves.size(); i += 3) {
+                OnlineTryMove(s, moves[i], moves[i + 1], moves[i + 2]);
+                h.push_back(PositionKey(s));
+            }
+            OnlineStateId(s, int(moves.size() / 3), h, id);
+            OnlineHistoryDigest(h, hist);
+        };
+
+        // ---------- manager as HOST, raw joiner ----------
+        auto hostSetup = [&](int colour, RawPeer& raw, uint8_t secret[32]) {
+            OnlineShutdown();
+            Restart();
+            tick(1000);
+            static int hostPort = 21000 + int(getpid() % 15000);
+            bool ok = OnlineHostBegin(colour, 1, hostPort++, false, "");
+            CheckTrue("1c: host begins", ok);
+            std::string code = gOnline.connectCode;
+            b64dec(code.substr(code.rfind('#') + 1), secret);
+            raw.sock = OnlineConnect("127.0.0.1", uint16_t(gOnline.port), 3000);
+            uint8_t zeroSid[16] = {};
+            raw.sess = new OnlineSession(false, secret, zeroSid, TestRng, "Raw");
+            raw.chan = new OnlineChannel{raw.sock, raw.sess};
+            raw.sess->BeginJoin();
+            drive(&raw);
+            CheckTrue("1c: raw joiner authenticated, PeerWaiting",
+                      gOnline.phase == OnlinePhase::PeerWaiting);
+            OnlineHostStartGame();
+            drive(&raw);
+            const OnlineEvent* st = raw.Find(OnlineEventKind::StartReceived);
+            CheckTrue("1c: raw got START", st != nullptr);
+            if (st) raw.sess->SendStartAck(0, st->positionId);
+            drive(&raw);
+            CheckTrue("1c: host live after START_ACK",
+                      gOnline.sessionLive &&
+                      gOnline.peerState == OnlinePeerState::Live);
+            raw.Clear();
+        };
+        auto rawRejoin = [&](RawPeer& raw, const uint8_t secret[32],
+                             uint32_t lastPly) {
+            raw.Drop();
+            raw.sock = OnlineConnect("127.0.0.1", uint16_t(gOnline.port), 3000);
+            uint8_t zeroSid[16] = {};
+            raw.sess = new OnlineSession(false, secret, zeroSid, TestRng, "Raw");
+            raw.sess->SetLastKnownPly(lastPly);
+            raw.chan = new OnlineChannel{raw.sock, raw.sess};
+            raw.sess->BeginJoin();
+            drive(&raw);
+        };
+
+        // Host White: move, drop, host resigns while gone,
+        // reconnect lands on terminal SYNC code 3.
+        {
+            RawPeer raw; uint8_t secret[32];
+            hostSetup(0, raw, secret);
+            CheckTrue("1c: host move e2e4", OnlineLocalMove(52, 36, 0));
+            drive(&raw);
+            CheckTrue("1c: raw saw commit", raw.Has(OnlineEventKind::MoveCommitted));
+            // generation isolation: stale event discarded whole
+            OnlineStatus stBefore = gOnline.status;
+            OnlineTestInjectStaleEvent();
+            CheckTrue("1c: stale-generation event discarded",
+                      gOnline.phase == OnlinePhase::InGame &&
+                      gOnline.status == stBefore && moveLog.size() == 1);
+            raw.Drop();
+            tick(100);
+            drive(nullptr);
+            CheckTrue("1c: host PeerGone after drop",
+                      gOnline.phase == OnlinePhase::PeerGone && gOnline.peerGone);
+            float wcBefore = state.wc;
+            tick(5000);
+            drive(nullptr);
+            CheckTrue("1c: host clock frozen while gone", state.wc == wcBefore);
+            // draw refused while gone, nothing recorded
+            CheckTrue("1c: host draw refused while gone",
+                      !OnlineLocalDrawOffer() && !drawOfferPending);
+            // host resignation while gone: authoritative, own colour
+            anim.active = false;  // move animation settled
+            Resign(); Resign();
+            CheckTrue("1c: host resign while gone recorded (White)",
+                      gameOver && gameResult == "0-1" &&
+                      gameEnd.kind == GameEndKind::Resignation &&
+                      gameEnd.side == Side::White);
+            rawRejoin(raw, secret, 1);
+            CheckTrue("1c: host syncing, not Connected, before ACK",
+                      gOnline.status == OnlineStatus::Syncing &&
+                      gOnline.peerGone && !gOnline.sessionLive &&
+                      !OnlineHumanTurn());
+            const OnlineEvent* sy = raw.Find(OnlineEventKind::SyncReceived);
+            CheckTrue("1c: terminal SYNC code 3 (White resigned)",
+                      sy && sy->syncTerminal == 3);
+            if (sy) {
+                uint8_t id[32], hist[32];
+                computeId(sy->syncMoves, id, hist);
+                raw.sess->SendSyncAck(sy->ply, sy->positionId, hist);
+            }
+            drive(&raw);
+            CheckTrue("1c: host live after SYNC_ACK",
+                      gOnline.sessionLive && !gOnline.peerGone &&
+                      gOnline.phase == OnlinePhase::InGame);
+            raw.Drop();
+            OnlineShutdown();
+        }
+
+        // Host Black, host offered draw, drop, reconnect:
+        // role byte 1, seeded session accepts the accept.
+        {
+            RawPeer raw; uint8_t secret[32];
+            hostSetup(1, raw, secret);  // host Black, raw White
+            raw.sess->SendPropose(52, 36, 0, 0,
+                [&]{ static uint8_t id[32]; std::vector<uint8_t> m;
+                     uint8_t h[32]; computeId(m, id, h); return id; }());
+            drive(&raw);
+            CheckTrue("1c: proposal committed by host", moveLog.size() == 1);
+            anim.active = false;
+            OfferDraw();
+            CheckTrue("1c: host (Black) draw offer sent", drawOfferPending);
+            drive(&raw);
+            CheckTrue("1c: raw saw draw offer", raw.Has(OnlineEventKind::DrawOffered));
+            raw.Drop(); tick(100); drive(nullptr);
+            rawRejoin(raw, secret, 1);
+            const OnlineEvent* sy = raw.Find(OnlineEventKind::SyncReceived);
+            CheckTrue("1c: SYNC draw byte is role 1 (host offered)",
+                      sy && sy->syncDrawOffer == 1);
+            if (sy) {
+                uint8_t id[32], hist[32];
+                computeId(sy->syncMoves, id, hist);
+                raw.sess->SendSyncAck(sy->ply, sy->positionId, hist);
+            }
+            drive(&raw);
+            CheckTrue("1c: joiner accept after SYNC sends (seeded)",
+                      raw.sess->SendDrawAccept());
+            drive(&raw);
+            CheckTrue("1c: host recorded agreed draw",
+                      gameOver && gameResult == "1/2-1/2");
+            raw.Drop();
+            OnlineShutdown();
+        }
+
+        // Host Black, JOINER offered, drop, reconnect: role
+        // byte 2; host decline validates against seeded offer.
+        {
+            RawPeer raw; uint8_t secret[32];
+            hostSetup(1, raw, secret);
+            CheckTrue("1c: raw draw offer sends", raw.sess->SendDrawOffer());
+            drive(&raw);
+            CheckTrue("1c: host sees offer by White",
+                      drawOfferPending && drawOfferByWhite);
+            raw.Drop(); tick(100); drive(nullptr);
+            rawRejoin(raw, secret, 0);
+            const OnlineEvent* sy = raw.Find(OnlineEventKind::SyncReceived);
+            CheckTrue("1c: SYNC draw byte is role 2 (joiner offered)",
+                      sy && sy->syncDrawOffer == 2);
+            if (sy) {
+                uint8_t id[32], hist[32];
+                computeId(sy->syncMoves, id, hist);
+                raw.sess->SendSyncAck(sy->ply, sy->positionId, hist);
+            }
+            drive(&raw);
+            CheckTrue("1c: host decline after SYNC sends (seeded)",
+                      OnlineLocalDrawAnswer(false));
+            drive(&raw);
+            CheckTrue("1c: raw saw decline", raw.Has(OnlineEventKind::DrawDeclined));
+            raw.Drop();
+            OnlineShutdown();
+        }
+
+        // Double reconnect race + SYNC timeout + half-open.
+        {
+            RawPeer raw, raw2; uint8_t secret[32];
+            hostSetup(0, raw, secret);
+            OnlineLocalMove(52, 36, 0);
+            drive(&raw);
+            raw.Drop(); tick(100); drive(nullptr);
+            rawRejoin(raw, secret, 1);  // candidate 1 syncing
+            CheckTrue("1c: candidate 1 syncing",
+                      gOnline.peerState == OnlinePeerState::Syncing);
+            // candidate 2 authenticates during the SYNC cycle
+            raw2.sock = OnlineConnect("127.0.0.1", uint16_t(gOnline.port), 3000);
+            uint8_t zeroSid[16] = {};
+            raw2.sess = new OnlineSession(false, secret, zeroSid, TestRng, "Raw2");
+            raw2.sess->SetLastKnownPly(1);
+            raw2.chan = new OnlineChannel{raw2.sock, raw2.sess};
+            raw2.sess->BeginJoin();
+            for (int i = 0; i < 60; i++) {
+                OnlinePoll(tNow); raw.PumpRaw(tNow); raw2.PumpRaw(tNow);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CheckTrue("1c: second candidate rejected, first still syncing",
+                      raw2.Has(OnlineEventKind::Closed) &&
+                      gOnline.peerState == OnlinePeerState::Syncing);
+            raw2.Drop();
+            // SYNC_ACK never arrives: deadline poisons generation
+            tick(11000);
+            drive(&raw);
+            CheckTrue("1c: SYNC timeout returns host to PeerGone",
+                      gOnline.phase == OnlinePhase::PeerGone &&
+                      gOnline.peerState == OnlinePeerState::Gone &&
+                      !gOnline.sessionLive);
+            raw.Drop();
+            // fresh reconnect after timeout works
+            rawRejoin(raw, secret, 1);
+            const OnlineEvent* sy = raw.Find(OnlineEventKind::SyncReceived);
+            if (sy) {
+                uint8_t id[32], hist[32];
+                computeId(sy->syncMoves, id, hist);
+                raw.sess->SendSyncAck(sy->ply, sy->positionId, hist);
+            }
+            drive(&raw);
+            CheckTrue("1c: reconnect after SYNC timeout goes live",
+                      gOnline.sessionLive);
+            // half-open: raw goes silent (never pumps, PINGs
+            // unanswered); a reconnect candidate replaces it
+            // only after the stale threshold.
+            tick(3000); drive(&raw);          // ping/pong round trip
+            tick(9000); drive(nullptr);       // raw silent 9s
+            CheckTrue("1c: peer still live before stale threshold",
+                      gOnline.sessionLive);
+            tick(3000);                        // now >10s silent
+            raw2.sock = OnlineConnect("127.0.0.1", uint16_t(gOnline.port), 3000);
+            raw2.sess = new OnlineSession(false, secret, zeroSid, TestRng, "Raw2");
+            raw2.sess->SetLastKnownPly(1);
+            raw2.chan = new OnlineChannel{raw2.sock, raw2.sess};
+            raw2.sess->BeginJoin();
+            for (int i = 0; i < 60; i++) {
+                OnlinePoll(tNow); raw2.PumpRaw(tNow);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CheckTrue("1c: stale half-open peer replaced by reconnect",
+                      gOnline.peerState == OnlinePeerState::Syncing &&
+                      raw2.Has(OnlineEventKind::SyncReceived));
+            const OnlineEvent* sy2 = raw2.Find(OnlineEventKind::SyncReceived);
+            if (sy2) {
+                uint8_t id[32], hist[32];
+                computeId(sy2->syncMoves, id, hist);
+                raw2.sess->SendSyncAck(sy2->ply, sy2->positionId, hist);
+            }
+            drive(&raw2);
+            CheckTrue("1c: replacement generation goes live",
+                      gOnline.sessionLive);
+            // missed PONGs alone declare the peer gone
+            tick(12000);
+            drive(nullptr);
+            CheckTrue("1c-hb: missed PONGs declare PeerGone",
+                      gOnline.phase == OnlinePhase::PeerGone &&
+                      !gOnline.sessionLive);
+            raw.Drop(); raw2.Drop();
+            OnlineShutdown();
+        }
+
+        // Fresh joiner mid-game + second joiner while live.
+        {
+            RawPeer raw, raw2; uint8_t secret[32];
+            hostSetup(0, raw, secret);
+            raw2.sock = OnlineConnect("127.0.0.1", uint16_t(gOnline.port), 3000);
+            uint8_t zeroSid[16] = {};
+            raw2.sess = new OnlineSession(false, secret, zeroSid, TestRng, "Raw2");
+            raw2.chan = new OnlineChannel{raw2.sock, raw2.sess};
+            raw2.sess->BeginJoin();  // fresh (lastPly = FFFFFFFF)
+            for (int i = 0; i < 60; i++) {
+                OnlinePoll(tNow); raw.PumpRaw(tNow); raw2.PumpRaw(tNow);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CheckTrue("1c: second/fresh joiner rejected while live",
+                      raw2.Has(OnlineEventKind::Closed) && gOnline.sessionLive);
+            raw.Drop(); raw2.Drop();
+            OnlineShutdown();
+        }
+
+        // ---------- manager as JOINER, raw host ----------
+        struct RawHost {
+            OnlineSock listener = OnlineInvalidSock();
+            uint16_t port = 0;
+            RawPeer peer;
+            uint8_t secret[32];
+            uint8_t sid[16];
+            bool Listen(int p, const uint8_t* sec) {
+                memcpy(secret, sec, 32);
+                for (int i = 0; i < 16; i++) sid[i] = uint8_t(sec[i] ^ 0x5A);
+                listener = OnlineListen(uint16_t(p), &port);
+                return listener != OnlineInvalidSock();
+            }
+            void Accept() {
+                peer.sock = OnlineAccept(listener, 3000);
+                peer.sess = new OnlineSession(true, secret, sid, TestRng, "Host");
+                peer.chan = new OnlineChannel{peer.sock, peer.sess};
+                peer.sess->BeginHost();
+            }
+            void CloseAll() {
+                peer.Drop();
+                if (listener != OnlineInvalidSock()) OnlineCloseSock(listener);
+                listener = OnlineInvalidSock();
+            }
+        };
+        int joinPort = 37000 + int(getpid() % 15000);
+        auto joinerSetup = [&](RawHost& rh, bool hostWhite) {
+            OnlineShutdown();
+            Restart();
+            tick(1000);
+            uint8_t sec[32];
+            for (int i = 0; i < 32; i++) sec[i] = uint8_t(0x40 + i);
+            CheckTrue("1c: raw host listens", rh.Listen(joinPort++, sec));
+            std::string code = "127.0.0.1:" + std::to_string(rh.port) +
+                               "#" + b64enc(sec, 32);
+            CheckTrue("1c: joiner begins", OnlineJoinBegin(code, "Youssef"));
+            rh.Accept();
+            drive(&rh.peer);
+            uint8_t id0[32], h0[32];
+            std::vector<uint8_t> none;
+            computeId(none, id0, h0);
+            rh.peer.sess->SetAuthoritativeState(0, id0);
+            rh.peer.sess->SendStart(hostWhite, 1, id0, 600000, 600000);
+            drive(&rh.peer);
+            CheckTrue("1c: joiner in game", gOnline.phase == OnlinePhase::InGame);
+            rh.peer.Clear();
+        };
+
+        // Proposal pending across drop; refused actions while
+        // gone; failed SYNC keeps proposal; good SYNC clears it.
+        {
+            RawHost rh;
+            joinerSetup(rh, true);  // joiner Black
+            uint8_t id1[32], h1[32];
+            std::vector<uint8_t> m1 = {52, 36, 0};
+            computeId(m1, id1, h1);
+            rh.peer.sess->SetAuthoritativeState(1, id1);
+            rh.peer.sess->SendCommit(52, 36, 0, 1, id1, 599000, 600000);
+            drive(&rh.peer);
+            CheckTrue("1c: joiner applied commit", moveLog.size() == 1);
+            CheckTrue("1c: joiner proposes e7e5", OnlineLocalMove(12, 28, 0));
+            CheckTrue("1c: proposal pending", gOnline.proposalPending);
+            rh.peer.Drop();
+            tick(100); drive(nullptr);
+            CheckTrue("1c: joiner PeerGone", gOnline.phase == OnlinePhase::PeerGone);
+            // D7: resign/draw refused, nothing recorded
+            anim.active = false;
+            Resign(); Resign();
+            CheckTrue("1c: joiner resign refused while gone",
+                      !gameOver && gameStatus.code == GS_ONLINE_RECONNECT_FIRST);
+            OfferDraw();
+            CheckTrue("1c: joiner draw refused while gone",
+                      !drawOfferPending &&
+                      gameStatus.code == GS_ONLINE_RECONNECT_FIRST);
+            // no premature mutation while gone
+            OnlineLocalMove(12, 28, 0);
+            CheckTrue("1c: move refused while gone", moveLog.size() == 1);
+            // reconnect (double press guarded), raw host returns
+            OnlineReconnect();
+            CheckTrue("1c: reconnect attempt in progress", gOnline.reconnecting);
+            OnlineReconnect();
+            CheckTrue("1c: duplicate reconnect refused", gOnline.reconnecting);
+            rh.Accept();
+            rh.peer.sess->SetAuthoritativeState(1, id1);
+            drive(&rh.peer);
+            CheckTrue("1c: joiner syncing after auth",
+                      gOnline.status == OnlineStatus::Syncing &&
+                      gOnline.proposalPending);
+            // failed SYNC (wrong identity): proposal survives
+            uint8_t badId[32] = {};
+            rh.peer.sess->SetExpectedSyncAck(1, badId, h1);
+            rh.peer.sess->SendSync(m1, 599000, 600000, false, 0, 0, 1, badId);
+            drive(&rh.peer);
+            CheckTrue("1c: bad SYNC fails closed, proposal kept",
+                      gOnline.desynced && gOnline.proposalPending &&
+                      gOnline.phase == OnlinePhase::PeerGone);
+            rh.peer.Drop(); tick(100); drive(nullptr);
+            // reconnect again: desync latch must not eat the
+            // new generation's events
+            OnlineReconnect();
+            rh.Accept();
+            rh.peer.sess->SetAuthoritativeState(1, id1);
+            drive(&rh.peer);
+            rh.peer.sess->SetExpectedSyncAck(1, id1, h1);
+            rh.peer.sess->SendSync(m1, 599000, 600000, false, 0, 0, 1, id1);
+            drive(&rh.peer);
+            CheckTrue("1c: SYNC rebuild clears proposal + desync",
+                      !gOnline.proposalPending && !gOnline.desynced &&
+                      gOnline.phase == OnlinePhase::InGame);
+            CheckTrue("1c: host got SYNC_ACK",
+                      rh.peer.Has(OnlineEventKind::SyncAcked));
+            CheckTrue("1c: joiner can move after recovery",
+                      OnlineLocalMove(12, 28, 0) && gOnline.proposalPending);
+            rh.CloseAll();
+            OnlineShutdown();
+        }
+
+        // Terminal SYNC reconstruction matrix (joiner side).
+        auto terminalCase = [&](const char* name, uint8_t term,
+                                std::vector<uint8_t> moves,
+                                uint32_t wc, uint32_t bc,
+                                bool wantOver, const char* wantResult,
+                                bool wantAck, bool hostWhite = true) {
+            RawHost rh;
+            joinerSetup(rh, hostWhite);
+            rh.peer.Drop(); tick(100); drive(nullptr);
+            OnlineReconnect();
+            rh.Accept();
+            uint8_t id[32], hist[32];
+            computeId(moves, id, hist);
+            rh.peer.sess->SetAuthoritativeState(
+                uint32_t(moves.size() / 3), id);
+            drive(&rh.peer);
+            bool wt = (moves.size() / 3) % 2 == 0;
+            rh.peer.sess->SetExpectedSyncAck(
+                uint32_t(moves.size() / 3), id, hist);
+            rh.peer.sess->SendSync(moves, wc, bc, wt, 0, term,
+                                   uint32_t(moves.size() / 3), id);
+            drive(&rh.peer);
+            bool acked = rh.peer.Has(OnlineEventKind::SyncAcked);
+            CheckTrue(name, gameOver == wantOver &&
+                      (!wantOver || gameResult == wantResult) &&
+                      acked == wantAck);
+            rh.CloseAll();
+            OnlineShutdown();
+        };
+        std::vector<uint8_t> e4 = {52, 36, 0};
+        std::vector<uint8_t> mate = {53, 45, 0, 12, 28, 0,
+                                     54, 38, 0, 3, 39, 0};  // fool's mate
+        terminalCase("1c-term: code1 mate replay ends game",
+                     1, mate, 599000, 599000, true, "0-1", true);
+        terminalCase("1c-term: code1 live replay fails closed, no ACK",
+                     1, e4, 599000, 600000, false, "", false);
+        terminalCase("1c-term: code2 draw agreement",
+                     2, e4, 599000, 600000, true, "1/2-1/2", true);
+        terminalCase("1c-term: code3 White resigned",
+                     3, e4, 599000, 600000, true, "0-1", true);
+        terminalCase("1c-term: code4 Black resigned",
+                     4, e4, 599000, 600000, true, "1-0", true);
+        terminalCase("1c-term: code7 flag, White expired",
+                     7, e4, 0, 600000, true, "0-1", true);
+        terminalCase("1c-term: code7 flag, Black expired",
+                     7, e4, 599000, 0, true, "1-0", true);
+        terminalCase("1c-term: code7 both zero ambiguous, no ACK",
+                     7, e4, 0, 0, false, "", false);
+        terminalCase("1c-term: code7 both positive ambiguous, no ACK",
+                     7, e4, 599000, 600000, false, "", false);
+        // 1C fix round: code 7 must not overwrite a
+        // board-derived result - mate replay + unambiguous
+        // flag snapshot fails closed, no ACK.
+        terminalCase("1c-fix: code7 over mate replay fails closed, no ACK",
+                     7, mate, 0, 599000, true, "0-1", false);
+        terminalCase("1c-term: host Black, code3 White resigned",
+                     3, e4, 599000, 600000, true, "0-1", true, false);
+        terminalCase("1c-term: host Black, code4 Black resigned",
+                     4, e4, 599000, 600000, true, "1-0", true, false);
+        terminalCase("1c-term: host Black, code2 draw agreement",
+                     2, e4, 599000, 600000, true, "1/2-1/2", true, false);
+        {
+            // legacy code 6: honest status, no ACK
+            RawHost rh;
+            joinerSetup(rh, true);
+            rh.peer.Drop(); tick(100); drive(nullptr);
+            OnlineReconnect();
+            rh.Accept();
+            uint8_t id[32], hist[32];
+            computeId(e4, id, hist);
+            rh.peer.sess->SetAuthoritativeState(1, id);
+            drive(&rh.peer);
+            rh.peer.sess->SetExpectedSyncAck(1, id, hist);
+            rh.peer.sess->SendSync(e4, 599000, 600000, false, 0, 6, 1, id);
+            drive(&rh.peer);
+            CheckTrue("1c-term: legacy code6 fails closed, no ACK, honest status",
+                      !rh.peer.Has(OnlineEventKind::SyncAcked) &&
+                      gOnline.status == OnlineStatus::LegacySession &&
+                      gOnline.phase == OnlinePhase::PeerGone);
+            rh.CloseAll();
+            OnlineShutdown();
+        }
+
+        // Stale secret reconnect: auth failure, no hang.
+        {
+            RawHost rh;
+            joinerSetup(rh, true);
+            rh.peer.Drop(); tick(100); drive(nullptr);
+            // host restarted with a different secret, same port
+            uint8_t sec2[32];
+            for (int i = 0; i < 32; i++) sec2[i] = uint8_t(0x90 + i);
+            memcpy(rh.secret, sec2, 32);
+            for (int i = 0; i < 16; i++) rh.sid[i] = uint8_t(sec2[i] ^ 0x5A);
+            OnlineReconnect();
+            rh.Accept();
+            drive(&rh.peer);
+            CheckTrue("1c: stale-secret reconnect -> AuthFailed PeerGone",
+                      gOnline.phase == OnlinePhase::PeerGone &&
+                      gOnline.status == OnlineStatus::AuthFailed &&
+                      !gOnline.reconnecting);
+            rh.CloseAll();
+            OnlineShutdown();
+        }
+
+        // Joiner deadlines: silent host (handshake) and
+        // authenticated-but-no-SYNC both return to PeerGone.
+        {
+            RawHost rh;
+            joinerSetup(rh, true);
+            rh.peer.Drop(); tick(100); drive(nullptr);
+            OnlineReconnect();
+            // accept the socket but never speak HELLO
+            OnlineSock silent = OnlineAccept(rh.listener, 3000);
+            tick(11000);
+            drive(nullptr);
+            CheckTrue("1c: handshake timeout -> PeerGone ConnectFailed",
+                      gOnline.phase == OnlinePhase::PeerGone &&
+                      gOnline.status == OnlineStatus::ConnectFailed &&
+                      !gOnline.reconnecting);
+            OnlineCloseSock(silent);
+            // reconnect, authenticate, but host never sends SYNC
+            OnlineReconnect();
+            rh.Accept();
+            uint8_t id0[32], h0[32];
+            std::vector<uint8_t> none;
+            computeId(none, id0, h0);
+            rh.peer.sess->SetAuthoritativeState(0, id0);
+            drive(&rh.peer);
+            CheckTrue("1c: joiner syncing before SYNC timeout",
+                      gOnline.status == OnlineStatus::Syncing);
+            tick(11000);
+            drive(nullptr);
+            CheckTrue("1c: SYNC timeout -> PeerGone, reconnectable",
+                      gOnline.phase == OnlinePhase::PeerGone &&
+                      !gOnline.reconnecting);
+            rh.CloseAll();
+            OnlineShutdown();
+        }
+
+
+        // Draw-offer status side (1C fix round): payload.side
+        // is the RESPONDER ("Black/White: D accepts"), for
+        // both offerers x both host colours, via SYNC.
+        {
+            auto drawCase = [&](const char* name, bool hostWhite,
+                                uint8_t roleByte, bool wantByWhite,
+                                Side wantResponder) {
+                RawHost rh;
+                joinerSetup(rh, hostWhite);
+                rh.peer.Drop(); tick(100); drive(nullptr);
+                OnlineReconnect();
+                rh.Accept();
+                std::vector<uint8_t> none;
+                uint8_t id[32], hist[32];
+                computeId(none, id, hist);
+                rh.peer.sess->SetAuthoritativeState(0, id);
+                drive(&rh.peer);
+                rh.peer.sess->SetExpectedSyncAck(0, id, hist);
+                rh.peer.sess->SendSync(none, 600000, 600000, true,
+                                       roleByte, 0, 0, id);
+                drive(&rh.peer);
+                CheckTrue(name,
+                          drawOfferPending &&
+                          drawOfferByWhite == wantByWhite &&
+                          gameStatus.code == GS_DRAW_OFFER_OPEN &&
+                          gameStatus.payload.side == wantResponder &&
+                          rh.peer.Has(OnlineEventKind::SyncAcked));
+                rh.CloseAll();
+                OnlineShutdown();
+            };
+            // host White: role1 host offered (White) -> Black responds
+            drawCase("1c-fix-draw: hostW host offered, Black responds",
+                     true, 1, true, Side::Black);
+            // host White: role2 joiner offered (Black) -> White responds
+            drawCase("1c-fix-draw: hostW joiner offered, White responds",
+                     true, 2, false, Side::White);
+            // host Black: role1 host offered (Black) -> White responds
+            drawCase("1c-fix-draw: hostB host offered, White responds",
+                     false, 1, false, Side::White);
+            // host Black: role2 joiner offered (White) -> Black responds
+            drawCase("1c-fix-draw: hostB joiner offered, Black responds",
+                     false, 2, true, Side::Black);
+        }
+
+        // PONG race (1C fix round, real socket): a PONG that
+        // is already in the host's receive buffer before the
+        // stale threshold must be read before the stale
+        // decision on the first poll after it.
+        {
+            RawPeer raw; uint8_t secret[32];
+            hostSetup(0, raw, secret);
+            tick(3000); drive(&raw);   // ping/pong round trip
+            CheckTrue("1c-fix-pong: live after round trip",
+                      gOnline.sessionLive);
+            tick(9000); drive(nullptr);  // host pings; raw silent
+            // raw answers now: PONG enters host receive buffer
+            // at ~9s, before the 10s threshold - but the host
+            // does not poll again until after it.
+            raw.PumpRaw(tNow);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            raw.PumpRaw(tNow);  // flush the queued PONG
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            tick(2000);  // first poll is now past the threshold
+            OnlinePoll(tNow);
+            CheckTrue("1c-fix-pong: buffered PONG read before stale decision",
+                      gOnline.sessionLive &&
+                      gOnline.phase == OnlinePhase::InGame &&
+                      gOnline.peerState == OnlinePeerState::Live);
+            raw.Drop();
+            OnlineShutdown();
+        }
+
+        // Retained generation tuple (1C fix round): capture
+        // the live connection's tuple, replace the peer via
+        // reconnect, deliver the old tuple - discarded whole.
+        {
+            RawPeer raw; uint8_t secret[32];
+            hostSetup(0, raw, secret);
+            OnlineLocalMove(52, 36, 0);
+            drive(&raw);
+            OnlineTestRetainPeerEvent();
+            raw.Drop(); tick(100); drive(nullptr);
+            rawRejoin(raw, secret, 1);
+            const OnlineEvent* sy = raw.Find(OnlineEventKind::SyncReceived);
+            if (sy) {
+                uint8_t id[32], hist[32];
+                computeId(sy->syncMoves, id, hist);
+                raw.sess->SendSyncAck(sy->ply, sy->positionId, hist);
+            }
+            drive(&raw);
+            CheckTrue("1c-fix-gen: replacement generation live",
+                      gOnline.sessionLive &&
+                      gOnline.phase == OnlinePhase::InGame);
+            OnlineStatus stBefore = gOnline.status;
+            OnlineTestDeliverRetainedPeerEvent();
+            CheckTrue("1c-fix-gen: retained old tuple discarded whole",
+                      gOnline.sessionLive &&
+                      gOnline.phase == OnlinePhase::InGame &&
+                      gOnline.status == stBefore &&
+                      moveLog.size() == 1);
+            raw.Drop();
+            OnlineShutdown();
+        }
+
+        // START_ACK window (1C fix round): host clock/status
+        // frozen until the joiner acknowledges START; only
+        // then Connected + live. Separate from reconnect SYNC.
+        {
+            RawPeer raw; uint8_t secret[32];
+            OnlineShutdown(); Restart(); tick(1000);
+            static int startPort = 26000 + int(getpid() % 15000);
+            CheckTrue("1c-fix-start: host begins",
+                      OnlineHostBegin(0, 1, startPort++, false, ""));
+            std::string code = gOnline.connectCode;
+            b64dec(code.substr(code.rfind('#') + 1), secret);
+            raw.sock = OnlineConnect("127.0.0.1",
+                                     uint16_t(gOnline.port), 3000);
+            uint8_t zeroSid[16] = {};
+            raw.sess = new OnlineSession(false, secret, zeroSid,
+                                         TestRng, "Raw");
+            raw.chan = new OnlineChannel{raw.sock, raw.sess};
+            raw.sess->BeginJoin();
+            drive(&raw);
+            OnlineHostStartGame();
+            drive(&raw);  // START delivered; no ACK yet
+            CheckTrue("1c-fix-start: frozen Syncing before START_ACK",
+                      gOnline.peerGone && !gOnline.sessionLive &&
+                      gOnline.status == OnlineStatus::Syncing &&
+                      gOnline.peerState == OnlinePeerState::Syncing &&
+                      !OnlineHumanTurn());
+            const OnlineEvent* st = raw.Find(OnlineEventKind::StartReceived);
+            if (st) raw.sess->SendStartAck(0, st->positionId);
+            drive(&raw);
+            CheckTrue("1c-fix-start: Connected + live after START_ACK",
+                      !gOnline.peerGone && gOnline.sessionLive &&
+                      gOnline.status == OnlineStatus::Connected &&
+                      gOnline.peerState == OnlinePeerState::Live);
+            raw.Drop();
+            OnlineShutdown();
+        }
+
+        // ---------- protocol-level 1C ----------
+        {
+            uint8_t secret[32];
+            for (int i = 0; i < 32; i++) secret[i] = uint8_t(0xA0 + i);
+            // D3 ordering over real channels: SYNC_ACK and an
+            // immediate MOVE_PROPOSE share one ordered FIFO;
+            // the host must process ACK before proposal.
+            uint16_t port = 0;
+            OnlineSock listener = OnlineListen(0, &port);
+            OnlineSock cs = OnlineConnect("127.0.0.1", port, 3000);
+            OnlineSock hs = OnlineAccept(listener, 3000);
+            uint8_t sid[16];
+            for (int i = 0; i < 16; i++) sid[i] = uint8_t(secret[i] ^ 0x5A);
+            OnlineSession hostS(true, secret, sid, TestRng, "Host");
+            OnlineSession joinS(false, secret, sid, TestRng, "Raw");
+            OnlineChannel hChan{hs, &hostS}, jChan{cs, &joinS};
+            std::vector<uint8_t> m1 = {52, 36, 0};
+            uint8_t id1[32], h1[32];
+            computeId(m1, id1, h1);
+            hostS.SetAuthoritativeState(1, id1);
+            joinS.SetLastKnownPly(1);
+            hostS.BeginHost();
+            joinS.BeginJoin();
+            uint64_t now = tNow;
+            for (int i = 0; i < 60; i++) {
+                hChan.Pump(now, 0); jChan.Pump(now, 0);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            hostS.DrainEvents(); joinS.DrainEvents();
+            hostS.SetExpectedSyncAck(1, id1, h1);
+            hostS.SendSync(m1, 599000, 600000, false, 0, 0, 1, id1);
+            for (int i = 0; i < 60; i++) {
+                hChan.Pump(now, 0); jChan.Pump(now, 0);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            joinS.DrainEvents();
+            CheckTrue("1c-d3: ACK queued", joinS.SendSyncAck(1, id1, h1));
+            joinS.SendPropose(12, 28, 0, 1, id1);  // immediately after
+            for (int i = 0; i < 60; i++) {
+                jChan.Pump(now, 0); hChan.Pump(now, 0);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            auto hev = hostS.DrainEvents();
+            int ackAt = -1, propAt = -1;
+            for (int i = 0; i < (int)hev.size(); i++) {
+                if (hev[i].kind == OnlineEventKind::SyncAcked) ackAt = i;
+                if (hev[i].kind == OnlineEventKind::ProposeReceived) propAt = i;
+            }
+            CheckTrue("1c-d3: host processes ACK before proposal (real FIFO)",
+                      ackAt >= 0 && propAt > ackAt);
+            OnlineCloseSock(cs); OnlineCloseSock(hs);
+            OnlineCloseSock(listener);
+        }
+        {
+            // Heartbeat: only a valid PONG stamps liveness.
+            uint8_t secret[32];
+            for (int i = 0; i < 32; i++) secret[i] = uint8_t(0xA0 + i);
+            Pair p(secret, "Youssef");
+            p.Handshake();
+            uint8_t id0[32], h0[32];
+            std::vector<uint8_t> none;
+            computeId(none, id0, h0);
+            p.host.SetAuthoritativeState(0, id0);
+            p.host.SendStart(true, 1, id0, 600000, 600000);
+            Pump(p.host, p.joiner, p.now);
+            p.joiner.DrainEvents();
+            p.joiner.SendStartAck(0, id0);
+            Pump(p.host, p.joiner, p.now);
+            p.host.DrainEvents(); p.joiner.DrainEvents();
+            // arbitrary inbound (draw offer) is not PONG evidence
+            p.joiner.SendDrawOffer();
+            std::vector<uint8_t> bytes = p.joiner.TakeOutbox();
+            p.host.Feed(bytes, 50000);
+            CheckTrue("1c-hb: arbitrary inbound does not stamp PONG",
+                      p.host.LastPongMs() == 0 &&
+                      p.host.LastInboundMs() == 50000);
+            p.host.DrainEvents();
+            p.host.SendPing(77);
+            bytes = p.host.TakeOutbox();
+            p.joiner.Feed(bytes, 51000);
+            bytes = p.joiner.TakeOutbox();
+            p.host.Feed(bytes, 51500);
+            CheckTrue("1c-hb: valid PONG stamps liveness",
+                      p.host.LastPongMs() == 51500);
+            CheckTrue("1c-hb: PongReceived event raised",
+                      HasKind(p.host.DrainEvents(),
+                              OnlineEventKind::PongReceived));
+            // reserved terminal code 5 is a violation
+            Pair q(secret, "Youssef");
+            q.joiner.SetLastKnownPly(1);
+            q.host.BeginHost(); q.joiner.BeginJoin();
+            Pump(q.host, q.joiner, q.now);
+            q.host.DrainEvents(); q.joiner.DrainEvents();
+            std::vector<uint8_t> m1 = {52, 36, 0};
+            uint8_t id1[32], h1[32];
+            computeId(m1, id1, h1);
+            q.host.SetExpectedSyncAck(1, id1, h1);
+            q.host.SendSync(m1, 599000, 600000, false, 0, 5, 1, id1);
+            Pump(q.host, q.joiner, q.now);
+            auto jev = q.joiner.DrainEvents();
+            CheckTrue("1c-term: reserved code5 rejected at protocol",
+                      HasKind(jev, OnlineEventKind::Violation) &&
+                      !HasKind(jev, OnlineEventKind::SyncReceived));
+        }
+        {
+            // Draw-seed protocol gates: seeded role validates
+            // accept/decline from the correct side only.
+            uint8_t secret[32];
+            for (int i = 0; i < 32; i++) secret[i] = uint8_t(0xA0 + i);
+            auto livePair = [&](Pair& p) {
+                p.Handshake();
+                uint8_t id0[32], h0[32];
+                std::vector<uint8_t> none;
+                computeId(none, id0, h0);
+                p.host.SetAuthoritativeState(0, id0);
+                p.host.SendStart(true, 1, id0, 600000, 600000);
+                Pump(p.host, p.joiner, p.now);
+                p.joiner.DrainEvents();
+                p.joiner.SendStartAck(0, id0);
+                Pump(p.host, p.joiner, p.now);
+                p.host.DrainEvents(); p.joiner.DrainEvents();
+            };
+            { Pair p(secret, "Youssef"); livePair(p);
+              p.host.SeedDrawOffer(2);  // joiner offered
+              CheckTrue("1c-draw: seeded host accept sends",
+                        p.host.SendDrawAccept()); }
+            { Pair p(secret, "Youssef"); livePair(p);
+              p.host.SeedDrawOffer(2);
+              CheckTrue("1c-draw: seeded host decline sends",
+                        p.host.SendDrawDecline()); }
+            { Pair p(secret, "Youssef"); livePair(p);
+              p.host.SeedDrawOffer(1);  // host's own offer
+              CheckTrue("1c-draw: host cannot accept own seeded offer",
+                        !p.host.SendDrawAccept()); }
+            { Pair p(secret, "Youssef"); livePair(p);
+              CheckTrue("1c-draw: unseeded host accept refused",
+                        !p.host.SendDrawAccept()); }
+        }
+        OnlineShutdown();
+        Restart();
     }
 
     printf("online: %d checks, %d failed\n", g_checks, g_failed);

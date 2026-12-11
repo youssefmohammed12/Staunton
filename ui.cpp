@@ -457,7 +457,9 @@ void DrawHUD() {
             hc.status = hb;
         }
         else if (!gameOver && !(gameStatus.code == GS_SIDE_TO_MOVE && !gameStatus.payload.inCheck)) hc.status = GameStatusDisplay(gameStatus, gameEnd); // the suppression is a CODE comparison (spec §4 site 3): a bare side-to-move stays silent, its check variant does not
-        if (OnlineActive() && gOnline.peerGone) hc.status = UiString(UIS_ON_PEER_GONE);
+        if (OnlineActive() && gOnline.peerGone)
+            hc.status = OnlinePeerGoneHudText(
+                uint64_t(glutGet(GLUT_ELAPSED_TIME)));
         else if (OnlineActive() && gOnline.fwdLost)
             hc.status = UiString(UIS_ON_FWD_LOST); // forwarding unverified mid-match: warn without interrupting play (1A round 3)
         hc.status = RowVisual(hc.status);
@@ -940,11 +942,56 @@ void MenuActivate() {
     glutPostRedisplay();
 }
 
+// Role-specific PeerGone HUD status (1C): the joiner is told
+// where Reconnect lives; the host - who has no Reconnect
+// action - sees the wait and how long it has lasted. Every
+// status follows the role, Desync included (1C fix round:
+// the host was previously told to choose Reconnect). The
+// elapsed buffer is sized for the Arabic payload (byte-length
+// audit: format + "59:59" << 256).
+string OnlinePeerGoneHudText(uint64_t nowMs) {
+    auto waitingElapsed = [&]() -> string {
+        uint64_t goneMs = gOnline.peerGoneSinceMs
+            ? nowMs - gOnline.peerGoneSinceMs : 0;
+        char eb[256], tb[32];
+        snprintf(tb, sizeof(tb), "%llu:%02llu",
+                 (unsigned long long)(goneMs / 60000),
+                 (unsigned long long)((goneMs / 1000) % 60));
+        snprintf(eb, sizeof(eb), UiString(UIS_ON_WAITING_ELAPSED), tb);
+        return eb;
+    };
+    if (gOnline.status == OnlineStatus::Syncing)
+        return UiString(UIS_ON_SYNCING);
+    if (gOnline.status == OnlineStatus::Reconnecting)
+        return UiString(UIS_ON_RECONNECTING);
+    if (gOnline.status == OnlineStatus::LegacySession)
+        return UiString(UIS_ON_LEGACY);
+    if (gOnline.status == OnlineStatus::Desync) {
+        if (gOnline.role == OnlineRole::Joiner)
+            return string(UiString(UIS_ON_DESYNC)) + " - " +
+                   UiString(UIS_ON_PEER_GONE_JOINER);
+        return string(UiString(UIS_ON_DESYNC)) + " - " +
+               waitingElapsed();
+    }
+    if (gOnline.role == OnlineRole::Joiner)
+        return UiString(UIS_ON_PEER_GONE_JOINER);
+    return waitingElapsed();
+}
+
 string PauseRowLabel(int i) {
     const UiStrId L[PAUSE_ROWS] = {UIS_PAUSE_RESUME, UIS_MENU_SETTINGS, UIS_MENU_GRAPHICS, UIS_MENU_CONTROLS, UIS_PAUSE_RESTART, UIS_PAUSE_MAIN_MENU, UIS_MENU_QUIT};
     // The connected-game exit says what it does (Batch 1A
     // contract): leaving the session, not just "Main Menu".
     if (i == 5 && OnlineSessionActive()) return UiString(UIS_ON_LEAVE);
+    // Batch 1C (H2): the Restart row - meaningless while a
+    // session owns the game - becomes Reconnect for a
+    // disconnected joiner, in game, where the player is.
+    // During an attempt it reports progress and does nothing;
+    // the host never gets Reconnect (Leave only).
+    if (i == 4 && OnlineActive() && gOnline.role == OnlineRole::Joiner &&
+        gOnline.phase == OnlinePhase::PeerGone)
+        return UiString(gOnline.reconnecting ? UIS_ON_RECONNECTING
+                                             : UIS_ON_RECONNECT);
     return UiString(L[i]);
 }
 
@@ -955,6 +1002,11 @@ void PauseActivate() {
         case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
         case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
         case 4:
+            if (OnlineActive() && gOnline.role == OnlineRole::Joiner &&
+                gOnline.phase == OnlinePhase::PeerGone) {
+                if (!gOnline.reconnecting) { OnlineReconnect(); paused = false; }
+                break;  // attempt in progress: no duplicate (D2)
+            }
             if (OnlineSessionActive()) { paused = false; Restart(); break; } // refused at the boundary; the locked status shows in game (1B)
             Restart(); PawnNoteFreshGame(); paused = false; break; // Restart keeps the current mode: the note re-snapshots it (Stage 3's caller audit)
         case 5: if (OnlineSessionActive()) OnlineShutdown(); paused = false; menuPage = MenuPage::Main; ui = UI_MENU; break; // the main menu always reopens on its Main page; any live session (not only InGame) ends explicitly here
@@ -1063,7 +1115,9 @@ static string OnlineStatusText() {
         case S::Connecting: case S::WaitingStart: return UiString(UIS_ON_WAITING_START);
         case S::Connected: return UiString(UIS_ON_CONNECTED);
         case S::PeerGone: return UiString(UIS_ON_PEER_GONE);
-        case S::Reconnecting: return UiString(UIS_ON_WAITING_START);
+        case S::Reconnecting: return UiString(UIS_ON_RECONNECTING);
+        case S::Syncing: return UiString(UIS_ON_SYNCING);
+        case S::LegacySession: return UiString(UIS_ON_LEGACY);
         case S::BadCode: return UiString(UIS_ON_BAD_CODE);
         case S::ConnectFailed: return UiString(UIS_ON_CONNECT_FAILED);
         case S::AuthFailed: return UiString(UIS_ON_AUTH_FAILED);
@@ -1094,7 +1148,7 @@ string OnlineRowLabel(int i) {
         case ON_NAME: return string(UiString(UIS_ON_NAME)) + ": " + (editField == 0 ? editBuf + "_" : joinName);
         case ON_CODE_EDIT: return string(UiString(UIS_ON_CODE)) + ": " + (editField == 1 ? editBuf + "_" : joinCodeText);
         case ON_CONNECT: return UiString(UIS_ON_CONNECT);
-        case ON_RECONNECT: return UiString(UIS_ON_RECONNECT);
+        case ON_RECONNECT: return UiString(gOnline.reconnecting ? UIS_ON_RECONNECTING : UIS_ON_RECONNECT);
         case ON_LEAVE: return UiString(UIS_ON_LEAVE);
         case ON_BACK: return UiString(UIS_BACK);
     }
