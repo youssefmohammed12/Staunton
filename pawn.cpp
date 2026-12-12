@@ -2593,10 +2593,6 @@ static bool PawnGuideShowAtHome() {
     return true;
 }
 
-static bool PawnIsGuideLine(const char* id) {
-    return id && (strncmp(id, "guide_", 6) == 0 || strncmp(id, "joke_", 5) == 0 || strncmp(id, "walk_", 5) == 0);
-}
-
 // One guide's presentation dies; its PROGRESS is untouched.
 // Shared by silence (the switch-off, both guides), that guide
 // row's End and the reset's runtime clear. The stop is by the

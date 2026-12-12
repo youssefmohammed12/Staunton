@@ -536,7 +536,6 @@ void DrawHUD() {
     glDisable(GL_LIGHTING);
     glDisable(GL_DEPTH_TEST);
 
-    void* big = GLUT_BITMAP_HELVETICA_18;
     void* small = GLUT_BITMAP_HELVETICA_12;
 
     // HUD arrangement (Chess Ultra): two slim plates in the top
@@ -5768,7 +5767,6 @@ void OnPassiveMotion(int x, int y) {
         if (hov != resConfirmHover) { resConfirmHover = hov; glutPostRedisplay(); }
         return;
     }
-    int r;
     if (ui == UI_MENU) {
         float gy = (float)(winH - y);
         ShellLayout L = ComputeShellLayout(winW, winH, MenuShellKind());

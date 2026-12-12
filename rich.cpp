@@ -482,7 +482,7 @@ static unsigned char EnvEncode(float v) {
 
 // the prefiltered chain as a shippable asset: the levels stacked in one
 // BMP (1024 wide, heights 512+256+...+4 = 1020). Written by the game
-// itself under STAUNTON_GGXGEN (the convolution above is the only
+// itself under STAUNTON_GGXGEN=<path> (the convolution above is the only
 // implementation of the math), read back byte-identically on every
 // normal start - the CPU convolution remains the fallback when the
 // asset is missing, its dimensions do not match the source env, or
@@ -529,7 +529,7 @@ static unsigned long long RichEnvSourceHash(const vector<unsigned char>& rgb) {
 // encoded like the rest.
 // GGX algorithm version 2 = the specular convolution at 2048
 // samples/texel (was 512 at version 1); older assets fail
-// validation on the version and are regenerated via STAUNTON_GGXGEN.
+// validation on the version and are regenerated via STAUNTON_GGXGEN=<path>.
 static const int ENV_IRR_W = 128, ENV_IRR_H = 64;
 static const unsigned int ENV_ASSET_CONTAINER_VER = 2, ENV_GGX_ALG_VER = 2,
                           ENV_IRR_ALG_VER = 1, ENV_IRR_CONVENTION = 1; // 1 = E/pi cosine-weighted average, pow-2.2 storage
@@ -619,7 +619,13 @@ static bool RichReadEnvAsset(const char* assetPath, int w, int h, int levels, un
     return true;
 }
 
-static void RichWriteEnvAsset(const char* assetPath, vector<vector<unsigned char> >& out, const vector<unsigned char>& irr, int w, int h, int levels, unsigned long long srcHash) {
+bool RichWriteEnvAsset(const char* assetPath, vector<vector<unsigned char> >& out, const vector<unsigned char>& irr, int w, int h, int levels, unsigned long long srcHash) {
+    if (!assetPath || !assetPath[0] || w <= 0 || h <= 0 || levels <= 0 || (int)out.size() < levels
+        || irr.size() < (size_t)ENV_IRR_W * ENV_IRR_H * 3) return false;
+    for (int L = 0; L < levels; L++) {
+        int lw = w >> L, lh = h >> L;
+        if (lw <= 0 || lh <= 0 || out[L].size() < (size_t)lw * lh * 3) return false;
+    }
     int totalH = 0;
     for (int L = 0; L < levels; L++) totalH += h >> L;
     int rows = totalH + ENV_IRR_H + 1;
@@ -661,16 +667,15 @@ static void RichWriteEnvAsset(const char* assetPath, vector<vector<unsigned char
     *(int*)(hdr + 22) = rows;
     *(short*)(hdr + 26) = 1;
     *(short*)(hdr + 28) = 24;
-    // publish like settings and caches - write a temp file with
-    // checked writes and close, then FileReplace over the final
-    // path, never a direct unchecked write.
-    string tmpPath = string(assetPath) + ".tmp";
-    FILE* f = fopen(tmpPath.c_str(), "wb");
-    if (!f) return;
-    bool ok = fwrite(hdr, 1, 54, f) == 54 && fwrite(file.data(), 1, file.size(), f) == file.size();
-    if (fclose(f) != 0) ok = false;
-    if (!ok) { remove(tmpPath.c_str()); return; }
-    if (!FileReplace(tmpPath.c_str(), assetPath)) remove(tmpPath.c_str());
+    // Batch 5A (L12): publish through the shared diagnostic path -
+    // a PID temp beside the explicitly named target, checked
+    // write/sync/close, then replace. A failure leaves any previous
+    // file at assetPath untouched and removes the temp.
+    vector<unsigned char> bytes;
+    bytes.reserve(54 + file.size());
+    bytes.insert(bytes.end(), hdr, hdr + 54);
+    bytes.insert(bytes.end(), file.begin(), file.end());
+    return DiagnosticWriteBytesAtomic(assetPath, bytes.data(), bytes.size());
 }
 
 static GLuint RichLoadEnvPrefiltered(const char* path, int& levelsOut, GLuint& irrTexOut) {
@@ -772,7 +777,17 @@ static GLuint RichLoadEnvPrefiltered(const char* path, int& levelsOut, GLuint& i
     vector<unsigned char> irr;
     RichBuildIrradiance(src, irr); // the diffuse half of the same convolution pass
     irrTexOut = RichUploadTexBytes(irr, ENV_IRR_W, ENV_IRR_H);
-    if (getenv("STAUNTON_GGXGEN")) RichWriteEnvAsset("textures/env_prefiltered.bmp", out, irr, w, h, levels, srcHash); // one-time generation: the shipped asset comes from this same code, never a second implementation
+    // Batch 5A (L12): the variable's VALUE is the output path.
+    // Absent or empty means no generation at all - there is no
+    // fallback to the shipped asset. Regenerating the shipped
+    // asset is the deliberate act of naming it:
+    // STAUNTON_GGXGEN=textures/env_prefiltered.bmp
+    const char* ggxPath = getenv("STAUNTON_GGXGEN");
+    if (ggxPath && ggxPath[0]) {
+        if (RichWriteEnvAsset(ggxPath, out, irr, w, h, levels, srcHash)) printf("[ggxgen] wrote %s\n", ggxPath);
+        else fprintf(stderr, "[ggxgen] failed to write %s\n", ggxPath);
+        fflush(stdout);
+    }
     richPrefilterMs = (long)((clock() - t0) * 1000 / CLOCKS_PER_SEC);
     return RichUploadEnvChain(out, w, h, levels, levelsOut);
 }

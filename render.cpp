@@ -1150,14 +1150,20 @@ void MarkersPhaseAvgs(double& genUs, double& drawUs, double& primsTested, double
     primsEmitted = gMarkerUsFrames > 0 ? (double)gPrimsEmitted / (double)gMarkerUsFrames : 0.0;
 }
 
-void MarkersDumpPlan(const char* path) {
-    FILE* f = fopen(path, "wb");
-    if (!f) return;
-    fprintf(f, "# per-square marker plan, image coords (x right, y DOWN): sq cx cy laneI laneO disc glow accent\n");
-    for (int sq = 0; sq < 64; sq++)
-        fprintf(f, "%d %.2f %.2f %d %d %d %d %d\n", sq, (double)gSqX[sq], (double)(winH - gSqY[sq]),
+bool MarkersDumpPlan(const char* path) {
+    // Batch 5A (L12): the plan is diagnostic output too - build it
+    // completely, then publish through the same checked atomic
+    // path as the PPM it accompanies.
+    if (!path || !path[0]) return false;
+    string text = "# per-square marker plan, image coords (x right, y DOWN): sq cx cy laneI laneO disc glow accent\n";
+    char line[256];
+    for (int sq = 0; sq < 64; sq++) {
+        int n = snprintf(line, sizeof line, "%d %.2f %.2f %d %d %d %d %d\n", sq, (double)gSqX[sq], (double)(winH - gSqY[sq]),
                 gPlanI[sq], gPlanO[sq], gPlanDisc[sq] ? 1 : 0, gPlanGlow[sq] ? 1 : 0, gPlanAccent[sq] ? 1 : 0);
-    fclose(f);
+        if (n < 0 || n >= (int)sizeof line) return false;
+        text.append(line, (size_t)n);
+    }
+    return DiagnosticWriteBytesAtomic(path, (const unsigned char*)text.data(), text.size());
 }
 
 namespace {

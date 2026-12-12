@@ -585,9 +585,20 @@ void MapSizeOverrideRestore(bool active, int fileValue); // restore a snapshotte
 // Batch 2A fix L7: publication and durability are distinct outcomes.
 enum class FileReplaceResult { Failed, PublishedUnconfirmed, PublishedDurable };
 FileReplaceResult FileReplaceEx(const char* tmpPath, const char* finalPath); // Failed=before publication (old target survives); PublishedUnconfirmed=new target published but directory durability unconfirmed (callers must NOT roll back as if old survived); PublishedDurable=both
-bool FileReplace(const char* tmpPath, const char* finalPath); // published (durable or unconfirmed); cache callers only
+bool FileReplace(const char* tmpPath, const char* finalPath); // true = published (durability durable or unconfirmed), false = not published (old target survives); the shared publish step for checked-temp writers (caches, settings/PGN, diagnostics) - the caller creates and owns the temp, and removes it itself when this returns false
 extern bool gFileReplaceFailDirSyncForTest; // test seam: force PublishedUnconfirmed after publication
 bool FileSync(FILE* f); // fflush then fsync/_commit; conservative false on any failure
+// Batch 5A (L12): diagnostic outputs are explicit-path only and
+// publish through a checked temp file beside the target. The temp
+// is created exclusively (collision moves to the next candidate),
+// so a writer never truncates or removes a file it did not create
+// in that call. The old target survives every failure before
+// publication; success is reported only after the complete write,
+// sync, close and replace.
+bool PathHasSuffixCI(const char* path, const char* suffix); // ASCII case-insensitive suffix test; null/empty inputs refuse
+bool DiagnosticWriteBytesAtomic(const char* path, const unsigned char* data, size_t size);
+bool DiagnosticWritePPM(const char* path, const unsigned char* rgbBottomUp, int w, int h); // validates a .ppm suffix, flips GL's bottom-up rows, then publishes atomically
+bool RichWriteEnvAsset(const char* assetPath, vector<vector<unsigned char> >& out, const vector<unsigned char>& irr, int w, int h, int levels, unsigned long long srcHash); // STAUNTON_GGXGEN's writer; declared here so the fixture can pin its explicit-path contract
 void LoadSettings();
 extern bool benchActive; // defined in main.cpp - latched at startup from the one-shot bench=1 (see BenchConsume there)
 extern bool gAnimFreeze; // diagnostic (STAUNTON_AB_DUMP): while set, the scene-animation clock holds at gAnimFreezeT so an A/B capture pair differs only by the marker pass
@@ -986,7 +997,7 @@ void MarkersCaptureWorld();               // capture this frame's base modelview
 void DrawMarkersPass();                   // the world-space pass (called in OnDisplay, before PostComposite)
 double MarkersPassAvgUs();                // measured mean CPU cost of the pass (report/diagnostics)
 void MarkersPhaseAvgs(double& genUs, double& drawUs, double& primsTested, double& primsEmitted); // cost-diagnosis split: generation+state vs the draw call, prims per frame
-void MarkersDumpPlan(const char* path);   // capture diagnostic: write the last pass's per-square marker plan + projected square centres (image coordinates)
+bool MarkersDumpPlan(const char* path);   // capture diagnostic: write the last pass's per-square marker plan + projected square centres (image coordinates); false = the plan was not published
 
 void DrawShapeOnly(int code);
 void DrawPieceWorld(int code, float wx, float wz, float scale, float yOff);

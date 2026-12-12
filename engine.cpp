@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #else
 #include <io.h>
+#include <fcntl.h> // _O_CREAT/_O_EXCL for exclusive diagnostic temp creation
 #include <process.h>
 #endif
 
@@ -823,6 +824,107 @@ FileReplaceResult FileReplaceEx(const char* tmpPath, const char* finalPath) {
 }
 bool FileReplace(const char* tmpPath, const char* finalPath) {
     return FileReplaceEx(tmpPath, finalPath) != FileReplaceResult::Failed;
+}
+
+// Batch 5A (L12): the shared diagnostic publish path. A diagnostic
+// may overwrite only the file its operator explicitly named, and
+// only by replacing it after a complete checked write. The temp
+// sits beside the target (same directory, so FileReplace stays on
+// one filesystem) and is created EXCLUSIVELY (O_CREAT|O_EXCL, or
+// _O_CREAT|_O_EXCL on Windows): the writer never truncates, writes
+// or removes a file it did not create in this call. Candidate
+// names carry the PID, then a per-call attempt counter, so a
+// leftover temp, a reused PID, or a second writer on the same
+// target (same process included) collides into the next candidate
+// instead of sharing one. Same-target writers therefore never
+// share a temp; each publishes a complete file through FileReplace
+// and the last publish wins whole - the target is never torn.
+// Cleanup removes only the temp this call created. Every failure
+// leaves the previous target byte-identical.
+bool PathHasSuffixCI(const char* path, const char* suffix) {
+    if (!path || !suffix) return false;
+    size_t pathLen = strlen(path), suffixLen = strlen(suffix);
+    if (pathLen < suffixLen || suffixLen == 0) return false;
+    const unsigned char* p = (const unsigned char*)path + (pathLen - suffixLen);
+    const unsigned char* s = (const unsigned char*)suffix;
+    for (size_t i = 0; i < suffixLen; i++) {
+        unsigned char a = p[i], b = s[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+static long long DiagnosticPid() {
+#ifdef _WIN32
+    return (long long)_getpid();
+#else
+    return (long long)getpid();
+#endif
+}
+static string DiagnosticTmpCandidate(const char* path, long long pid, int attempt) {
+    string s = string(path) + "." + to_string(pid);
+    if (attempt > 0) s += "." + to_string(attempt);
+    return s + ".tmp";
+}
+// Create one temp candidate exclusively. On success the returned
+// stream owns a file this call created; on an EEXIST collision
+// `collision` is set and nothing was touched; on any other failure
+// nothing was created either, so the caller must remove nothing.
+static FILE* DiagnosticCreateTempExclusive(const string& tmp, bool& collision) {
+    collision = false;
+#ifdef _WIN32
+    int fd = _open(tmp.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+#endif
+    if (fd < 0) { collision = errno == EEXIST; return nullptr; }
+#ifdef _WIN32
+    FILE* f = _fdopen(fd, "wb");
+    if (!f) { _close(fd); remove(tmp.c_str()); } // our own just-created temp
+#else
+    FILE* f = fdopen(fd, "wb");
+    if (!f) { close(fd); remove(tmp.c_str()); } // our own just-created temp
+#endif
+    return f;
+}
+bool DiagnosticWriteBytesAtomic(const char* path, const unsigned char* data, size_t size) {
+    if (!path || !path[0] || (size > 0 && !data)) return false;
+    const int kTmpAttempts = 64;
+    long long pid = DiagnosticPid();
+    string tmp;
+    FILE* f = nullptr;
+    for (int attempt = 0; attempt < kTmpAttempts; attempt++) {
+        tmp = DiagnosticTmpCandidate(path, pid, attempt);
+        bool collision = false;
+        f = DiagnosticCreateTempExclusive(tmp, collision);
+        if (f) break;
+        if (!collision) return false; // created nothing; remove nothing
+        tmp.clear();
+    }
+    if (!f) return false; // every candidate belonged to someone else
+    bool ok = size == 0 || fwrite(data, 1, size, f) == size;
+    bool synced = ok && FileSync(f);
+    bool closed = fclose(f) == 0;
+    if (!ok || !synced || !closed) { remove(tmp.c_str()); return false; }
+    if (!FileReplace(tmp.c_str(), path)) { remove(tmp.c_str()); return false; }
+    return true;
+}
+bool DiagnosticWritePPM(const char* path, const unsigned char* rgbBottomUp, int w, int h) {
+    if (!PathHasSuffixCI(path, ".ppm") || !rgbBottomUp || w <= 0 || h <= 0) return false;
+    size_t rowBytes = (size_t)w * 3;
+    if (rowBytes / 3 != (size_t)w || rowBytes > (size_t)-1 / (size_t)h) return false;
+    char header[64];
+    int headerLen = snprintf(header, sizeof header, "P6\n%d %d\n255\n", w, h);
+    if (headerLen < 0 || headerLen >= (int)sizeof header) return false;
+    vector<unsigned char> bytes;
+    bytes.reserve((size_t)headerLen + rowBytes * (size_t)h);
+    bytes.insert(bytes.end(), header, header + headerLen);
+    for (int y = h - 1; y >= 0; y--) { // GL reads bottom-up; PPM stores top-down
+        const unsigned char* row = rgbBottomUp + (size_t)y * rowBytes;
+        bytes.insert(bytes.end(), row, row + rowBytes);
+    }
+    return DiagnosticWriteBytesAtomic(path, bytes.data(), bytes.size());
 }
 static string PgnTmpPath(const char* base) {
 #ifdef _WIN32

@@ -2213,6 +2213,123 @@ int main(int argc, char** argv) {
               "accident refusal: the toggle is refused, the beat is skipped silently, the tour advances");
     }
 
+    // ---------- Batch 5A L13: silence abandons the accident, never the player's music state ----------
+    {
+        // Direction 1: he mutes playing music; silence leaves it muted.
+        TourFixture(2);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        g_TourToggleHook = TestTourToggle; musicOn = true; g_ToggleCalls = 0;
+        Tick(1000);
+        Check(g_ToggleCalls == 1 && !musicOn && g_AccidentOut && g_AccidentMuted && strcmp(DlgId(), "tut_mute_accident") == 0,
+              "5A L13: setup - the accident mutes the music and stands outstanding");
+        ui = UI_SETTINGS;
+        PawnSettingsRowAdjust(7, 1); // switch him off: PawnSilence abandons the accident
+        Check(g_Pawn.enabled == 0 && !musicOn && g_ToggleCalls == 1 && !g_AccidentOut && PawnBeatCursor() == 2 && PawnTourPayoffOwed() == nullptr,
+              "5A L13: silence abandons the outstanding accident without toggling the player's muted music back on");
+        Tick(1050);
+        Check(!musicOn && g_ToggleCalls == 1 && !g_Dlg.active,
+              "5A L13: while switched off, no delayed toggle or accident line appears");
+        PawnSettingsRowAdjust(7, 1); // switch him back on
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        Tick(1100);
+        Check(g_Pawn.enabled == 1 && g_ToggleCalls == 2 && musicOn && g_AccidentOut && !g_AccidentMuted && strcmp(DlgId(), "tut_mute_accident_on") == 0,
+              "5A L13: on return he performs a FRESH accident against the then-current muted state (unmuting it)");
+        PawnNoteMusicToggled(PAWN_SRC_PLAYER); // the player toggles back: the ordinary payoff path
+        Check(PawnBeatCursor() == 3, "5A L13: the fresh accident completes through the unchanged payoff path");
+        DismissViaClicks();
+        Tick(1200);
+        Check(strcmp(DlgId(), "tut_remute") == 0,
+              "5A L13: the fresh accident's remute payoff line follows unchanged");
+
+        // Direction 2: he unmutes muted music; silence leaves it playing.
+        TourFixture(2);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        g_TourToggleHook = TestTourToggle; musicOn = false; g_ToggleCalls = 0;
+        Tick(2000);
+        Check(g_ToggleCalls == 1 && musicOn && g_AccidentOut && !g_AccidentMuted && strcmp(DlgId(), "tut_mute_accident_on") == 0,
+              "5A L13 inverted: setup - the accident unmutes the music and stands outstanding");
+        ui = UI_SETTINGS;
+        PawnSettingsRowAdjust(7, 1);
+        Check(g_Pawn.enabled == 0 && musicOn && g_ToggleCalls == 1 && !g_AccidentOut && PawnBeatCursor() == 2,
+              "5A L13 inverted: silence leaves the player's playing music playing");
+        PawnSettingsRowAdjust(7, 1);
+        ui = UI_GAME;
+        PawnNoteGameStarted();
+        Tick(2100);
+        Check(g_ToggleCalls == 2 && !musicOn && g_AccidentOut && g_AccidentMuted && strcmp(DlgId(), "tut_mute_accident") == 0,
+              "5A L13 inverted: on return a fresh accident mutes it again");
+        PawnNoteMusicToggled(PAWN_SRC_PLAYER);
+        DismissViaClicks();
+        Tick(2200);
+        Check(PawnBeatCursor() == 3 && strcmp(DlgId(), "tut_unmute") == 0,
+              "5A L13 inverted: the unmute payoff path is unchanged");
+    }
+
+    // ---------- Batch 5A L12: GGX generation writes only its named path ----------
+    {
+        std::error_code ec;
+        fs::remove_all("ggx_test_scratch", ec);
+        fs::create_directories("ggx_test_scratch/textures", ec);
+        auto writeBytes = [](const char* path, const vector<unsigned char>& bytes) {
+            FILE* f = fopen(path, "wb");
+            if (!f) return false;
+            bool ok = bytes.empty() || fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+            if (fclose(f) != 0) ok = false;
+            return ok;
+        };
+        auto readBytes = [](const char* path, vector<unsigned char>& bytes) {
+            FILE* f = fopen(path, "rb");
+            if (!f) return false;
+            bytes.clear();
+            unsigned char buf[4096];
+            size_t n = 0;
+            while ((n = fread(buf, 1, sizeof buf, f)) > 0) bytes.insert(bytes.end(), buf, buf + n);
+            bool ok = ferror(f) == 0;
+            if (fclose(f) != 0) ok = false;
+            return ok;
+        };
+        auto hasTmpResidue = []() {
+            std::error_code iec;
+            for (const auto& e : fs::recursive_directory_iterator("ggx_test_scratch", iec))
+                if (e.path().filename().string().find(".tmp") != string::npos) return true;
+            return false;
+        };
+        const vector<unsigned char> shippedSentinel = { 's', 'h', 'i', 'p', 'p', 'e', 'd' };
+        const vector<unsigned char> targetSentinel = { 'o', 'l', 'd' };
+        vector<unsigned char> got;
+        Check(writeBytes("ggx_test_scratch/textures/env_prefiltered.bmp", shippedSentinel)
+              && writeBytes("ggx_test_scratch/custom.bmp", targetSentinel),
+              "5A L12 GGX: shipped-asset and target sentinels written");
+        vector<vector<unsigned char> > out(2);
+        out[0].assign((size_t)128 * 64 * 3, 17);
+        out[1].assign((size_t)64 * 32 * 3, 29);
+        vector<unsigned char> irr((size_t)128 * 64 * 3, 41);
+        Check(!RichWriteEnvAsset("", out, irr, 128, 64, 2, 12345)
+              && readBytes("ggx_test_scratch/textures/env_prefiltered.bmp", got) && got == shippedSentinel,
+              "5A L12 GGX: an empty output path refuses and never falls back to the shipped asset");
+        vector<vector<unsigned char> > shortOut(1);
+        shortOut[0] = out[0];
+        Check(!RichWriteEnvAsset("ggx_test_scratch/custom.bmp", shortOut, irr, 128, 64, 2, 12345)
+              && readBytes("ggx_test_scratch/custom.bmp", got) && got == targetSentinel,
+              "5A L12 GGX: invalid generation data refuses before touching the existing target");
+        Check(RichWriteEnvAsset("ggx_test_scratch/custom.bmp", out, irr, 128, 64, 2, 12345)
+              && readBytes("ggx_test_scratch/custom.bmp", got) && got.size() == 54 + (size_t)384 * 161 && got[0] == 'B' && got[1] == 'M',
+              "5A L12 GGX: a named path receives the complete generated BMP");
+        Check(readBytes("ggx_test_scratch/textures/env_prefiltered.bmp", got) && got == shippedSentinel,
+              "5A L12 GGX: writing elsewhere leaves the shipped asset byte-identical");
+        Check(!RichWriteEnvAsset("ggx_test_scratch/missing/custom.bmp", out, irr, 128, 64, 2, 12345)
+              && !fs::exists("ggx_test_scratch/missing/custom.bmp"),
+              "5A L12 GGX: an unwritable named path fails without creating a target");
+        fs::create_directories("ggx_test_scratch/dir.bmp", ec);
+        Check(!RichWriteEnvAsset("ggx_test_scratch/dir.bmp", out, irr, 128, 64, 2, 12345)
+              && fs::is_directory("ggx_test_scratch/dir.bmp"),
+              "5A L12 GGX: a directory target fails and survives");
+        Check(!hasTmpResidue(), "5A L12 GGX: success and failure both leave no temp residue");
+    }
+
     // ---------- the floating beats ----------
     {
         TourFixture(3);

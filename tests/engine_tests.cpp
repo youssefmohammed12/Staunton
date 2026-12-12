@@ -23,6 +23,12 @@
 #include <cstring>
 #include <thread>
 #include <chrono>
+#include <filesystem>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 // ---- test doubles for the engine dependencies that live elsewhere
 // in the game build (main.cpp / audio.cpp), plus the two GLUT entry
@@ -108,6 +114,57 @@ static bool PlaySq(int from, int to, int promo = 0) {
     return false;
 }
 
+// Batch 5A (L12) fixture helpers: direct file access for arranging
+// sentinels and reading published diagnostic bytes back.
+static bool WriteFixtureBytes(const char* path, const vector<unsigned char>& bytes) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return false;
+    bool ok = bytes.empty() || fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+    if (fclose(f) != 0) ok = false;
+    return ok;
+}
+static bool ReadFixtureBytes(const char* path, vector<unsigned char>& bytes) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    bytes.clear();
+    unsigned char buf[4096];
+    size_t n = 0;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) bytes.insert(bytes.end(), buf, buf + n);
+    bool ok = ferror(f) == 0;
+    if (fclose(f) != 0) ok = false;
+    return ok;
+}
+static bool HasDiagnosticTmpResidue(const char* dir) {
+    std::error_code ec;
+    for (const auto& e : std::filesystem::recursive_directory_iterator(dir, ec)) {
+        if (e.path().filename().string().find(".tmp") != string::npos) return true;
+    }
+    return false;
+}
+// Batch 5A fix round: the diagnostic temp candidate names, mirrored
+// so the fixture can plant sentinels exactly where a collision
+// would land (PID candidate first, then attempt-numbered ones).
+static long long FixturePid() {
+#ifdef _WIN32
+    return (long long)_getpid();
+#else
+    return (long long)getpid();
+#endif
+}
+static string DiagnosticCandidateForTest(const char* target, int attempt) {
+    string s = string(target) + "." + to_string(FixturePid());
+    if (attempt > 0) s += "." + to_string(attempt);
+    return s + ".tmp";
+}
+static int CountTmpFiles(const char* dir) {
+    std::error_code ec;
+    int n = 0;
+    for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+        if (e.path().filename().string().find(".tmp") != string::npos) n++;
+    }
+    return n;
+}
+
 int main(int, char**) {
     // ---------- Batch 4B: domain-count identity ----------
     {
@@ -117,6 +174,129 @@ int main(int, char**) {
         Check(TC_LIST[TC_NO_CLOCK].base == 0.0f && TC_LIST[TC_15_10].base == 900.0f &&
               TC_LIST[TC_10_0].base == 600.0f,
               "4B: named TC identities carry the same clocks as before");
+    }
+    // ---------- Batch 5A: diagnostic write safety (L12) ----------
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::remove_all("diagnostic_test_scratch", ec);
+        fs::create_directories("diagnostic_test_scratch/sub", ec);
+        Check(PathHasSuffixCI("capture.ppm", ".ppm") && PathHasSuffixCI("capture.PpM", ".ppm")
+              && !PathHasSuffixCI("capture.ppm.tmp", ".ppm") && !PathHasSuffixCI("captureppm", ".ppm")
+              && !PathHasSuffixCI("", ".ppm") && !PathHasSuffixCI(nullptr, ".ppm") && !PathHasSuffixCI("capture.ppm", nullptr),
+              "5A L12: PPM suffix validation is case-insensitive and refuses missing or trailing suffixes");
+
+        const vector<unsigned char> oldBytes = { 'o', 'l', 'd', 0, 1 };
+        const vector<unsigned char> newBytes = { 'n', 'e', 'w', 0, 2, 3 };
+        vector<unsigned char> got;
+        Check(WriteFixtureBytes("diagnostic_test_scratch/sub/out.bin", oldBytes), "5A L12: fixture sentinel written");
+        Check(DiagnosticWriteBytesAtomic("diagnostic_test_scratch/sub/out.bin", newBytes.data(), newBytes.size())
+              && ReadFixtureBytes("diagnostic_test_scratch/sub/out.bin", got) && got == newBytes,
+              "5A L12: atomic diagnostic write replaces the named target with the complete new bytes");
+        Check(!HasDiagnosticTmpResidue("diagnostic_test_scratch"), "5A L12: successful atomic write leaves no temp residue");
+        Check(DiagnosticWriteBytesAtomic("diagnostic_test_scratch/sub/empty.bin", nullptr, 0)
+              && ReadFixtureBytes("diagnostic_test_scratch/sub/empty.bin", got) && got.empty(),
+              "5A L12: zero-byte diagnostic write publishes an empty file");
+        Check(!DiagnosticWriteBytesAtomic("", newBytes.data(), newBytes.size())
+              && !DiagnosticWriteBytesAtomic(nullptr, newBytes.data(), newBytes.size())
+              && !DiagnosticWriteBytesAtomic("diagnostic_test_scratch/sub/bad.bin", nullptr, 3),
+              "5A L12: atomic diagnostic write refuses empty paths and missing data");
+        Check(!DiagnosticWriteBytesAtomic("diagnostic_test_scratch/missing/out.bin", newBytes.data(), newBytes.size())
+              && !fs::exists("diagnostic_test_scratch/missing/out.bin"),
+              "5A L12: missing parent directory fails without creating a target");
+        fs::create_directories("diagnostic_test_scratch/targetdir.ppm", ec);
+        Check(!DiagnosticWriteBytesAtomic("diagnostic_test_scratch/targetdir.ppm", newBytes.data(), newBytes.size())
+              && fs::is_directory("diagnostic_test_scratch/targetdir.ppm"),
+              "5A L12: a directory target fails and survives the refused publish");
+        Check(!HasDiagnosticTmpResidue("diagnostic_test_scratch"), "5A L12: failed atomic writes clean up their temp files");
+
+        const unsigned char rgbBottomUp[12] = { 10, 11, 12, 13, 14, 15, 20, 21, 22, 23, 24, 25 };
+        const vector<unsigned char> ppmExpected = { 'P', '6', '\n', '2', ' ', '2', '\n', '2', '5', '5', '\n',
+                                                    20, 21, 22, 23, 24, 25, 10, 11, 12, 13, 14, 15 };
+        Check(DiagnosticWritePPM("diagnostic_test_scratch/sub/frame.PPM", rgbBottomUp, 2, 2)
+              && ReadFixtureBytes("diagnostic_test_scratch/sub/frame.PPM", got) && got == ppmExpected,
+              "5A L12: PPM writer emits the exact header and flips GL bottom-up rows to PPM top-down order");
+        Check(WriteFixtureBytes("diagnostic_test_scratch/sub/frame.txt", oldBytes)
+              && !DiagnosticWritePPM("diagnostic_test_scratch/sub/frame.txt", rgbBottomUp, 2, 2)
+              && ReadFixtureBytes("diagnostic_test_scratch/sub/frame.txt", got) && got == oldBytes,
+              "5A L12: PPM writer refuses a non-.ppm path and leaves the existing file untouched");
+        Check(!DiagnosticWritePPM("diagnostic_test_scratch/missing/frame.ppm", rgbBottomUp, 2, 2)
+              && !DiagnosticWritePPM("diagnostic_test_scratch/sub/bad.ppm", nullptr, 2, 2)
+              && !DiagnosticWritePPM("diagnostic_test_scratch/sub/bad.ppm", rgbBottomUp, 0, 2),
+              "5A L12: PPM writer fails accurately for unwritable paths and invalid pixels");
+        Check(!HasDiagnosticTmpResidue("diagnostic_test_scratch"), "5A L12: PPM failures leave no temp residue");
+
+        // ---- fix round: exclusive temp creation. A pre-existing
+        // file at a temp candidate name is never truncated, written
+        // or removed; the writer moves to the next candidate, and
+        // cleanup removes only the temp it created itself.
+        fs::create_directories("diagnostic_test_scratch/collide", ec);
+        const char* collideTarget = "diagnostic_test_scratch/collide/out.bin";
+        const vector<unsigned char> sentinelBytes = { 's', 'e', 'n', 0, 9, 8 };
+        string sentinel0 = DiagnosticCandidateForTest(collideTarget, 0);
+        string sentinel1 = DiagnosticCandidateForTest(collideTarget, 1);
+        Check(WriteFixtureBytes(collideTarget, oldBytes)
+              && WriteFixtureBytes(sentinel0.c_str(), sentinelBytes)
+              && WriteFixtureBytes(sentinel1.c_str(), sentinelBytes),
+              "5A L12 fix: collision sentinels planted at the PID temp candidate names");
+        Check(DiagnosticWriteBytesAtomic(collideTarget, newBytes.data(), newBytes.size())
+              && ReadFixtureBytes(collideTarget, got) && got == newBytes,
+              "5A L12 fix: temp-name collision moves to a fresh candidate and still publishes");
+        Check(ReadFixtureBytes(sentinel0.c_str(), got) && got == sentinelBytes
+              && ReadFixtureBytes(sentinel1.c_str(), got) && got == sentinelBytes,
+              "5A L12 fix: pre-existing PID temp files are neither truncated nor deleted");
+        Check(CountTmpFiles("diagnostic_test_scratch/collide") == 2,
+              "5A L12 fix: successful collision write leaves no temp of its own behind");
+        // failure cleanup removes only its own temp: a directory
+        // target fails at publish, after its temp was created.
+        const char* dirTarget = "diagnostic_test_scratch/collide/targetdir.ppm";
+        fs::create_directories(dirTarget, ec);
+        string dirSentinel = DiagnosticCandidateForTest(dirTarget, 0);
+        string dirOwnTemp = DiagnosticCandidateForTest(dirTarget, 1);
+        Check(WriteFixtureBytes(dirSentinel.c_str(), sentinelBytes)
+              && !DiagnosticWriteBytesAtomic(dirTarget, newBytes.data(), newBytes.size())
+              && fs::is_directory(dirTarget)
+              && ReadFixtureBytes(dirSentinel.c_str(), got) && got == sentinelBytes
+              && !fs::exists(dirOwnTemp),
+              "5A L12 fix: failed publish removes only its own temp; the colliding sentinel and directory survive");
+        fs::remove(sentinel0, ec); fs::remove(sentinel1, ec); fs::remove(dirSentinel, ec);
+        Check(CountTmpFiles("diagnostic_test_scratch/collide") == 0,
+              "5A L12 fix: no temp residue remains once the fixture sentinels are removed");
+        // exhausted candidates refuse: every name belongs to
+        // someone else, so nothing may be touched at all.
+        const char* fullTarget = "diagnostic_test_scratch/collide/full.bin";
+        bool planted = WriteFixtureBytes(fullTarget, oldBytes);
+        for (int i = 0; i < 64; i++)
+            planted = planted && WriteFixtureBytes(DiagnosticCandidateForTest(fullTarget, i).c_str(), sentinelBytes);
+        Check(planted && !DiagnosticWriteBytesAtomic(fullTarget, newBytes.data(), newBytes.size())
+              && ReadFixtureBytes(fullTarget, got) && got == oldBytes
+              && CountTmpFiles("diagnostic_test_scratch/collide") == 64
+              && ReadFixtureBytes(DiagnosticCandidateForTest(fullTarget, 0).c_str(), got) && got == sentinelBytes
+              && ReadFixtureBytes(DiagnosticCandidateForTest(fullTarget, 63).c_str(), got) && got == sentinelBytes,
+              "5A L12 fix: exhausted temp candidates refuse without touching the target or any sentinel");
+        for (int i = 0; i < 64; i++) fs::remove(DiagnosticCandidateForTest(fullTarget, i), ec);
+        // concurrent same-target writers: distinct temps, whole
+        // publishes, last publish wins - never a torn target.
+        const char* raceTarget = "diagnostic_test_scratch/collide/race.bin";
+        vector<unsigned char> raceA(200000), raceB(150000);
+        for (size_t i = 0; i < raceA.size(); i++) raceA[i] = (unsigned char)(i % 251);
+        for (size_t i = 0; i < raceB.size(); i++) raceB[i] = (unsigned char)(255 - (i % 241));
+        std::atomic<bool> go{false};
+        bool raceOkA = false, raceOkB = false;
+        std::thread raceThreadA([&]() {
+            while (!go.load()) std::this_thread::yield();
+            raceOkA = DiagnosticWriteBytesAtomic(raceTarget, raceA.data(), raceA.size());
+        });
+        std::thread raceThreadB([&]() {
+            while (!go.load()) std::this_thread::yield();
+            raceOkB = DiagnosticWriteBytesAtomic(raceTarget, raceB.data(), raceB.size());
+        });
+        go.store(true);
+        raceThreadA.join(); raceThreadB.join();
+        Check((raceOkA || raceOkB) && ReadFixtureBytes(raceTarget, got) && (got == raceA || got == raceB),
+              "5A L12 fix: concurrent same-target writers publish whole files; last publish wins, never torn");
+        Check(CountTmpFiles("diagnostic_test_scratch/collide") == 0,
+              "5A L12 fix: concurrent writers leave no temp residue");
     }
     // ---------- move generation: perft ----------
     {

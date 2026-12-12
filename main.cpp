@@ -2230,17 +2230,18 @@ static void BenchWindowStatus(int s) {
 // identical frame with the marker pass suppressed and write
 // without.ppm. Both renders pass through the same state; the only
 // difference is the marker pass itself.
-static void WritePPM(const char* path) {
+static bool WritePPM(const char* path) {
+    // Batch 5A (L12): validate before readback, then publish the
+    // encoded PPM atomically. The caller may claim a capture only
+    // when this returns true - after the checked write, sync,
+    // close and replace have all completed.
+    if (!PathHasSuffixCI(path, ".ppm") || winW <= 0 || winH <= 0) return false;
     vector<unsigned char> px((size_t)winW * winH * 3);
     GLint packWas = 4; glGetIntegerv(GL_PACK_ALIGNMENT, &packWas); //the rows below are tightly packed, so read back at alignment 1 - at the default 4, a width not divisible by 4 would come back row-padded and skew the whole image 
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, winW, winH, GL_RGB, GL_UNSIGNED_BYTE, px.data());
     glPixelStorei(GL_PACK_ALIGNMENT, packWas);
-    FILE* f = fopen(path, "wb");
-    if (!f) return;
-    fprintf(f, "P6\n%d %d\n255\n", winW, winH);
-    for (int y = winH - 1; y >= 0; y--) fwrite(&px[(size_t)y * winW * 3], 1, (size_t)winW * 3, f);
-    fclose(f);
+    return DiagnosticWritePPM(path, px.data(), winW, winH);
 }
 long gDispFrames = 0; int gDispT0 = 0; //end-to-end frame-cost window (STAUNTON_FPS_WINDOW), counted in DisplayAll
 static void DumpHook() {
@@ -2251,22 +2252,34 @@ static void DumpHook() {
           int el = glutGet(GLUT_ELAPSED_TIME) - gDispT0;
           printf("[fpswin] frames=%ld elapsed=%d ms -> avg frame %.2f ms (%.1f fps)\n", gDispFrames, el, (double)el / (double)gDispFrames, (double)gDispFrames * 1000.0 / (double)el);
           fflush(stdout); ShutdownGame(); exit(0); } }
-    if (!dumpPath && !abDir) return;
+    bool abArmed = abDir && abDir[0];
+    if (!dumpPath && !abArmed) return;
     if (glutGet(GLUT_ELAPSED_TIME) < 3000) return;
-    if (abDir) {
+    if (abArmed) {
         gAnimFreezeT = SceneAnimSeconds();
         gAnimFreeze = true; // both renders below now share one frozen scene pose
-        char p[512];
-        OnDisplay(); // with markers, frozen
-        snprintf(p, sizeof p, "%s/with.ppm", abDir); WritePPM(p);
-        gMarkersSuppress = true;
-        OnDisplay(); // without markers, same frozen state
-        snprintf(p, sizeof p, "%s/without.ppm", abDir); WritePPM(p);
-        printf("[ab-dump] frozen pair written to %s (marker pass avg %.0f us; perf %.1f fps)\n", abDir, MarkersPassAvgUs(), (double)perfFps); //perf fps for the end-to-end pass-cost comparison
+        char withPath[512], withoutPath[512];
+        int withLen = snprintf(withPath, sizeof withPath, "%s/with.ppm", abDir);
+        int withoutLen = snprintf(withoutPath, sizeof withoutPath, "%s/without.ppm", abDir);
+        bool pathsOk = withLen >= 0 && withLen < (int)sizeof withPath && withoutLen >= 0 && withoutLen < (int)sizeof withoutPath;
+        bool withOk = false, withoutOk = false;
+        if (pathsOk) {
+            OnDisplay(); // with markers, frozen
+            withOk = WritePPM(withPath);
+            gMarkersSuppress = true;
+            OnDisplay(); // without markers, same frozen state
+            withoutOk = WritePPM(withoutPath);
+        }
+        if (withOk && withoutOk) printf("[ab-dump] frozen pair written to %s (marker pass avg %.0f us; perf %.1f fps)\n", abDir, MarkersPassAvgUs(), (double)perfFps); //perf fps for the end-to-end pass-cost comparison
+        else fprintf(stderr, "[ab-dump] failed to write frozen pair to %s\n", abDir);
         ShutdownGame(); exit(0); // diagnostics exit through the same shutdown as every other path (Batch 1A)
     }
-    WritePPM(dumpPath);
-    { char p[512]; snprintf(p, sizeof p, "%s.plan.txt", dumpPath); MarkersDumpPlan(p); }
+    if (!WritePPM(dumpPath)) {
+        fprintf(stderr, "[dump] failed to write %s (STAUNTON_DUMP must name a .ppm file)\n", dumpPath[0] ? dumpPath : "(empty path)");
+        ShutdownGame(); exit(0);
+    }
+    { char p[512]; int planLen = snprintf(p, sizeof p, "%s.plan.txt", dumpPath);
+      if (planLen < 0 || planLen >= (int)sizeof p || !MarkersDumpPlan(p)) fprintf(stderr, "[dump] warning: failed to write marker plan for %s\n", dumpPath); }
     { double h, e, pt, pe; MarkersPhaseAvgs(h, e, pt, pe);
       printf("[dump] %s (marker pass avg %.0f us: gen %.0f + draw %.0f; prims %.0f generated, %.0f emitted per frame; perf %.1f fps)\n", dumpPath, MarkersPassAvgUs(), h, e, pt, pe, (double)perfFps); } //perf fps for the end-to-end pass-cost comparison (markers on vs STAUNTON_NO_MARKERS)
     ShutdownGame(); exit(0); // diagnostics exit through the same shutdown as every other path (Batch 1A)
