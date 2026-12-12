@@ -408,7 +408,7 @@ extern bool paused;
 // because the Pawn's quit dwell and its tests key on it -
 // when the Online row joined, a bare 6 silently moved the
 // dwell onto Online.
-const int MAIN_QUIT_STOP = 7;
+constexpr int MAIN_QUIT_STOP = 7;
 enum class MenuPage { Main, NewGame, Online };
 extern MenuPage menuPage;
 extern int mainMenuSel;
@@ -507,9 +507,14 @@ extern const SceneDef SCENES[4];
 extern const int SCENE_COUNT;
 extern float liveLightPos[3];
 extern int soloIdx;
-extern const int PAUSE_ROWS;
-extern const int SETTINGS_ROWS;
-extern const int GRAPHICS_ROWS;
+// Batch 4A (D2): row counts are shared compile-time extents,
+// declared once here so every translation unit sizes layout
+// storage and static_asserts against the same value. An
+// extern const int would not be usable in another TU's array
+// extent or static_assert.
+constexpr int PAUSE_ROWS = 7;
+constexpr int SETTINGS_ROWS = 12; // six player rows, five Guider rows (6..10), Back
+constexpr int GRAPHICS_ROWS = 20; // row 18 is the Guider's guide row, row 19 is Back
 
 // ------------------------------ functions ------------------------------
 bool SaveSettings(); // Batch 2A: PID temp + write-through + preserved unknown lines; reports the checked save's end-to-end success (temp write + close + replace) - most callers ignore it; the first-run path checks it

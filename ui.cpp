@@ -892,21 +892,50 @@ void DrawPromoPicker() {
 }
 
 // ----------------------------- menu, controls, pause -----------------------------
-const int PAUSE_ROWS = 7;
-
-// The menu is two pages inside UI_MENU. Main page stops: 0 = the
-// Look group (the Classic/Rich cards), 1 = New Game, 2 = Online,
-// 3 = Load PGN, 4 = Settings, 5 = Graphics, 6 = Controls,
-// 7 = Quit (MAIN_QUIT_STOP, Staunton.h).
-// New Game page stops: 0 = Play vs AI, 1 = Two Players, 2..6 =
-// the five setting rows, 7 = Back. Everything dispatches on
+// The menu is two pages inside UI_MENU. Every stop is named
+// (Batch 4A, M11/D5) and the counts derive from the last stop,
+// so inserting a row without naming it - or naming it without
+// the dispatch following - cannot silently renumber the rest.
+// Main page stops: the Look group (the Classic/Rich cards),
+// New Game, Online, Load PGN, Settings, Graphics, Controls,
+// Quit (MAIN_QUIT_STOP, Staunton.h - the Pawn's quit dwell
+// keys on it). New Game page stops: Play vs AI, Two Players,
+// the five setting rows, Back. Everything dispatches on
 // (page, stop) through these helpers.
-const int MAIN_STOPS = 8;
-const int NEWGAME_STOPS = 8;
+constexpr int MAIN_LOOK_STOP = 0;
+constexpr int MAIN_NEW_GAME_STOP = 1;
+constexpr int MAIN_ONLINE_STOP = 2;
+constexpr int MAIN_LOAD_PGN_STOP = 3;
+constexpr int MAIN_SETTINGS_STOP = 4;
+constexpr int MAIN_GRAPHICS_STOP = 5;
+constexpr int MAIN_CONTROLS_STOP = 6;
+static_assert(MAIN_QUIT_STOP == MAIN_CONTROLS_STOP + 1,
+              "Main stops must stay consecutive through Quit");
+constexpr int MAIN_STOPS = MAIN_QUIT_STOP + 1;
 // The Main page's music switcher is a focus stop of its own,
 // below the rows - MAIN_STOPS stays the row count, and the
 // keyboard count adds the music stop.
-const int MAIN_MUSIC_STOP = 8;
+constexpr int MAIN_MUSIC_STOP = MAIN_STOPS;
+constexpr int NG_PLAY_AI_STOP = 0;
+constexpr int NG_TWO_PLAYERS_STOP = 1;
+constexpr int NG_DIFFICULTY_STOP = 2;
+constexpr int NG_PLAY_AS_STOP = 3;
+constexpr int NG_TIME_CONTROL_STOP = 4;
+constexpr int NG_THEME_STOP = 5;
+constexpr int NG_SCENE_STOP = 6;
+constexpr int NG_BACK_STOP = 7;
+constexpr int NEWGAME_STOPS = NG_BACK_STOP + 1;
+// Pause rows, named the same way; PAUSE_ROWS (Staunton.h) is
+// the shared extent and must agree with the last named row.
+constexpr int PAUSE_RESUME_ROW = 0;
+constexpr int PAUSE_SETTINGS_ROW = 1;
+constexpr int PAUSE_GRAPHICS_ROW = 2;
+constexpr int PAUSE_CONTROLS_ROW = 3;
+constexpr int PAUSE_RESTART_ROW = 4;
+constexpr int PAUSE_MAIN_MENU_ROW = 5;
+constexpr int PAUSE_QUIT_ROW = 6;
+static_assert(PAUSE_QUIT_ROW + 1 == PAUSE_ROWS,
+              "named Pause rows must exactly fill PAUSE_ROWS");
 static int musPopDir = 0, musPopStartMs = 0; // the switcher's arrow pop (the setting rows have their own)
 
 static int onlineSel = 0;
@@ -964,7 +993,7 @@ int& MenuSelRef() {
 
 bool MenuRowIsSetting(int i) {
     if (menuPage == MenuPage::Online) return OnlineRowIsSetting(i);
-    return menuPage == MenuPage::NewGame && i >= 2 && i <= 6;
+    return menuPage == MenuPage::NewGame && i >= NG_DIFFICULTY_STOP && i <= NG_SCENE_STOP;
 }
 
 // The time-control value as a row shows it (full-game Arabic,
@@ -978,25 +1007,25 @@ string MenuRowLabel(int i) {
     if (menuPage == MenuPage::Online) return OnlineRowLabel(i);
     if (menuPage == MenuPage::Main) {
         switch (i) {
-            case 1: return UiString(UIS_MENU_NEW_GAME);
-            case 2: return UiString(UIS_MENU_ONLINE);
-            case 3: return UiString(UIS_MENU_LOAD_PGN);
-            case 4: return UiString(UIS_MENU_SETTINGS);
-            case 5: return UiString(UIS_MENU_GRAPHICS);
-            case 6: return UiString(UIS_MENU_CONTROLS);
-            case 7: return UiString(UIS_MENU_QUIT);
+            case MAIN_NEW_GAME_STOP: return UiString(UIS_MENU_NEW_GAME);
+            case MAIN_ONLINE_STOP: return UiString(UIS_MENU_ONLINE);
+            case MAIN_LOAD_PGN_STOP: return UiString(UIS_MENU_LOAD_PGN);
+            case MAIN_SETTINGS_STOP: return UiString(UIS_MENU_SETTINGS);
+            case MAIN_GRAPHICS_STOP: return UiString(UIS_MENU_GRAPHICS);
+            case MAIN_CONTROLS_STOP: return UiString(UIS_MENU_CONTROLS);
+            case MAIN_QUIT_STOP: return UiString(UIS_MENU_QUIT);
         }
         return ""; // stop 0 is the Look group - drawn as cards, not a text row
     }
     switch (i) {
-        case 0: return UiString(UIS_NG_PLAY_AI);
-        case 1: return UiString(UIS_NG_TWO_PLAYERS);
-        case 2: return string(UiString(UIS_NG_DIFFICULTY)) + ": " + UiString(aiLevel == 0 ? UIS_VAL_EASY : aiLevel == 1 ? UIS_VAL_MEDIUM : UIS_VAL_HARD);
-        case 3: return string(UiString(UIS_NG_PLAY_AS)) + ": " + UiString(playAsBlack ? UIS_VAL_BLACK : UIS_VAL_WHITE);
-        case 4: return string(UiString(UIS_NG_TIME_CONTROL)) + ": " + TcDisplayName(tcIndex);
-        case 5: return string(UiString(UIS_NG_THEME)) + ": " + THEMES[themeIndex].name;
-        case 6: return string(UiString(UIS_NG_SCENE)) + ": " + SCENES[settings.scene].name;
-        case 7: return UiString(UIS_BACK);
+        case NG_PLAY_AI_STOP: return UiString(UIS_NG_PLAY_AI);
+        case NG_TWO_PLAYERS_STOP: return UiString(UIS_NG_TWO_PLAYERS);
+        case NG_DIFFICULTY_STOP: return string(UiString(UIS_NG_DIFFICULTY)) + ": " + UiString(aiLevel == 0 ? UIS_VAL_EASY : aiLevel == 1 ? UIS_VAL_MEDIUM : UIS_VAL_HARD);
+        case NG_PLAY_AS_STOP: return string(UiString(UIS_NG_PLAY_AS)) + ": " + UiString(playAsBlack ? UIS_VAL_BLACK : UIS_VAL_WHITE);
+        case NG_TIME_CONTROL_STOP: return string(UiString(UIS_NG_TIME_CONTROL)) + ": " + TcDisplayName(tcIndex);
+        case NG_THEME_STOP: return string(UiString(UIS_NG_THEME)) + ": " + THEMES[themeIndex].name;
+        case NG_SCENE_STOP: return string(UiString(UIS_NG_SCENE)) + ": " + SCENES[settings.scene].name;
+        case NG_BACK_STOP: return UiString(UIS_BACK);
     }
     return "";
 }
@@ -1066,18 +1095,18 @@ void MusicAutoToggle() {
 void MenuAdjust(int dir) {
     if (menuPage == MenuPage::Online) { OnlineAdjust(dir); return; }
     if (menuPage == MenuPage::Main) {
-        if (mainMenuSel == 0) MenuSetLook(dir > 0); // the Look group: Left = Classic, Right = Rich
+        if (mainMenuSel == MAIN_LOOK_STOP) MenuSetLook(dir > 0); // the Look group: Left = Classic, Right = Rich
         else if (mainMenuSel == MAIN_MUSIC_STOP) MusicStepTrack(dir); // Left/Right step tracks
         return;
     }
     if (OnlineSessionActive()) return; // unreachable while a session owns the game; boundary guard (1B)
     arrowPopRow = newGameSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     switch (newGameSel) {
-        case 2: aiLevel = (aiLevel + dir + 3) % 3; break;
-        case 3: playAsBlack = !playAsBlack; break;
-        case 4: tcIndex = (tcIndex + dir + 6) % 6; break;
-        case 5: themeIndex = (themeIndex + dir + 4) % 4; break;
-        case 6: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; SceneOverrideClear(); SaveSettingsOrStatus(); break;
+        case NG_DIFFICULTY_STOP: aiLevel = (aiLevel + dir + 3) % 3; break;
+        case NG_PLAY_AS_STOP: playAsBlack = !playAsBlack; break;
+        case NG_TIME_CONTROL_STOP: tcIndex = (tcIndex + dir + 6) % 6; break;
+        case NG_THEME_STOP: themeIndex = (themeIndex + dir + 4) % 4; break;
+        case NG_SCENE_STOP: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; SceneOverrideClear(); SaveSettingsOrStatus(); break;
     }
     glutPostRedisplay();
 }
@@ -1105,10 +1134,10 @@ void MenuActivate() {
     if (menuPage == MenuPage::Online) { OnlineActivate(); glutPostRedisplay(); return; }
     if (menuPage == MenuPage::Main) {
         switch (mainMenuSel) {
-            case 0: MenuSetLook(!RichActive()); break; // Enter on the Look group toggles it (the setting rows' Enter = adjust precedent)
-            case 1: menuPage = MenuPage::NewGame; break;
-            case 2: menuPage = MenuPage::Online; OnlineSelectionReset(); break;
-            case 3: {
+            case MAIN_LOOK_STOP: MenuSetLook(!RichActive()); break; // Enter on the Look group toggles it (the setting rows' Enter = adjust precedent)
+            case MAIN_NEW_GAME_STOP: menuPage = MenuPage::NewGame; break;
+            case MAIN_ONLINE_STOP: menuPage = MenuPage::Online; OnlineSelectionReset(); break;
+            case MAIN_LOAD_PGN_STOP: {
                 if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); break; } // session owns the game (1A/1B)
                 // Batch 2B (L3/D6): AI turns off only AFTER a
                 // successful menu load; a failure changes nothing
@@ -1129,18 +1158,18 @@ void MenuActivate() {
                 }
                 break;
             }
-            case 4: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the page opens on row 0: the initial focus is a focus event (the guide's seam)
-            case 5: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
-            case 6: controlsReturn = 0; ui = UI_CONTROLS; break;
+            case MAIN_SETTINGS_STOP: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the page opens on row 0: the initial focus is a focus event (the guide's seam)
+            case MAIN_GRAPHICS_STOP: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
+            case MAIN_CONTROLS_STOP: controlsReturn = 0; ui = UI_CONTROLS; break;
             case MAIN_QUIT_STOP: OnlineShutdown(); ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
             case MAIN_MUSIC_STOP: MusicStepTrack(1); break; // Enter advances to the next track, like the setting rows
         }
     } else {
         switch (newGameSel) {
-            case 0: StartGame(true); PawnNoteFreshGame(); break; // the recorder's arming note rides the ACTION (Stage 3): StartGame itself stays note-free, so the test driver starting through it never arms
-            case 1: StartGame(false); PawnNoteFreshGame(); break;
-            case 2: case 3: case 4: case 5: case 6: MenuAdjust(1); break;
-            case 7: menuPage = MenuPage::Main; break;
+            case NG_PLAY_AI_STOP: StartGame(true); PawnNoteFreshGame(); break; // the recorder's arming note rides the ACTION (Stage 3): StartGame itself stays note-free, so the test driver starting through it never arms
+            case NG_TWO_PLAYERS_STOP: StartGame(false); PawnNoteFreshGame(); break;
+            case NG_DIFFICULTY_STOP: case NG_PLAY_AS_STOP: case NG_TIME_CONTROL_STOP: case NG_THEME_STOP: case NG_SCENE_STOP: MenuAdjust(1); break;
+            case NG_BACK_STOP: menuPage = MenuPage::Main; break;
         }
     }
     glutPostRedisplay();
@@ -1281,7 +1310,7 @@ enum PauseRowId { PR_RESUME, PR_SETTINGS, PR_GRAPHICS, PR_CONTROLS,
                   PR_INFO_FINISHED, PR_INFO_LEGACY, PR_INFO_RETIRED,
                   PR_MAIN_MENU, PR_LEAVE, PR_QUIT };
 static int PauseRowIdentity(int i) {
-    if (i == 4) {
+    if (i == PAUSE_RESTART_ROW) {
         if (JoinerReconnectOffered())
             return gOnline.reconnecting ? PR_RECONNECTING : PR_RECONNECT;
         if (OnlineActive() && gOnline.phase == OnlinePhase::Finished) return PR_INFO_FINISHED;
@@ -1289,9 +1318,9 @@ static int PauseRowIdentity(int i) {
         if (gOnline.remoteRetired && gOnline.phase == OnlinePhase::Failed) return PR_INFO_RETIRED;
         return PR_RESTART;
     }
-    if (i == 5) return OnlineSessionActive() ? PR_LEAVE : PR_MAIN_MENU;
-    return i == 0 ? PR_RESUME : i == 1 ? PR_SETTINGS : i == 2 ? PR_GRAPHICS
-         : i == 3 ? PR_CONTROLS : PR_QUIT;
+    if (i == PAUSE_MAIN_MENU_ROW) return OnlineSessionActive() ? PR_LEAVE : PR_MAIN_MENU;
+    return i == PAUSE_RESUME_ROW ? PR_RESUME : i == PAUSE_SETTINGS_ROW ? PR_SETTINGS : i == PAUSE_GRAPHICS_ROW ? PR_GRAPHICS
+         : i == PAUSE_CONTROLS_ROW ? PR_CONTROLS : PR_QUIT;
 }
 bool PauseRowActionable(int i) {
     if (i < 0 || i >= PAUSE_ROWS) return false;
@@ -1323,32 +1352,39 @@ void PauseSyncSelection() {
 }
 
 string PauseRowLabel(int i) {
-    const UiStrId L[PAUSE_ROWS] = {UIS_PAUSE_RESUME, UIS_MENU_SETTINGS, UIS_MENU_GRAPHICS, UIS_MENU_CONTROLS, UIS_PAUSE_RESTART, UIS_PAUSE_MAIN_MENU, UIS_MENU_QUIT};
+    // Unsized on purpose (Batch 4A, M11/D3): a [PAUSE_ROWS]
+    // array would silently value-initialise a missing label
+    // to UIS_PAUSE_RESUME; the assert makes a grown PAUSE_ROWS
+    // without a new label a compile error instead.
+    static const UiStrId L[] = {UIS_PAUSE_RESUME, UIS_MENU_SETTINGS, UIS_MENU_GRAPHICS, UIS_MENU_CONTROLS, UIS_PAUSE_RESTART, UIS_PAUSE_MAIN_MENU, UIS_MENU_QUIT};
+    static_assert(sizeof(L) / sizeof(L[0]) == PAUSE_ROWS,
+                  "Pause label table must have exactly PAUSE_ROWS entries");
+    if (i < 0 || i >= PAUSE_ROWS) return "";
     // The connected-game exit says what it does (Batch 1A
     // contract): leaving the session, not just "Main Menu".
     // Row 5 is the SINGLE Leave action (1D D2); while armed
     // it carries the confirmation consequence instead.
-    if (i == 5 && OnlineSessionActive()) return OnlineLeaveLabel();
+    if (i == PAUSE_MAIN_MENU_ROW && OnlineSessionActive()) return OnlineLeaveLabel();
     // Batch 1C (H2) + 1D: the Restart row becomes Reconnect
     // for a disconnected joiner - even when terminal. During
     // an attempt it reports progress; the host never gets it.
-    if (i == 4 && JoinerReconnectOffered())
+    if (i == PAUSE_RESTART_ROW && JoinerReconnectOffered())
         return UiString(gOnline.reconnecting ? UIS_ON_RECONNECTING
                                              : UIS_ON_RECONNECT);
     // Finished (connected, or host awaiting): row 4 is a
     // non-interactive information row, never a second Leave
     // and never a Restart the firewall would refuse (1D).
-    if (i == 4 && OnlineActive() &&
+    if (i == PAUSE_RESTART_ROW && OnlineActive() &&
         gOnline.phase == OnlinePhase::Finished)
         return UiString(UIS_ON_GAME_FINISHED);
     // LegacySession (PeerGone): explanation, never Reconnect
     // or a Restart the firewall would refuse (1D fix).
-    if (i == 4 && OnlineActive() &&
+    if (i == PAUSE_RESTART_ROW && OnlineActive() &&
         gOnline.status == OnlineStatus::LegacySession)
         return UiString(UIS_ON_LEGACY);
     // Remotely retired unfinished game (Failed+remoteRetired):
     // final-departure information row, not Restart (1D fix).
-    if (i == 4 && gOnline.remoteRetired &&
+    if (i == PAUSE_RESTART_ROW && gOnline.remoteRetired &&
         gOnline.phase == OnlinePhase::Failed)
         return UiString(gOnline.status == OnlineStatus::PeerLeft
                             ? UIS_ON_PEER_LEFT
@@ -1360,13 +1396,13 @@ void PauseActivate() {
     PauseSyncSelection(); // late Enter reconciles identity first (C10)
     CentreArmReset();
     if (!PauseRowActionable(pauseSel)) return;
-    if (pauseSel != 5) LeaveDisarm();  // acting elsewhere disarms
+    if (pauseSel != PAUSE_MAIN_MENU_ROW) LeaveDisarm();  // acting elsewhere disarms
     switch (pauseSel) {
-        case 0: paused = false; break;
-        case 1: settingsReturn = 1; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the initial focus, from the Pause route too
-        case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
-        case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
-        case 4:
+        case PAUSE_RESUME_ROW: paused = false; break;
+        case PAUSE_SETTINGS_ROW: settingsReturn = 1; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the initial focus, from the Pause route too
+        case PAUSE_GRAPHICS_ROW: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
+        case PAUSE_CONTROLS_ROW: controlsReturn = 1; ui = UI_CONTROLS; break;
+        case PAUSE_RESTART_ROW:
             if (JoinerReconnectOffered()) {
                 if (!gOnline.reconnecting) { OnlineReconnect(); paused = false; }
                 break;  // attempt in progress: no duplicate (D2)
@@ -1382,13 +1418,13 @@ void PauseActivate() {
                 break;  // final-departure info row (1D fix)
             if (OnlineSessionActive()) { paused = false; Restart(); break; } // refused at the boundary; the locked status shows in game (1B)
             Restart(); PawnNoteFreshGame(); paused = false; break; // Restart keeps the current mode: the note re-snapshots it (Stage 3's caller audit)
-        case 5:
+        case PAUSE_MAIN_MENU_ROW:
             if (OnlineSessionActive()) {
                 if (!OnlineLeaveActivate()) break;  // armed; stay
             }
             paused = false; menuPage = MenuPage::Main; ui = UI_MENU;
             break; // the main menu always reopens on its Main page; any live session (not only InGame) ends explicitly here
-        case 6: OnlineShutdown(); ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
+        case PAUSE_QUIT_ROW: OnlineShutdown(); ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
     }
     glutPostRedisplay();
 }
@@ -1463,6 +1499,40 @@ enum OnRow { ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP,
              ON_STATUS, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL,
              ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_RECONNECT, ON_LEAVE, ON_BACK };
 
+// Batch 4A (H7/D4): the row lists are named compile-time
+// tables and OnlineRows() returns copies of them, so the
+// shell capacity below derives from the SAME definitions the
+// page actually shows - never a detached literal. Adding a
+// row to any list grows ONLINE_MAX_ROWS (and the shell
+// capacity) with it; the phase x role test enumerates every
+// combination against the capacity.
+static constexpr OnRow kOnlineHostHostingRows[] = {ON_MODE, ON_CODE, ON_STATUS, ON_CANCEL};
+static constexpr OnRow kOnlineHostPeerWaitingRows[] = {ON_MODE, ON_CODE, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL};
+static constexpr OnRow kOnlineModeStatusCancelRows[] = {ON_MODE, ON_STATUS, ON_CANCEL};
+static constexpr OnRow kOnlineModeStatusLeaveRows[] = {ON_MODE, ON_STATUS, ON_LEAVE};
+static constexpr OnRow kOnlineModeStatusReconnectLeaveRows[] = {ON_MODE, ON_STATUS, ON_RECONNECT, ON_LEAVE};
+static constexpr OnRow kOnlineHostSetupPublicRows[] = {ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP, ON_START_HOSTING, ON_BACK};
+static constexpr OnRow kOnlineHostSetupLanRows[] = {ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_START_HOSTING, ON_BACK};
+static constexpr OnRow kOnlineJoinSetupRows[] = {ON_MODE, ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_STATUS, ON_BACK};
+
+template <size_t N>
+static std::vector<OnRow> OnlineRowList(const OnRow (&rows)[N]) {
+    return std::vector<OnRow>(rows, rows + N);
+}
+
+constexpr int OnlineMaxOf(int a, int b) { return a > b ? a : b; }
+constexpr int ONLINE_MAX_ROWS = OnlineMaxOf(
+    OnlineMaxOf((int)(sizeof(kOnlineHostHostingRows) / sizeof(OnRow)),
+                (int)(sizeof(kOnlineHostPeerWaitingRows) / sizeof(OnRow))),
+    OnlineMaxOf(
+        OnlineMaxOf((int)(sizeof(kOnlineModeStatusCancelRows) / sizeof(OnRow)),
+                    (int)(sizeof(kOnlineModeStatusLeaveRows) / sizeof(OnRow))),
+        OnlineMaxOf(
+            OnlineMaxOf((int)(sizeof(kOnlineModeStatusReconnectLeaveRows) / sizeof(OnRow)),
+                        (int)(sizeof(kOnlineHostSetupPublicRows) / sizeof(OnRow))),
+            OnlineMaxOf((int)(sizeof(kOnlineHostSetupLanRows) / sizeof(OnRow)),
+                        (int)(sizeof(kOnlineJoinSetupRows) / sizeof(OnRow))))));
+
 static std::vector<OnRow> OnlineRows() {
     // Session ownership (Batch 1A contract): while a session
     // is live there is no Back row - Back must never return
@@ -1473,41 +1543,41 @@ static std::vector<OnRow> OnlineRows() {
     if (onlineMode == 0) {
         if (gOnline.role == OnlineRole::Host) {
             switch (gOnline.phase) {
-                case P::Hosting: return {ON_MODE, ON_CODE, ON_STATUS, ON_CANCEL};
-                case P::PeerWaiting: return {ON_MODE, ON_CODE, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL};
-                case P::PeerGone: return {ON_MODE, ON_STATUS, ON_CANCEL};
-                case P::InGame: return {ON_MODE, ON_STATUS, ON_LEAVE};
-                case P::Finished: return {ON_MODE, ON_STATUS, ON_LEAVE};
-                case P::Failed: return {ON_MODE, ON_STATUS, ON_LEAVE};
+                case P::Hosting: return OnlineRowList(kOnlineHostHostingRows);
+                case P::PeerWaiting: return OnlineRowList(kOnlineHostPeerWaitingRows);
+                case P::PeerGone: return OnlineRowList(kOnlineModeStatusCancelRows);
+                case P::InGame: return OnlineRowList(kOnlineModeStatusLeaveRows);
+                case P::Finished: return OnlineRowList(kOnlineModeStatusLeaveRows);
+                case P::Failed: return OnlineRowList(kOnlineModeStatusLeaveRows);
                 default: break;
             }
         }
-        if (onlinePublic) return {ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP, ON_START_HOSTING, ON_BACK};
-        return {ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_START_HOSTING, ON_BACK};
+        if (onlinePublic) return OnlineRowList(kOnlineHostSetupPublicRows);
+        return OnlineRowList(kOnlineHostSetupLanRows);
     }
     if (gOnline.role == OnlineRole::Joiner) {
         switch (gOnline.phase) {
-            case P::Connecting: case P::WaitingStart: return {ON_MODE, ON_STATUS, ON_LEAVE};
+            case P::Connecting: case P::WaitingStart: return OnlineRowList(kOnlineModeStatusLeaveRows);
             case P::PeerGone:
                 // LegacySession is final: explanation + Leave,
                 // no Reconnect (1C code 6, 1D fix).
                 if (gOnline.status == OnlineStatus::LegacySession)
-                    return {ON_MODE, ON_STATUS, ON_LEAVE};
-                return {ON_MODE, ON_STATUS, ON_RECONNECT, ON_LEAVE};
-            case P::InGame: return {ON_MODE, ON_STATUS, ON_LEAVE};
+                    return OnlineRowList(kOnlineModeStatusLeaveRows);
+                return OnlineRowList(kOnlineModeStatusReconnectLeaveRows);
+            case P::InGame: return OnlineRowList(kOnlineModeStatusLeaveRows);
             case P::Finished:
                 // Reconnect only while recovery is still owed;
                 // after HostEnded/Legacy it would be a lie.
                 if (gOnline.peerGone &&
                     gOnline.status != OnlineStatus::HostEnded &&
                     gOnline.status != OnlineStatus::LegacySession)
-                    return {ON_MODE, ON_STATUS, ON_RECONNECT, ON_LEAVE};
-                return {ON_MODE, ON_STATUS, ON_LEAVE};
-            case P::Failed: return {ON_MODE, ON_STATUS, ON_LEAVE};
+                    return OnlineRowList(kOnlineModeStatusReconnectLeaveRows);
+                return OnlineRowList(kOnlineModeStatusLeaveRows);
+            case P::Failed: return OnlineRowList(kOnlineModeStatusLeaveRows);
             default: break;
         }
     }
-    return {ON_MODE, ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_STATUS, ON_BACK};
+    return OnlineRowList(kOnlineJoinSetupRows);
 }
 
 // Batch 3B-interaction (C5/C10): information rows (status,
@@ -1945,7 +2015,7 @@ static bool OnlineEditKey(unsigned char key) {
     return true;
 }
 
-const int SETTINGS_ROWS = 12; // the six player rows, the five Guider rows (6..10 - Language first since the expansion's Step 3, then Guider, Reset, tour, guide), and Back
+// SETTINGS_ROWS is the shared compile-time extent in Staunton.h (Batch 4A, D2).
 
 string SettingsRowLabel(int i) {
     char buf[64];
@@ -2026,7 +2096,7 @@ void SettingsBack() {
 }
 
 // ----------------------------- graphics tab -----------------------------
-const int GRAPHICS_ROWS = 20; // the row pitch is computed by ComputeSettingsLayout so all 20 rows still clear the explanation text at the default window height; draw and hit-testing share that pitch (row 18 is the Guider's guide row, Separation §4.2; row 19 is Back)
+// GRAPHICS_ROWS is the shared compile-time extent in Staunton.h (Batch 4A, D2); the row pitch is computed by ComputeSettingsLayout so all rows clear the explanation text at the default window height, and draw and hit-testing share that pitch.
 
 // The preset architecture: a preset is a named bundle of the
 // NINE graphics options under it - every quality option the page
@@ -2051,27 +2121,60 @@ const int GRAPHICS_ROWS = 20; // the row pitch is computed by ComputeSettingsLay
 // board detail. Very High is the 4096 map step (the steepest
 // single step, +85/+54/+32% of frame over 2048) on top of High.
 // Blob stays available as a manual Shadows-row choice.
-static const int PRESET_VALS[4][9] = {
+// Batch 4A (M15/D5): unsized tables, counts derived from the
+// tables themselves. A tier added here grows PRESET_TIERS and
+// the cycle with it; a field added to one row only breaks the
+// rectangular array type at compile time.
+// Fix round: the bundle schema is named. PF_COUNT is the
+// sentinel the table width is asserted against below, so
+// widening PRESET_VALS without extending the schema (or
+// extending the schema without widening every row) is a
+// compile error - PresetFields()/ApplyPreset() can never
+// silently leave a field unpopulated or unapplied.
+enum PresetField {
+    PF_SHADOWS = 0, PF_SCENESHADOW, PF_QUALITY, PF_MAPSIZE_IDX,
+    PF_HDRMSAA, PF_POST, PF_FXAA, PF_ANISO, PF_BOARDDETAIL,
+    PF_COUNT
+};
+static constexpr int PRESET_VALS[][9] = {
     {2, 1, 0, 0, 0, 1, 1, 1, 0}, // Low
     {2, 1, 1, 1, 2, 1, 1, 4, 1}, // Medium
     {2, 1, 2, 2, 4, 1, 1, 8, 1}, // High
     {2, 1, 2, 3, 4, 1, 1, 8, 1}  // Very High: High with the 4096 map
 };
-static const int PRESET_MAPSIZE[4] = {512, 1024, 2048, 4096}; // the row cycles all four; Very High claims index 3
+static constexpr int PRESET_MAPSIZE[] = {512, 1024, 2048, 4096}; // the row cycles all four; Very High claims index 3
+constexpr int PRESET_TIERS = (int)(sizeof(PRESET_VALS) / sizeof(PRESET_VALS[0]));
+constexpr int PRESET_FIELDS = (int)(sizeof(PRESET_VALS[0]) / sizeof(PRESET_VALS[0][0]));
+constexpr int PRESET_MAP_SIZES = (int)(sizeof(PRESET_MAPSIZE) / sizeof(PRESET_MAPSIZE[0]));
+static_assert(PRESET_FIELDS == PF_COUNT,
+              "PRESET_VALS width must match the PresetField schema (PF_COUNT)");
+// The Recommended choice is a fifth cycle state, distinct
+// from the four tiers and from an invalid/Custom value.
+constexpr int PRESET_RECOMMENDED_STATE = PRESET_TIERS;
+constexpr int PRESET_STATES = PRESET_TIERS + 1;
+constexpr bool PresetMapIndicesValid() {
+    for (int p = 0; p < PRESET_TIERS; p++)
+        if (PRESET_VALS[p][PF_MAPSIZE_IDX] < 0 || PRESET_VALS[p][PF_MAPSIZE_IDX] >= PRESET_MAP_SIZES) return false;
+    return true;
+}
+static_assert(PresetMapIndicesValid(),
+              "every preset map-size index must name a PRESET_MAPSIZE entry");
 
 static int MapSizeIdx() { return settings.mapsize <= 512 ? 0 : settings.mapsize <= 1024 ? 1 : settings.mapsize <= 2048 ? 2 : 3; }
 
-static void PresetFields(int out[9]) { // the current settings in bundle order
-    out[0] = settings.shadows; out[1] = settings.sceneshadow; out[2] = settings.quality;
-    out[3] = MapSizeIdx(); out[4] = settings.hdrmsaa; out[5] = settings.post;
-    out[6] = settings.fxaa; out[7] = settings.aniso; out[8] = settings.boarddetail;
+static void PresetFields(int out[PRESET_FIELDS]) { // the current settings in bundle order
+    out[PF_SHADOWS] = settings.shadows; out[PF_SCENESHADOW] = settings.sceneshadow;
+    out[PF_QUALITY] = settings.quality; out[PF_MAPSIZE_IDX] = MapSizeIdx();
+    out[PF_HDRMSAA] = settings.hdrmsaa; out[PF_POST] = settings.post;
+    out[PF_FXAA] = settings.fxaa; out[PF_ANISO] = settings.aniso;
+    out[PF_BOARDDETAIL] = settings.boarddetail;
 }
 
 static int CurrentPreset() { // 0 Low, 1 Medium, 2 High, 3 Very High, -1 Custom
-    int cur[9]; PresetFields(cur);
-    for (int p = 0; p < 4; p++) {
+    int cur[PRESET_FIELDS]; PresetFields(cur);
+    for (int p = 0; p < PRESET_TIERS; p++) {
         bool match = true;
-        for (int k = 0; k < 9; k++) if (cur[k] != PRESET_VALS[p][k]) match = false;
+        for (int k = 0; k < PRESET_FIELDS; k++) if (cur[k] != PRESET_VALS[p][k]) match = false;
         if (match) return p;
     }
     return -1;
@@ -2083,22 +2186,28 @@ static int CurrentPreset() { // 0 Low, 1 Medium, 2 High, 3 Very High, -1 Custom
 // resolved to, and the state holds only while the live values
 // still match that bundle.
 static bool IsRecommended() {
-    return settings.autopreset && settings.rectier >= 0 && settings.rectier <= 3 && CurrentPreset() == settings.rectier;
+    return settings.autopreset && settings.rectier >= 0 && settings.rectier < PRESET_TIERS && CurrentPreset() == settings.rectier;
 }
 
 
 
 void ApplyPreset(int p) { // non-static: the first run applies Recommended from LoadSettings
+    // Guarded API (Batch 4A, M15/D5): anything outside the
+    // actual tiers - including the Recommended sentinel, which
+    // callers resolve to a tier first - is a no-op BEFORE any
+    // setting, override or live re-apply is touched. A bad
+    // persisted rectier must not destroy a working setup.
+    if (p < 0 || p >= PRESET_TIERS) return;
     int oldAniso = settings.aniso;
-    settings.shadows = PRESET_VALS[p][0];
-    settings.sceneshadow = PRESET_VALS[p][1];
-    settings.quality = PRESET_VALS[p][2];
-    settings.mapsize = PRESET_MAPSIZE[PRESET_VALS[p][3]]; MapSizeOverrideClear(); // an explicit preset choice ends any session override
-    settings.hdrmsaa = PRESET_VALS[p][4];
-    settings.post = PRESET_VALS[p][5];
-    settings.fxaa = PRESET_VALS[p][6];
-    settings.aniso = PRESET_VALS[p][7];
-    settings.boarddetail = PRESET_VALS[p][8];
+    settings.shadows = PRESET_VALS[p][PF_SHADOWS];
+    settings.sceneshadow = PRESET_VALS[p][PF_SCENESHADOW];
+    settings.quality = PRESET_VALS[p][PF_QUALITY];
+    settings.mapsize = PRESET_MAPSIZE[PRESET_VALS[p][PF_MAPSIZE_IDX]]; MapSizeOverrideClear(); // an explicit preset choice ends any session override
+    settings.hdrmsaa = PRESET_VALS[p][PF_HDRMSAA];
+    settings.post = PRESET_VALS[p][PF_POST];
+    settings.fxaa = PRESET_VALS[p][PF_FXAA];
+    settings.aniso = PRESET_VALS[p][PF_ANISO];
+    settings.boarddetail = PRESET_VALS[p][PF_BOARDDETAIL];
     if (settings.aniso != oldAniso) AnisoApplyAll(); // the aniso row's live re-apply, owed by any path that changes the value
 }
 
@@ -2142,7 +2251,22 @@ int RecommendTier() {
 
 // The preset tier names as the row shows them (full-game
 // Arabic, Step 1): plain quality words - they flip.
-static const char* PresetTierName(int p) { return UiString(p == 0 ? UIS_VAL_TIER_LOW : p == 1 ? UIS_VAL_MEDIUM : p == 2 ? UIS_VAL_TIER_HIGH : UIS_VAL_TIER_VERY_HIGH); }
+// Fix round: the name mapping is a table whose entry count
+// is asserted against PRESET_TIERS, so a tier added to
+// PRESET_VALS without a name is a compile error, not a
+// silent "Custom" label on a valid tier.
+static constexpr UiStrId PRESET_TIER_NAMES[] = {
+    UIS_VAL_TIER_LOW, UIS_VAL_MEDIUM, UIS_VAL_TIER_HIGH, UIS_VAL_TIER_VERY_HIGH
+};
+static_assert((int)(sizeof(PRESET_TIER_NAMES) / sizeof(PRESET_TIER_NAMES[0])) == PRESET_TIERS,
+              "every preset tier must have a name in PRESET_TIER_NAMES");
+static const char* PresetTierName(int p) {
+    // Valid tiers name themselves; the Recommended sentinel is
+    // handled by the row's Recommended display path, never
+    // here. Anything else is the existing Custom presentation
+    // - never silently Very High (Batch 4A, D5).
+    return UiString(p >= 0 && p < PRESET_TIERS ? PRESET_TIER_NAMES[p] : UIS_VAL_CUSTOM);
+}
 
 // Localized compositions are built as std::string, never
 // snprintf into a fixed buffer (Step 1 fix round): a fixed
@@ -2401,6 +2525,46 @@ static void GraphicsRowDesc(int i, string& text, int& vis, int& cost, string& no
 // bands at a tighter pitch would make a click in the overlap
 // select the wrong row). Text is Manrope via the text module at
 // nominal sizes; geometry scales by s = UiLayoutScale(), unclamped.
+// Batch 4A (H6/D3): ONE Graphics display order, shared by the
+// single-column layout, the two-column placement (featured
+// pair, then the two side columns, then guide, then Back -
+// the same sequence), the validator and keyboard navigation.
+// Unsized + permutation assert: bumping GRAPHICS_ROWS without
+// extending this table, or duplicating/dropping a row in it,
+// is a compile error, never a row written past the layout
+// arrays or left unplaced.
+static constexpr int GFX_ORDER[] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19};
+constexpr int GFX_ORDER_COUNT = (int)(sizeof(GFX_ORDER) / sizeof(GFX_ORDER[0]));
+constexpr bool GfxOrderIsPermutation() {
+    if (GFX_ORDER_COUNT != GRAPHICS_ROWS) return false;
+    for (int i = 0; i < GFX_ORDER_COUNT; i++) {
+        if (GFX_ORDER[i] < 0 || GFX_ORDER[i] >= GRAPHICS_ROWS) return false;
+        for (int j = i + 1; j < GFX_ORDER_COUNT; j++)
+            if (GFX_ORDER[j] == GFX_ORDER[i]) return false;
+    }
+    return true;
+}
+static_assert(GfxOrderIsPermutation(),
+              "GFX_ORDER must contain every Graphics row exactly once");
+// Two-column slices of the same order: [0..1] featured,
+// [2..9] left column, [10..17] right column, [18] guide,
+// [19] Back. The side-column length derives from the row
+// count; the geometry numbers themselves are unchanged.
+constexpr int GFX_FEATURED_ROWS = 2;
+constexpr int GFX_TAIL_ROWS = 2; // guide + Back
+constexpr int GFX_SIDE_ROWS = (GRAPHICS_ROWS - GFX_FEATURED_ROWS - GFX_TAIL_ROWS) / 2;
+static_assert(GFX_FEATURED_ROWS + 2 * GFX_SIDE_ROWS + GFX_TAIL_ROWS == GRAPHICS_ROWS,
+              "two-column Graphics slices must exactly partition GRAPHICS_ROWS");
+constexpr int GFX_GUIDE_ROW = GRAPHICS_ROWS - 2;
+constexpr int GFX_BACK_ROW = GRAPHICS_ROWS - 1;
+static_assert(GFX_ORDER[GFX_ORDER_COUNT - 2] == GFX_GUIDE_ROW &&
+              GFX_ORDER[GFX_ORDER_COUNT - 1] == GFX_BACK_ROW,
+              "guide and Back close the Graphics display order");
+// Layout storage covers the larger of the two pages it serves,
+// derived - a grown page grows the arrays with it.
+constexpr int SETTINGS_LAYOUT_ROWS =
+    SETTINGS_ROWS > GRAPHICS_ROWS ? SETTINGS_ROWS : GRAPHICS_ROWS;
+
 struct SettingsLayout {
     int kind = 0;
     int mode = 0; // Graphics only - 0 = single column, 1 = two columns (w >= 848*s, 3B-scale)
@@ -2408,15 +2572,15 @@ struct SettingsLayout {
     int rows = 0;
     float titleBase = 0, pitch = 0;
     float textSize = 19; // 17 in two-column Graphics, 19 elsewhere
-    float rowBase[20] = { 0 }; // 20: GRAPHICS_ROWS grew by the guide row (Separation section 4.2) - the arrays must cover row 19 (Back) or its writes land on the neighbouring fields
+    float rowBase[SETTINGS_LAYOUT_ROWS] = { 0 };
     // the complete per-row record - baseline, hit band, hit
     // x-range, label/arrow/value anchors and the explicit arrow
     // action rects. Draw and hit-testing consume the record only;
     // neither reconstructs column placement from the row index.
-    float rowHitX0[20] = { 0 }, rowHitX1[20] = { 0 };
-    float rowBandBot[20] = { 0 }, rowBandTop[20] = { 0 };
-    float rowLabelX[20] = { 0 }, rowArrowL[20] = { 0 }, rowArrowR[20] = { 0 }, rowValueCx[20] = { 0 };
-    float rowActL0[20] = { 0 }, rowActL1[20] = { 0 }, rowActR0[20] = { 0 }, rowActR1[20] = { 0 };
+    float rowHitX0[SETTINGS_LAYOUT_ROWS] = { 0 }, rowHitX1[SETTINGS_LAYOUT_ROWS] = { 0 };
+    float rowBandBot[SETTINGS_LAYOUT_ROWS] = { 0 }, rowBandTop[SETTINGS_LAYOUT_ROWS] = { 0 };
+    float rowLabelX[SETTINGS_LAYOUT_ROWS] = { 0 }, rowArrowL[SETTINGS_LAYOUT_ROWS] = { 0 }, rowArrowR[SETTINGS_LAYOUT_ROWS] = { 0 }, rowValueCx[SETTINGS_LAYOUT_ROWS] = { 0 };
+    float rowActL0[SETTINGS_LAYOUT_ROWS] = { 0 }, rowActL1[SETTINGS_LAYOUT_ROWS] = { 0 }, rowActR0[SETTINGS_LAYOUT_ROWS] = { 0 }, rowActR1[SETTINGS_LAYOUT_ROWS] = { 0 };
     float descBase = 0, descLineH = 0;
     float regionBottom = 0, bandOff = 0, washH = 0; // hit bands centre on bandOff (the wash centre), washes clamp to the pitch
     float meterLabelBase = 0, meterBlockY = 0, meterBlockW = 0, meterBlockH = 0, meterBlockPitch = 0, meterNoteBase = 0, meterOff = 0;
@@ -2461,24 +2625,25 @@ static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
             L.rowActR0[i] = x0 + 347 * s; L.rowActR1[i] = x0 + 382 * s;
         };
         // Top featured header: Renderer (left) and Preset (right) above all other settings
-        setColRow(10, 0, firstRow);
-        setColRow(0, 1, firstRow);
-        // Left column: 8 rows (1..8)
-        for (int r = 0; r < 8; r++) setColRow(1 + r, 0, gridTop - r * L.pitch);
-        // Right column: 8 rows (9, 11..17)
-        const int rightIds[8] = {9, 11, 12, 13, 14, 15, 16, 17};
-        for (int r = 0; r < 8; r++) setColRow(rightIds[r], 1, gridTop - r * L.pitch);
-        // The guide row (18): full-span centred target below both
+        setColRow(GFX_ORDER[0], 0, firstRow);
+        setColRow(GFX_ORDER[1], 1, firstRow);
+        // Left column: the next GFX_SIDE_ROWS of the order (1..8)
+        for (int r = 0; r < GFX_SIDE_ROWS; r++)
+            setColRow(GFX_ORDER[GFX_FEATURED_ROWS + r], 0, gridTop - r * L.pitch);
+        // Right column: the following GFX_SIDE_ROWS (9, 11..17)
+        for (int r = 0; r < GFX_SIDE_ROWS; r++)
+            setColRow(GFX_ORDER[GFX_FEATURED_ROWS + GFX_SIDE_ROWS + r], 1, gridTop - r * L.pitch);
+        // The guide row: full-span centred target below both
         // columns - Back's old slot (Separation §4.2)
-        int grow = 18;
-        L.rowBase[grow] = gridTop - 8 * L.pitch - 12 * s;
+        int grow = GFX_GUIDE_ROW;
+        L.rowBase[grow] = gridTop - GFX_SIDE_ROWS * L.pitch - 12 * s;
         L.rowHitX0[grow] = colX0[0]; L.rowHitX1[grow] = colX0[1] + colW;
         L.rowLabelX[grow] = colX0[0] + 14 * s; L.rowArrowL[grow] = cx - 132 * s; L.rowArrowR[grow] = cx + 132 * s; L.rowValueCx[grow] = cx; // v1.98.5: the label anchor sits at the span's left margin, as at the column rows - it stood at cx, the value's own centre, so the adjustable draw (the guide In Progress) wrote the label over the value
         L.rowActL0[grow] = cx - 158 * s; L.rowActL1[grow] = cx - 106 * s;
         L.rowActR0[grow] = cx + 106 * s; L.rowActR1[grow] = cx + 158 * s;
         // Back: full-span centred target below the guide row
-        int back = L.rows - 1;
-        L.rowBase[back] = gridTop - 9 * L.pitch - 12 * s;
+        int back = GFX_BACK_ROW;
+        L.rowBase[back] = gridTop - (GFX_SIDE_ROWS + 1) * L.pitch - 12 * s;
         L.rowHitX0[back] = colX0[0]; L.rowHitX1[back] = colX0[1] + colW;
         L.rowLabelX[back] = cx; L.rowArrowL[back] = cx; L.rowArrowR[back] = cx; L.rowValueCx[back] = cx;
         L.rowActL0[back] = L.rowActL1[back] = L.rowActR0[back] = L.rowActR1[back] = cx;
@@ -2499,9 +2664,8 @@ static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
     float hx0 = cx - 310 * s, hx1 = cx + 310 * s;
     float lx = cx - 296 * s, al = cx - 40 * s, ar = cx + 276 * s, vcx = (al + ar) / 2;
     float tol = 26 * s;
-    static const int gfxOrder[20] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19};
     for (int slot = 0; slot < L.rows; slot++) {
-        int i = (kind == 1) ? gfxOrder[slot] : slot;
+        int i = (kind == 1) ? GFX_ORDER[slot] : slot;
         L.rowBase[i] = firstRow - slot * L.pitch;
         L.rowHitX0[i] = hx0; L.rowHitX1[i] = hx1;
         L.rowLabelX[i] = lx; L.rowArrowL[i] = al; L.rowArrowR[i] = ar; L.rowValueCx[i] = vcx;
@@ -2865,10 +3029,10 @@ static void ValidateSettingsLayoutIn(int vlang) {
         for (int th = 0; th < 4; th++) { themeIndex = th;
             for (int cs = 0; cs < 3; cs++) { settings.camSpeed = cs;
                 for (int i = 0; i < SETTINGS_ROWS; i++) addParts(SettingsRowLabel(i)); } } }
-    for (int p = 0; p < 4; p++) { // the preset row's five states
-        settings.shadows = PRESET_VALS[p][0]; settings.sceneshadow = PRESET_VALS[p][1]; settings.quality = PRESET_VALS[p][2];
-        settings.mapsize = PRESET_MAPSIZE[PRESET_VALS[p][3]]; settings.hdrmsaa = PRESET_VALS[p][4]; settings.post = PRESET_VALS[p][5];
-        settings.fxaa = PRESET_VALS[p][6]; settings.aniso = PRESET_VALS[p][7]; settings.boarddetail = PRESET_VALS[p][8];
+    for (int p = 0; p < PRESET_TIERS; p++) { // the preset row's tier states (+ Recommended/Custom below)
+        settings.shadows = PRESET_VALS[p][PF_SHADOWS]; settings.sceneshadow = PRESET_VALS[p][PF_SCENESHADOW]; settings.quality = PRESET_VALS[p][PF_QUALITY];
+        settings.mapsize = PRESET_MAPSIZE[PRESET_VALS[p][PF_MAPSIZE_IDX]]; settings.hdrmsaa = PRESET_VALS[p][PF_HDRMSAA]; settings.post = PRESET_VALS[p][PF_POST];
+        settings.fxaa = PRESET_VALS[p][PF_FXAA]; settings.aniso = PRESET_VALS[p][PF_ANISO]; settings.boarddetail = PRESET_VALS[p][PF_BOARDDETAIL];
         settings.autopreset = 1; settings.rectier = p; addParts(GraphicsRowLabel(0));
         settings.autopreset = 0; addParts(GraphicsRowLabel(0));
     }
@@ -2958,7 +3122,7 @@ static void ValidateSettingsLayoutIn(int vlang) {
                     for (int i = 1; i < L.rows && !fail[0]; i++)
                         if (fabsf(L.rowBandBot[i - 1] - L.rowBandTop[i]) > 0.6f) snprintf(fail, sizeof(fail), "kind %d hit bands do not tile exactly at row %d", kind, i);
                 } else {
-                    static const int gfxOrder[20] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19};
+                    const int* gfxOrder = GFX_ORDER; // the one shared order (Batch 4A)
                     for (int k = 1; k < L.rows && !fail[0]; k++)
                         if (fabsf(L.rowBandBot[gfxOrder[k - 1]] - L.rowBandTop[gfxOrder[k]]) > 0.6f) snprintf(fail, sizeof(fail), "kind %d hit bands do not tile exactly at slot %d", kind, k);
                 }
@@ -3099,20 +3263,29 @@ static void ValidateSettingsLayoutIn(int vlang) {
 // The 22 bindings - file-scope so the validator measures the
 // REAL pairs the page draws.
 struct ControlsRow { const char* key; UiStrId act; }; // D5: the key names stay; the action descriptions flip through the table
-static const ControlsRow CONTROLS_LEFT[10] = {
+static const ControlsRow CONTROLS_LEFT[] = {
     {"Click", UIS_CTL_L1}, {"Drag", UIS_CTL_L2},
     {"Wheel", UIS_CTL_L3}, {"Left / Right", UIS_CTL_L4},
     {"U", UIS_CTL_L5}, {"F", UIS_CTL_L6},
     {"H", UIS_CTL_L7}, {"Tab", UIS_CTL_L8},
     {"V", UIS_CTL_L9}, {"Esc", UIS_CTL_L10}
 };
-static const ControlsRow CONTROLS_RIGHT[12] = {
+static const ControlsRow CONTROLS_RIGHT[] = {
     {"A", UIS_CTL_R1}, {"C", UIS_CTL_R2},
     {"1 / 2 / 3", UIS_CTL_R3}, {"K", UIS_CTL_R4}, {"T", UIS_CTL_R5},
     {"D", UIS_CTL_R6}, {"X", UIS_CTL_R7},
     {"P / L", UIS_CTL_R8}, {"M", UIS_CTL_R9}, {"N / R", UIS_CTL_R10},
     {"B", UIS_CTL_R11}, {"F11", UIS_CTL_R12}
 };
+// Batch 4A (L17-controls): counts derived from the tables and
+// shared by draw and validator - the duplicated 10/12 literals
+// could drift from the tables they described.
+constexpr int CONTROLS_LEFT_COUNT = (int)(sizeof(CONTROLS_LEFT) / sizeof(CONTROLS_LEFT[0]));
+constexpr int CONTROLS_RIGHT_COUNT = (int)(sizeof(CONTROLS_RIGHT) / sizeof(CONTROLS_RIGHT[0]));
+constexpr int CONTROLS_MAX_ROWS =
+    CONTROLS_LEFT_COUNT > CONTROLS_RIGHT_COUNT ? CONTROLS_LEFT_COUNT : CONTROLS_RIGHT_COUNT;
+static const ControlsRow* ControlsColumnRows(int c) { return c == 0 ? CONTROLS_LEFT : CONTROLS_RIGHT; }
+static int ControlsColumnCount(int c) { return c == 0 ? CONTROLS_LEFT_COUNT : CONTROLS_RIGHT_COUNT; }
 
 struct ControlsLayout {
     float s = 1;
@@ -3482,8 +3655,8 @@ static void ValidatePhase4In(int vlang) {
             ControlsLayout C = ComputeControlsLayout(w, h);
             if (fabsf(C.pitch - 27 * s) > 0.6f) snprintf(fail, sizeof(fail), "controls pitch %.1f, expected %.1f", C.pitch, 27 * s);
             for (int c = 0; c < 2 && !fail[0]; c++) {
-                const ControlsRow* rows = (c == 0) ? CONTROLS_LEFT : CONTROLS_RIGHT;
-                int n = (c == 0) ? 10 : 12;
+                const ControlsRow* rows = ControlsColumnRows(c);
+                int n = ControlsColumnCount(c);
                 float maxKey = 0, maxAct = 0;
                 for (int i = 0; i < n; i++) {
                     float kw = UITextWidthAtSize(rows[i].key, 13, 1, w, h);
@@ -3503,7 +3676,7 @@ static void ValidatePhase4In(int vlang) {
             if (!fail[0] && C.titleBase + 21 * s > h) snprintf(fail, sizeof(fail), "controls title escapes the top");
             if (!fail[0] && C.titleBase - C.rowY0 < 40 * s) snprintf(fail, sizeof(fail), "controls title crowds the first row");
             if (!fail[0]) {
-                float lastRow = C.rowY0 - 11 * C.pitch; // the right column's 12th row
+                float lastRow = C.rowY0 - (CONTROLS_MAX_ROWS - 1) * C.pitch; // the taller column's last row
                 if (lastRow < C.footBase + 24 * s) snprintf(fail, sizeof(fail), "controls last row crowds the footer");
             }
             if (!fail[0]) { // the footer's own edges - width and bottom text bounds
@@ -3604,24 +3777,25 @@ void GraphicsAdjust(int dir) {
     // an unconfirmed or rolled-back change never reaches the
     // counter from here. A preset step moves several fields and
     // still counts ONCE: the fingerprint differs, or it does not.
-    int fpA[9]; PresetFields(fpA);
+    int fpA[PRESET_FIELDS]; PresetFields(fpA);
     int fpShadows = settings.shadows, fpSceneSh = settings.sceneshadow, fpMap = settings.mapsize;
     bool fpAnim = settings.anim, fpPerf = settings.perf, fpFull = settings.fullscreen, fpCine = settings.cine;
     int fpCull = settings.culltight, fpFps = settings.fpscap, fpPost = settings.post, fpMsaa = settings.hdrmsaa;
     int fpFxaa = settings.fxaa, fpAniso = settings.aniso, fpBoard = settings.boarddetail, fpTier = settings.rectier;
     arrowPopRow = graphicsSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
-    int presetBefore[9]; PresetFields(presetBefore); // for the Recommended clear below - compared after the switch
+    int presetBefore[PRESET_FIELDS]; PresetFields(presetBefore); // for the Recommended clear below - compared after the switch
     switch (graphicsSel) {
         case 0: { // five states - the four tiers plus Recommended (state 4); from Custom, Right enters at Low and Left at Recommended
-            int s = IsRecommended() ? 4 : CurrentPreset();
-            int ns = (s < 0) ? (dir > 0 ? 0 : 4) : (s + dir + 5) % 5;
-            if (ns == 4) { settings.autopreset = 1; settings.rectier = RecommendTier(); ApplyPreset(settings.rectier); }
+            int s = IsRecommended() ? PRESET_RECOMMENDED_STATE : CurrentPreset();
+            int ns = (s < 0) ? (dir > 0 ? 0 : PRESET_RECOMMENDED_STATE)
+                             : (s + dir + PRESET_STATES) % PRESET_STATES;
+            if (ns == PRESET_RECOMMENDED_STATE) { settings.autopreset = 1; settings.rectier = RecommendTier(); ApplyPreset(settings.rectier); }
             else { settings.autopreset = 0; ApplyPreset(ns); }
             break; }
         case 1: settings.shadows = (settings.shadows + dir + 3) % 3; break;
         case 2: if (dir != 0) settings.sceneshadow = settings.sceneshadow ? 0 : 1; break;
         case 3: settings.quality = (settings.quality + dir + 3) % 3; break;
-        case 4: settings.mapsize = PRESET_MAPSIZE[(MapSizeIdx() + dir + 4) % 4]; MapSizeOverrideClear(); break; // the cycle covers all four sizes; an explicit row change ends any session override
+        case 4: settings.mapsize = PRESET_MAPSIZE[(MapSizeIdx() + dir + PRESET_MAP_SIZES) % PRESET_MAP_SIZES]; MapSizeOverrideClear(); break; // the cycle covers all four sizes; an explicit row change ends any session override
         case 5: if (dir != 0) settings.anim = !settings.anim; break;
         case 6: if (dir != 0) settings.perf = !settings.perf; break;
         case 7: if (dir != 0) ToggleFullscreen(); break;
@@ -3650,8 +3824,8 @@ void GraphicsAdjust(int dir) {
     // reach this check because their fields are not in the bundle
     // signature.
     if (graphicsSel != 0 && settings.autopreset) {
-        int presetAfter[9]; PresetFields(presetAfter);
-        for (int k = 0; k < 9; k++) if (presetAfter[k] != presetBefore[k]) { settings.autopreset = 0; break; }
+        int presetAfter[PRESET_FIELDS]; PresetFields(presetAfter);
+        for (int k = 0; k < PRESET_FIELDS; k++) if (presetAfter[k] != presetBefore[k]) { settings.autopreset = 0; break; }
     }
     // Wave 2 (§9.4): the forestall join. When stop 7 is pending,
     // its disposition Eligible, the accident not yet performed,
@@ -3708,13 +3882,13 @@ void GraphicsAdjust(int dir) {
     PawnNoteGraphicsRich(PAWN_SRC_PLAYER, richBefore, settings.rich); // Stage 3's Rich reaction, from the same call site
     {   // Stage 3's fiddle count for this page: the fingerprint
         // moved (the preset bundle's fields included, via fpA)
-        int fpB[9]; PresetFields(fpB);
+        int fpB[PRESET_FIELDS]; PresetFields(fpB);
         bool moved = settings.shadows != fpShadows || settings.sceneshadow != fpSceneSh || settings.mapsize != fpMap
             || settings.anim != fpAnim || settings.perf != fpPerf || settings.fullscreen != fpFull || settings.cine != fpCine
             || settings.rich != richBefore || settings.culltight != fpCull || settings.fpscap != fpFps || settings.post != fpPost
             || settings.hdrmsaa != fpMsaa || settings.fxaa != fpFxaa || settings.aniso != fpAniso || settings.boarddetail != fpBoard
             || settings.rectier != fpTier;
-        for (int k = 0; k < 9 && !moved; k++) if (fpB[k] != fpA[k]) moved = true;
+        for (int k = 0; k < PRESET_FIELDS && !moved; k++) if (fpB[k] != fpA[k]) moved = true;
         if (moved) { PawnNoteFamilyAdjusted(); PawnNoteGuideChanged(UI_GRAPHICS, graphicsSel); } // §5.1: the guide's change note shadows the fiddle note at exactly its call sites
     }
     glutPostRedisplay();
@@ -3865,14 +4039,26 @@ static void MenuArrowCentres(float cx, const string& label, float& leftCx, float
 // consume only its rects, so the two cannot drift. All geometry
 // is specified at the 700 px reference height and scaled by
 // s = UiLayoutScale(), exactly like the text module. Kinds: 0 = menu
-// Main page, 1 = menu New Game page, 2 = pause.
+// Main page, 1 = menu New Game page, 2 = pause, 3 = menu Online
+// page (Batch 4A, H7/D4: Online no longer borrows New Game's
+// kind - same geometry numbers, its own row contract).
 struct ShellLayout {
     int kind = 0;
     float s = 1;
     float px0 = 0, py0 = 0, px1 = 0, py1 = 0, top = 0;
     float titleBase = 0, subBase = 0;
     float cardX[2] = { 0, 0 }, cardTop = 0, cardBot = 0;
-    float rowBase[8] = { 0 };
+    // Capacity derives from every page the shell serves
+    // (Batch 4A, H7): a page growing past the old bare [8]
+    // grows this storage with it, never writes past it.
+    static constexpr int ROW_CAPACITY =
+        MAIN_STOPS > NEWGAME_STOPS ? (MAIN_STOPS > PAUSE_ROWS ?
+            (MAIN_STOPS > ONLINE_MAX_ROWS ? MAIN_STOPS : ONLINE_MAX_ROWS) :
+            (PAUSE_ROWS > ONLINE_MAX_ROWS ? PAUSE_ROWS : ONLINE_MAX_ROWS)) :
+        (NEWGAME_STOPS > PAUSE_ROWS ?
+            (NEWGAME_STOPS > ONLINE_MAX_ROWS ? NEWGAME_STOPS : ONLINE_MAX_ROWS) :
+            (PAUSE_ROWS > ONLINE_MAX_ROWS ? PAUSE_ROWS : ONLINE_MAX_ROWS));
+    float rowBase[ROW_CAPACITY] = { 0 };
     int stops = 0;
     float hintBase = 0, verBase = 0;
     // (kind 0): the music control at the screen's bottom-left
@@ -3957,11 +4143,27 @@ static ShellLayout ComputeShellLayout(int w, int h, int kind) {
     } else if (kind == 1) {
         L.stops = NEWGAME_STOPS;
         for (int stop = 0; stop < NEWGAME_STOPS; stop++) L.rowBase[stop] = L.top - (168 + stop * 36) * s;
+    } else if (kind == 3) {
+        // Online: New Game's geometry, Online's own row count.
+        // Defensive clamp (D4): production never writes past
+        // capacity; ValidateShellLayout FAILs loudly if the
+        // row list ever exceeds it, and the excess rows are
+        // neither drawn nor hittable - never silently shown.
+        int rows = (int)OnlineRows().size();
+        L.stops = rows < ShellLayout::ROW_CAPACITY ? rows : ShellLayout::ROW_CAPACITY;
+        for (int stop = 0; stop < L.stops; stop++) L.rowBase[stop] = L.top - (168 + stop * 36) * s;
     } else {
         L.stops = PAUSE_ROWS;
         for (int i = 0; i < PAUSE_ROWS; i++) L.rowBase[i] = L.top - (168 + i * 36) * s;
     }
     return L;
+}
+
+// The shell kind for the current menu page - one mapping,
+// consumed by draw, click and hover alike (Batch 4A, D4).
+static int MenuShellKind() {
+    return menuPage == MenuPage::Main ? 0 :
+           menuPage == MenuPage::Online ? 3 : 1;
 }
 
 // A stop's hit region: the full pitch tile around its baseline
@@ -3970,7 +4172,8 @@ static ShellLayout ComputeShellLayout(int w, int h, int kind) {
 // stop 0 is the Look group, tested through the cards instead.
 static int ShellStopAt(const ShellLayout& L, float mx, float gy) {
     if (mx < L.px0 + 28 * L.s || mx > L.px1 - 28 * L.s) return -1;
-    for (int stop = 0; stop < L.stops; stop++) {
+    int stops = L.stops < ShellLayout::ROW_CAPACITY ? L.stops : ShellLayout::ROW_CAPACITY;
+    for (int stop = 0; stop < stops; stop++) {
         if (L.kind == 0 && stop == 0) continue;
         float c = L.rowBase[stop] + 6.0f * L.s; // centred on the visual text midpoint
         if (gy >= c - 18 * L.s && gy < c + 18 * L.s) return stop;
@@ -4074,10 +4277,10 @@ static void ValidateOnlineContent() {
 }
 
 static void ValidateShellLayout(int kind, const ShellLayout& L) {
-    // Kind 1 serves two pages with different row contracts;
-    // the once-per-size cache keys on the page as well, or
-    // whichever page drew first would silence the other.
-    int slot = (kind == 1 && menuPage == MenuPage::Online) ? 3 : kind;
+    // Each kind is one page with its own row contract (Online
+    // is kind 3 since Batch 4A); the once-per-size cache keys
+    // on the kind.
+    int slot = kind;
     static int seenKind[4] = { 0, 0, 0, 0 }, seenW[4] = { 0, 0, 0, 0 }, seenH[4] = { 0, 0, 0, 0 }, seenLang[4] = { -1, -1, -1, -1 };
     static float seenScale[4] = { -1, -1, -1, -1 };
     int vlang = UiCommittedLang(); float vscale = UiLayoutScale();
@@ -4085,7 +4288,14 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
     seenKind[slot] = 1; seenW[slot] = winW; seenH[slot] = winH; seenLang[slot] = vlang; seenScale[slot] = vscale;
     const char* fail = nullptr;
     float s = L.s;
-    if (L.px0 < 0 || L.px1 > winW || L.py0 < 0 || L.py1 > winH) fail = "panel outside window";
+    // Capacity contract (Batch 4A, D4): an Online row list past
+    // the shell capacity is a loud validator failure, never a
+    // silently clipped or out-of-bounds page.
+    if (kind == 3 && (int)OnlineRows().size() > ShellLayout::ROW_CAPACITY)
+        fail = "online row list exceeds shell row capacity";
+    if (!fail && L.stops > ShellLayout::ROW_CAPACITY)
+        fail = "shell stops exceed row capacity";
+    if (!fail && (L.px0 < 0 || L.px1 > winW || L.py0 < 0 || L.py1 > winH)) fail = "panel outside window";
     if (!fail && (L.titleBase <= L.py0 || L.titleBase >= L.py1 || L.subBase <= L.py0 || L.hintBase <= L.py0 || L.verBase <= L.py0)) fail = "a fixed line sits outside the panel";
     for (int stop = 0; stop < L.stops && !fail; stop++) {
         if (L.kind == 0 && stop == 0) continue;
@@ -4446,7 +4656,7 @@ void DrawMenu() {
     BeginOverlay();
     FadeScope fade(FadeOpacityFor(menuPage == MenuPage::Main ? 1 : 2));
     Veil(0.55f);
-    int kind = menuPage == MenuPage::Main ? 0 : 1;
+    int kind = MenuShellKind();
     ShellLayout L = ComputeShellLayout(winW, winH, kind);
     ValidateShellLayout(kind, L);
     if (menuPage == MenuPage::Online) ValidateOnlineContent();
@@ -4472,7 +4682,8 @@ void DrawMenu() {
         const char* sub = (onlineFlashUntilMs > glutGet(GLUT_ELAPSED_TIME)) ? onlineFlash.c_str() : UiString(UIS_ON_SUBTITLE);
         UITextDrawCentered(cx, L.subBase, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, RowVisual(sub).c_str());
         std::vector<OnRow> rows = OnlineRows();
-        for (int stop = 0; stop < (int)rows.size(); stop++) {
+        int drawStops = (int)rows.size() < L.stops ? (int)rows.size() : L.stops;
+        for (int stop = 0; stop < drawStops; stop++) {
             float y = L.rowBase[stop];
             string label = OnlineRowLabel(stop);
             if (OnlineRowIsSetting(stop)) {
@@ -4549,8 +4760,8 @@ void DrawControls() {
     UIRoundPlate(cx - 348 * L.s, L.footBase - (PawnStatusView()[0] ? 36 : 20) * L.s, cx + 348 * L.s, L.titleBase + 48 * L.s, 12.0f * L.s, 0.80f, 0.18f, L.s);
     UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_CONTROLS_TITLE)).c_str());
     for (int c = 0; c < 2; c++) {
-        const ControlsRow* rows = (c == 0) ? CONTROLS_LEFT : CONTROLS_RIGHT;
-        int n = (c == 0) ? 10 : 12;
+        const ControlsRow* rows = ControlsColumnRows(c);
+        int n = ControlsColumnCount(c);
         for (int i = 0; i < n; i++) {
             float y = L.rowY0 - i * L.pitch;
             UIRoundRectFill(L.keyX[c] - 6 * L.s, y - 5 * L.s, L.keyX[c] + 92 * L.s, y + 15 * L.s, 4.0f * L.s, 0.14f, 0.15f, 0.14f, 0.85f);
@@ -4812,9 +5023,9 @@ void DrawGraphics() {
     UIRoundPlate(px0, L.rowBase[GRAPHICS_ROWS - 1] - 20 * L.s, px1, L.titleBase + 42 * L.s, 12.0f * L.s, 0.78f, 0.16f, L.s);
     UITextDrawCentered(winW / 2.0f, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_GRAPHICS_TITLE)).c_str());
     if (L.mode == 1) {
-        float fy0 = L.rowBase[10] - 11 * L.s, fy1 = L.rowBase[10] + 22 * L.s;
-        UIRoundRectFill(L.rowHitX0[10] - 6 * L.s, fy0, L.rowHitX1[0] + 6 * L.s, fy1, 8.0f * L.s, 0.11f, 0.12f, 0.11f, 0.65f);
-        UIRoundRectBorder(L.rowHitX0[10] - 6 * L.s, fy0, L.rowHitX1[0] + 6 * L.s, fy1, 8.0f * L.s, 0.85f, 0.68f, 0.35f, 0.20f);
+        float fy0 = L.rowBase[GFX_ORDER[0]] - 11 * L.s, fy1 = L.rowBase[GFX_ORDER[0]] + 22 * L.s; // featured Renderer row
+        UIRoundRectFill(L.rowHitX0[GFX_ORDER[0]] - 6 * L.s, fy0, L.rowHitX1[GFX_ORDER[1]] + 6 * L.s, fy1, 8.0f * L.s, 0.11f, 0.12f, 0.11f, 0.65f);
+        UIRoundRectBorder(L.rowHitX0[GFX_ORDER[0]] - 6 * L.s, fy0, L.rowHitX1[GFX_ORDER[1]] + 6 * L.s, fy1, 8.0f * L.s, 0.85f, 0.68f, 0.35f, 0.20f);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glColor4f(0.90f, 0.86f, 0.75f, OpA(0.10f));
@@ -5366,7 +5577,7 @@ void OnMouse(int button, int state_, int x, int y) {
                 // hit-testing consumes the shell layout - the
                 // same rects DrawMenu draws from
                 float gy = (float)(winH - y);
-                ShellLayout L = ComputeShellLayout(winW, winH, menuPage == MenuPage::Main ? 0 : 1);
+                ShellLayout L = ComputeShellLayout(winW, winH, MenuShellKind());
                 if (menuPage == MenuPage::Main && PawnClickAt((float)x, gy)) { leftDown = false; dragging = false; return; } // the Pawn's own regions first - they never overlap a menu target
                 if (menuPage == MenuPage::Main) {
                     // the music control is hit-tested before the cards and rows
@@ -5548,7 +5759,7 @@ void OnPassiveMotion(int x, int y) {
     int r;
     if (ui == UI_MENU) {
         float gy = (float)(winH - y);
-        ShellLayout L = ComputeShellLayout(winW, winH, menuPage == MenuPage::Main ? 0 : 1);
+        ShellLayout L = ComputeShellLayout(winW, winH, MenuShellKind());
         int target = -1;
         if (menuPage == MenuPage::Main && MusicControlAt(L, (float)x, gy) >= 0) target = MAIN_MUSIC_STOP; // hover focuses the switcher
         else if (menuPage == MenuPage::Main && ShellCardAt(L, (float)x, gy) != -1) target = 0;
@@ -5802,7 +6013,7 @@ void OnSpecial(int key, int, int) {
         return;
     }
     if (ui == UI_GRAPHICS) {
-        static const int gfxOrder[20] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19};
+        const int* gfxOrder = GFX_ORDER; // the one shared order (Batch 4A)
         CentreArmReset();
         int pos = 0;
         for (int k = 0; k < GRAPHICS_ROWS; k++) if (gfxOrder[k] == graphicsSel) { pos = k; break; }

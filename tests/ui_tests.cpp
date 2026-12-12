@@ -1798,6 +1798,128 @@ int main(int argc, char** argv) {
         ui = UI_MENU; menuPage = MenuPage::Main; paused = false;
     }
 
+
+    // ---- Batch 4A: layout capacities (H6/H7/M11/M15/L17) ----
+    {
+        winW = 700; winH = 700; PawnStateRef().lang = 0;
+        // Named stops keep their values; counts derive from them.
+        Check(MAIN_LOOK_STOP == 0 && MAIN_QUIT_STOP == 7 && MAIN_STOPS == 8 &&
+              MAIN_MUSIC_STOP == MAIN_STOPS && NEWGAME_STOPS == 8 &&
+              PAUSE_QUIT_ROW + 1 == PAUSE_ROWS && PAUSE_ROWS == 7,
+              "4A M11: named Main/NewGame/Pause stops keep values, music stop derived");
+        Check(SETTINGS_ROWS == 12 && GRAPHICS_ROWS == 20 &&
+              SETTINGS_LAYOUT_ROWS >= GRAPHICS_ROWS && SETTINGS_LAYOUT_ROWS >= SETTINGS_ROWS,
+              "4A H6: shared extents unchanged, layout capacity covers both pages");
+        // GFX_ORDER is a permutation (compile-time asserted too).
+        {
+            bool seen[GRAPHICS_ROWS] = {false}; bool perm = GFX_ORDER_COUNT == GRAPHICS_ROWS;
+            for (int i = 0; i < GFX_ORDER_COUNT; i++) {
+                if (GFX_ORDER[i] < 0 || GFX_ORDER[i] >= GRAPHICS_ROWS || seen[GFX_ORDER[i]]) perm = false;
+                else seen[GFX_ORDER[i]] = true;
+            }
+            Check(perm && GFX_ORDER[0] == 10 && GFX_ORDER[1] == 0 &&
+                  GFX_GUIDE_ROW == 18 && GFX_BACK_ROW == 19,
+                  "4A H6: one GFX_ORDER, permutation of all rows, featured/guide/Back pinned");
+            SettingsLayout two = ComputeSettingsLayout(1536, 864, 1);
+            SettingsLayout one = ComputeSettingsLayout(700, 700, 1);
+            bool placed = two.mode == 1;
+            for (int i = 0; i < GRAPHICS_ROWS; i++)
+                if (two.rowHitX1[i] <= two.rowHitX0[i] || one.rowHitX1[i] <= one.rowHitX0[i]) placed = false;
+            Check(placed, "4A H6: every Graphics row placed in both column modes");
+        }
+        // Controls counts derive from the tables, shared accessors.
+        Check(CONTROLS_LEFT_COUNT == 10 && CONTROLS_RIGHT_COUNT == 12 &&
+              ControlsColumnCount(0) == CONTROLS_LEFT_COUNT &&
+              ControlsColumnCount(1) == CONTROLS_RIGHT_COUNT &&
+              ControlsColumnRows(0) == CONTROLS_LEFT && ControlsColumnRows(1) == CONTROLS_RIGHT,
+              "4A L17: controls counts derived and shared by draw/validator");
+        // Preset tables + guarded API (D5).
+        Check(PRESET_TIERS == 4 && PRESET_FIELDS == 9 && PRESET_MAP_SIZES == 4 &&
+              PRESET_RECOMMENDED_STATE == 4 && PRESET_STATES == 5,
+              "4A M15: preset counts derived, Recommended is its own state");
+        Check(PF_SHADOWS == 0 && PF_MAPSIZE_IDX == 3 && PF_BOARDDETAIL == 8 && PF_COUNT == PRESET_FIELDS,
+              "4A fix: preset field identities pin the bundle schema, PF_COUNT == table width");
+        {
+            Settings saved = settings;
+            settings.shadows = 1; settings.sceneshadow = 0; settings.quality = 1;
+            settings.mapsize = 1024; settings.hdrmsaa = 2; settings.post = 0;
+            settings.fxaa = 0; settings.aniso = 4; settings.boarddetail = 0;
+            settings.autopreset = 1; settings.rectier = 2;
+            Settings before = settings;
+            for (int bad : {-1, PRESET_TIERS, PRESET_RECOMMENDED_STATE, 99}) {
+                ApplyPreset(bad);
+                Check(settings.shadows == before.shadows && settings.sceneshadow == before.sceneshadow &&
+                      settings.quality == before.quality && settings.mapsize == before.mapsize &&
+                      settings.hdrmsaa == before.hdrmsaa && settings.post == before.post &&
+                      settings.fxaa == before.fxaa && settings.aniso == before.aniso &&
+                      settings.boarddetail == before.boarddetail &&
+                      settings.autopreset == before.autopreset && settings.rectier == before.rectier,
+                      "4A M15: ApplyPreset out-of-range (incl. Recommended sentinel) is a no-op");
+            }
+            ApplyPreset(3);
+            Check(settings.quality == 2 && settings.mapsize == 4096 && settings.aniso == 8,
+                  "4A M15: valid ApplyPreset still applies the Very High bundle");
+            Check(string(PresetTierName(0)) == UiString(UIS_VAL_TIER_LOW) &&
+                  string(PresetTierName(1)) == UiString(UIS_VAL_MEDIUM) &&
+                  string(PresetTierName(2)) == UiString(UIS_VAL_TIER_HIGH) &&
+                  string(PresetTierName(3)) == UiString(UIS_VAL_TIER_VERY_HIGH) &&
+                  string(PresetTierName(-1)) == UiString(UIS_VAL_CUSTOM) &&
+                  string(PresetTierName(PRESET_RECOMMENDED_STATE)) == UiString(UIS_VAL_CUSTOM) &&
+                  string(PresetTierName(99)) == UiString(UIS_VAL_CUSTOM),
+                  "4A M15/D5: invalid tier names Custom, never Very High/Recommended");
+            settings = saved;
+        }
+        // Online capacity: every phase x role x mode list fits,
+        // and the maximum is the host-setup-public list (8).
+        {
+            OnlineGameState savedOnline = gOnline;
+            int savedMode = onlineMode, savedPublic = onlinePublic;
+            size_t maxRows = 0; bool allFit = true;
+            const OnlinePhase phases[] = {OnlinePhase::Idle, OnlinePhase::Hosting,
+                OnlinePhase::PeerWaiting, OnlinePhase::Connecting, OnlinePhase::WaitingStart,
+                OnlinePhase::InGame, OnlinePhase::Finished, OnlinePhase::PeerGone,
+                OnlinePhase::Failed};
+            for (int mode = 0; mode < 2; mode++)
+            for (int pub = 0; pub < 2; pub++)
+            for (auto role : {OnlineRole::Off, OnlineRole::Host, OnlineRole::Joiner})
+            for (auto phase : phases)
+            for (int legacy = 0; legacy < 2; legacy++) {
+                onlineMode = mode; onlinePublic = pub;
+                gOnline = OnlineGameState{}; gOnline.role = role; gOnline.phase = phase;
+                gOnline.status = legacy ? OnlineStatus::LegacySession : OnlineStatus::Clear;
+                gOnline.peerGone = legacy != 0;
+                size_t n = OnlineRows().size();
+                if (n > maxRows) maxRows = n;
+                if (n > (size_t)ONLINE_MAX_ROWS || n > (size_t)ShellLayout::ROW_CAPACITY) allFit = false;
+            }
+            Check(allFit && maxRows == 8 && ONLINE_MAX_ROWS == 8 &&
+                  ShellLayout::ROW_CAPACITY >= ONLINE_MAX_ROWS,
+                  "4A H7: every Online phase/role/mode list fits derived capacity, max 8");
+            // Kind 3 geometry is byte-identical to kind 1's rows.
+            onlineMode = 0; onlinePublic = 1; gOnline = OnlineGameState{};
+            ShellLayout on = ComputeShellLayout(700, 700, 3);
+            ShellLayout ng = ComputeShellLayout(700, 700, 1);
+            bool same = on.stops == (int)OnlineRows().size() && on.px0 == ng.px0 && on.px1 == ng.px1 &&
+                        on.py0 == ng.py0 && on.py1 == ng.py1 && on.hintBase == ng.hintBase;
+            for (int i = 0; i < on.stops; i++) if (on.rowBase[i] != ng.rowBase[i]) same = false;
+            Check(same && MenuShellKind() != 3, // menuPage is Main here
+                  "4A H7: Online shell kind 3 geometry identical to New Game rows");
+            menuPage = MenuPage::Online;
+            Check(MenuShellKind() == 3, "4A H7: Online page maps to shell kind 3");
+            menuPage = MenuPage::Main;
+            gOnline = savedOnline; onlineMode = savedMode; onlinePublic = savedPublic;
+        }
+        // Pause labels: unsized table asserted at compile time;
+        // every row labels, out-of-range is empty.
+        {
+            bool labels = true;
+            for (int i = 0; i < PAUSE_ROWS; i++) if (PauseRowLabel(i).empty()) labels = false;
+            Check(labels && PauseRowLabel(-1).empty() && PauseRowLabel(PAUSE_ROWS).empty(),
+                  "4A M11: pause labels complete, out-of-range empty");
+        }
+        ui = UI_MENU; menuPage = MenuPage::Main; paused = false;
+    }
+
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)
 
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
