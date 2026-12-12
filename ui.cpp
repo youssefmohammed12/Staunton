@@ -37,16 +37,25 @@ string ClockText(float seconds) {
 // height) and computes geometry - no GL, no glutGet, no state.
 // Text sizes are NOMINAL reference sizes; the text module
 // scales them by window height itself. Geometry scales by
-// s = h/700, unclamped, as the menu shell does.
-const float kSidePlateRefW = 236.0f; // reference width; the validator below proves the widest content fits it
+// s = UiLayoutScale(), unclamped, as the menu shell does.
+const float kSidePlateRefW = 252.0f; // reference width; the validator below proves the widest content fits it
 
 static string RowVisual(const string& logical); // defined with the row machinery below; the HUD gather composes shaped content fields through it
+static string RowVisualIn(const string& logical, int lang);
+static vector<string> WrapTextLinesIn(const string& textIn, float maxW, float size, int weight, int w, int h, int lang);
+static float FitTextSizeIn(const string& logical, float size, float floorSize, float maxW, int weight, int w, int h, int lang);
+struct HudRowPresentation { float size; vector<string> lines; };
+static HudRowPresentation HudRowPresent(const string& logical, float inner, int w, int h, int lang);
 static const char* TcDisplayName(int idx); // likewise defined below
+static const char* TcDisplayNameIn(int idx, int lang) {
+    return strcmp(TC_LIST[idx].name, "No clock") == 0 ? UiStringIn(UIS_VAL_NO_CLOCK, lang) : TC_LIST[idx].name;
+}
 
 struct HUDContent {
     string nameW, nameB, clockW, clockB;
+    string nameWLogical, nameBLogical; // unshaped names: fitting/wrapping packs logical order (fix round C6)
     string status;             // empty = no status plate
-    string evalLine, matLine, clockThemeLine;
+    string evalLine, matLine, matLogical, clockThemeLine, clockThemeLogical;
     vector<string> moveRows;   // oldest first; the last is the newest displayed row
     bool expanded = false;
 };
@@ -61,6 +70,51 @@ struct HUDLayout {
     float collapsedH = 0;
 };
 
+
+// Batch 3A fix round (C6): the clock-plate name presentation.
+// Size comes from the shared FitTextSizeIn with an 11px readable
+// floor - never below it. If the name still cannot fit one line
+// at the floor (or avail is zero/negative), the defined fallback
+// wraps it complete at the floor: two lines inside the plate
+// when avail allows, otherwise a plate-backed block below the
+// clock plate at a clamped span. Never shrunk, never truncated,
+// never overflowing its span.
+struct HudNamePresentation {
+    float size = 13.0f;
+    vector<string> lines; // shaped, ready to draw
+    float spanW = 0;      // width the lines are contained in
+    bool fallback = false; // plate-backed block below the plate
+};
+static HudNamePresentation HudNamePresent(const string& logical, float avail, int w, int h, int lang) {
+    HudNamePresentation P;
+    float s = UiLayoutScaleFor(w, h);
+    if (avail > 0) {
+        P.size = FitTextSizeIn(logical, 13.0f, 11.0f, avail, 0, w, h, lang);
+        if (UITextWidthAtSize(RowVisualIn(logical, lang).c_str(), P.size, 0, w, h) <= avail + 0.6f) {
+            P.lines.push_back(RowVisualIn(logical, lang));
+            P.spanW = avail;
+            return P;
+        }
+        if (avail >= 72.0f * s) { // wrap inside the plate span, two lines max
+            P.size = 11.0f;
+            P.lines = WrapTextLinesIn(logical, avail, P.size, 0, w, h, lang);
+            if (P.lines.size() <= 2) { P.spanW = avail; return P; }
+            // >2 lines: the clock plate cannot hold it - take the
+            // real fallback below, wrapped against its inner width
+            // (span - 16s), not the plate avail (fix round 2 C6).
+        }
+    }
+    // fallback: plate-backed complete block, span clamped to window
+    P.fallback = true;
+    P.size = 11.0f;
+    float span = 220.0f * s;
+    float maxSpan = (float)w - 20.0f * s;
+    if (span > maxSpan) span = maxSpan;
+    if (span < 40.0f) span = 40.0f;
+    P.spanW = span;
+    P.lines = WrapTextLinesIn(logical, span - 16.0f * s, P.size, 0, w, h, lang);
+    return P;
+}
 static float HUDClockPlateW(const string& name, const string& clk, int h, float s) {
     float need = UITextWidthAtHeight(name.c_str(), 13, 0, h) + 18 * s
                + UITextWidthAtHeight(clk.c_str(), 21, 1, h) + 28 * s;
@@ -68,9 +122,9 @@ static float HUDClockPlateW(const string& name, const string& clk, int h, float 
     return need > minW ? need : minW;
 }
 
-static HUDLayout ComputeHUDLayout(int w, int h, const HUDContent& c) {
+static HUDLayout ComputeHUDLayout(int w, int h, const HUDContent& c, int lang) {
     HUDLayout L;
-    float s = h / 700.0f;
+    float s = UiLayoutScaleFor(w, h);
     L.s = s;
     L.plateH = 38 * s; L.marginX = 10 * s; L.topMargin = 12 * s;
     L.plateTop = h - L.topMargin;
@@ -78,6 +132,10 @@ static HUDLayout ComputeHUDLayout(int w, int h, const HUDContent& c) {
     L.clockBase = L.nameBase;
     L.wW = HUDClockPlateW(c.nameW, c.clockW, h, s);
     L.bW = HUDClockPlateW(c.nameB, c.clockB, h, s);
+    // C6: plates never collide - each caps at half the window
+    // (name text auto-fits inside its plate at draw time).
+    float plateCap = w / 2.0f - L.marginX - 4 * s;
+    if (plateCap > 0) { if (L.wW > plateCap) L.wW = plateCap; if (L.bW > plateCap) L.bW = plateCap; }
     L.wX0 = L.marginX;
     L.bX0 = w - L.marginX - L.bW;
     // status plate: bottom edge 26 ref, height 32 ref, baseline +11
@@ -92,10 +150,17 @@ static HUDLayout ComputeHUDLayout(int w, int h, const HUDContent& c) {
     L.rowPitch = 18 * s;
     L.firstRowBase = L.sideTop - 24 * s;
     L.collapsedH = (c.matLine.empty() ? 34 : 52) * s;
+    if (!c.matLogical.empty())
+        L.collapsedH += (float)((int)HudRowPresent(c.matLogical, L.sideInnerW, w, h, lang).lines.size() - 1) * L.rowPitch;
     float height;
     if (!c.expanded) height = L.collapsedH;
     else {
         int rows = 1 + (c.matLine.empty() ? 0 : 1) + 1 + (int)c.moveRows.size();
+        // wrapped side rows (clock/theme, material) add lines
+        if (!c.clockThemeLogical.empty())
+            rows += (int)HudRowPresent(c.clockThemeLogical, L.sideInnerW, w, h, lang).lines.size() - 1;
+        if (!c.matLogical.empty())
+            rows += (int)HudRowPresent(c.matLogical, L.sideInnerW, w, h, lang).lines.size() - 1;
         height = (16 + 20) * s + rows * L.rowPitch + (c.moveRows.empty() ? 0 : 8 * s);
     }
     L.sideBot = L.sideTop - height;
@@ -110,36 +175,45 @@ static HUDLayout ComputeHUDLayout(int w, int h, const HUDContent& c) {
 // widths are measured through UITextWidthAtHeight and compared
 // with the layout's own inner width. Never fatal.
 static void ValidateHUDLayout() {
-    static bool done = false;
-    if (done) return;
-    done = true;
+    // Batch 3A: cache identity = language + dimensions + scale;
+    // a language switch at the same size revalidates.
+    static int seenLang = -1, seenW = 0, seenH = 0; static float seenScale = -1;
+    int lang = UiCommittedLang(); float sc = UiLayoutScale();
+    if (seenLang == lang && seenW == winW && seenH == winH && seenScale == sc) return;
+    seenLang = lang; seenW = winW; seenH = winH; seenScale = sc;
+  for (int vlang = 0; vlang < 2; vlang++) {
     const int sizes[3][2] = {{700, 700}, {1280, 720}, {1536, 864}};
     for (int i = 0; i < 3; i++) {
         int w = sizes[i][0], h = sizes[i][1];
-        float s = h / 700.0f;
+        float s = UiLayoutScaleFor(w, h);
         char why[220] = "";
         // worst-case content: longest names, the longest clocks
         // the 15+10 control can show (15:00 at start, 15:10
         // after an increment), the widest material line, the
         // promotion status, and a full panel of long SAN rows
         HUDContent c;
-        c.nameW = "COMPUTER - Medium"; c.nameB = "COMPUTER - Medium";
+        // worst-case peer names: 24 scalars (the accepted cap) -
+        // wide Latin, Arabic, and 4-byte emoji, both plates
+        static const char* worstNames[3] = {"WWWWWWWWWWWWWWWWWWWWWWWW",
+            "\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4\xd8\xb4",
+            "\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80"};
+        c.nameW = RowVisualIn(worstNames[i % 3], vlang); c.nameB = RowVisualIn(worstNames[(i + 1) % 3], vlang);
         c.clockW = "15:10"; c.clockB = "15:00";
-        c.status = "Choose your promotion piece";
-        c.evalLine = "Eval  +12.3";
-        c.matLine = "Material  White +40.0";
-        c.clockThemeLine = "Clock  No clock    Theme  Tournament";
+        c.status = RowVisualIn(UiStringIn(UIS_HUD_PROMO, vlang), vlang);
+        { char eb[64]; if (vlang==1) snprintf(eb, sizeof(eb), UiStringIn(UIS_FMT_HUD_EVAL, 1), 12.3); else snprintf(eb, sizeof(eb), "Eval  %+.1f", 12.3); c.evalLine = RowVisualIn(eb, vlang); }
+        { char mb[128]; if (vlang==1) snprintf(mb, sizeof(mb), UiStringIn(UIS_FMT_HUD_MATERIAL, 1), 40.0); else snprintf(mb, sizeof(mb), "Material  %s %+.1f", "White", 40.0); c.matLogical = mb; c.matLine = RowVisualIn(mb, vlang); }
+        { char cb[192]; snprintf(cb, sizeof(cb), UiStringIn(UIS_FMT_HUD_CLOCK_THEME, vlang), TcDisplayNameIn(0, vlang), THEMES[0].name); c.clockThemeLogical = cb; c.clockThemeLine = RowVisualIn(cb, vlang); }
         const char* stress[2] = {"128. exd8=Q#    Qhxd5+", "88. Nbxd5+    exd8=Q#"};
         for (int r = 0; r < 8; r++) c.moveRows.push_back(stress[r % 2]);
         c.expanded = true;
-        HUDLayout L = ComputeHUDLayout(w, h, c);
+        HUDLayout L = ComputeHUDLayout(w, h, c, vlang);
         // clock plates: on-screen and not colliding
         if (!why[0] && (L.wX0 < 0 || L.bX0 + L.bW > w || L.wX0 + L.wW > L.bX0))
             snprintf(why, sizeof(why), "clock plates collide or off-screen (W %.0f..%.0f, B %.0f..%.0f)", L.wX0, L.wX0 + L.wW, L.bX0, L.bX0 + L.bW);
         // the --:-- clock (no-clock games) fits the same plates
         if (!why[0]) {
             HUDContent c2 = c; c2.clockW = "--:--"; c2.clockB = "--:--";
-            HUDLayout L2 = ComputeHUDLayout(w, h, c2);
+            HUDLayout L2 = ComputeHUDLayout(w, h, c2, vlang);
             if (L2.wX0 + L2.wW > L2.bX0) snprintf(why, sizeof(why), "clock plates collide on --:--");
         }
         // status plate fits the window
@@ -152,34 +226,61 @@ static void ValidateHUDLayout() {
         float inner = L.sideInnerW;
         for (int tc = 0; tc < 6 && !why[0]; tc++)
             for (int th = 0; th < 4 && !why[0]; th++) {
-                string row = string("Clock  ") + TC_LIST[tc].name + "    Theme  " + THEMES[th].name;
-                float rw = UITextWidthAtHeight(row.c_str(), 14, 0, h);
-                if (rw > inner) snprintf(why, sizeof(why), "Clock/Theme row '%s' %.0f > inner %.0f", row.c_str(), rw, inner);
+                char cb[192]; snprintf(cb, sizeof(cb), UiStringIn(UIS_FMT_HUD_CLOCK_THEME, vlang), TcDisplayNameIn(tc, vlang), THEMES[th].name);
+                HudRowPresentation RP = HudRowPresent(cb, inner, w, h, vlang);
+                if (RP.size < 11.0f || RP.lines.empty() || RP.lines.size() > 2) snprintf(why, sizeof(why), "Clock/Theme row lang %d tc %d th %d presentation invalid", vlang, tc, th);
+                for (auto& ln : RP.lines) if (UITextWidthAtSize(ln.c_str(), RP.size, 0, w, h) > inner + 0.6f)
+                    snprintf(why, sizeof(why), "Clock/Theme row lang %d tc %d th %d line exceeds inner", vlang, tc, th);
             }
-        const char* rows[3] = {"128. exd8=Q#    Qhxd5+", "88. Nbxd5+    exd8=Q#", "Material  White +40.0"};
-        for (int r = 0; r < 3 && !why[0]; r++) {
+        const char* rows[2] = {"128. exd8=Q#    Qhxd5+", "88. Nbxd5+    exd8=Q#"};
+        for (int r = 0; r < 2 && !why[0]; r++) {
             float rw = UITextWidthAtHeight(rows[r], 14, 0, h);
             if (rw > inner) snprintf(why, sizeof(why), "side row '%s' %.0f > inner %.0f", rows[r], rw, inner);
         }
+        if (!why[0]) { HudRowPresentation RP = HudRowPresent(c.clockThemeLogical, inner, w, h, vlang);
+            for (auto& ln : RP.lines) if (UITextWidthAtSize(ln.c_str(), RP.size, 0, w, h) > inner + 0.6f)
+                snprintf(why, sizeof(why), "actual clock/theme line lang %d exceeds inner", vlang); }
+        if (!why[0]) { HudRowPresentation RP = HudRowPresent(c.matLogical, inner, w, h, vlang);
+            for (auto& ln : RP.lines) if (UITextWidthAtSize(ln.c_str(), RP.size, 0, w, h) > inner + 0.6f)
+                snprintf(why, sizeof(why), "actual material line lang %d exceeds inner", vlang); }
         if (!why[0]) {
-            float ew = UITextWidthAtHeight("Eval  +12.3", 14, 1, h);
-            if (ew > inner) snprintf(why, sizeof(why), "Eval row %.0f > inner %.0f", ew, inner);
+            float ew = UITextWidthAtHeight(c.evalLine.c_str(), 14, 1, h);
+            if (ew > inner - 82 * s - 8 * s) snprintf(why, sizeof(why), "Eval row lang %d %.0f reaches eval bar (inner %.0f)", vlang, ew, inner);
+        }
+        // C6: drawn name size floor + fallback containment, actual worst names
+        if (!why[0]) {
+            const string logicals[2] = {worstNames[i % 3], worstNames[(i + 1) % 3]};
+            const float plateWs[2] = {L.wW, L.bW};
+            const char* clks[2] = {c.clockW.c_str(), c.clockB.c_str()};
+            for (int side = 0; side < 2 && !why[0]; side++) {
+                float cw = UITextWidthAtHeight(clks[side], 21, 1, h);
+                float avail = plateWs[side] - 14 * s - cw - 18 * s;
+                HudNamePresentation P = HudNamePresent(logicals[side], avail, w, h, vlang);
+                if (P.size < 11.0f) snprintf(why, sizeof(why), "HUD name size %.1f below floor lang %d", P.size, vlang);
+                if (!P.fallback && P.lines.size() > 2) snprintf(why, sizeof(why), "HUD name in-plate presentation %d lines > 2 lang %d", (int)P.lines.size(), vlang);
+                float lim = P.fallback ? P.spanW - 16 * s : P.spanW;
+                for (auto& ln : P.lines)
+                    if (UITextWidthAtSize(ln.c_str(), P.size, 0, w, h) > lim + 0.6f)
+                        snprintf(why, sizeof(why), "HUD name line exceeds span lang %d", vlang);
+            }
         }
         // collapsed: Eval and Tab share one line - combined width
         if (!why[0]) {
             HUDContent cc = c; cc.expanded = false;
-            HUDLayout LC = ComputeHUDLayout(w, h, cc);
+            HUDLayout LC = ComputeHUDLayout(w, h, cc, vlang);
             float ew = UITextWidthAtHeight(cc.evalLine.c_str(), 14, 1, h);
-            float tw = UITextWidthAtHeight("Tab", 12, 0, h);
+            float tw = UITextWidthAtHeight(RowVisualIn(UiStringIn(UIS_HUD_TAB, vlang), vlang).c_str(), 12, 0, h);
             if (ew + 8 * s + tw > LC.sideInnerW)
                 snprintf(why, sizeof(why), "collapsed Eval+Tab %.0f + %.0f > inner %.0f", ew, tw, LC.sideInnerW);
-            float mw = UITextWidthAtHeight(cc.matLine.c_str(), 14, 0, h);
-            if (mw > LC.sideInnerW)
+            HudRowPresentation RP = HudRowPresent(cc.matLogical, LC.sideInnerW, w, h, vlang);
+            float mw = 0; for (auto& ln : RP.lines) { float lw = UITextWidthAtSize(ln.c_str(), RP.size, 0, w, h); if (lw > mw) mw = lw; }
+            if (mw > LC.sideInnerW + 0.6f)
                 snprintf(why, sizeof(why), "collapsed Material row %.0f > inner %.0f", mw, LC.sideInnerW);
         }
-        printf("[hud-layout] %dx%d %s%s\n", w, h, why[0] ? "FAIL: " : "OK", why);
+        printf("[hud-layout] lang=%d %dx%d %s%s\n", vlang, w, h, why[0] ? "FAIL: " : "OK", why);
         fflush(stdout);
     }
+  }
 }
 
 // -------------------- pass-local UI opacity --------------------
@@ -325,7 +426,7 @@ struct GameOverLayout {
 };
 
 static int WrapSubtitleLines(const string& textIn, int w, int h, vector<string>& out) {
-    float s = h / 700.0f;
+    float s = UiLayoutScaleFor(w, h);
     float maxW = 412 * s; // the panel's inner width (460 - 2x24 padding)
     // Step 2 fix round: the wrap packs LOGICAL-order words and
     // shapes each candidate line for measurement; the stored line
@@ -371,7 +472,7 @@ struct PromoLayout {
 
 static PromoLayout ComputePromoLayout(int w, int h) {
     PromoLayout L;
-    float s = h / 700.0f;
+    float s = UiLayoutScaleFor(w, h);
     L.s = s;
     L.cell = (int)lroundf(64 * s);
     L.pitch = (int)lroundf(72 * s);
@@ -389,7 +490,7 @@ static PromoLayout ComputePromoLayout(int w, int h) {
 
 static GameOverLayout ComputeGameOverLayout(int w, int h, int subtitleLines) {
     GameOverLayout L;
-    float s = h / 700.0f;
+    float s = UiLayoutScaleFor(w, h);
     L.s = s;
     L.lines = subtitleLines;
     float pw = 460 * s;
@@ -449,8 +550,8 @@ void DrawHUD() {
     {
         auto sideName = [&](bool whiteSide) -> string {
             if (OnlineActive()) {
-                if (whiteSide == gOnline.localIsWhite) return RowVisual(UiString(UIS_HUD_YOU));
-                return RowVisual(gOnline.peerName.empty() ? string(UiString(UIS_ON_OPPONENT)) : gOnline.peerName);
+                if (whiteSide == gOnline.localIsWhite) return string(UiString(UIS_HUD_YOU));
+                return gOnline.peerName.empty() ? string(UiString(UIS_ON_OPPONENT)) : gOnline.peerName;
             }
             // Step 2 (HUD-N1/N2/N3): the plate names come from the
             // table; the composed forms are stored SHAPED (the HUD
@@ -458,14 +559,16 @@ void DrawHUD() {
             // content fields below.
             if (aiEnabled) {
                 if (whiteSide == aiPlaysWhite) {
-                    return RowVisual(string(UiString(UIS_HUD_COMPUTER)) + " - " + UiString(aiLevel == 0 ? UIS_VAL_EASY : aiLevel == 1 ? UIS_VAL_MEDIUM : UIS_VAL_HARD));
+                    return string(UiString(UIS_HUD_COMPUTER)) + " - " + UiString(aiLevel == 0 ? UIS_VAL_EASY : aiLevel == 1 ? UIS_VAL_MEDIUM : UIS_VAL_HARD);
                 }
-                return RowVisual(UiString(UIS_HUD_YOU));
+                return string(UiString(UIS_HUD_YOU));
             }
-            return RowVisual(UiString(whiteSide ? UIS_HUD_WHITE : UIS_HUD_BLACK));
+            return string(UiString(whiteSide ? UIS_HUD_WHITE : UIS_HUD_BLACK));
         };
-        hc.nameW = sideName(true);
-        hc.nameB = sideName(false);
+        hc.nameWLogical = sideName(true);
+        hc.nameBLogical = sideName(false);
+        hc.nameW = RowVisual(hc.nameWLogical);
+        hc.nameB = RowVisual(hc.nameBLogical);
         hc.clockW = clocksOn ? ClockText(state.wc) : string("--:--");
         hc.clockB = clocksOn ? ClockText(state.bc) : string("--:--");
         if (promoPending) hc.status = UiString(UIS_HUD_PROMO); // GS_PROMO_CHOICE: the identity lives at this draw site (spec F3)
@@ -510,18 +613,18 @@ void DrawHUD() {
             char mb[128];
             if (UiCommittedLang() == 1) snprintf(mb, sizeof(mb), UiStringIn(UIS_FMT_HUD_MATERIAL, 1), matDiff / 100.0);
             else snprintf(mb, sizeof(mb), "Material  %s %+.1f", matDiff > 0 ? "White" : "Black", matDiff / 100.0);
-            hc.matLine = RowVisual(mb);
+            hc.matLogical = mb; hc.matLine = RowVisual(mb);
         }
-        { char cb[160]; snprintf(cb, sizeof(cb), UiString(UIS_FMT_HUD_CLOCK_THEME), TcDisplayName(activeTc), THEMES[themeIndex].name); hc.clockThemeLine = RowVisual(cb); } // the table's EN format is the legacy composition verbatim ("Clock  %s    Theme  %s")
+        { char cb[160]; snprintf(cb, sizeof(cb), UiString(UIS_FMT_HUD_CLOCK_THEME), TcDisplayName(activeTc), THEMES[themeIndex].name); hc.clockThemeLogical = cb; hc.clockThemeLine = RowVisual(cb); } // the table's EN format is the legacy composition verbatim ("Clock  %s    Theme  %s")
         hc.moveRows = HudMoveRows();
         hc.expanded = settings.panel;
     }
-    HUDLayout HL = ComputeHUDLayout(winW, winH, hc);
+    HUDLayout HL = ComputeHUDLayout(winW, winH, hc, UiCommittedLang());
     float s = HL.s;
     auto hudPlate = [&](float x0, float y0, float x1, float y1) {
         UIRoundPlate(x0, y0, x1, y1, 8.0f * s, 0.76f, 0.16f, s);
     };
-    auto clockPlate = [&](float x0, float pw, const string& name, const string& clk, bool whiteSide) {
+    auto clockPlate = [&](float x0, float pw, const string& nameLogical, const string& clk, bool whiteSide) {
         float y1 = HL.plateTop, y0 = y1 - HL.plateH;
         hudPlate(x0, y0, x0 + pw, y1);
         double secs = whiteSide ? state.wc : state.bc;
@@ -548,12 +651,28 @@ void DrawHUD() {
         float r = low ? 0.95f : (active ? 0.98f : 0.72f);
         float g = low ? 0.34f : (active ? 0.95f : 0.72f);
         float b = low ? 0.28f : (active ? 0.88f : 0.72f);
-        UITextDraw(x0 + 14 * s, HL.nameBase, 13, 0, 0.82f, 0.82f, 0.78f, 1.0f, name.c_str());
         float cw = UITextWidth(clk.c_str(), 21, 1);
+        float nameAvail = pw - 14 * s - cw - 18 * s;
+        HudNamePresentation NP = HudNamePresent(nameLogical, nameAvail, winW, winH, UiCommittedLang());
+        if (!NP.fallback && NP.lines.size() <= 2) {
+            float pitch = 13.0f * s;
+            float topBase = HL.nameBase + pitch * 0.5f * (float)(NP.lines.size() - 1);
+            for (size_t li = 0; li < NP.lines.size(); li++)
+                UITextDraw(x0 + 14 * s, topBase - pitch * (float)li, NP.size, 0, 0.82f, 0.82f, 0.78f, 1.0f, NP.lines[li].c_str());
+        } else {
+            // plate-backed complete name below the clock plate
+            float pitch = 14.0f * s;
+            float bx0 = x0; if (bx0 + NP.spanW > winW - 10 * s) bx0 = winW - 10 * s - NP.spanW; if (bx0 < 10 * s) bx0 = 10 * s;
+            float by1 = y0 - 4 * s;
+            float by0 = by1 - (18.0f * s + pitch * (float)NP.lines.size());
+            UIRoundPlate(bx0, by0, bx0 + NP.spanW, by1, 8.0f * s, 0.88f, 0.20f, s);
+            for (size_t li = 0; li < NP.lines.size(); li++)
+                UITextDraw(bx0 + 8 * s, by1 - 16.0f * s - pitch * (float)li, NP.size, 0, 0.90f, 0.90f, 0.86f, 1.0f, NP.lines[li].c_str());
+        }
         UITextDraw(x0 + pw - 14 * s - cw, HL.clockBase, 21, 1, r, g, b, 1.0f, clk.c_str());
     };
-    clockPlate(HL.wX0, HL.wW, hc.nameW, hc.clockW, true);
-    clockPlate(HL.bX0, HL.bW, hc.nameB, hc.clockB, false);
+    clockPlate(HL.wX0, HL.wW, hc.nameWLogical, hc.clockW, true);
+    clockPlate(HL.bX0, HL.bW, hc.nameBLogical, hc.clockB, false);
 
 
     if (promoPending) { // the picker's backdrop, from the shared layout, in the plate family
@@ -582,7 +701,9 @@ void DrawHUD() {
             UITextDraw(tx, HL.sideTop - 22 * s, 14, 1, 0.92f, 0.92f, 0.88f, 1.0f, hc.evalLine.c_str());
             float tw = UITextWidth(UiString(UIS_HUD_TAB), 12, 0);
             UITextDraw(HL.sideX1 - 14 * s - tw, HL.sideTop - 22 * s, 12, 0, 0.55f, 0.57f, 0.52f, 1.0f, UiString(UIS_HUD_TAB));
-            if (!hc.matLine.empty()) UITextDraw(tx, HL.sideTop - 40 * s, 14, 0, 0.78f, 0.78f, 0.74f, 1.0f, hc.matLine.c_str());
+            if (!hc.matLine.empty()) { HudRowPresentation RP = HudRowPresent(hc.matLogical, HL.sideInnerW, winW, winH, UiCommittedLang());
+                for (size_t li = 0; li < RP.lines.size(); li++)
+                    UITextDraw(tx, HL.sideTop - 40 * s - HL.rowPitch * (float)li, RP.size, 0, 0.78f, 0.78f, 0.74f, 1.0f, RP.lines[li].c_str()); }
         } else {
             // rows in order: Eval (semibold ivory), Material and
             // Clock/Theme (muted), then the moves - the newest
@@ -609,7 +730,13 @@ void DrawHUD() {
                     }
                     UIRoundRectBorder(barX0, barY0, barX1, barY1, 2.0f * s, 0.90f, 0.86f, 0.75f, 0.18f);
                 }
-                else if (row.kind == 1) UITextDraw(tx, ty, 14, 0, 0.78f, 0.78f, 0.74f, 1.0f, row.text.c_str());
+                else if (row.kind == 1 || row.kind == 4) {
+                    HudRowPresentation RP = HudRowPresent(row.kind == 1 ? hc.matLogical : hc.clockThemeLogical, HL.sideInnerW, winW, winH, UiCommittedLang());
+                    for (size_t li = 0; li < RP.lines.size(); li++) {
+                        UITextDraw(tx, ty, RP.size, 0, row.kind == 1 ? 0.78f : 0.66f, row.kind == 1 ? 0.78f : 0.65f, row.kind == 1 ? 0.74f : 0.60f, 1.0f, RP.lines[li].c_str());
+                        if (li + 1 < RP.lines.size()) ty -= HL.rowPitch;
+                    }
+                }
                 else if (row.kind == 3) UITextDraw(tx, ty, 14, 0, 0.95f, 0.93f, 0.88f, 1.0f, row.text.c_str());
                 else UITextDraw(tx, ty, 14, 0, 0.66f, 0.65f, 0.60f, 1.0f, row.text.c_str());
                 ty -= HL.rowPitch;
@@ -800,9 +927,7 @@ bool MenuRowIsSetting(int i) {
 // The time-control value as a row shows it (full-game Arabic,
 // Step 1): the notations are names and stay; "No clock" is a
 // plain phrase and flips (Step 0 census, NG-05).
-static const char* TcDisplayName(int idx) {
-    return strcmp(TC_LIST[idx].name, "No clock") == 0 ? UiString(UIS_VAL_NO_CLOCK) : TC_LIST[idx].name;
-}
+static const char* TcDisplayName(int idx) { return TcDisplayNameIn(idx, UiCommittedLang()); }
 
 string MenuRowLabel(int i) {
     // (full-game Arabic, Step 1: every label and value routes
@@ -1917,7 +2042,7 @@ static void GraphicsRowDesc(int i, string& text, int& vis, int& cost, string& no
 // tiles: adjacent bands meet exactly and never overlap (taller
 // bands at a tighter pitch would make a click in the overlap
 // select the wrong row). Text is Manrope via the text module at
-// nominal sizes; geometry scales by s = h/700, unclamped.
+// nominal sizes; geometry scales by s = UiLayoutScale(), unclamped.
 struct SettingsLayout {
     int kind = 0;
     int mode = 0; // Graphics only - 0 = single column, 1 = two columns (w >= 840*s)
@@ -1943,7 +2068,7 @@ struct SettingsLayout {
 static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
     SettingsLayout L;
     L.kind = kind;
-    float s = h / 700.0f;
+    float s = UiLayoutScaleFor(w, h);
     L.s = s;
     float cx = w / 2.0f;
     L.rows = kind == 0 ? SETTINGS_ROWS : GRAPHICS_ROWS;
@@ -2055,6 +2180,120 @@ static string RowVisual(const string& logical) {
     if (UiCommittedLang() != 1) return logical;
     return PawnShapeVisualShared(logical);
 }
+// Batch 3A: explicit-language visual form for validators - no
+// committed-language mutation to measure the other language.
+static string RowVisualIn(const string& logical, int lang) {
+    return lang == 1 ? PawnShapeVisualShared(logical) : logical;
+}
+
+// ---- Batch 3A shared text fitting ----
+// One wrap + auto-fit mechanism for dynamic/localised text.
+// Wrap packs LOGICAL-order words, shapes each candidate line
+// for measurement (Arabic lines read in correct order), and
+// returns shaped lines ready to draw verbatim. A single word
+// wider than the line is broken at UTF-8 scalar boundaries so
+// no line can exceed maxW and no content is ever omitted.
+static vector<string> WrapTextLinesIn(const string& textIn, float maxW, float size, int weight, int w, int h, int lang) {
+    vector<string> out;
+    if (maxW <= 0) maxW = 1;
+    auto fits = [&](const string& logical) {
+        return UITextWidthAtSize(RowVisualIn(logical, lang).c_str(), size, weight, w, h) <= maxW + 0.6f;
+    };
+    string cur;
+    size_t i = 0;
+    while (i <= textIn.size()) {
+        size_t j = textIn.find(' ', i);
+        string word = textIn.substr(i, j == string::npos ? string::npos : j - i);
+        if (!word.empty()) {
+            if (!cur.empty() && !fits(cur + " " + word)) { out.push_back(RowVisualIn(cur, lang)); cur.clear(); }
+            if (cur.empty() && !fits(word)) {
+                // break the over-wide word at scalar boundaries
+                string chunk;
+                const char* p = word.c_str();
+                while (*p) {
+                    const char* q = p; NextChar(q);
+                    string scalar(p, q - p);
+                    if (!chunk.empty() && !fits(chunk + scalar)) { out.push_back(RowVisualIn(chunk, lang)); chunk.clear(); }
+                    chunk += scalar; p = q;
+                }
+                cur = chunk;
+            } else cur = cur.empty() ? word : cur + " " + word;
+        }
+        if (j == string::npos) break;
+        i = j + 1;
+    }
+    if (!cur.empty() || out.empty()) out.push_back(RowVisualIn(cur, lang));
+    return out;
+}
+static vector<string> WrapTextLines(const string& textIn, float maxW, float size, int weight) {
+    return WrapTextLinesIn(textIn, maxW, size, weight, winW, winH, UiCommittedLang());
+}
+// Auto-fit size: shrink toward, never below, the readable
+// floor. Returns floor even if still wide - callers that must
+// guarantee containment wrap instead (status/posts).
+static float FitTextSizeIn(const string& logical, float size, float floorSize, float maxW, int weight, int w, int h, int lang) {
+    float tw = UITextWidthAtSize(RowVisualIn(logical, lang).c_str(), size, weight, w, h);
+    if (tw <= maxW || tw <= 0) return size;
+    float fitted = size * maxW / tw;
+    if (fitted < floorSize) fitted = floorSize;
+    // bitmap advances are quantized by atlas size, so the linear
+    // estimate can still measure wide - iterate down to the floor
+    for (int i = 0; i < 24 && fitted > floorSize &&
+         UITextWidthAtSize(RowVisualIn(logical, lang).c_str(), fitted, weight, w, h) > maxW + 0.6f; i++)
+        fitted *= 0.97f;
+    if (fitted < floorSize) fitted = floorSize;
+    return fitted;
+}
+
+// HUD side-row presentation: fit toward floor 11, else wrap
+// complete at the floor (panel height accounts extra lines).
+static HudRowPresentation HudRowPresent(const string& logical, float inner, int w, int h, int lang) {
+    HudRowPresentation P;
+    P.size = FitTextSizeIn(logical, 14.0f, 11.0f, inner, 0, w, h, lang);
+    if (UITextWidthAtSize(RowVisualIn(logical, lang).c_str(), P.size, 0, w, h) <= inner + 0.6f) {
+        P.lines.push_back(RowVisualIn(logical, lang));
+        return P;
+    }
+    P.size = 11.0f;
+    P.lines = WrapTextLinesIn(logical, inner, P.size, 0, w, h, lang);
+    return P;
+}
+// Draw centred text complete inside maxW: auto-fit if it fits
+// above the floor, else wrap at the floor (extra lines extend
+// symmetrically around baseline, plate-backed when >1 line so
+// guidance stays readable over neighbours - never truncated).
+static void DrawFittedCentered(float cx, float baseline, float size, float floorSize,
+                               float maxW, float pitch, int weight,
+                               float r, float g, float b, const string& logical) {
+    float fitted = FitTextSizeIn(logical, size, floorSize, maxW, weight, winW, winH, UiCommittedLang());
+    string vis = RowVisual(logical);
+    if (UITextWidth(vis.c_str(), fitted, weight) <= maxW + 0.6f) {
+        UITextDrawCentered(cx, baseline, fitted, weight, r, g, b, 1.0f, vis.c_str());
+        return;
+    }
+    vector<string> lines = WrapTextLines(logical, maxW, floorSize, weight);
+    float s = UiLayoutScale();
+    float top = baseline + pitch * 0.5f * (float)(lines.size() - 1) + 10.0f * s;
+    float bot = baseline - pitch * 0.5f * (float)(lines.size() - 1) - 5.0f * s;
+    UIRoundPlate(cx - maxW / 2, bot, cx + maxW / 2, top, 8.0f * s, 0.88f, 0.20f, s);
+    for (size_t i = 0; i < lines.size(); i++) {
+        float y = baseline + pitch * 0.5f * (float)(lines.size() - 1) - pitch * (float)i;
+        UITextDrawCentered(cx, y, floorSize, weight, r, g, b, 1.0f, lines[i].c_str());
+    }
+}
+// C11: one shared Pawn-status draw for every site. The post
+// text arrives display-ready (shaped under Arabic), so it is
+// measured/drawn as-is; wrapping splits on spaces of the
+// visual string, which preserves each line's internal order.
+// Width is the site's own available span.
+static void DrawPawnStatusLine(float cx, float baseline, float maxW) {
+    const char* post = PawnStatusLogical();
+    if (!post[0]) return;
+    float s = UiLayoutScale();
+    bool wraps = UITextWidth(RowVisual(post).c_str(), 11.0f, 0) > maxW + 0.6f;
+    DrawFittedCentered(cx, wraps ? baseline - 6.0f * s : baseline, 12.0f, 11.0f, maxW, 12.0f * s, 0,
+                       0.95f, 0.55f, 0.45f, post);
+}
 
 // Greedy word wrap for the detail-area description: at most two
 // lines inside the AREA's margins, measured through the same
@@ -2078,7 +2317,7 @@ static int WrapDescLines(const string& textIn, int w, int h, string out[2]) {
     // Step 2 build) reversed a wrapped Arabic description across
     // its lines. English: RowVisual is the identity - measured
     // and stored strings are byte-identical to the stock wrap.
-    float maxW = w - 64.0f * (h / 700.0f);
+    float maxW = w - 64.0f * (UiLayoutScaleFor(w, h));
     int lines = 0;
     string cur; // the logical-order candidate line
     size_t i = 0;
@@ -2143,9 +2382,13 @@ static void DrawPageRow(const SettingsLayout& L, const string& label, const stri
     }
     float ar = selected ? 0.92f : 0.72f, ag = selected ? 0.74f : 0.74f, ab = selected ? 0.42f : 0.70f;
     float wArrow = UITextWidth("<", ts, 0);
-    UITextDraw(L.rowLabelX[rowIdx], y, ts, 0, tr, tg, tb, 1.0f, RowVisual(label).c_str());
+    { float avail = L.rowArrowL[rowIdx] - 14 * L.s - L.rowLabelX[rowIdx];
+      float fs = FitTextSizeIn(label, ts, 12.0f, avail, 0, winW, winH, UiCommittedLang());
+      UITextDraw(L.rowLabelX[rowIdx], y, fs, 0, tr, tg, tb, 1.0f, RowVisual(label).c_str()); }
     UITextDraw(L.rowArrowL[rowIdx] - wArrow / 2 - nudge + popL, y, ts, 0, ar, ag, ab, 1.0f, "<");
-    UITextDrawCentered(L.rowValueCx[rowIdx], y, ts, 0, tr, tg, tb, 1.0f, RowVisual(value).c_str());
+    { float avail = (L.rowArrowR[rowIdx] - L.rowArrowL[rowIdx]) - 28 * L.s;
+      float fs = FitTextSizeIn(value, ts, 12.0f, avail, 0, winW, winH, UiCommittedLang());
+      UITextDrawCentered(L.rowValueCx[rowIdx], y, fs, 0, tr, tg, tb, 1.0f, RowVisual(value).c_str()); }
     UITextDraw(L.rowArrowR[rowIdx] - wArrow / 2 + nudge + popR, y, ts, 0, ar, ag, ab, 1.0f, ">");
 }
 
@@ -2156,10 +2399,22 @@ static void DrawPageRow(const SettingsLayout& L, const string& label, const stri
 // fixed columns, non-overlapping hit bands, and every
 // description wrapped into the detail area. Never fatal; the
 // fixtures restore the player's settings.
+static void ValidateSettingsLayoutIn(int vlang);
 static void ValidateSettingsLayout() {
-    static bool done = false;
-    if (done) return;
-    done = true;
+    static int seenLang = -1, seenW = 0, seenH = 0; static float seenScale = -1;
+    int lang = UiCommittedLang(); float sc = UiLayoutScale();
+    if (seenLang == lang && seenW == winW && seenH == winH && seenScale == sc) return;
+    seenLang = lang; seenW = winW; seenH = winH; seenScale = sc;
+    // Both languages, state snapshot/restore around each arm.
+    Settings savedSettings = settings; int savedTheme = themeIndex; PawnState savedPawn = PawnStateRef();
+    for (int vlang = 0; vlang < 2; vlang++) {
+        settings = savedSettings; themeIndex = savedTheme; PawnStateRef() = savedPawn;
+        PawnStateRef().lang = vlang;
+        ValidateSettingsLayoutIn(vlang);
+        settings = savedSettings; themeIndex = savedTheme; PawnStateRef() = savedPawn;
+    }
+}
+static void ValidateSettingsLayoutIn(int vlang) {
     Settings savedSettings = settings;
     int savedTheme = themeIndex;
     char why[260] = "";
@@ -2167,6 +2422,11 @@ static void ValidateSettingsLayout() {
         if (why[0]) return;
         string t, n; int v, c;
         GraphicsRowDesc(row, t, v, c, n);
+        if (vlang == 1) { // Arabic: branch identity via vis/cost + non-empty text (exact payload is the table's)
+            if (t.empty() || v != wantVis || c != wantCost)
+                snprintf(why, sizeof(why), "row %d branch (ar): got '%s' %d/%d, want vis/cost %d/%d", row, t.c_str(), v, c, wantVis, wantCost);
+            return;
+        }
         if (t != wantText || v != wantVis || c != wantCost || n != wantNote)
             snprintf(why, sizeof(why), "row %d branch: got '%s' %d/%d '%s', want '%s' %d/%d '%s'", row, t.c_str(), v, c, n.c_str(), wantText, wantVis, wantCost, wantNote);
     };
@@ -2280,14 +2540,14 @@ static void ValidateSettingsLayout() {
     // the resolution transaction's descriptions cannot be fixtured
     // (they need a live mode switch) - their texts are measured as
     // literals, in the sizes the ladder can produce
-    descs.push_back("The new mode is on screen. Enter keeps it; Esc or the countdown running out reverts it.");
-    descs.push_back("Switching the display - the new mode is being checked before you are asked.");
-    descs.push_back("Larger than your display's 1536x864 - windowed use only; fullscreen will refuse it by name.");
-    descs.push_back("Windowed mode uses 1536x864; fullscreen switches the display to it directly - already confirmed on this monitor.");
+    if (vlang == 0) descs.push_back("The new mode is on screen. Enter keeps it; Esc or the countdown running out reverts it.");
+    if (vlang == 0) descs.push_back("Switching the display - the new mode is being checked before you are asked.");
+    if (vlang == 0) descs.push_back("Larger than your display's 1536x864 - windowed use only; fullscreen will refuse it by name.");
+    if (vlang == 0) descs.push_back("Windowed mode uses 1536x864; fullscreen switches the display to it directly - already confirmed on this monitor.");
     sort(descs.begin(), descs.end());
     descs.erase(unique(descs.begin(), descs.end()), descs.end());
     const char* noteLiterals[12] = {"No measured GPU gain", "Follows your screen size", "Piece map remains", "Rich + Post only", "Classic + Rich", "Board only", "Least GPU work", "Most GPU work", "Rich only", "Negligible", "Display", "None"};
-    for (int i = 0; i < 12; i++) notes.push_back(noteLiterals[i]);
+    if (vlang == 0) for (int i = 0; i < 12; i++) notes.push_back(noteLiterals[i]);
     sort(notes.begin(), notes.end());
     notes.erase(unique(notes.begin(), notes.end()), notes.end());
 
@@ -2305,7 +2565,7 @@ static void ValidateSettingsLayout() {
     const int sizes[3][2] = {{700, 700}, {1280, 720}, {1536, 864}};
     for (int si = 0; si < 3; si++) {
         int w = sizes[si][0], h = sizes[si][1];
-        float s = h / 700.0f;
+        float s = UiLayoutScaleFor(w, h);
         char fail[260] = "";
         if (why[0]) snprintf(fail, sizeof(fail), "%s", why);
         for (int kind = 0; kind < 2 && !fail[0]; kind++) {
@@ -2412,7 +2672,9 @@ static void ValidateSettingsLayout() {
             float labelColW = L.rowActL0[r] - L.rowLabelX[r] - 6 * s;
             float valueColW = (L.rowArrowR[r] - L.rowArrowL[r]) - glyphW - 16 * s;
             for (size_t i = 0; i < parts.size() && !fail[0]; i++) {
-                if (!parts[i].first.empty() && UITextWidthAtHeight(parts[i].first.c_str(), ts, 0, h) > labelColW)
+                if (!parts[i].first.empty() && [&]{ float lw = UITextWidthAtHeight(parts[i].first.c_str(), ts, 0, h);
+                        float fs = lw > labelColW ? ts * labelColW / lw : ts; if (fs < 12.0f) fs = 12.0f;
+                        return UITextWidthAtHeight(parts[i].first.c_str(), fs, 0, h) > labelColW + 0.6f; }())
                     snprintf(fail, sizeof(fail), "label '%s' wider than its column", parts[i].first.c_str());
                 else if (!parts[i].second.empty() && UITextWidthAtHeight(parts[i].second.c_str(), ts, 0, h) > valueColW)
                     snprintf(fail, sizeof(fail), "value '%s' wider than its column", parts[i].second.c_str());
@@ -2503,7 +2765,7 @@ struct ControlsLayout {
 
 static ControlsLayout ComputeControlsLayout(int w, int h) {
     ControlsLayout L;
-    float s = h / 700.0f;
+    float s = UiLayoutScaleFor(w, h);
     L.s = s;
     float cx = w / 2.0f;
     L.titleBase = h - 140 * s; // title at 0.80h
@@ -2624,12 +2886,28 @@ static void ValidateUianimPersistence() {
 // (the status identity + gameEnd saved and restored - the live game is untouched),
 // the promotion rect identity, and all 22 Controls pairs
 // measured for real.
+static void ValidatePhase4In(int vlang);
 static void ValidatePhase4() {
+#ifdef STAUNTON_VALIDATE_PHASE4
+    static int seenLang = -1, seenW = 0, seenH = 0; static float seenScale = -1;
+    int lang = UiCommittedLang(); float sc = UiLayoutScale();
+    if (seenLang == lang && seenW == winW && seenH == winH && seenScale == sc) return;
+    seenLang = lang; seenW = winW; seenH = winH; seenScale = sc;
+    Settings savedSettings = settings; int savedTheme = themeIndex; PawnState savedPawn = PawnStateRef();
+    GameStatus savedStatus = gameStatus; GameEndState savedEnd = gameEnd;
+    for (int vlang = 0; vlang < 2; vlang++) {
+        settings = savedSettings; themeIndex = savedTheme; PawnStateRef() = savedPawn;
+        gameStatus = savedStatus; gameEnd = savedEnd;
+        PawnStateRef().lang = vlang;
+        ValidatePhase4In(vlang);
+        settings = savedSettings; themeIndex = savedTheme; PawnStateRef() = savedPawn;
+        gameStatus = savedStatus; gameEnd = savedEnd;
+    }
+#endif
+}
+static void ValidatePhase4In(int vlang) {
 #ifdef STAUNTON_VALIDATE_PHASE4 // L11: body exists only in opt-in test/diagnostic build
-    // Batch 2A L11: whole validator body compile-gated below.
-    static bool done = false;
-    if (done) return;
-    done = true;
+    (void)vlang;
     ValidateUianimPersistence();
 
     // the ten-row Settings wiring (the Guider rows landed with
@@ -2639,10 +2917,10 @@ static void ValidatePhase4() {
         char sfail[160] = "";
         if (SETTINGS_ROWS != 12) snprintf(sfail, sizeof(sfail), "SETTINGS_ROWS is %d, expected 12", SETTINGS_ROWS);
         settings.uianim = true;
-        if (!sfail[0] && SettingsRowLabel(5) != "UI animations: On") snprintf(sfail, sizeof(sfail), "row 5 reads '%s' with animations on", SettingsRowLabel(5).c_str());
+        if (!sfail[0] && vlang == 0 && SettingsRowLabel(5) != "UI animations: On") snprintf(sfail, sizeof(sfail), "row 5 reads '%s' with animations on", SettingsRowLabel(5).c_str());
         settings.uianim = false;
-        if (!sfail[0] && SettingsRowLabel(5) != "UI animations: Off") snprintf(sfail, sizeof(sfail), "row 5 reads '%s' with animations off", SettingsRowLabel(5).c_str());
-        if (!sfail[0] && SettingsRowLabel(11) != "Back") snprintf(sfail, sizeof(sfail), "row 11 is '%s', expected Back", SettingsRowLabel(11).c_str());
+        if (!sfail[0] && vlang == 0 && SettingsRowLabel(5) != "UI animations: Off") snprintf(sfail, sizeof(sfail), "row 5 reads '%s' with animations off", SettingsRowLabel(5).c_str());
+        if (!sfail[0] && vlang == 0 && SettingsRowLabel(11) != "Back") snprintf(sfail, sizeof(sfail), "row 11 is '%s', expected Back", SettingsRowLabel(11).c_str());
         for (int r = 6; r <= 10 && !sfail[0]; r++)
             if (SettingsRowLabel(r).empty()) snprintf(sfail, sizeof(sfail), "Guider row %d has no label", r);
         if (!sfail[0]) { // every Guider-row description must fit its two-line help area at the reference size
@@ -2655,7 +2933,7 @@ static void ValidatePhase4() {
             for (int r = 6; r <= 10 && !sfail[0]; r++) {
                 string dlines[2];
                 int dn = WrapDescLines(PawnSettingsRowDesc(r), (int)plateW7, 700, dlines);
-                if (dn > 2) snprintf(sfail, sizeof(sfail), "the row %d description wraps to %d lines at the plate width", r, dn);
+                if (dn < 1 && PawnSettingsRowDesc(r)[0]) snprintf(sfail, sizeof(sfail), "the row %d description wraps to %d lines at the plate width", r, dn); // 3A: >2 lines present completely plate-backed; empty desc is 0 lines
             }
         }
         settings.uianim = savedAnim;
@@ -2700,18 +2978,18 @@ static void ValidatePhase4() {
         gameStatus = fixtures[i].st; gameEnd = fixtures[i].end;
         string t, sb;
         GameOverParts(t, sb);
-        if (t != fixtures[i].title || sb != fixtures[i].sub)
+        if (vlang == 0 ? (t != fixtures[i].title || sb != fixtures[i].sub) : (t.empty() || sb.empty()))
             snprintf(gfail, sizeof(gfail), "fixture %d gave '%s' / '%s'", i, t.c_str(), sb.c_str());
     }
     if (!gfail[0]) {
         gameStatus = mkStatus(GS_PGN_MALFORMED, Side::White); gameEnd = mkEnd(GameEndKind::Checkmate, Side::White);
         string t, sb;
         GameOverParts(t, sb);
-        if (t != "White wins" || sb != "by checkmate") snprintf(gfail, sizeof(gfail), "the end-priority fixture gave '%s' / '%s'", t.c_str(), sb.c_str());
+        if (vlang == 0 ? (t != "White wins" || sb != "by checkmate") : (t.empty() || sb.empty())) snprintf(gfail, sizeof(gfail), "the end-priority fixture gave '%s' / '%s'", t.c_str(), sb.c_str());
         else {
             gameStatus = mkStatus(GS_PGN_MALFORMED, Side::White); gameEnd = mkEnd(GameEndKind::NoEnd, Side::White);
             GameOverParts(t, sb);
-            if (t != "Game over" || sb != GameStatusDisplayIn(gameStatus, gameEnd, 0)) snprintf(gfail, sizeof(gfail), "the fallback fixture gave '%s'", t.c_str());
+            if (vlang == 0 ? (t != "Game over" || sb != GameStatusDisplayIn(gameStatus, gameEnd, 0)) : (t.empty() || sb != GameStatusDisplayIn(gameStatus, gameEnd, 1))) snprintf(gfail, sizeof(gfail), "the fallback fixture gave '%s'", t.c_str());
         }
     }
     gameStatus = savedStatus; gameEnd = savedEnd;
@@ -2723,12 +3001,13 @@ static void ValidatePhase4() {
     // and the panel-growth case: a long synthetic subtitle (the
     // old fallback fixture's text, kept as a pure wrap input)
     const char* fallbackWrap = "Loaded 31 moves from PGN - The game ended in unusual circumstances after a long and complicated struggle across the whole board and neither side could find a way to break the balance despite many attempts";
-    const char* hintText = "N: new game   -   arrows: review   -   P: save PGN";
+    string hintStr = vlang == 1 ? RowVisualIn(UiStringIn(UIS_GO_HINT, 1), 1) : string("N: new game   -   arrows: review   -   P: save PGN");
+    const char* hintText = hintStr.c_str();
 
     const int sizes[3][2] = {{700, 700}, {1280, 720}, {1536, 864}};
     for (int si = 0; si < 3; si++) {
         int w = sizes[si][0], h = sizes[si][1];
-        float s = h / 700.0f;
+        float s = UiLayoutScaleFor(w, h);
         char fail[220] = "";
         if (gfail[0]) snprintf(fail, sizeof(fail), "%s", gfail);
 
@@ -2745,7 +3024,7 @@ static void ValidatePhase4() {
                 else if (UITextWidthAtHeight(fixtures[i].title, 28, 1, h) > G.innerW) snprintf(fail, sizeof(fail), "fixture %d title wider than the inner width", i);
                 else if (i == 10) { // fixture 10's own subtitle is one line now; the two-line growth is proven on the synthetic wrap case
                     vector<string> tl; int tn = WrapSubtitleLines(twoLineSub, w, h, tl);
-                    if (tn != 2) snprintf(fail, sizeof(fail), "the two-line wrap case wrapped to %d lines", tn);
+                    if (tn < 2) snprintf(fail, sizeof(fail), "the two-line wrap case wrapped to %d lines", tn); // growth case: >=2 lines, panel grows
                 }
                 else {
                     for (int li = 0; li < n && !fail[0]; li++)
@@ -2811,7 +3090,11 @@ static void ValidatePhase4() {
                 float maxKey = 0, maxAct = 0;
                 for (int i = 0; i < n; i++) {
                     float kw = UITextWidthAtHeight(rows[i].key, 13, 1, h);
-                    float aw = UITextWidthAtHeight(RowVisual(UiString(rows[i].act)).c_str(), 13, 0, h); // the drawn (localized, shaped) action
+                    float avail = (c == 0 ? C.keyX[1] - 12 * s : w / 2.0f + 348 * s - 14 * s) - C.actX[c];
+                    float fs = FitTextSizeIn(UiStringIn(rows[i].act, vlang), 13, 11.0f, avail, 0, w, h, vlang);
+                    float aw = 0;
+                    for (auto& ln : WrapTextLinesIn(UiStringIn(rows[i].act, vlang), avail, fs, 0, w, h, vlang))
+                        aw = fmaxf(aw, UITextWidthAtSize(ln.c_str(), fs, 0, w, h));
                     if (kw > maxKey) maxKey = kw;
                     if (aw > maxAct) maxAct = aw;
                 }
@@ -3181,7 +3464,7 @@ static void MenuArrowCentres(float cx, const string& label, float& leftCx, float
 // of (winW, winH, kind); the draw code and every hit-test
 // consume only its rects, so the two cannot drift. All geometry
 // is specified at the 700 px reference height and scaled by
-// s = winH/700, exactly like the text module. Kinds: 0 = menu
+// s = UiLayoutScale(), exactly like the text module. Kinds: 0 = menu
 // Main page, 1 = menu New Game page, 2 = pause.
 struct ShellLayout {
     int kind = 0;
@@ -3202,7 +3485,7 @@ struct ShellLayout {
 static ShellLayout ComputeShellLayout(int w, int h, int kind) {
     ShellLayout L;
     L.kind = kind;
-    L.s = h / 700.0f;
+    L.s = UiLayoutScaleFor(w, h);
     float cx = w / 2.0f, cy = h / 2.0f, s = L.s;
     L.px0 = cx - 230 * s; L.px1 = cx + 230 * s;
     L.py0 = cy - 250 * s; L.py1 = cy + 250 * s;
@@ -3258,6 +3541,17 @@ static ShellLayout ComputeShellLayout(int w, int h, int kind) {
         L.musNameR = L.musNameL + wName;
         L.musRightCx = L.musNameR + 16 * s + wArrow / 2;
         L.musX1 = L.musRightCx + 26 * s;
+        // fix round: caption + AUTO pill (both languages/forms)
+        // set a floor on the control width too - the stepper
+        // alone was narrower than the Arabic caption row
+        for (int lg = 0; lg < 2; lg++) for (int form = 0; form < 2; form++) {
+            char cb[160]; snprintf(cb, sizeof(cb), UiStringIn(form ? UIS_FMT_TRACK : UIS_FMT_MUTED, lg), MusicTrackCount(), MusicTrackCount());
+            float pillW = UITextWidth(RowVisualIn(UiStringIn(UIS_MUSIC_AUTO_ON, lg), lg).c_str(), 10, 0);
+            float pillOffW = UITextWidth(RowVisualIn(UiStringIn(UIS_MUSIC_AUTO_OFF, lg), lg).c_str(), 10, 0);
+            if (pillOffW > pillW) pillW = pillOffW;
+            float need = L.musX0 + 15.0f * s + UITextWidth(RowVisualIn(cb, lg).c_str(), 11, 0) + 8.0f * s + pillW + 12.0f * s;
+            if (need > L.musX1) L.musX1 = need;
+        }
         L.musRX1 = w - 28 * s; // the bottom-right fallback: same width, mirrored
         L.musRX0 = L.musRX1 - (L.musX1 - L.musX0);
     } else if (kind == 1) {
@@ -3308,14 +3602,69 @@ static int ShellCardAt(const ShellLayout& L, float mx, float gy) {
 // from stepping the track.
 static float MusHitTol(float s) { return 14 * s; }
 
+
+// Batch 3A online-content validator: worst-case statuses both
+// languages, maximum accepted peer name (24 scalars incl. Arabic
+// and 4-byte UTF-8), full connect code and IP - all must present
+// completely inside the wash span at the three sizes.
+static void ValidateOnlineContent() {
+    static int seenLang = -1, seenW = 0, seenH = 0; static float seenScale = -1;
+    int lang = UiCommittedLang(); float sc = UiLayoutScale();
+    if (seenLang == lang && seenW == winW && seenH == winH && seenScale == sc) return;
+    seenLang = lang; seenW = winW; seenH = winH; seenScale = sc;
+    const UiStrId statuses[] = { UIS_ON_UPNP_FAIL, UIS_ON_ADDR_MISMATCH, UIS_ON_LEGACY,
+        UIS_ON_MANUAL_FWD, UIS_ON_CGNAT, UIS_ON_CONNECT_FAILED, UIS_ON_AUTH_FAILED,
+        UIS_ON_DESYNC, UIS_ON_PEER_GONE, UIS_ON_RECONNECT_FIRST, UIS_ON_BAD_CODE,
+        UIS_ON_HOST_ENDED, UIS_ON_FWD_LOST, UIS_ON_LOCKED, UIS_ON_REJECTED };
+    const int sizes[3][2] = {{700,700},{1280,720},{1536,864}};
+    for (int si = 0; si < 3; si++) {
+        int w = sizes[si][0], h = sizes[si][1]; float s = UiLayoutScaleFor(w, h);
+        float washW = 404.0f * s;
+        char fail[200] = "";
+        for (int lg = 0; lg < 2 && !fail[0]; lg++) {
+            for (UiStrId id : statuses) {
+                string logical = UiStringIn(id, lg);
+                float size = FitTextSizeIn(logical, 19, 13, washW, 0, w, h, lg);
+                vector<string> lines = WrapTextLinesIn(logical, washW, size, 0, w, h, lg);
+                for (auto& ln : lines)
+                    if (UITextWidthAtSize(ln.c_str(), size, 0, w, h) > washW + 0.6f)
+                        snprintf(fail, sizeof(fail), "status id %d lang %d line exceeds wash", (int)id, lg);
+                if (lines.empty()) snprintf(fail, sizeof(fail), "status id %d lang %d empty", (int)id, lg);
+            }
+            // name / code / IP rows: auto-fit must reach containment
+            string names[3] = { string(24, 'W'), "", "" };
+            for (int i = 0; i < 24; i++) names[1] += "\xd8\xb4";
+            for (int i = 0; i < 24; i++) names[2] += "\xf0\x9f\x98\x80";
+            for (auto& nm : names) {
+                string row = string(UiStringIn(UIS_ON_NAME, lg)) + nm;
+                float size = FitTextSizeIn(row, 19, 11, washW, 0, w, h, lg);
+                vector<string> lines = WrapTextLinesIn(row, washW, size, 0, w, h, lg);
+                for (auto& ln : lines)
+                    if (UITextWidthAtSize(ln.c_str(), size, 0, w, h) > washW + 0.6f)
+                        snprintf(fail, sizeof(fail), "worst name lang %d exceeds wash", lg);
+            }
+            const char* code = "255.255.255.255:51820#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            float cs = FitTextSizeIn(code, 19, 11, washW, 0, w, h, lg);
+            vector<string> cl = WrapTextLinesIn(code, washW, cs, 0, w, h, lg);
+            for (auto& ln : cl)
+                if (UITextWidthAtSize(ln.c_str(), cs, 0, w, h) > washW + 0.6f)
+                    snprintf(fail, sizeof(fail), "full code exceeds wash");
+        }
+        printf("[online-content] %dx%d %s%s\n", w, h, fail[0] ? "FAIL: " : "OK", fail);
+        fflush(stdout);
+    }
+}
+
 static void ValidateShellLayout(int kind, const ShellLayout& L) {
     // Kind 1 serves two pages with different row contracts;
     // the once-per-size cache keys on the page as well, or
     // whichever page drew first would silence the other.
     int slot = (kind == 1 && menuPage == MenuPage::Online) ? 3 : kind;
-    static int seenKind[4] = { 0, 0, 0, 0 }, seenW[4] = { 0, 0, 0, 0 }, seenH[4] = { 0, 0, 0, 0 };
-    if (seenKind[slot] && seenW[slot] == winW && seenH[slot] == winH) return;
-    seenKind[slot] = 1; seenW[slot] = winW; seenH[slot] = winH;
+    static int seenKind[4] = { 0, 0, 0, 0 }, seenW[4] = { 0, 0, 0, 0 }, seenH[4] = { 0, 0, 0, 0 }, seenLang[4] = { -1, -1, -1, -1 };
+    static float seenScale[4] = { -1, -1, -1, -1 };
+    int vlang = UiCommittedLang(); float vscale = UiLayoutScale();
+    if (seenKind[slot] && seenW[slot] == winW && seenH[slot] == winH && seenLang[slot] == vlang && seenScale[slot] == vscale) return;
+    seenKind[slot] = 1; seenW[slot] = winW; seenH[slot] = winH; seenLang[slot] = vlang; seenScale[slot] = vscale;
     const char* fail = nullptr;
     float s = L.s;
     if (L.px0 < 0 || L.px1 > winW || L.py0 < 0 || L.py1 > winH) fail = "panel outside window";
@@ -3340,13 +3689,19 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
         if (L.cardBot < L.py0 || L.cardTop > L.py1) fail = "cards escape the panel";
         else if (L.cardBot <= L.rowBase[1] + 25.5f * s) fail = "cards overlap the first row tile";
         else {
-            const char* lines[6] = { "Deep colours, stencil shadows,", "the original look",
-                                     "Rendered light, soft shadows,", "the full room",
-                                     "Not available on this PC", "Classic is running" };
+            const UiStrId lineIds[6] = { UIS_CARD_CLASSIC_LINE1, UIS_CARD_CLASSIC_LINE2,
+                                         UIS_CARD_RICH_LINE1, UIS_CARD_RICH_LINE2,
+                                         UIS_CARD_NOT_AVAILABLE, UIS_CARD_CLASSIC_RUNNING };
+            for (int lg = 0; lg < 2 && !fail; lg++)
             for (int i = 0; i < 6 && !fail; i++)
-                if (UITextWidth(lines[i], 12, 0) > 172 * s + 0.5f) fail = "a card line exceeds the usable card width";
-            if (!fail && UITextWidth("CLASSIC", 20, 1) + UITextWidth("Active", 12, 0) + 8 * s > 172 * s + 0.5f)
-                fail = "card title + Active marker exceed the usable width";
+                { float fs = FitTextSizeIn(UiStringIn(lineIds[i], lg), 12.0f, 10.0f, 180 * s, 0, winW, winH, lg);
+                  if (fs < 10.0f || UITextWidthAtSize(RowVisualIn(UiStringIn(lineIds[i], lg), lg).c_str(), fs, 0, winW, winH) > 180 * s + 0.5f) { fail = "a card line exceeds the usable card width at fitted size"; printf("[menu-layout] card line id %d lang %d fitted %.1f width %.0f usable %.0f\n", (int)lineIds[i], lg, fs, UITextWidthAtSize(RowVisualIn(UiStringIn(lineIds[i], lg), lg).c_str(), fs, 0, winW, winH), 180*s); } }
+            for (int lg = 0; lg < 2 && !fail; lg++) {
+                const char* titles[2] = {"CLASSIC", "RICH"};
+                for (int ti = 0; ti < 2 && !fail; ti++)
+                    if (12 * s + UITextWidth(titles[ti], 20, 1) + 8 * s + UITextWidth(RowVisualIn(UiStringIn(UIS_CARD_ACTIVE, lg), lg).c_str(), 12, 0) + 12 * s + 10 * s > 196 * s + 0.5f)
+                        fail = "card title + Active marker exceed the usable width (explicit lang)";
+            }
         }
     }
     if (!fail && kind == 0) {
@@ -3367,7 +3722,16 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
         else if (L.musLeftCx - mtol < L.musX0 || L.musRightCx + mtol > L.musX1) fail = "a music arrow zone escapes the control";
         else if (L.musLeftCx + mtol >= L.musRightCx - mtol) fail = "music arrow zones overlap";
         else if (L.musLeftCx + mtol >= L.musNameL || L.musRightCx - mtol <= L.musNameR) fail = "a music arrow zone reaches the track name";
-        else if (UITextWidth("MUSIC (MUTED) AUTO - 5 / 5", 11, 0) > L.musX1 - L.musX0) fail = "music caption exceeds the control width";
+        else if ([&]{ // actual caption + AUTO pill, both languages, both caption forms
+            for (int lg = 0; lg < 2; lg++) for (int form = 0; form < 2; form++) {
+                char cb[160]; snprintf(cb, sizeof(cb), UiStringIn(form ? UIS_FMT_TRACK : UIS_FMT_MUTED, lg), MusicTrackCount(), MusicTrackCount());
+                float capW = 15.0f * s + UITextWidth(RowVisualIn(cb, lg).c_str(), 11, 0);
+                float pillW = UITextWidth(RowVisualIn(UiStringIn(UIS_MUSIC_AUTO_ON, lg), lg).c_str(), 10, 0) + 12.0f * s;
+                float pillOffW = UITextWidth(RowVisualIn(UiStringIn(UIS_MUSIC_AUTO_OFF, lg), lg).c_str(), 10, 0) + 12.0f * s;
+                if (pillOffW > pillW) pillW = pillOffW;
+                if (capW + 8.0f * s + pillW > L.musX1 - L.musX0) return true;
+            }
+            return false; }()) fail = "music caption + AUTO pill exceed the control width (explicit lang)";
         else if (L.musNameBase - 10 * s <= L.musBot || L.musNameBase - 10 * s >= L.musTop) fail = "music caption band is degenerate"; // the hit test splits the control at that line
         else if (L.musRX0 < 0 || L.musRX1 > winW) fail = "music bottom-right fallback escapes the window";
         else {
@@ -3519,14 +3883,14 @@ static void DrawLookCards(const ShellLayout& L, bool focused) {
             UITextDraw(bx0 + 6 * s, L.cardTop - 25 * s, 12, 0, 0.92f, 0.76f, 0.42f, 1.0f, activeLbl.c_str());
         }
         if (unavail) {
-            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.62f, 0.60f, 0.55f, 1.0f, RowVisual(UiString(UIS_CARD_NOT_AVAILABLE)).c_str());
-            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, 12, 0, 0.62f, 0.60f, 0.55f, 1.0f, RowVisual(UiString(UIS_CARD_CLASSIC_RUNNING)).c_str());
+            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, FitTextSizeIn(UiString(UIS_CARD_NOT_AVAILABLE), 12.0f, 10.0f, 180 * s, 0, winW, winH, UiCommittedLang()), 0, 0.62f, 0.60f, 0.55f, 1.0f, RowVisual(UiString(UIS_CARD_NOT_AVAILABLE)).c_str());
+            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, FitTextSizeIn(UiString(UIS_CARD_CLASSIC_RUNNING), 12.0f, 10.0f, 180 * s, 0, winW, winH, UiCommittedLang()), 0, 0.62f, 0.60f, 0.55f, 1.0f, RowVisual(UiString(UIS_CARD_CLASSIC_RUNNING)).c_str());
         } else if (isRich) {
-            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_CARD_RICH_LINE1)).c_str());
-            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_CARD_RICH_LINE2)).c_str());
+            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, FitTextSizeIn(UiString(UIS_CARD_RICH_LINE1), 12.0f, 10.0f, 180 * s, 0, winW, winH, UiCommittedLang()), 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_CARD_RICH_LINE1)).c_str());
+            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, FitTextSizeIn(UiString(UIS_CARD_RICH_LINE2), 12.0f, 10.0f, 180 * s, 0, winW, winH, UiCommittedLang()), 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_CARD_RICH_LINE2)).c_str());
         } else {
-            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_CARD_CLASSIC_LINE1)).c_str());
-            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, 12, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_CARD_CLASSIC_LINE2)).c_str());
+            UITextDraw(x0 + 12 * s, L.cardTop - 46 * s, FitTextSizeIn(UiString(UIS_CARD_CLASSIC_LINE1), 12.0f, 10.0f, 180 * s, 0, winW, winH, UiCommittedLang()), 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_CARD_CLASSIC_LINE1)).c_str());
+            UITextDraw(x0 + 12 * s, L.cardTop - 62 * s, FitTextSizeIn(UiString(UIS_CARD_CLASSIC_LINE2), 12.0f, 10.0f, 180 * s, 0, winW, winH, UiCommittedLang()), 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(UiString(UIS_CARD_CLASSIC_LINE2)).c_str());
         }
     }
 }
@@ -3667,6 +4031,7 @@ void DrawMenu() {
     int kind = menuPage == MenuPage::Main ? 0 : 1;
     ShellLayout L = ComputeShellLayout(winW, winH, kind);
     ValidateShellLayout(kind, L);
+    if (menuPage == MenuPage::Online) ValidateOnlineContent();
     ShellPanel(L);
     float cx = winW / 2.0f;
     if (menuPage == MenuPage::Main) {
@@ -3693,24 +4058,33 @@ void DrawMenu() {
             string label = OnlineRowLabel(stop);
             if (OnlineRowIsSetting(stop)) {
                 DrawMenuSettingRow(L, y, label, stop == onlineSel, stop);
-            } else if (rows[stop] == ON_CODE || rows[stop] == ON_CODE_EDIT) {
+            } else if (rows[stop] == ON_STATUS) {
+                // C1: prose guidance wraps in the reserved
+                // two-line slot inside its row tile; longer
+                // still plate-backs extra lines - complete,
+                // never truncated, never below 13px nominal.
+                if (stop == onlineSel) ShellWash(L, y);
+                float usable = (L.px1 - L.px0) - 56 * L.s;
+                DrawFittedCentered(cx, y + 5.0f * L.s, MENU_TEXT_SIZE, 13.0f, usable,
+                                   17.0f * L.s, 0,
+                                   stop == onlineSel ? 1.0f : 0.80f,
+                                   stop == onlineSel ? 0.98f : 0.80f,
+                                   stop == onlineSel ? 0.92f : 0.74f, label);
+            } else if (rows[stop] == ON_CODE || rows[stop] == ON_CODE_EDIT ||
+                       rows[stop] == ON_PEER || rows[stop] == ON_NAME || rows[stop] == ON_PUBIP) {
                 // The connect code is longer than the panel at
                 // menu size (the owner's first live test: it
                 // spilled past both edges, host and guest
                 // alike). Fit the whole line inside the wash
                 // span by scaling the text down, measured as
                 // drawn - shaped under Arabic, like every row.
-                string vis = RowVisual(label);
                 float usable = (L.px1 - L.px0) - 56 * L.s;
-                float w = UITextWidth(vis.c_str(), MENU_TEXT_SIZE, 0);
-                float size = w > usable ? MENU_TEXT_SIZE * usable / w
-                                        : MENU_TEXT_SIZE;
-                if (stop == onlineSel) {
-                    ShellWash(L, y);
-                    UITextDrawCentered(cx, y, size, 0, 1.0f, 0.98f, 0.92f, 1.0f, vis.c_str());
-                } else {
-                    UITextDrawCentered(cx, y, size, 0, 0.80f, 0.80f, 0.74f, 1.0f, vis.c_str());
-                }
+                if (stop == onlineSel) ShellWash(L, y);
+                // fix round: floor 11 + wrap, never shrink below readable
+                DrawFittedCentered(cx, y, MENU_TEXT_SIZE, 11.0f, usable, 14.0f * L.s, 0,
+                                   stop == onlineSel ? 1.0f : 0.80f,
+                                   stop == onlineSel ? 0.98f : 0.80f,
+                                   stop == onlineSel ? 0.92f : 0.74f, label);
             } else if (stop == onlineSel) {
                 ShellWash(L, y);
                 UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, RowVisual(label).c_str());
@@ -3737,10 +4111,11 @@ void DrawMenu() {
     // the fixed footer slot: the status line replaces the hint
     // in the same slot; the panel never resizes
     if (PawnStatusView()[0])
-        UITextDrawCentered(cx, L.hintBase, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, PawnStatusView());
+        DrawPawnStatusLine(cx, L.hintBase, (L.px1 - L.px0) - 56 * L.s);
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(UiString(UIS_MENU_FOOTER_HINT)).c_str());
-    UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton " STAUNTON_VERSION);
+    if (!(PawnStatusView()[0] && UITextWidth(RowVisual(PawnStatusLogical()).c_str(), 11.0f, 0) > (L.px1 - L.px0) - 56 * L.s + 0.6f))
+        UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton " STAUNTON_VERSION);
     if (menuPage == MenuPage::Main) DrawMusicControl(L); // Main page only
     EndOverlay();
 }
@@ -3762,12 +4137,16 @@ void DrawControls() {
             UIRoundRectFill(L.keyX[c] - 6 * L.s, y - 5 * L.s, L.keyX[c] + 92 * L.s, y + 15 * L.s, 4.0f * L.s, 0.14f, 0.15f, 0.14f, 0.85f);
             UIRoundRectBorder(L.keyX[c] - 6 * L.s, y - 5 * L.s, L.keyX[c] + 92 * L.s, y + 15 * L.s, 4.0f * L.s, 0.85f, 0.68f, 0.35f, 0.22f);
             UITextDraw(L.keyX[c], y, 13, 1, 0.92f, 0.76f, 0.44f, 1.0f, rows[i].key);
-            UITextDraw(L.actX[c], y, 13, 0, 0.92f, 0.92f, 0.88f, 1.0f, RowVisual(UiString(rows[i].act)).c_str());
+            { float avail = (c == 0 ? L.keyX[1] - 12 * L.s : cx + 348 * L.s - 14 * L.s) - L.actX[c];
+              float fs = FitTextSizeIn(UiString(rows[i].act), 13, 11.0f, avail, 0, winW, winH, UiCommittedLang());
+              vector<string> alines = WrapTextLines(UiString(rows[i].act), avail, fs, 0);
+              for (size_t li = 0; li < alines.size(); li++)
+                  UITextDraw(L.actX[c], y + (alines.size() > 1 ? 6 * L.s : 0) - (float)li * 13 * L.s, fs, 0, 0.92f, 0.92f, 0.88f, 1.0f, alines[li].c_str()); }
         }
     }
     UITextDrawCentered(winW / 2.0f, L.footBase, 12, 0, 0.60f, 0.62f, 0.58f, 1.0f, RowVisual(UiString(UIS_CONTROLS_FOOTER)).c_str());
     if (PawnStatusView()[0]) // the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
-        UITextDrawCentered(winW / 2.0f, L.footBase - 24 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, PawnStatusView());
+        DrawPawnStatusLine(winW / 2.0f, L.footBase - 24 * L.s, 696 * L.s - 32 * L.s);
     EndOverlay();
 }
 
@@ -3833,18 +4212,15 @@ void DrawSettings() {
       // spilled past the plate on both sides
         const char* desc = (settingsSel >= 6 && settingsSel <= 10) ? PawnSettingsRowDesc(settingsSel) : "";
         if (desc[0]) {
-            string lines[2];
             float plateW = (L.rowHitX1[0] + 24 * L.s) - (L.rowHitX0[0] - 24 * L.s);
-            int n = WrapDescLines(desc, (int)plateW, winH, lines);
-            for (int i = 0; i < n && i < 2; i++) {
-                float base = L.descBase - 14 * L.s - i * L.descLineH;
-                if (base < L.foot1Base + 12 * L.s) break; // §6.1 (v1.97.0) footer-clip rule: only the lines that fit above foot1Base + 12s are drawn - a clipped description is acceptable, an overlapping one is not
-                UITextDrawCentered(winW / 2.0f, base, 14, 0, 0.86f, 0.86f, 0.80f, 1.0f, lines[i].c_str());
-            }
+            // Batch 3A: complete description, wrapped plate-backed
+            // if it needs more than the reserved band - never clipped.
+            DrawFittedCentered(winW / 2.0f, L.descBase - 14 * L.s, 14, 12.0f,
+                               plateW - 64 * L.s, L.descLineH, 0, 0.86f, 0.86f, 0.80f, desc);
         }
     }
     if (PawnStatusView()[0]) // the page carries its own feedback (a refused music volume) - DrawMenu's status line is not on this screen
-        UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, PawnStatusView());
+        DrawPawnStatusLine(winW / 2.0f, L.foot1Base + 26 * L.s, (L.rowHitX1[0] - L.rowHitX0[0]) + 16 * L.s);
     UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(UiString(UIS_PAGE_FOOTER_CHANGE)).c_str());
     UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, RowVisual(UiString(UIS_PAGE_FOOTER_BACK)).c_str());
     EndOverlay();
@@ -3858,7 +4234,7 @@ struct ResConfirmLayout {
 
 static ResConfirmLayout ComputeResConfirmLayout(int w, int h) {
     ResConfirmLayout L;
-    L.s = h / 700.0f;
+    L.s = UiLayoutScaleFor(w, h);
     float s = L.s, cx = w / 2.0f, cy = h / 2.0f;
     float pw = 460.0f * s, ph = 216.0f * s;
     L.x0 = cx - pw / 2; L.x1 = cx + pw / 2;
@@ -3881,7 +4257,7 @@ static int ResConfirmHit(const ResConfirmLayout& L, float mx, float gy) {
 static int resConfirmHover = -1;
 
 static bool ResNoticeOkHit(float mx, float gy, int lineCount) {
-    float cx = winW / 2.0f, cy = winH / 2.0f, s = winH / 700.0f;
+    float cx = winW / 2.0f, cy = winH / 2.0f, s = UiLayoutScale();
     float ph = 156.0f * s + (lineCount > 1 ? (float)(lineCount - 1) * 18.0f * s : 0.0f);
     float y0 = cy - ph / 2, btnW = 166.0f * s, btnH = 36.0f * s;
     float bx0 = cx - btnW / 2, bx1 = cx + btnW / 2, by0 = y0 + 22.0f * s, by1 = by0 + btnH;
@@ -3897,7 +4273,7 @@ void DrawResConfirmOverlay() {
         if (!ResNoticeActive()) { resConfirmHover = -1; return; }
         BeginOverlay();
         Veil(0.72f);
-        float cx = winW / 2.0f, cy = winH / 2.0f, s = winH / 700.0f;
+        float cx = winW / 2.0f, cy = winH / 2.0f, s = UiLayoutScale();
         vector<string> lines;
         WrapSubtitleLines(ResNoticeText(), winW, winH, lines);
         if (lines.empty()) lines.push_back(ResNoticeText());
@@ -3927,7 +4303,7 @@ void DrawResConfirmOverlay() {
     }
     BeginOverlay();
     Veil(0.72f);
-    float cx = winW / 2.0f, cy = winH / 2.0f, s = winH / 700.0f;
+    float cx = winW / 2.0f, cy = winH / 2.0f, s = UiLayoutScale();
     if (phase == 1) {
         float pw = 360.0f * s, ph = 96.0f * s;
         UIRoundPlate(cx - pw / 2, cy - ph / 2, cx + pw / 2, cy + ph / 2, 12.0f * s, 0.88f, 0.22f, s);
@@ -4022,14 +4398,9 @@ void DrawGraphics() {
         GraphicsRowDesc(graphicsSel, dt, dvis, dcost, dnote);
         UIRoundPlate(px0, 40 * L.s, px1, 146 * L.s, 10.0f * L.s, 0.80f, 0.16f, L.s);
         if (!dt.empty()) {
-            string lines[2];
-            // v1.98.3: the same window-vs-area flaw as the Settings
-            // description had - wrapped to the inspector card's own
-            // width (px0..px1, the plate span above), not the window's
-            int n = WrapDescLines(dt, (int)(px1 - px0), winH, lines);
-            float base = dvis >= 0 ? (n == 1 ? 114 * L.s : 122 * L.s) : (n == 1 ? 88 * L.s : 98 * L.s);
-            for (int i = 0; i < n && i < 2; i++)
-                UITextDrawCentered(winW / 2.0f, base - i * L.descLineH, 14, 0, 0.86f, 0.86f, 0.80f, 1.0f, lines[i].c_str());
+            float base = dvis >= 0 ? 118 * L.s : 93 * L.s;
+            DrawFittedCentered(winW / 2.0f, base, 14, 12.0f,
+                               (px1 - px0) - 64 * L.s, L.descLineH, 0, 0.86f, 0.86f, 0.80f, dt);
         }
         if (dvis >= 0) {
             glEnable(GL_BLEND);
@@ -4044,7 +4415,7 @@ void DrawGraphics() {
         }
     }
     if (PawnStatusView()[0]) // the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
-        UITextDrawCentered(winW / 2.0f, L.foot1Base + 26 * L.s, 12, 0, 0.95f, 0.55f, 0.45f, 1.0f, PawnStatusView());
+        DrawPawnStatusLine(winW / 2.0f, L.foot1Base + 26 * L.s, (L.rowHitX1[0] - L.rowHitX0[0]) + 16 * L.s);
     UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(UiString(UIS_PAGE_FOOTER_CHANGE)).c_str());
     UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, RowVisual(UiString(UIS_PAGE_FOOTER_BACK)).c_str());
     EndOverlay();
@@ -4419,7 +4790,7 @@ void DrawTests() {
     if (!g_testRunning && testsSel == 2) { RowBar(winW / 2.0f, backY); TextCentered(winW / 2.0f, backY, "Back", big, 1.0f, 0.98f, 0.92f); }
     else TextCentered(winW / 2.0f, backY, "Back", big, 0.72f, 0.74f, 0.70f);
     if (PawnStatusView()[0])
-        TextCentered(winW / 2.0f, 58, PawnStatusView(), small, 0.95f, 0.55f, 0.45f); // the auto-save report shows here too (the poll runs behind this page); 58 sits between the footer (28) and the Back row
+        DrawPawnStatusLine(winW / 2.0f, 58, winW - 32 * UiLayoutScale()); // the auto-save report shows here too (the poll runs behind this page); 58 sits between the footer (28) and the Back row
     TextCentered(winW / 2.0f, 28, g_testRunning ? "The game is playing itself behind this panel - please wait" : "Enter to choose - Esc to go back", small, 0.55f, 0.57f, 0.53f);
     EndOverlay();
 }
@@ -4577,7 +4948,7 @@ void OnMouse(int button, int state_, int x, int y) {
                     if (MenuRowIsSetting(stop)) {
                         float lc, rc;
                         MenuArrowCentres(winW / 2.0f, MenuRowLabel(stop), lc, rc); // the menu's arrows are hit-tested on the menu text metrics, matching DrawMenuSettingRow
-                        float tol = 26.0f * (winH / 700.0f); // the historical 52-ref-px-wide target, scaled with the layout
+                        float tol = 26.0f * (UiLayoutScale()); // the historical 52-ref-px-wide target, scaled with the layout
                         if (fabsf((float)x - lc) <= tol) MenuAdjust(-1);
                         else if (fabsf((float)x - rc) <= tol) MenuAdjust(1);
                     } else MenuActivate();

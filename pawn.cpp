@@ -1456,18 +1456,26 @@ static int PawnStatusPausedCell() {
 // and DrawControls' plate geometry alike - goes through here, so
 // layout and text can never disagree about whether a status
 // stands.
+const char* PawnStatusLogical() {
+    // Batch 3A C11: logical-order form, so the shared status
+    // draw can wrap on logical words and shape each line -
+    // wrapping the shaped whole would reverse Arabic lines.
+    static string logical;
+    PawnPostId id = POST_NONE;
+    PawnPostPayload p;
+    if (g_ResetConfirmUntilMs != 0) id = POST_COND_RESET_ARM;
+    else if (int cell = PawnStatusPausedCell(); cell >= 0) { id = POST_COND_TOUR_PAUSED; p.cell = cell; }
+    else if (g_StatusPostId != POST_NONE && g_StatusPostGen == g_StatusGeneration) { id = g_StatusPostId; p = g_StatusPayload; }
+    if (id == POST_NONE) { logical.clear(); return logical.c_str(); }
+    logical = PawnPostDisplayIn(id, p, UiCommittedLang());
+    return logical.c_str();
+}
 const char* PawnStatusView() {
     // the view renders the standing identity in the committed
     // language at read time (spec §6) and returns display-ready
     // text (shaped under Arabic): every reader draws it verbatim.
     static string disp;
-    PawnPostId id = POST_NONE;
-    PawnPostPayload p;
-    if (g_ResetConfirmUntilMs != 0) id = POST_COND_RESET_ARM; // the reset-arm condition outranks the paused note: it carries a live action window (the brief defines the condition as the variable itself standing; the tick's state lapse - off the Settings page or past the window - is what clears it, not the read)
-    else if (int cell = PawnStatusPausedCell(); cell >= 0) { id = POST_COND_TOUR_PAUSED; p.cell = cell; }
-    else if (g_StatusPostId != POST_NONE && g_StatusPostGen == g_StatusGeneration) { id = g_StatusPostId; p = g_StatusPayload; }
-    if (id == POST_NONE) { disp.clear(); return disp.c_str(); }
-    string logical = PawnPostDisplayIn(id, p, UiCommittedLang());
+    string logical = PawnStatusLogical();
     disp = UiCommittedLang() == 1 ? PawnShapeVisual(logical) : logical;
     return disp.c_str();
 }
@@ -5455,7 +5463,7 @@ PawnLayout ComputePawnLayoutGame(int w, int h) {
 
 PawnLayout ComputePawnLayout(int w, int h) {
     PawnLayout L;
-    float s = h / 700.0f;
+    float s = UiLayoutScaleFor(w, h);
     L.s = s;
     float cell = 104.0f * s;
     L.cellX1 = w - 24.0f * s;
@@ -5536,7 +5544,7 @@ static const float PAWN_FIG_RIGHT_S = PAWN_SIL_RIGHT_S - (PAWN_SIL_LEFT_S - PAWN
 // at all, rather than one that touches the page.
 PawnLayout ComputePawnLayoutFamily(int w, int h, int kind) {
     PawnLayout L;
-    float s = h / 700.0f;
+    float s = UiLayoutScaleFor(w, h);
     L.s = s;
     // TOP mode: the strip above the title. titleBase is the
     // page layout's own (Settings h-168s, Graphics h-104s); the
@@ -5678,7 +5686,7 @@ static bool PawnFamilyPresent() {
 // their own bubble width, not the Main page's (Stage 2: the
 // Stage 1 draw wrapped family lines at the Main width, which
 // overflowed the narrow family bubble it drew them into).
-static int PawnWrapTextLang(const char* text, float maxW, int h, string out[4], bool arabic) {
+static int PawnWrapTextLangV(const char* text, float maxW, int h, vector<string>& out, bool arabic) {
     int lines = 0;
     string cur;
     const char* p = text;
@@ -5695,7 +5703,7 @@ static int PawnWrapTextLang(const char* text, float maxW, int h, string out[4], 
         float candW = arabic ? UITextWidthAtHeight(PawnShapeVisual(cand).c_str(), 14, 0, h)
                              : UITextWidthAtHeight(cand.c_str(), 14, 0, h);
         if (!cur.empty() && candW > maxW) {
-            if (lines < 4) out[lines] = cur;
+            out.push_back(cur);
             lines++; cur = word;
         } else {
             cur = cur.empty() ? word : cur + " " + word;
@@ -5703,11 +5711,16 @@ static int PawnWrapTextLang(const char* text, float maxW, int h, string out[4], 
         if (j == string::npos) break;
         i = j + 1;
     }
-    if (!cur.empty()) { if (lines < 4) out[lines] = cur; lines++; }
+    if (!cur.empty()) { out.push_back(cur); lines++; }
     (void)p;
     return lines;
 }
 
+static int PawnWrapTextLang(const char* text, float maxW, int h, string out[4], bool arabic) {
+    vector<string> v; int n = PawnWrapTextLangV(text, maxW, h, v, arabic);
+    for (int i = 0; i < n && i < 4; i++) out[i] = v[i];
+    return n;
+}
 static int PawnWrapText(const char* text, float maxW, int h, string out[4]) {
     return PawnWrapTextLang(text, maxW, h, out, false);
 }
@@ -5717,6 +5730,11 @@ static int PawnWrapText(const char* text, float maxW, int h, string out[4]) {
 int PawnWrapLine(const char* text, int w, int h, string out[4]) {
     PawnLayout L = ComputePawnLayout(w, h);
     return PawnWrapText(text, L.bubTextW, h, out);
+}
+int PawnWrapLineLang(const char* text, int w, int h, int lang, int layout) {
+    PawnLayout L = layout >= 0 ? ComputePawnLayoutFamily(w, h, layout) : ComputePawnLayout(w, h);
+    vector<string> v;
+    return PawnWrapTextLangV(text, L.bubTextW, h, v, lang == 1);
 }
 
 // ---------------- §6.4.7: the fit gate's shared machinery ----------------
@@ -5766,14 +5784,14 @@ static int PawnCurrentChipSet() {
 // are up (after stacking, the widest single pill + 24s), whichever
 // is larger. One computation for the gate and the draw.
 struct PawnChipFit { int rows = 0; bool stacked = false; float totalW = 0, widestW = 0, floor = 0; };
-static PawnChipFit PawnChipFitFor(int chipSet, float span, float s) {
+static PawnChipFit PawnChipFitForLang(int chipSet, float span, float s, int lang, int h) {
     PawnChipFit F;
     F.floor = 140.0f * s;
     const char* labels[2]; int ids[2]; bool enabled[2];
-    int n = PawnChipDefsFor(chipSet, PawnEffectiveLang(), labels, ids, enabled); // the gate judges the presentation in the language it would speak
+    int n = PawnChipDefsFor(chipSet, lang, labels, ids, enabled); // explicit language: gate passes speaking lang, tests pass each arm
     if (n <= 0) return F;
     for (int i = 0; i < n; i++) {
-        float pw = UITextWidth(labels[i], 13, 0) + 22.0f * s;
+        float pw = UITextWidthAtHeight(labels[i], 13, 0, h) + 22.0f * s;
         F.totalW += pw;
         if (pw > F.widestW) F.widestW = pw;
     }
@@ -5785,6 +5803,9 @@ static PawnChipFit PawnChipFitFor(int chipSet, float span, float s) {
     return F;
 }
 
+static PawnChipFit PawnChipFitFor(int chipSet, float span, float s) {
+    return PawnChipFitForLang(chipSet, span, s, PawnEffectiveLang(), winH);
+}
 // §6.4.7: the shared fit predicate. Inputs: the presentation's
 // home page (which fixes the family layout via
 // ComputePawnLayoutFamily), the line's text, and its chip set.
@@ -5796,22 +5817,25 @@ static PawnChipFit PawnChipFitFor(int chipSet, float span, float s) {
 // only: a presentation already admitted keeps the baseline
 // lifecycle, including the draw's clamp if the window shrinks
 // under it.
-static bool PawnFamilyPresentationFits(int homePage, const char* lineId, int chipSet) {
+bool PawnFamilyLineFitsAt(const char* lineId, int homePage, int chipSet, int w, int h, int lang) {
     const PawnLineDef* def = PawnFindLine(lineId);
     if (!def) return false;
-    PawnLayout L = ComputePawnLayoutFamily(winW, winH, homePage == UI_GRAPHICS ? 1 : 0);
+    PawnLayout L = ComputePawnLayoutFamily(w, h, homePage == UI_GRAPHICS ? 1 : 0);
     if (!(L.cellX1 > L.cellX0 && L.bubX1 > L.bubX0 && L.bubTextW > 0.0f)) return false; // a collapsed layout fits nothing
     float s = L.s;
     string lines[4];
-    int gateLang = PawnEffectiveLang();
-    int nLines = PawnWrapTextLang(PawnLineTextFor(def, gateLang), L.bubTextW, winH, lines, gateLang == 1);
-    if (nLines > 4) nLines = 4; // the wrap's cap, as the draw applies it
+    int gateLang = lang;
+    int nLines = PawnWrapTextLang(PawnLineTextFor(def, gateLang), L.bubTextW, h, lines, gateLang == 1);
+    if (nLines > 4) return false; // Batch 3A: a family presentation that needs >4 lines does not fit - reject, never truncate
     float span = L.bubX1 - L.bubX0;
-    PawnChipFit F = PawnChipFitFor(chipSet, span, s);
+    PawnChipFit F = PawnChipFitForLang(chipSet, span, s, gateLang, h);
     if (span < F.floor) return false; // §6.4.5: below the applicable floor, the presentation collapses (defers, never consumes)
     float reqH = 10.0f * s + 16.0f * s * (float)nLines + 32.0f * s * (float)F.rows + 8.0f * s;
     if (reqH > L.bubY1 - L.bubY0) return false; // §6.4.6: vertical fit - exceeds the page's span, the presentation defers
     return true;
+}
+static bool PawnFamilyPresentationFits(int homePage, const char* lineId, int chipSet) {
+    return PawnFamilyLineFitsAt(lineId, homePage, chipSet, winW, winH, PawnEffectiveLang());
 }
 
 // ----------------------------- bubble drawing -----------------------------
@@ -5912,13 +5936,14 @@ static float PawnChipBaseline(float cy0, float s, const char* label) {
 
 static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
     float s = L.s;
-    string lines[4];
+    vector<string> lines;
     int nLines = 0;
-    int lineChars[4] = { 0, 0, 0, 0 };
+    vector<int> lineChars;
     if (g_Dlg.active) {
-        nLines = PawnWrapTextLang(g_Dlg.text, L.bubTextW, winH, lines, g_Dlg.lang == 1); // wrapped at THIS layout's width - the family pages' narrower bubble included; in Arabic the lines stay logical and are shaped at draw
-        if (nLines > 4) nLines = 4;
-        for (int i = 0; i < nLines; i++) lineChars[i] = PawnCountChars(lines[i].c_str());
+        // Batch 3A: complete presentation - every wrapped line is
+        // drawn (the bubble grows); nothing is clamped away.
+        nLines = PawnWrapTextLangV(g_Dlg.text, L.bubTextW, winH, lines, g_Dlg.lang == 1);
+        for (int i = 0; i < nLines; i++) lineChars.push_back(PawnCountChars(lines[i].c_str()));
     }
     // §6.4 (v1.97.0): the bubble FITS its text. The wrap above ran
     // once at the layout's maximum text width (bubTextW) - the
@@ -5962,8 +5987,9 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
     if (L.pawnStandsLeft) { x0 = L.bubX0; x1 = x0 + drawnW; } // he stands left of the bubble (family TOP): the left edge is anchored
     else { x1 = L.bubX1; x0 = x1 - drawnW; }                  // he stands right of it (Main, game): the right edge is anchored
     float hgt = 10.0f * s + nLines * 16.0f * s + (float)CF.rows * 32.0f * s + 8.0f * s; // §6.4.6's formula: the chips contribute one 32s row per row after §6.4.5's stacking decision
-    float maxH = L.bubY1 - L.bubY0;
-    if (hgt > maxH) hgt = maxH;
+    // Batch 3A: height is NOT clamped to the layout span - a long
+    // line grows the bubble (clamped only to the window below) so
+    // the final lines are always presented.
     // the bubble is centred on the pawn's cell, not anchored to
     // the strip's floor: he stands centred in his cell, so the
     // floor-anchored bubble sat well below him (owner's v1.92.1
@@ -5972,8 +5998,14 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
     // the tail with it, beside him at every line count; the
     // clamps keep it inside its layout span.
     float y0 = (L.cellY0 + L.cellY1) * 0.5f - hgt * 0.5f;
-    if (y0 < L.bubY0) y0 = L.bubY0;
-    if (y0 + hgt > L.bubY1) y0 = L.bubY1 - hgt;
+    if (hgt <= L.bubY1 - L.bubY0) {
+        if (y0 < L.bubY0) y0 = L.bubY0;
+        if (y0 + hgt > L.bubY1) y0 = L.bubY1 - hgt;
+    } else { // grown bubble: keep it inside the window
+        if (y0 < 4.0f) y0 = 4.0f;
+        if (y0 + hgt > winH - 4.0f) y0 = winH - 4.0f - hgt;
+        if (y0 < 4.0f) y0 = 4.0f;
+    }
     float y1 = y0 + hgt;
     g_BubShown[0] = x0; g_BubShown[1] = y0; g_BubShown[2] = x1; g_BubShown[3] = y1;
     g_BubShownValid = true;

@@ -436,7 +436,8 @@ extern bool playAsBlack;
 void PawnStatusPost(PawnPostId id, const PawnPostPayload& payload = PawnPostPayload()); // post a transient status (a repost of the same identity refreshes its stamp)
 void PawnStatusDismiss(); // dismiss the live transient now (the success-path clears of §10.1c)
 void PawnStatusDismissIfPost(PawnPostId id, const PawnPostPayload& payload = PawnPostPayload()); // dismiss the live transient only if it is this site's own note, by (id, payload) - the own-note discipline; reaches the transient store only, never a derived condition (spec F6)
-const char* PawnStatusView(); // the status line's current content, display-ready in the committed language: a standing condition's derived text, else the live transient, else ""
+const char* PawnStatusView();
+const char* PawnStatusLogical(); // Batch 3A: same standing post, logical order (wrap-then-shape) // the status line's current content, display-ready in the committed language: a standing condition's derived text, else the live transient, else ""
 extern const int PST_PAWN[64];
 extern const int PST_KNIGHT[64];
 extern const int PST_BISHOP[64];
@@ -760,7 +761,9 @@ void PawnRingRecordClear(); // valid = false; called at the head of DrawMenu / D
 PawnLayout ComputePawnLayout(int w, int h);
 PawnLayout ComputePawnLayoutFamily(int w, int h, int kind); // the Settings/Graphics family pages (Phase 3): kind 0 = Settings, 1 = Graphics (ComputeSettingsLayout's convention); the placement is measured against the page's OWN content (Stage 2) - the strip above the title on both pages (§6.3, v1.97.0: TOP-only; the margin corner is retired)
 PawnLayout ComputePawnLayoutGame(int w, int h); // the game-page layout: the menu geometry raised clear of the game HUD's bottom-centre status plate
-int PawnWrapLine(const char* text, int w, int h, string out[4]); // the bubble's word wrap (at most four lines); returns the true line count
+int PawnWrapLine(const char* text, int w, int h, string out[4]); // the bubble's word wrap; returns the true line count (Batch 3A: may exceed 4 - the bubble grows, never truncates)
+int PawnWrapLineLang(const char* text, int w, int h, int lang, int layout); // true wrapped line count: layout -1=Main, 0=Settings family, 1=Graphics family (Batch 3A fix round)
+bool PawnFamilyLineFitsAt(const char* lineId, int homePage, int chipSet, int w, int h, int lang); // the real family fit gate at explicit size/language (tests); chipSet mirrors pawn.cpp PCHIPS_*
 // test-facing seams (pawn_tests.cpp): the blip synth and the
 // onboarding/flow state, exercised headlessly
 int PawnSynthBlip(int mood, int variant, short* out, int cap); // samples written (0 = cap too small); mood: 0 flat, 1 smug, 2 wounded
@@ -1037,6 +1040,9 @@ void UITextSetAlphaMul(float m); // scoped fade multiplier - UITextDraw multipli
 void UITextDrawCentered(float cx, float baselineY, float sizePx, int weight, float r, float g, float b, float a, const char* text);
 float UITextWidth(const char* text, float sizePx, int weight);
 float UITextWidthAtHeight(const char* text, float sizePx, int weight, int h); // measure as if the window were h px tall
+float UiLayoutScaleFor(int w, int h); // Batch 3A: THE UI scale source (initially height-based; C7 changes only this formula)
+float UiLayoutScale(); // UiLayoutScaleFor(winW, winH)
+float UITextWidthAtSize(const char* text, float sizePx, int weight, int w, int h);
 int NextChar(const char*& p); // decode one UTF-8 character and advance (ui_text.cpp); consumers measure and draw through this one iterator so they cannot drift
 // ---------------- the UI string table (ui_text.cpp) ----------------
 // Full-game Arabic, Step 1: every player-facing UI string lives in

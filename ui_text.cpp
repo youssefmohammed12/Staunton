@@ -677,7 +677,7 @@ void* GlutFontFor(float effSize) {
     return GLUT_BITMAP_TIMES_ROMAN_24;
 }
 
-float EffectiveSize(float sizePx) { return sizePx * (winH / 700.0f); }
+float EffectiveSize(float sizePx) { return sizePx * UiLayoutScale(); }
 
 } // namespace
 
@@ -833,10 +833,20 @@ float UITextWidth(const char* text, float sizePx, int weight) {
 // window (the HUD layout validator). Same advance path, same
 // SmallTextBitmap predicate; only the height behind the
 // effective size differs.
-float UITextWidthAtHeight(const char* text, float sizePx, int weight, int h) {
+float UiLayoutScaleFor(int w, int h) {
+    (void)w; // Batch 3A: height-based, exactly as before. C7 (3B scale)
+    // changes ONLY this formula to width-aware; every layout and
+    // the text backend already consume this one source.
+    return h / 700.0f;
+}
+float UiLayoutScale() { return UiLayoutScaleFor(winW, winH); }
+float UITextWidthAtSize(const char* text, float sizePx, int weight, int w, int h) {
     if (!text) return 0.0f;
     if (weight < 0 || weight >= kWeights) weight = 0;
-    return WidthAtEff(text, weight, sizePx * (h / 700.0f));
+    return WidthAtEff(text, weight, sizePx * UiLayoutScaleFor(w, h));
+}
+float UITextWidthAtHeight(const char* text, float sizePx, int weight, int h) {
+    return UITextWidthAtSize(text, sizePx, weight, h, h);
 }
 
 // the fade multiplier. One application point at the head of

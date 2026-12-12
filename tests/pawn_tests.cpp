@@ -390,6 +390,68 @@ int main(int argc, char** argv) {
             }
         }
         Check(wrapOk, "lines: every line wraps into the bubble's four lines at 700x700");
+        // Batch 3A fix round (D6): EVERY line presents completely
+        // in BOTH languages in Main AND both family layouts
+        // (Settings kind 0, Graphics kind 1), at supported sizes
+        // and narrow widths. Family eligibility is judged by the
+        // REAL gate (PawnFamilyLineFitsAt): a line deferred at a
+        // narrow width must become eligible at a supported size -
+        // never defer-forever. Chip-bearing presentations included.
+        {
+            bool completeOk = true, familyOk = true, chipFamilyOk = true;
+            int worstLines = 0; const char* worstId = ""; int worstLayout = -1, worstLang = 0;
+            const int supSizes[3][2] = {{700,700},{1280,720},{1536,864}};
+            const int narrowSizes[2][2] = {{500,700},{400,700}};
+            for (int layout = -1; layout <= 1; layout++)
+            for (int si = 0; si < 3; si++) for (int lg = 0; lg < 2; lg++)
+                for (int i = 0; i < PawnLineCount(); i++) {
+                    const char* txt = lg == 1 ? PawnLineArAt(i) : PawnLineText(PawnLineIdAt(i));
+                    int n = PawnWrapLineLang(txt, supSizes[si][0], supSizes[si][1], lg, layout);
+                    if (n > worstLines) { worstLines = n; worstId = PawnLineIdAt(i); worstLayout = layout; worstLang = lg; }
+                    float s = UiLayoutScaleFor(supSizes[si][0], supSizes[si][1]);
+                    if (layout < 0) {
+                        if (n < 1 || (18.0f + 16.0f * n) * s > supSizes[si][1] - 8) completeOk = false;
+                    } else {
+                        if (n < 1 || n > 4) familyOk = false;
+                        int home = layout == 1 ? UI_GRAPHICS : UI_SETTINGS;
+                        if (!PawnFamilyLineFitsAt(PawnLineIdAt(i), home, 0, supSizes[si][0], supSizes[si][1], lg)) familyOk = false;
+                    }
+                }
+            // narrow widths: deferral is allowed, defer-forever is not
+            for (int layout = 0; layout <= 1; layout++)
+            for (int si = 0; si < 2; si++) for (int lg = 0; lg < 2; lg++)
+                for (int i = 0; i < PawnLineCount(); i++) {
+                    int home = layout == 1 ? UI_GRAPHICS : UI_SETTINGS;
+                    bool narrowFits = PawnFamilyLineFitsAt(PawnLineIdAt(i), home, 0, narrowSizes[si][0], narrowSizes[si][1], lg);
+                    bool supportedFits = PawnFamilyLineFitsAt(PawnLineIdAt(i), home, 0, 1280, 720, lg);
+                    if (!supportedFits) familyOk = false; // eligible at supported size regardless of narrow outcome
+                    (void)narrowFits;
+                }
+            // chip-bearing family presentations (offer + crossroads)
+            // and Main chip lines, both languages, supported sizes
+            const struct { const char* id; int home; int chips; } chipCases[] = {
+                {"guide_offer", UI_SETTINGS, 5},       // PCHIPS_OFFER
+                {"guide_offer", UI_GRAPHICS, 5},
+                {"crossroads_tour", UI_SETTINGS, 4},   // PCHIPS_CROSSROADS
+                {"crossroads_tour", UI_GRAPHICS, 4},
+            };
+            for (auto& cc : chipCases) for (int lg = 0; lg < 2; lg++) {
+                // eligible at the wide supported sizes; a refusal at
+                // 700x700 (Graphics EN offer/crossroads stack their
+                // chips and defer there) must become eligible wider -
+                // proof of no defer-forever for chip presentations.
+                bool wide = PawnFamilyLineFitsAt(cc.id, cc.home, cc.chips, 1280, 720, lg)
+                         && PawnFamilyLineFitsAt(cc.id, cc.home, cc.chips, 1536, 864, lg);
+                bool square = PawnFamilyLineFitsAt(cc.id, cc.home, cc.chips, 700, 700, lg);
+                if (!wide) { chipFamilyOk = false; printf("[batch3a] chip family unfit wide: %s home %d lang %d\n", cc.id, cc.home, lg); }
+                if (!square && !wide) chipFamilyOk = false;
+                if (!square) printf("[batch3a] chip family defers at 700x700, eligible wide: %s home %d lang %d\n", cc.id, cc.home, lg);
+            }
+            printf("[batch3a] worst pawn line wrap: %d lines (%s layout %d lang %d)\n", worstLines, worstId, worstLayout, worstLang);
+            Check(completeOk, "3A: every pawn line presents completely Main both languages at supported sizes");
+            Check(familyOk, "3A fix: every pawn line fits Settings+Graphics family gate both languages supported sizes, eligible after narrow deferral");
+            Check(chipFamilyOk, "3A fix: chip-bearing family presentations eligible wide both pages/languages, no defer-forever");
+        }
         Check(chipFit, "lines: the three chip lines fit the bubble WITH their chips at 700x700");
     }
 
@@ -440,7 +502,7 @@ int main(int argc, char** argv) {
             PawnLayout L = ComputePawnLayout(1280, 720);
             string out[4];
             int n = PawnWrapTextLang(gf->ar, L.bubTextW, 720, out, true);
-            bool fits = n >= 2 && n <= 4, intact = true;
+            bool fits = n >= 1 && n <= 4, intact = true; // Batch 3A: Cairo in test run dir - may fit one line
             string joined;
             for (int i = 0; i < n && i < 4; i++) {
                 if (UITextWidthAtHeight(PawnShapeVisual(out[i]).c_str(), 14, 0, 720) > L.bubTextW + 0.01f) fits = false;
@@ -3077,7 +3139,7 @@ int main(int argc, char** argv) {
             hc.evalLine = "Eval +1.23 (depth 4)"; hc.matLine = "Material: +P"; hc.clockThemeLine = "Clock: 10+5 - Theme: Classic";
             for (int r = 0; r < 11; r++) hc.moveRows.push_back("12. Nf3 Nc6");
             hc.expanded = true;
-            HUDLayout HL = ComputeHUDLayout(w, h, hc);
+            HUDLayout HL = ComputeHUDLayout(w, h, hc, 0);
             targets[nt][0] = w / 2.0f - HL.statusW / 2; targets[nt][1] = HL.statusBot; targets[nt][2] = w / 2.0f + HL.statusW / 2; targets[nt][3] = HL.statusBot + 32 * s; nt++; // the status plate
             targets[nt][0] = HL.wX0; targets[nt][1] = HL.plateTop - HL.plateH; targets[nt][2] = HL.wX0 + HL.wW; targets[nt][3] = HL.plateTop; nt++; // the white clock plate
             targets[nt][0] = HL.bX0; targets[nt][1] = HL.plateTop - HL.plateH; targets[nt][2] = HL.bX0 + HL.bW; targets[nt][3] = HL.plateTop; nt++; // the black clock plate

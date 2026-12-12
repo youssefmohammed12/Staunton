@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 
 #define STAUNTON_VALIDATE_PHASE4 1
 #include "ui.cpp" // the unit under test (statics included)
@@ -1154,6 +1155,251 @@ int main(int argc, char** argv) {
         Restart();
         ui = UI_MENU; menuPage = MenuPage::Main;
     }
+
+
+    // ---- Batch 3A pixel-truth: longest online status EN/AR at
+    // three sizes, ink containment from framebuffer pixels
+    // (differential vs an empty draw), PPM captures written. ----
+    {
+        glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB);
+        glutInitWindowSize(1600, 900);
+        glutCreateWindow("batch3a-pixel");
+        UITextInit();
+        const int sizes[3][2] = {{700,700},{1280,720},{1536,864}};
+        const UiStrId ids[2] = { UIS_ON_MANUAL_FWD, UIS_ON_ADDR_MISMATCH };
+        for (int si = 0; si < 3; si++) for (int lg = 0; lg < 2; lg++) {
+            int w = sizes[si][0], h = sizes[si][1];
+            winW = w; winH = h; PawnStateRef().lang = lg;
+            glViewport(0, 0, w, h);
+            auto render = [&](const string& logical) {
+                glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT);
+                glMatrixMode(GL_PROJECTION); glLoadIdentity(); gluOrtho2D(0,w,0,h);
+                glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+                float s = UiLayoutScaleFor(w,h);
+                if (!logical.empty())
+                    DrawFittedCentered(w/2.0f, h/2.0f, 19, 13, 404.0f*s, 17.0f*s, 0,
+                                       1,1,1, logical);
+                glFinish();
+                vector<unsigned char> px((size_t)w*h*3);
+                glReadBuffer(GL_BACK);
+                glReadPixels(0,0,w,h,GL_RGB,GL_UNSIGNED_BYTE,px.data());
+                return px;
+            };
+            string logical = UiStringIn(ids[lg], lg);
+            auto withText = render(logical);
+            auto empty = render("");
+            int minX=w,maxX=-1,minY=h,maxY=-1; long ink=0;
+            for (int y=0;y<h;y++) for (int x=0;x<w;x++) {
+                size_t o=((size_t)y*w+x)*3;
+                if (abs((int)withText[o]-(int)empty[o])>24) {
+                    ink++; if(x<minX)minX=x; if(x>maxX)maxX=x; if(y<minY)minY=y; if(y>maxY)maxY=y;
+                }
+            }
+            float s = UiLayoutScaleFor(w,h);
+            float wash0 = w/2.0f - 202.0f*s, wash1 = w/2.0f + 202.0f*s;
+            printf("[batch3a-pixel] %dx%d lang=%d ink=%ld bbox x %d..%d wash %.0f..%.0f y %d..%d\n",
+                   w,h,lg,ink,minX,maxX,wash0,wash1,minY,maxY);
+            Check(ink > 200, "3A pixel: status ink present");
+            Check(minX >= wash0-2 && maxX <= wash1+2, "3A pixel: status ink contained in wash span");
+            char fn[128]; snprintf(fn,sizeof(fn),"batch3a_%dx%d_lang%d.ppm",w,h,lg);
+            FILE* f=fopen(fn,"wb");
+            if (f) { fprintf(f,"P6\n%d %d\n255\n",w,h);
+                for (int y=h-1;y>=0;y--) fwrite(&withText[(size_t)y*w*3],1,(size_t)w*3,f);
+                fclose(f); }
+        }
+        PawnStateRef().lang = 0;
+    }
+
+    // ---- Batch 3A fix round: C6 HUD name floor/fallback (unit,
+    // through the same HudNamePresent the clock plate draws with)
+    // + real-surface pixel evidence (DrawMenu online status,
+    // DrawMenu longest pawn post, DrawHUD max dynamic name). ----
+    {
+        string w24(24, 'W'), ar24, em24;
+        for (int i = 0; i < 24; i++) { ar24 += u8"ش"; em24 += u8"😀"; }
+        const string names[3] = {w24, ar24, em24};
+        bool hudOk = true;
+        const int hsizes[3][2] = {{700,700},{1280,720},{1536,864}};
+        for (auto& sz : hsizes) for (int lg = 0; lg < 2; lg++) for (auto& nm : names)
+            for (float avail : {300.0f, 150.0f, 80.0f, 40.0f, 0.0f, -25.0f}) {
+                HudNamePresentation P = HudNamePresent(nm, avail, sz[0], sz[1], lg);
+                if (P.size < 11.0f) hudOk = false;
+                if (P.lines.empty()) hudOk = false;
+                float lim = P.fallback ? P.spanW - 16.0f * UiLayoutScaleFor(sz[0], sz[1]) : P.spanW;
+                for (auto& ln : P.lines)
+                    if (UITextWidthAtSize(ln.c_str(), P.size, 0, sz[0], sz[1]) > lim + 0.6f) hudOk = false;
+                if (avail <= 0 && !P.fallback) hudOk = false;
+                if (!P.fallback && P.lines.size() > 2) hudOk = false; // in-plate drawing limit (fix round 2)
+            }
+        Check(hudOk, "3A fix C6: HUD name FitTextSizeIn floor 11, fallback contained, zero/negative avail defined (W/Arabic/emoji x24)");
+
+        auto capture = [&](int w, int h, const std::function<void()>& draw) {
+            winW = w; winH = h; glViewport(0, 0, w, h);
+            glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT);
+            draw();
+            glFinish();
+            vector<unsigned char> px((size_t)w*h*3);
+            glReadBuffer(GL_BACK);
+            glReadPixels(0,0,w,h,GL_RGB,GL_UNSIGNED_BYTE,px.data());
+            return px;
+        };
+        auto diffBox = [&](const vector<unsigned char>& a, const vector<unsigned char>& b, int w, int h,
+                           int& minX, int& maxX, int& minY, int& maxY, long& ink) {
+            minX=w; maxX=-1; minY=h; maxY=-1; ink=0;
+            for (int y=0;y<h;y++) for (int x=0;x<w;x++) {
+                size_t o=((size_t)y*w+x)*3;
+                if (abs((int)a[o]-(int)b[o])>24 || abs((int)a[o+1]-(int)b[o+1])>24 || abs((int)a[o+2]-(int)b[o+2])>24) {
+                    ink++; if(x<minX)minX=x; if(x>maxX)maxX=x; if(y<minY)minY=y; if(y>maxY)maxY=y;
+                }
+            }
+        };
+        auto brightBox = [&](const vector<unsigned char>& a, int w, int h, float rx0, float ry0, float rx1, float ry1,
+                             int& minX, int& maxX, int& minY, int& maxY, long& ink) {
+            minX=w; maxX=-1; minY=h; maxY=-1; ink=0;
+            for (int y=0;y<h;y++) for (int x=0;x<w;x++) {
+                if (x<rx0 || x>rx1 || y<ry0 || y>ry1) continue;
+                size_t o=((size_t)y*w+x)*3;
+                if (a[o]>180 && a[o+1]>180 && a[o+2]>160) {
+                    ink++; if(x<minX)minX=x; if(x>maxX)maxX=x; if(y<minY)minY=y; if(y>maxY)maxY=y;
+                }
+            }
+        };
+        settings.uianim = false; // entrance fade completed: real surface at full opacity
+        const int psizes[2][2] = {{700,700},{1280,720}};
+        for (auto& sz : psizes) for (int lg = 0; lg < 2; lg++) {
+            int w = sz[0], h = sz[1]; float s = UiLayoutScaleFor(w,h);
+            PawnStateRef().lang = lg;
+            int minX,maxX,minY,maxY; long ink;
+            // (a) online wrapped status plate vs neighbouring rows
+            ui = UI_MENU; menuPage = MenuPage::Online; onlineSel = 0;
+            gOnline = OnlineGameState(); gOnline.role = OnlineRole::Host; gOnline.phase = OnlinePhase::Hosting;
+            gOnline.connectCode = "203.0.113.7:51820#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            gOnline.status = lg == 1 ? OnlineStatus::AddrMismatch : OnlineStatus::ManualForward;
+            auto onWith = capture(w,h,[]{ DrawMenu(); });
+            gOnline.status = OnlineStatus::Clear;
+            auto onBase = capture(w,h,[]{ DrawMenu(); });
+            diffBox(onWith,onBase,w,h,minX,maxX,minY,maxY,ink);
+            ShellLayout L = ComputeShellLayout(w,h,1);
+            auto rows = OnlineRows(); int sIdx = -1;
+            for (int i=0;i<(int)rows.size();i++) if (rows[i]==ON_STATUS) sIdx=i;
+            float prevBot = sIdx>0 ? L.rowBase[sIdx-1]-10.5f*s : L.py1;
+            float nextTop = sIdx+1<(int)rows.size() ? L.rowBase[sIdx+1]+25.5f*s : L.py0;
+            printf("[batch3a-fix-pixel] online %dx%d lang=%d ink=%ld bbox x %d..%d y %d..%d neighbours %.0f..%.0f panel %.0f..%.0f\n",
+                   w,h,lg,ink,minX,maxX,minY,maxY,nextTop,prevBot,L.px0,L.px1);
+            Check(ink>200 && sIdx>=0, "3A fix pixel: online status ink on real DrawMenu surface");
+            Check(minX>=L.px0-2 && maxX<=L.px1+2 && minY>=nextTop-2 && maxY<=prevBot+2,
+                  "3A fix pixel: online wrapped plate does not overlap neighbouring rows");
+            // (b) longest pawn post on Main footer
+            gOnline = OnlineGameState();
+            ui = UI_MENU; menuPage = MenuPage::Main;
+            PawnPostId bestId = POST_NONE; PawnPostPayload bestP; float bestW = -1;
+            for (int id = 1; id <= POST_PGN_LOAD_FAILED; id++) { if (id == POST_COND_RESET_ARM || id == POST_COND_TOUR_PAUSED) continue;
+                for (int cell = 0; cell < 9; cell++) for (int ch = 0; ch < 7; ch++) {
+                    PawnPostPayload pp; pp.cell = cell; pp.choice = (PawnChoiceId)ch; pp.again = cell%2; pp.page = cell%2;
+                    string txt = PawnPostDisplayIn((PawnPostId)id, pp, lg);
+                    float tw = UITextWidthAtSize(RowVisualIn(txt,lg).c_str(), 12, 0, w, h);
+                    if (tw > bestW) { bestW = tw; bestId = (PawnPostId)id; bestP = pp; }
+                }
+            }
+            // derived posts (longest overall) wrap contained at footer width
+            {
+                bool derivedOk = true;
+                for (int cell = 0; cell < 9; cell++) {
+                    PawnPostPayload pp; pp.cell = cell;
+                    string txt = PawnPostDisplayIn(POST_COND_TOUR_PAUSED, pp, lg);
+                    auto lines = WrapTextLinesIn(txt, 404.0f*s, 11.0f, 0, w, h, lg);
+                    for (auto& ln : lines) if (UITextWidthAtSize(ln.c_str(), 11, 0, w, h) > 404.0f*s + 0.6f) derivedOk = false;
+                }
+                Check(derivedOk, "3A fix pixel: derived pawn posts wrap contained at footer width");
+            }
+            PawnStateRef().tour = 0; PawnStateRef().guide = 0; PawnStateRef().guidegfx = 0; // no derived condition overriding the post
+            PawnStatusPost(bestId, bestP);
+            printf("[batch3a-fix-pixel] pawnpost viewlen=%d\n", (int)strlen(PawnStatusView()));
+            auto postWith = capture(w,h,[]{ DrawMenu(); });
+            PawnStatusPost(POST_PGN_NOT_FOUND); // short-post baseline: hint/version state identical
+            auto postBase = capture(w,h,[]{ DrawMenu(); });
+            PawnStatusDismiss();
+            diffBox(postWith,postBase,w,h,minX,maxX,minY,maxY,ink);
+            ShellLayout M = ComputeShellLayout(w,h,0);
+            float lastTileBot = M.rowBase[M.stops-1]-10.5f*s;
+            printf("[batch3a-fix-pixel] pawnpost %dx%d lang=%d id=%d ink=%ld bbox x %d..%d y %d..%d footer %.0f..%.0f panel %.0f..%.0f\n",
+                   w,h,lg,(int)bestId,ink,minX,maxX,minY,maxY,M.verBase+14*s,lastTileBot,M.px0,M.px1);
+            Check(ink>100, "3A fix pixel: longest pawn post ink on real DrawMenu surface");
+            Check(minX>=M.px0-2 && maxX<=M.px1+2 && maxY<=lastTileBot+2 && minY>=M.py0+8*s,
+                  "3A fix pixel: longest pawn post contained in footer, no row/version overlap");
+            // (c) max dynamic HUD name: actual presentation containment
+            // (fix round 2). Name-colour ink is isolated inside the
+            // actual plate geometry (clock/pip zones excluded).
+            ui = UI_GAME; paused = false; clocksOn = true; state.wc = 900; state.bc = 900;
+            string peerNm = lg==1 ? ar24 : w24;
+            gOnline = OnlineGameState(); gOnline.role = OnlineRole::Host; gOnline.phase = OnlinePhase::InGame;
+            gOnline.localIsWhite = true; gOnline.peerName = peerNm;
+            auto hudWith = capture(w,h,[]{ DrawHUD(); });
+            HUDContent hc; hc.nameW=RowVisualIn(UiStringIn(UIS_HUD_YOU,lg),lg); hc.nameB=RowVisualIn(peerNm,lg);
+            hc.nameWLogical=UiStringIn(UIS_HUD_YOU,lg); hc.nameBLogical=peerNm; hc.clockW="15:00"; hc.clockB="15:00";
+            HUDLayout HL = ComputeHUDLayout(w,h,hc,lg);
+            float cwB = UITextWidthAtHeight("15:00", 21, 1, h);
+            float availB = HL.bW - 14*s - cwB - 18*s;
+            HudNamePresentation NP = HudNamePresent(peerNm, availB, w, h, lg);
+            if (!NP.fallback)
+                brightBox(hudWith,w,h,HL.bX0+12*s,HL.plateTop-HL.plateH,HL.bX0+HL.bW-14*s-cwB-2,HL.plateTop,minX,maxX,minY,maxY,ink);
+            else {
+                float bx0 = HL.bX0; if (bx0 + NP.spanW > w - 10*s) bx0 = w - 10*s - NP.spanW; if (bx0 < 10*s) bx0 = 10*s;
+                float by1 = HL.plateTop - HL.plateH - 4*s;
+                float by0 = by1 - (18.0f*s + 14.0f*s*(float)NP.lines.size());
+                brightBox(hudWith,w,h,bx0+4*s,by0,bx0+NP.spanW-4*s,by1,minX,maxX,minY,maxY,ink); // inside border ring, padding still observable
+            }
+            printf("[batch3a-fix2-pixel] hudname %dx%d lang=%d ink=%ld bbox x %d..%d y %d..%d fallback=%d lines=%d avail=%.0f blackplate %.0f..%.0f\n",
+                   w,h,lg,ink,minX,maxX,minY,maxY,(int)NP.fallback,(int)NP.lines.size(),availB,HL.bX0,HL.bX0+HL.bW);
+            Check(ink>50, "3A fix2 pixel: max HUD name ink on real DrawHUD surface");
+            if (!NP.fallback) {
+                Check(NP.lines.size()<=2, "3A fix2 pixel: in-plate HUD name at most two lines");
+                Check(minX>=HL.bX0+14*s-2 && maxX<=HL.bX0+14*s+availB+2 &&
+                      minY>=HL.plateTop-HL.plateH-2 && maxY<=HL.plateTop+2,
+                      "3A fix2 pixel: HUD name ink inside black plate text area");
+            } else {
+                float bx0 = HL.bX0; if (bx0 + NP.spanW > w - 10*s) bx0 = w - 10*s - NP.spanW; if (bx0 < 10*s) bx0 = 10*s;
+                float by1 = HL.plateTop - HL.plateH - 4*s;
+                float by0 = by1 - (18.0f*s + 14.0f*s*(float)NP.lines.size());
+                Check(minX>=bx0+8*s-2 && maxX<=bx0+NP.spanW-8*s+2 && minY>=by0-2 && maxY<=by1+2,
+                      "3A fix2 pixel: HUD name ink inside fallback plate inner area");
+            }
+            gOnline = OnlineGameState();
+        }
+        // (d) fallback branch rendered: narrow window forces >2-line
+        // wrap -> plate-backed block below the clock plate. Peer on
+        // the white (left) plate so the side plate cannot overlap it.
+        for (int lg = 0; lg < 2; lg++) {
+            int w = 320, h = 700; float s = UiLayoutScaleFor(w,h);
+            PawnStateRef().lang = lg;
+            ui = UI_GAME; paused = false; clocksOn = true; state.wc = 900; state.bc = 900;
+            string peerNm = lg==1 ? ar24 : w24;
+            gOnline = OnlineGameState(); gOnline.role = OnlineRole::Host; gOnline.phase = OnlinePhase::InGame;
+            gOnline.localIsWhite = false; gOnline.peerName = peerNm;
+            auto hudWith = capture(w,h,[]{ DrawHUD(); });
+            int minX,maxX,minY,maxY; long ink;
+            HUDContent hc; hc.nameB=RowVisualIn(UiStringIn(UIS_HUD_YOU,lg),lg); hc.nameW=RowVisualIn(peerNm,lg);
+            hc.nameBLogical=UiStringIn(UIS_HUD_YOU,lg); hc.nameWLogical=peerNm; hc.clockW="15:00"; hc.clockB="15:00";
+            HUDLayout HL = ComputeHUDLayout(w,h,hc,lg);
+            float cwW = UITextWidthAtHeight("15:00", 21, 1, h);
+            float availW = HL.wW - 14*s - cwW - 18*s;
+            HudNamePresentation NP = HudNamePresent(peerNm, availW, w, h, lg);
+            float bx0 = HL.wX0; if (bx0 + NP.spanW > w - 10*s) bx0 = w - 10*s - NP.spanW; if (bx0 < 10*s) bx0 = 10*s;
+            float by1 = HL.plateTop - HL.plateH - 4*s;
+            float by0 = by1 - (18.0f*s + 14.0f*s*(float)NP.lines.size());
+            brightBox(hudWith,w,h,bx0+4*s,by0,bx0+NP.spanW-4*s,by1,minX,maxX,minY,maxY,ink); // inside border ring, padding still observable
+            printf("[batch3a-fix2-pixel] hudfallback %dx%d lang=%d ink=%ld bbox x %d..%d y %d..%d fallback=%d lines=%d span=%.0f inner %.0f..%.0f y %.0f..%.0f\n",
+                   w,h,lg,ink,minX,maxX,minY,maxY,(int)NP.fallback,(int)NP.lines.size(),NP.spanW,bx0+8*s,bx0+NP.spanW-8*s,by0,by1);
+            Check(NP.fallback, "3A fix2 pixel: narrow window exercises HUD fallback branch");
+            Check(ink>50, "3A fix2 pixel: fallback HUD name ink on real DrawHUD surface");
+            Check(minX>=bx0+8*s-2 && maxX<=bx0+NP.spanW-8*s+2 && minY>=by0-2 && maxY<=by1+2,
+                  "3A fix2 pixel: fallback HUD name ink inside fallback plate inner area and vertical bounds");
+            gOnline = OnlineGameState();
+        }
+        PawnStateRef().lang = 0;
+        ui = UI_MENU; menuPage = MenuPage::Main;
+    }
+
 
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)
 
