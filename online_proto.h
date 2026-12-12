@@ -55,7 +55,12 @@ enum OnlineHelloStage : uint8_t {
 };
 
 enum OnlineByeReason : uint8_t {
+    // Intentional participant exit, sent by EITHER role on
+    // teardown (the name predates joiner Leave; Batch 1D
+    // honours it as final in both directions - same byte,
+    // no wire change).
     OB_HOST_EXIT = 0,
+    OB_PEER_EXIT = OB_HOST_EXIT,
     OB_VERSION = 1,
     OB_REJECTED = 2,
     OB_GAME_OVER = 3,

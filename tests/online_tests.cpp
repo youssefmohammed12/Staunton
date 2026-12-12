@@ -2311,9 +2311,12 @@ int main(int, char**) {
                 raw.sess->SendSyncAck(sy->ply, sy->positionId, hist);
             }
             drive(&raw);
-            CheckTrue("1c: host live after SYNC_ACK",
+            // 1D: terminal SYNC acked -> Finished+Live, never
+            // back to InGame.
+            CheckTrue("1c/1d: host Finished+Live after terminal SYNC_ACK",
                       gOnline.sessionLive && !gOnline.peerGone &&
-                      gOnline.phase == OnlinePhase::InGame);
+                      gOnline.phase == OnlinePhase::Finished &&
+                      gOnline.status == OnlineStatus::GameFinished);
             raw.Drop();
             OnlineShutdown();
         }
@@ -2679,6 +2682,20 @@ int main(int, char**) {
                       !rh.peer.Has(OnlineEventKind::SyncAcked) &&
                       gOnline.status == OnlineStatus::LegacySession &&
                       gOnline.phase == OnlinePhase::PeerGone);
+            // 1D fix: LegacySession is final - direct
+            // OnlineReconnect refused in PeerGone AND in
+            // Finished+Gone/Failed (no retry loop, 1C rule).
+            OnlineReconnect();
+            CheckTrue("1d-fix: no Reconnect from PeerGone+Legacy",
+                      gOnline.phase == OnlinePhase::PeerGone &&
+                      gOnline.status == OnlineStatus::LegacySession &&
+                      !gOnline.reconnecting);
+            gOnline.phase = OnlinePhase::Finished;
+            OnlineReconnect();
+            CheckTrue("1d-fix: no Reconnect from Finished+Legacy",
+                      gOnline.phase == OnlinePhase::Finished &&
+                      gOnline.status == OnlineStatus::LegacySession &&
+                      !gOnline.reconnecting);
             rh.CloseAll();
             OnlineShutdown();
         }
@@ -2880,6 +2897,268 @@ int main(int, char**) {
             raw.Drop();
             OnlineShutdown();
         }
+
+        // 1D fix: actual mutation boundaries after remote
+        // retirement (Failed, board still locally owned).
+        // StartGame lives in ui.cpp; its boundary is asserted
+        // in ui_tests under the same retired state.
+        auto mutationBoundariesBlocked = [&]() {
+            size_t plies = moveLog.size();
+            GameState before = state;
+            // Legal black move (e7-e5) in the actual
+            // post-departure position (e4 played): the
+            // engine alone would accept it, so only the
+            // Online firewall can be what blocks it.
+            Move m; m.from = 12; m.to = 28; m.promo = 0;
+            m.isEP = false; m.isCastleK = m.isCastleQ = false;
+            DoMove(m, true, PAWN_SRC_PLAYER);
+            Undo(); Restart();
+            bool pgn = ParsePGN("1. d4 d5");
+            EnterReview();
+            return OnlineSessionActive() && !OnlineActive() &&
+                   gOnline.remoteRetired &&
+                   moveLog.size() == plies && !pgn && !reviewing &&
+                   state.wt == before.wt &&
+                   memcmp(state.b, before.b, sizeof state.b) == 0;
+        };
+
+        // ================= Batch 1D: terminal / Leave / prefs ==
+        // Preference round-trip (host) + Finished funnel +
+        // firewall in Finished + PeerLeft retirement: prefs
+        // restore only on the host's OWN Leave.
+        {
+            RawPeer raw; uint8_t secret[32];
+            tcIndex = 2; aiEnabled = true; aiPlaysWhite = false;
+            hostSetup(0, raw, secret);  // captures tc2/ai-on
+            CheckTrue("1d-prefs: online setup overwrote prefs",
+                      tcIndex == 0 && !aiEnabled && boardFromOnline);
+            OnlineLocalMove(52, 36, 0);
+            drive(&raw);
+            drawOfferPending = true;
+            gOnline.proposalPending = true;  // unresolved proposal
+            CheckTrue("1d-term: local resign recorded",
+                      OnlineLocalResign());
+            CheckTrue("1d-term: Finished+Live, offer cleared, "
+                      "proposal NOT cleared by terminal alone",
+                      gOnline.phase == OnlinePhase::Finished &&
+                      gOnline.peerState == OnlinePeerState::Live &&
+                      gOnline.status == OnlineStatus::GameFinished &&
+                      !drawOfferPending && gOnline.proposalPending);
+            Restart(); Undo();
+            bool pgnBlocked = !ParsePGN("1. d4 d5");
+            EnterReview();
+            CheckTrue("1d-term: firewall holds in Finished",
+                      moveLog.size() == 1 && OnlineActive() &&
+                      pgnBlocked && !reviewing);
+            int hostPort = gOnline.port;
+            raw.sess->SendBye(OB_HOST_EXIT);  // joiner leaves
+            drive(&raw);
+            CheckTrue("1d-leave: joiner Leave -> Finished+Gone PeerLeft",
+                      gOnline.phase == OnlinePhase::Finished &&
+                      gOnline.peerState == OnlinePeerState::Gone &&
+                      gOnline.status == OnlineStatus::PeerLeft &&
+                      OnlineSessionActive());
+            CheckTrue("1d-leave: prefs NOT restored by remote leave",
+                      tcIndex == 0 && !aiEnabled);
+            OnlineSock again = OnlineConnect("127.0.0.1",
+                                             uint16_t(hostPort), 500);
+            CheckTrue("1d-leave: old code cannot rejoin (no listener)",
+                      again == OnlineInvalidSock());
+            if (again != OnlineInvalidSock()) OnlineCloseSock(again);
+            raw.Drop();
+            OnlineShutdown();  // host's own Leave
+            CheckTrue("1d-prefs: restored on own Leave, board still online",
+                      tcIndex == 2 && aiEnabled && boardFromOnline &&
+                      !OnlineSessionActive());
+            tcIndex = 3; aiEnabled = false;
+            OnlineShutdown();  // no snapshot held
+            CheckTrue("1d-prefs: teardown without snapshot overwrites nothing",
+                      tcIndex == 3 && !aiEnabled);
+        }
+        // Joiner Leave live game: host PeerLeft, Failed, no
+        // resignation invented.
+        {
+            RawPeer raw; uint8_t secret[32];
+            tcIndex = 1; aiEnabled = true; aiPlaysWhite = false;
+            hostSetup(0, raw, secret);
+            OnlineLocalMove(52, 36, 0);  // e4 on the owned board
+            drive(&raw);
+            raw.sess->SendBye(OB_HOST_EXIT);
+            drive(&raw);
+            CheckTrue("1d-leave: live joiner Leave -> Failed PeerLeft, no result",
+                      gOnline.phase == OnlinePhase::Failed &&
+                      gOnline.status == OnlineStatus::PeerLeft &&
+                      !gameOver && OnlineSessionActive() &&
+                      tcIndex == 0 && !aiEnabled);
+            CheckTrue("1d-fix: mutation boundaries blocked after PeerLeft",
+                      mutationBoundariesBlocked());
+            raw.Drop();
+            OnlineShutdown();
+            CheckTrue("1d-prefs: host prefs restored at own Leave",
+                      tcIndex == 1 && aiEnabled);
+        }
+        // Host leaves live game: joiner HostEnded, Failed, no
+        // Reconnect, prefs held until joiner's own Leave.
+        {
+            RawHost rh;
+            tcIndex = 2; aiEnabled = true; aiPlaysWhite = false;
+            joinerSetup(rh, true);
+            CheckTrue("1d-prefs: joiner setup overwrote prefs",
+                      tcIndex == 0 && !aiEnabled && boardFromOnline);
+            {
+                std::vector<uint8_t> m1 = {52, 36, 0};
+                uint8_t id[32], hist[32];
+                computeId(m1, id, hist);
+                rh.peer.sess->SetAuthoritativeState(1, id);
+                rh.peer.sess->SendCommit(52, 36, 0, 1, id,
+                                         599000, 600000);
+                drive(&rh.peer);
+            }
+            rh.peer.sess->SendBye(OB_HOST_EXIT);
+            drive(&rh.peer);
+            CheckTrue("1d-leave: host Leave -> Failed HostEnded, no result",
+                      gOnline.phase == OnlinePhase::Failed &&
+                      gOnline.status == OnlineStatus::HostEnded &&
+                      !gameOver && tcIndex == 0 && !aiEnabled);
+            OnlineReconnect();
+            CheckTrue("1d-leave: no Reconnect after HostEnded",
+                      gOnline.phase == OnlinePhase::Failed &&
+                      !gOnline.reconnecting);
+            CheckTrue("1d-fix: mutation boundaries blocked after HostEnded",
+                      mutationBoundariesBlocked());
+            rh.CloseAll();
+            OnlineShutdown();
+            CheckTrue("1d-prefs: joiner prefs restored at own Leave",
+                      tcIndex == 2 && aiEnabled && boardFromOnline);
+        }
+        // Cable drop in Finished stays reconnectable; terminal
+        // SYNC re-carried; ack lands Finished+Live (host side).
+        {
+            RawPeer raw; uint8_t secret[32];
+            hostSetup(0, raw, secret);
+            OnlineLocalMove(52, 36, 0);
+            drive(&raw);
+            OnlineLocalResign();
+            drive(&raw);
+            raw.Drop(); tick(100); drive(nullptr);
+            CheckTrue("1d-term: cable drop -> Finished+Gone PeerGone",
+                      gOnline.phase == OnlinePhase::Finished &&
+                      gOnline.peerState == OnlinePeerState::Gone &&
+                      gOnline.status == OnlineStatus::PeerGone);
+            rawRejoin(raw, secret, 1);
+            const OnlineEvent* sy = raw.Find(OnlineEventKind::SyncReceived);
+            CheckTrue("1d-term: terminal SYNC re-carried after drop",
+                      sy && sy->syncTerminal == 3 &&
+                      gOnline.phase == OnlinePhase::Finished);
+            if (sy) {
+                uint8_t id[32], hist[32];
+                computeId(sy->syncMoves, id, hist);
+                raw.sess->SendSyncAck(sy->ply, sy->positionId, hist);
+            }
+            drive(&raw);
+            CheckTrue("1d-term: ack -> Finished+Live, never InGame",
+                      gOnline.phase == OnlinePhase::Finished &&
+                      gOnline.peerState == OnlinePeerState::Live &&
+                      gOnline.status == OnlineStatus::GameFinished);
+            // heartbeat stale in Finished+Live -> Finished+Gone
+            tick(12000); drive(nullptr);
+            CheckTrue("1d-term: stale peer in Finished -> Finished+Gone",
+                      gOnline.phase == OnlinePhase::Finished &&
+                      gOnline.peerState == OnlinePeerState::Gone);
+            raw.Drop();
+            OnlineShutdown();
+        }
+        // Reconnect after Finished (joiner): proposal survives
+        // until terminal SYNC ack, then Finished+Live.
+        {
+            RawHost rh;
+            joinerSetup(rh, true);
+            gOnline.proposalPending = true;
+            rh.peer.Drop(); tick(100); drive(nullptr);
+            OnlineReconnect();
+            rh.Accept();
+            std::vector<uint8_t> m1 = {52, 36, 0};
+            uint8_t id[32], hist[32];
+            computeId(m1, id, hist);
+            rh.peer.sess->SetAuthoritativeState(1, id);
+            drive(&rh.peer);
+            CheckTrue("1d-term: proposal kept through reconnect auth",
+                      gOnline.proposalPending);
+            rh.peer.sess->SetExpectedSyncAck(1, id, hist);
+            rh.peer.sess->SendSync(m1, 599000, 600000, false, 0, 3, 1, id);
+            drive(&rh.peer);
+            CheckTrue("1d-term: terminal SYNC -> Finished+Live, proposal resolved",
+                      gOnline.phase == OnlinePhase::Finished &&
+                      gOnline.peerState == OnlinePeerState::Live &&
+                      gOnline.status == OnlineStatus::GameFinished &&
+                      !gOnline.proposalPending && gameOver &&
+                      rh.peer.Has(OnlineEventKind::SyncAcked));
+            rh.CloseAll();
+            OnlineShutdown();
+        }
+        // Failed Begin restoration (both roles) + cross-role.
+        {
+            OnlineShutdown(); Restart();
+            tcIndex = 2; aiEnabled = true; aiPlaysWhite = false;
+            uint16_t bp = 0;
+            OnlineSock occ = OnlineListen(0, &bp);
+            CheckTrue("1d-prefs: host bind failure returns false",
+                      occ != OnlineInvalidSock() &&
+                      !OnlineHostBegin(0, 1, bp, false, ""));
+            CheckTrue("1d-prefs: failed HostBegin restored prefs",
+                      tcIndex == 2 && aiEnabled && !OnlineSessionActive());
+            OnlineCloseSock(occ);
+            std::string dead = "127.0.0.1:" + std::to_string(bp) +
+                               "#" + b64enc((const uint8_t*)"01234567890123456789012345678901", 32);
+            CheckTrue("1d-prefs: join connect failure returns false",
+                      !OnlineJoinBegin(dead, "Youssef"));
+            CheckTrue("1d-prefs: failed JoinBegin restored prefs, Failed shown",
+                      tcIndex == 2 && aiEnabled &&
+                      gOnline.phase == OnlinePhase::Failed &&
+                      gOnline.status == OnlineStatus::ConnectFailed);
+            tcIndex = 3; aiEnabled = false;
+            OnlineShutdown();
+            CheckTrue("1d-prefs: Failed Leave overwrites nothing",
+                      tcIndex == 3 && !aiEnabled);
+            // cross-role: Host -> restore -> Join -> restore
+            tcIndex = 2; aiEnabled = true;
+            RawPeer raw; uint8_t secret[32];
+            hostSetup(0, raw, secret);
+            raw.Drop(); OnlineShutdown();
+            CheckTrue("1d-prefs: cross-role host leg restored",
+                      tcIndex == 2 && aiEnabled);
+            RawHost rh;
+            joinerSetup(rh, true);
+            rh.CloseAll(); OnlineShutdown();
+            CheckTrue("1d-prefs: cross-role join leg restored originals",
+                      tcIndex == 2 && aiEnabled);
+        }
+        // Peer resign + agreed draw clear a standing offer and
+        // enter Finished (funnel completeness).
+        {
+            RawHost rh;
+            joinerSetup(rh, true);
+            drawOfferPending = true;
+            rh.peer.sess->SendResign();
+            drive(&rh.peer);
+            CheckTrue("1d-term: peer resign -> Finished, offer cleared",
+                      gOnline.phase == OnlinePhase::Finished &&
+                      !drawOfferPending && gameResult == "0-1");
+            rh.CloseAll(); OnlineShutdown();
+        }
+        {
+            RawPeer raw; uint8_t secret[32];
+            hostSetup(0, raw, secret);
+            OfferDraw();  // real offer on the wire
+            drive(&raw);
+            raw.sess->SendDrawAccept();
+            drive(&raw);
+            CheckTrue("1d-term: agreed draw -> Finished, offer cleared",
+                      gOnline.phase == OnlinePhase::Finished &&
+                      !drawOfferPending && gameResult == "1/2-1/2");
+            raw.Drop(); OnlineShutdown();
+        }
+
 
         // ---------- protocol-level 1C ----------
         {

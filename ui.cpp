@@ -457,9 +457,13 @@ void DrawHUD() {
             hc.status = hb;
         }
         else if (!gameOver && !(gameStatus.code == GS_SIDE_TO_MOVE && !gameStatus.payload.inCheck)) hc.status = GameStatusDisplay(gameStatus, gameEnd); // the suppression is a CODE comparison (spec §4 site 3): a bare side-to-move stays silent, its check variant does not
-        if (OnlineActive() && gOnline.peerGone)
+        if ((OnlineActive() || gOnline.remoteRetired) &&
+            gOnline.peerGone)
             hc.status = OnlinePeerGoneHudText(
                 uint64_t(glutGet(GLUT_ELAPSED_TIME)));
+        else if (OnlineActive() &&
+                 gOnline.phase == OnlinePhase::Finished)
+            hc.status = UiString(UIS_ON_FINISHED_LEAVE);  // 1D
         else if (OnlineActive() && gOnline.fwdLost)
             hc.status = UiString(UIS_ON_FWD_LOST); // forwarding unverified mid-match: warn without interrupting play (1A round 3)
         hc.status = RowVisual(hc.status);
@@ -669,7 +673,10 @@ void DrawHUD() {
             // literal's triple spaces, so English keeps the legacy
             // literal byte-for-byte and Arabic takes the table
             // (Step 2 report, D-3)
-            UITextDrawCentered(cx, G.hintBase + rise, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(UiCommittedLang() == 1 ? string(UiString(UIS_GO_HINT)) : string("N: new game   -   arrows: review   -   P: save PGN")).c_str());
+            // 1D: while a session owns the finished game the
+            // hint must not advertise N (refused by the 1B
+            // firewall); review/save/pause-to-leave are real.
+            UITextDrawCentered(cx, G.hintBase + rise, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(OnlineSessionActive() ? string(UiString(UIS_GO_HINT_ONLINE)) : UiCommittedLang() == 1 ? string(UiString(UIS_GO_HINT)) : string("N: new game   -   arrows: review   -   P: save PGN")).c_str());
         }
     }
 
@@ -904,6 +911,8 @@ void StartGame(bool vsAI) {
     if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
     aiEnabled = vsAI;
     if (vsAI) aiPlaysWhite = playAsBlack;
+    boardFromOnline = false;  // 1D: a genuine local game owns
+                              // the board again; AI may play
     paused = false;
     PawnStatusDismiss();
     Restart();
@@ -942,6 +951,57 @@ void MenuActivate() {
     glutPostRedisplay();
 }
 
+// Batch 1D two-step Leave confirmation (unfinished game
+// only): first activation arms the row with the consequence,
+// second leaves. Esc, a focus change, or any session-state
+// change disarms - a stale confirmation must never turn an
+// unrelated later activation into a Leave. Keyboard and mouse
+// share PauseActivate/OnlineActivate, so neither bypasses it.
+// Finished/Hosting/Connecting/WaitingStart/Failed leave
+// immediately (no active game to abandon).
+static bool gLeaveArmed = false;
+static bool gLeaveArmViaMode = false;  // armed from Mode row (1D fix)
+static int gLeaveArmSig = -1;
+static int LeaveStateSig() {
+    if (!OnlineSessionActive()) return -1;
+    return (int(gOnline.role) * 100000) +
+           (int(gOnline.phase) * 10000) +
+           (int(gOnline.status) * 100) +
+           (int(gOnline.peerState) * 10) +
+           (gOnline.reconnecting ? 2 : 0) +
+           (gOnline.peerGone ? 1 : 0) +
+           (gameOver ? 500000 : 0);
+}
+static bool LeaveConfirmArmed() {
+    if (!gLeaveArmed) return false;
+    if (LeaveStateSig() != gLeaveArmSig) {
+        gLeaveArmed = false; gLeaveArmViaMode = false;  // disarm
+        return false;
+    }
+    return true;
+}
+static void LeaveDisarm() { gLeaveArmed = false; gLeaveArmViaMode = false; }
+// True when the session was actually left. Callers finish
+// their own navigation (pause -> menu, online page -> rows).
+static bool OnlineLeaveActivate() {
+    bool unfinished = OnlineActive() && !gameOver &&
+        (gOnline.phase == OnlinePhase::InGame ||
+         gOnline.phase == OnlinePhase::PeerGone);
+    if (unfinished && !LeaveConfirmArmed()) {
+        gLeaveArmed = true;
+        gLeaveArmSig = LeaveStateSig();
+        glutPostRedisplay();
+        return false;
+    }
+    LeaveDisarm();
+    OnlineShutdown();  // restores preferences (1D), burns secret
+    return true;
+}
+static string OnlineLeaveLabel() {
+    return UiString(LeaveConfirmArmed() ? UIS_ON_LEAVE_CONFIRM
+                                        : UIS_ON_LEAVE);
+}
+
 // Role-specific PeerGone HUD status (1C): the joiner is told
 // where Reconnect lives; the host - who has no Reconnect
 // action - sees the wait and how long it has lasted. Every
@@ -966,55 +1026,121 @@ string OnlinePeerGoneHudText(uint64_t nowMs) {
         return UiString(UIS_ON_RECONNECTING);
     if (gOnline.status == OnlineStatus::LegacySession)
         return UiString(UIS_ON_LEGACY);
+    if (gOnline.status == OnlineStatus::HostEnded)
+        return UiString(UIS_ON_HOST_ENDED);  // final (1D D4b):
+                                             // no Reconnect lie
+    if (gOnline.status == OnlineStatus::PeerLeft)
+        return UiString(UIS_ON_PEER_LEFT);
+    bool finished = gOnline.phase == OnlinePhase::Finished;
+    string finPrefix = finished
+        ? string(UiString(UIS_ON_GAME_FINISHED)) + " - " : "";
     if (gOnline.status == OnlineStatus::Desync) {
         if (gOnline.role == OnlineRole::Joiner)
-            return string(UiString(UIS_ON_DESYNC)) + " - " +
+            return finPrefix + UiString(UIS_ON_DESYNC) + " - " +
                    UiString(UIS_ON_PEER_GONE_JOINER);
-        return string(UiString(UIS_ON_DESYNC)) + " - " +
+        return finPrefix + UiString(UIS_ON_DESYNC) + " - " +
                waitingElapsed();
     }
-    if (gOnline.role == OnlineRole::Joiner)
-        return UiString(UIS_ON_PEER_GONE_JOINER);
-    return waitingElapsed();
+    if (gOnline.role == OnlineRole::Joiner) {
+        // Surface the last attempt's failure reason (1C note,
+        // 1D): AuthFailed/ConnectFailed/Rejected prepended to
+        // the Reconnect instruction; a clean disconnect keeps
+        // the generic text.
+        const char* reason = nullptr;
+        if (gOnline.status == OnlineStatus::AuthFailed)
+            reason = UiString(UIS_ON_AUTH_FAILED);
+        else if (gOnline.status == OnlineStatus::ConnectFailed)
+            reason = UiString(UIS_ON_CONNECT_FAILED);
+        else if (gOnline.status == OnlineStatus::Rejected)
+            reason = UiString(UIS_ON_REJECTED);
+        if (reason)
+            return finPrefix + reason + " - " +
+                   UiString(UIS_ON_PEER_GONE_JOINER);
+        return finPrefix + UiString(UIS_ON_PEER_GONE_JOINER);
+    }
+    return finPrefix + waitingElapsed();
+}
+
+// A disconnected joiner who may still Reconnect - live or
+// terminal (1D: connection recovery outranks the terminal
+// label; the host may still owe a terminal SYNC/ack). Never
+// after an intentional final Leave.
+static bool JoinerReconnectOffered() {
+    return OnlineActive() && gOnline.role == OnlineRole::Joiner &&
+           gOnline.peerGone &&
+           gOnline.status != OnlineStatus::HostEnded &&
+           gOnline.status != OnlineStatus::LegacySession &&
+           (gOnline.phase == OnlinePhase::PeerGone ||
+            gOnline.phase == OnlinePhase::Finished);
 }
 
 string PauseRowLabel(int i) {
     const UiStrId L[PAUSE_ROWS] = {UIS_PAUSE_RESUME, UIS_MENU_SETTINGS, UIS_MENU_GRAPHICS, UIS_MENU_CONTROLS, UIS_PAUSE_RESTART, UIS_PAUSE_MAIN_MENU, UIS_MENU_QUIT};
     // The connected-game exit says what it does (Batch 1A
     // contract): leaving the session, not just "Main Menu".
-    if (i == 5 && OnlineSessionActive()) return UiString(UIS_ON_LEAVE);
-    // Batch 1C (H2): the Restart row - meaningless while a
-    // session owns the game - becomes Reconnect for a
-    // disconnected joiner, in game, where the player is.
-    // During an attempt it reports progress and does nothing;
-    // the host never gets Reconnect (Leave only).
-    if (i == 4 && OnlineActive() && gOnline.role == OnlineRole::Joiner &&
-        gOnline.phase == OnlinePhase::PeerGone)
+    // Row 5 is the SINGLE Leave action (1D D2); while armed
+    // it carries the confirmation consequence instead.
+    if (i == 5 && OnlineSessionActive()) return OnlineLeaveLabel();
+    // Batch 1C (H2) + 1D: the Restart row becomes Reconnect
+    // for a disconnected joiner - even when terminal. During
+    // an attempt it reports progress; the host never gets it.
+    if (i == 4 && JoinerReconnectOffered())
         return UiString(gOnline.reconnecting ? UIS_ON_RECONNECTING
                                              : UIS_ON_RECONNECT);
+    // Finished (connected, or host awaiting): row 4 is a
+    // non-interactive information row, never a second Leave
+    // and never a Restart the firewall would refuse (1D).
+    if (i == 4 && OnlineActive() &&
+        gOnline.phase == OnlinePhase::Finished)
+        return UiString(UIS_ON_GAME_FINISHED);
+    // LegacySession (PeerGone): explanation, never Reconnect
+    // or a Restart the firewall would refuse (1D fix).
+    if (i == 4 && OnlineActive() &&
+        gOnline.status == OnlineStatus::LegacySession)
+        return UiString(UIS_ON_LEGACY);
+    // Remotely retired unfinished game (Failed+remoteRetired):
+    // final-departure information row, not Restart (1D fix).
+    if (i == 4 && gOnline.remoteRetired &&
+        gOnline.phase == OnlinePhase::Failed)
+        return UiString(gOnline.status == OnlineStatus::PeerLeft
+                            ? UIS_ON_PEER_LEFT
+                            : UIS_ON_HOST_ENDED);
     return UiString(L[i]);
 }
 
 void PauseActivate() {
+    if (pauseSel != 5) LeaveDisarm();  // acting elsewhere disarms
     switch (pauseSel) {
         case 0: paused = false; break;
         case 1: settingsReturn = 1; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the initial focus, from the Pause route too
         case 2: graphicsReturn = 1; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
         case 3: controlsReturn = 1; ui = UI_CONTROLS; break;
         case 4:
-            if (OnlineActive() && gOnline.role == OnlineRole::Joiner &&
-                gOnline.phase == OnlinePhase::PeerGone) {
+            if (JoinerReconnectOffered()) {
                 if (!gOnline.reconnecting) { OnlineReconnect(); paused = false; }
                 break;  // attempt in progress: no duplicate (D2)
             }
+            if (OnlineActive() &&
+                gOnline.phase == OnlinePhase::Finished)
+                break;  // information row: does nothing (1D)
+            if (OnlineActive() &&
+                gOnline.status == OnlineStatus::LegacySession)
+                break;  // legacy explanation row (1D fix)
+            if (gOnline.remoteRetired &&
+                gOnline.phase == OnlinePhase::Failed)
+                break;  // final-departure info row (1D fix)
             if (OnlineSessionActive()) { paused = false; Restart(); break; } // refused at the boundary; the locked status shows in game (1B)
             Restart(); PawnNoteFreshGame(); paused = false; break; // Restart keeps the current mode: the note re-snapshots it (Stage 3's caller audit)
-        case 5: if (OnlineSessionActive()) OnlineShutdown(); paused = false; menuPage = MenuPage::Main; ui = UI_MENU; break; // the main menu always reopens on its Main page; any live session (not only InGame) ends explicitly here
+        case 5:
+            if (OnlineSessionActive()) {
+                if (!OnlineLeaveActivate()) break;  // armed; stay
+            }
+            paused = false; menuPage = MenuPage::Main; ui = UI_MENU;
+            break; // the main menu always reopens on its Main page; any live session (not only InGame) ends explicitly here
         case 6: OnlineShutdown(); ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
     }
     glutPostRedisplay();
 }
-
 
 // ---------------- Online page (Phase B) ----------------
 // One page, two modes (Host / Join), its rows driven entirely by
@@ -1060,6 +1186,27 @@ void OnlineUiShutdown() { OnlineUiWipeSecrets(); }
 static string onlineFlash;
 static int onlineFlashUntilMs = 0;
 
+// Mode switch is a Leave route while a session owns an
+// unfinished game (1D fix): it shares the two-step
+// confirmation, and the mode flips only after the second
+// activation actually leaves. Finished/Failed/hosting/
+// connecting keep immediate exit. Arming via Mode shows the
+// consequence on the Mode row itself.
+static bool ModeSwitchActivate() {
+    bool unfinished = OnlineActive() && !gameOver &&
+        (gOnline.phase == OnlinePhase::InGame ||
+         gOnline.phase == OnlinePhase::PeerGone);
+    if (unfinished && !OnlineLeaveActivate()) {
+        gLeaveArmViaMode = true;
+        return false;  // armed; session and mode unchanged
+    }
+    if (!unfinished) OnlineShutdown();
+    OnlineUiWipeSecrets();
+    onlineMode = onlineMode == 0 ? 1 : 0;
+    onlineSel = 0;
+    return true;
+}
+
 enum OnRow { ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP,
              ON_START_HOSTING, ON_CODE,
              ON_STATUS, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL,
@@ -1079,6 +1226,8 @@ static std::vector<OnRow> OnlineRows() {
                 case P::PeerWaiting: return {ON_MODE, ON_CODE, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL};
                 case P::PeerGone: return {ON_MODE, ON_STATUS, ON_CANCEL};
                 case P::InGame: return {ON_MODE, ON_STATUS, ON_LEAVE};
+                case P::Finished: return {ON_MODE, ON_STATUS, ON_LEAVE};
+                case P::Failed: return {ON_MODE, ON_STATUS, ON_LEAVE};
                 default: break;
             }
         }
@@ -1088,8 +1237,22 @@ static std::vector<OnRow> OnlineRows() {
     if (gOnline.role == OnlineRole::Joiner) {
         switch (gOnline.phase) {
             case P::Connecting: case P::WaitingStart: return {ON_MODE, ON_STATUS, ON_LEAVE};
-            case P::PeerGone: return {ON_MODE, ON_STATUS, ON_RECONNECT, ON_LEAVE};
+            case P::PeerGone:
+                // LegacySession is final: explanation + Leave,
+                // no Reconnect (1C code 6, 1D fix).
+                if (gOnline.status == OnlineStatus::LegacySession)
+                    return {ON_MODE, ON_STATUS, ON_LEAVE};
+                return {ON_MODE, ON_STATUS, ON_RECONNECT, ON_LEAVE};
             case P::InGame: return {ON_MODE, ON_STATUS, ON_LEAVE};
+            case P::Finished:
+                // Reconnect only while recovery is still owed;
+                // after HostEnded/Legacy it would be a lie.
+                if (gOnline.peerGone &&
+                    gOnline.status != OnlineStatus::HostEnded &&
+                    gOnline.status != OnlineStatus::LegacySession)
+                    return {ON_MODE, ON_STATUS, ON_RECONNECT, ON_LEAVE};
+                return {ON_MODE, ON_STATUS, ON_LEAVE};
+            case P::Failed: return {ON_MODE, ON_STATUS, ON_LEAVE};
             default: break;
         }
     }
@@ -1121,7 +1284,9 @@ static string OnlineStatusText() {
         case S::BadCode: return UiString(UIS_ON_BAD_CODE);
         case S::ConnectFailed: return UiString(UIS_ON_CONNECT_FAILED);
         case S::AuthFailed: return UiString(UIS_ON_AUTH_FAILED);
-        case S::Rejected: return UiString(UIS_ON_AUTH_FAILED);
+        case S::Rejected: return UiString(UIS_ON_REJECTED);
+        case S::PeerLeft: return UiString(UIS_ON_PEER_LEFT);
+        case S::GameFinished: return UiString(UIS_ON_FINISHED_LEAVE);
         case S::Desync: return UiString(UIS_ON_DESYNC);
         case S::HostEnded: return UiString(UIS_ON_HOST_ENDED);
         default: return "";
@@ -1132,7 +1297,10 @@ string OnlineRowLabel(int i) {
     std::vector<OnRow> rows = OnlineRows();
     if (i < 0 || i >= (int)rows.size()) return "";
     switch (rows[i]) {
-        case ON_MODE: return string(UiString(UIS_ON_MODE)) + ": " + UiString(onlineMode == 0 ? UIS_ON_HOST : UIS_ON_JOIN);
+        case ON_MODE:
+            if (gLeaveArmViaMode && LeaveConfirmArmed())
+                return string(UiString(UIS_ON_LEAVE_CONFIRM));
+            return string(UiString(UIS_ON_MODE)) + ": " + UiString(onlineMode == 0 ? UIS_ON_HOST : UIS_ON_JOIN);
         case ON_COLOUR: return string(UiString(UIS_NG_PLAY_AS)) + ": " + UiString(onlineColour == 0 ? UIS_VAL_WHITE : onlineColour == 1 ? UIS_VAL_BLACK : UIS_ON_RANDOM);
         case ON_TC: return string(UiString(UIS_NG_TIME_CONTROL)) + ": " + (onlineTcChoice == 0 ? string(UiString(UIS_VAL_NO_CLOCK)) : string(kOnlineTcNames[onlineTcChoice]));
         case ON_PORT: return string(UiString(UIS_ON_PORT)) + ": " + (editField == 2 ? editBuf + "_" : std::to_string(onlinePort));
@@ -1144,12 +1312,14 @@ string OnlineRowLabel(int i) {
         case ON_PEER: return string(UiString(UIS_ON_OPPONENT)) + ": " + gOnline.peerName;
         case ON_START_GAME: return UiString(UIS_ON_START_GAME);
         case ON_REJECT: return UiString(UIS_ON_REJECT);
-        case ON_CANCEL: return UiString(UIS_ON_CANCEL_HOSTING);
+        case ON_CANCEL: return LeaveConfirmArmed()
+            ? string(UiString(UIS_ON_LEAVE_CONFIRM))
+            : string(UiString(UIS_ON_CANCEL_HOSTING));
         case ON_NAME: return string(UiString(UIS_ON_NAME)) + ": " + (editField == 0 ? editBuf + "_" : joinName);
         case ON_CODE_EDIT: return string(UiString(UIS_ON_CODE)) + ": " + (editField == 1 ? editBuf + "_" : joinCodeText);
         case ON_CONNECT: return UiString(UIS_ON_CONNECT);
         case ON_RECONNECT: return UiString(gOnline.reconnecting ? UIS_ON_RECONNECTING : UIS_ON_RECONNECT);
-        case ON_LEAVE: return UiString(UIS_ON_LEAVE);
+        case ON_LEAVE: return OnlineLeaveLabel();
         case ON_BACK: return UiString(UIS_BACK);
     }
     return "";
@@ -1167,7 +1337,7 @@ void OnlineAdjust(int dir) {
     if (onlineSel < 0 || onlineSel >= (int)rows.size()) return;
     arrowPopRow = onlineSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     switch (rows[onlineSel]) {
-        case ON_MODE: OnlineShutdown(); OnlineUiWipeSecrets(); onlineMode = onlineMode == 0 ? 1 : 0; onlineSel = 0; break;
+        case ON_MODE: ModeSwitchActivate(); break;
         case ON_COLOUR: onlineColour = (onlineColour + dir + 3) % 3; break;
         case ON_TC: onlineTcChoice = (onlineTcChoice + dir + 4) % 4; break;
         case ON_PORT: onlinePort += dir; if (onlinePort < 1024) onlinePort = 1024; if (onlinePort > 65535) onlinePort = 65535; break;
@@ -1216,7 +1386,15 @@ void OnlineActivate() {
             break;
         case ON_START_GAME: OnlineHostStartGame(); break;
         case ON_REJECT: OnlineHostRejectPeer(); break;
-        case ON_CANCEL: OnlineShutdown(); OnlineUiWipeSecrets(); break;
+        case ON_CANCEL:
+            // Cancelling a live unfinished game is a Leave and
+            // confirms like one (1D); hosting/peer-waiting is
+            // immediate. Label stays Stop hosting until armed,
+            // then the row label carries the consequence.
+            if (OnlineActive() && !gameOver) {
+                if (!OnlineLeaveActivate()) break;
+            } else OnlineShutdown();
+            OnlineUiWipeSecrets(); break;
         case ON_CONNECT:
             // On success the manager owns the secret; the UI
             // copy is burned at once (M4). On failure the typed
@@ -1225,7 +1403,9 @@ void OnlineActivate() {
                 OnlineUiWipeSecrets();
             break;
         case ON_RECONNECT: OnlineReconnect(); break;
-        case ON_LEAVE: OnlineShutdown(); OnlineUiWipeSecrets(); break;
+        case ON_LEAVE:
+            if (!OnlineLeaveActivate()) break;  // armed; stay
+            OnlineUiWipeSecrets(); break;
         case ON_STATUS: case ON_PEER: break;
         case ON_BACK: menuPage = MenuPage::Main; break;
     }
@@ -4346,7 +4526,7 @@ void OnMouse(int button, int state_, int x, int y) {
                 int stop = ShellStopAt(L, (float)x, gy);
                 if (menuPage == MenuPage::Online && stop >= MenuStopCount()) stop = -1;
                 if (stop >= 0) {
-                    if (MenuSelRef() != stop) PawnNoteMainSelectionChanged(); // a click that moves the selection restarts the Quit dwell at the change (Stage 3 fix round)
+                    if (MenuSelRef() != stop) { LeaveDisarm(); PawnNoteMainSelectionChanged(); } // a click that moves the selection restarts the Quit dwell at the change (Stage 3 fix round)
                     MenuSelRef() = stop;
                     if (MenuRowIsSetting(stop)) {
                         float lc, rc;
@@ -4428,7 +4608,10 @@ void OnMouse(int button, int state_, int x, int y) {
             if (paused) {
                 ShellLayout L = ComputeShellLayout(winW, winH, 2);
                 int stop = ShellStopAt(L, (float)x, (float)(winH - y));
-                if (stop >= 0) { pauseSel = stop; PauseActivate(); }
+                if (stop >= 0) {
+                    if (stop != pauseSel) LeaveDisarm();  // focus move
+                    pauseSel = stop; PauseActivate();
+                }
                 leftDown = false; dragging = false;
                 return;
             }
@@ -4482,11 +4665,11 @@ void OnPassiveMotion(int x, int y) {
         if (menuPage == MenuPage::Main && MusicControlAt(L, (float)x, gy) >= 0) target = MAIN_MUSIC_STOP; // hover focuses the switcher
         else if (menuPage == MenuPage::Main && ShellCardAt(L, (float)x, gy) != -1) target = 0;
         else { int st = ShellStopAt(L, (float)x, gy); if (st >= 0) target = st; }
-        if (target >= 0 && target != MenuSelRef()) { MenuSelRef() = target; PawnNoteMainSelectionChanged(); glutPostRedisplay(); } // hover changed the selection: the Quit dwell restarts at the change (Stage 3 fix round)
+        if (target >= 0 && target != MenuSelRef()) { MenuSelRef() = target; LeaveDisarm(); PawnNoteMainSelectionChanged(); glutPostRedisplay(); } // hover changed the selection: the Quit dwell restarts at the change (Stage 3 fix round)
     } else if (ui == UI_GAME && paused) {
         ShellLayout L = ComputeShellLayout(winW, winH, 2);
         int st = ShellStopAt(L, (float)x, (float)(winH - y));
-        if (st >= 0 && st != pauseSel) { pauseSel = st; glutPostRedisplay(); }
+        if (st >= 0 && st != pauseSel) { pauseSel = st; LeaveDisarm(); glutPostRedisplay(); }
     } else if (ui == UI_SETTINGS) {
         SettingsLayout L = ComputeSettingsLayout(winW, winH, 0);
         int r = PageRowAt(L, (float)x, (float)(winH - y));
@@ -4550,7 +4733,8 @@ void OnKeyboard(unsigned char key, int, int) {
         // Esc-to-main, except while an online session is live:
         // Esc must never hide a session under the main menu
         // (Batch 1A, audit H4) - Cancel/Leave is the way out.
-        if (key == 27 && (menuPage == MenuPage::NewGame ||
+        if (key == 27 && menuPage == MenuPage::Online && LeaveConfirmArmed()) { LeaveDisarm(); glutPostRedisplay(); }
+        else if (key == 27 && (menuPage == MenuPage::NewGame ||
                           (menuPage == MenuPage::Online && !OnlineSessionActive()))) { menuPage = MenuPage::Main; glutPostRedisplay(); }
         else if (key == 13 || key == ' ') MenuActivate();
         else if (tolower(key) == 'm') { if (!MusicToggle()) PawnStatusPost(POST_MUSIC_NO_RESPONSE); else { PawnStatusDismissIfPost(POST_MUSIC_NO_RESPONSE); PawnNoteMusicToggled(PAWN_SRC_PLAYER); } } // the note is reported here too, for one uniform seam - pawn.cpp itself decides that a menu toggle never completes the tour's music beat (that one is the in-game toggle only)
@@ -4573,7 +4757,13 @@ void OnKeyboard(unsigned char key, int, int) {
         return;
     }
     if (key == 27) {
-        if (!promoPending) { paused = !paused; pauseSel = 0; }
+        if (paused && LeaveConfirmArmed()) {
+            LeaveDisarm();  // Esc cancels the confirmation,
+                            // pause stays up (1D D3)
+        } else if (!promoPending) {
+            LeaveDisarm();
+            paused = !paused; pauseSel = 0;
+        }
         glutPostRedisplay();
         return;
     }
@@ -4660,16 +4850,16 @@ void OnSpecial(int key, int, int) {
     if (ui == UI_MENU) {
         int stops = MenuStopCount();
         int& sel = MenuSelRef();
-        if (key == GLUT_KEY_UP) { sel = (sel + stops - 1) % stops; PawnNoteMainSelectionChanged(); } // the selection changed at the keypress itself: the Quit dwell restarts here, not at the next tick's sample (Stage 3 fix round)
-        else if (key == GLUT_KEY_DOWN) { sel = (sel + 1) % stops; PawnNoteMainSelectionChanged(); }
+        if (key == GLUT_KEY_UP) { sel = (sel + stops - 1) % stops; LeaveDisarm(); PawnNoteMainSelectionChanged(); } // the selection changed at the keypress itself: the Quit dwell restarts here, not at the next tick's sample (Stage 3 fix round)
+        else if (key == GLUT_KEY_DOWN) { sel = (sel + 1) % stops; LeaveDisarm(); PawnNoteMainSelectionChanged(); }
         else if (key == GLUT_KEY_LEFT) { if (menuPage == MenuPage::Main ? (sel == 0 || sel == MAIN_MUSIC_STOP) : MenuRowIsSetting(sel)) MenuAdjust(-1); }
         else if (key == GLUT_KEY_RIGHT) { if (menuPage == MenuPage::Main ? (sel == 0 || sel == MAIN_MUSIC_STOP) : MenuRowIsSetting(sel)) MenuAdjust(1); }
         glutPostRedisplay();
         return;
     }
     if (ui == UI_GAME && paused) {
-        if (key == GLUT_KEY_UP) pauseSel = (pauseSel + PAUSE_ROWS - 1) % PAUSE_ROWS;
-        else if (key == GLUT_KEY_DOWN) pauseSel = (pauseSel + 1) % PAUSE_ROWS;
+        if (key == GLUT_KEY_UP) { pauseSel = (pauseSel + PAUSE_ROWS - 1) % PAUSE_ROWS; LeaveDisarm(); }
+        else if (key == GLUT_KEY_DOWN) { pauseSel = (pauseSel + 1) % PAUSE_ROWS; LeaveDisarm(); }
         glutPostRedisplay();
         return;
     }
@@ -4824,8 +5014,8 @@ void OnTimer(int gen) {
     // The think starts when the turn is OWED (aiAfterAnim counts),
     // so the search genuinely overlaps the opponent's move animation; only
     // the APPLICATION of the move waits for the animation and the pause
-    if (!reviewing && ui == UI_GAME && !paused && aiEnabled && !OnlineSessionActive() && !gameOver && state.wt == aiPlaysWhite
-        && (aiPending || aiAfterAnim)) {
+    if (!reviewing && ui == UI_GAME && !paused && aiEnabled && !boardFromOnline && !OnlineSessionActive() && !gameOver && state.wt == aiPlaysWhite
+        && (aiPending || aiAfterAnim)) {  // 1D: restored aiEnabled is a preference, never permission on the online board
         Move pm; int pms = 0;
         if (!AIPendingMove(pm, pms) && !AIThinkBusy()) AIThinkStart();
     }
@@ -4833,7 +5023,7 @@ void OnTimer(int gen) {
         aiWait += dt;
         Move pendingMove; int pendingMs = 0;
         bool haveMove = AIPendingMove(pendingMove, pendingMs);
-        if (haveMove && aiWait >= 0.5f && aiEnabled && !OnlineSessionActive() && !gameOver && state.wt == aiPlaysWhite) {
+        if (haveMove && aiWait >= 0.5f && aiEnabled && !boardFromOnline && !OnlineSessionActive() && !gameOver && state.wt == aiPlaysWhite) {
             AIPendingConsume();
             aiPending = false;
             aiThinkMs = pendingMs;

@@ -1476,6 +1476,13 @@ const UiStrPair kUiStrings[UIS_COUNT] = {
     { "The other copy is too old to restore this game - both players need the same version", "النسخة الأخرى قديمة جدًا لاستعادة هذه المباراة - يحتاج اللاعبان إلى نفس النسخة" },
     { "Opponent disconnected - reconnect before resigning or offering a draw", "انقطع اتصال الخصم - أعد الاتصال قبل الاستسلام أو عرض التعادل" },
     { "Opponent disconnected - waiting %s", "انقطع اتصال الخصم - في الانتظار %s" },
+    // Batch 1D terminal/Leave
+    { "Opponent left the session", "غادر الخصم الجلسة" },
+    { "Game finished", "انتهت المباراة" },
+    { "Leave session? Code cleared, session ends", "مغادرة الجلسة؟ سيُمسح الرمز وتنتهي الجلسة" },
+    { "Game finished - pause to leave", "انتهت المباراة - أوقف مؤقتًا للمغادرة" },
+    { "Arrows: review   -   P: save PGN   -   Esc: pause to leave", "الأسهم: المراجعة   -   P: حفظ PGN   -   Esc: إيقاف مؤقت للمغادرة" },
+    { "The host rejected the reconnect", "رفض المضيف إعادة الاتصال" },
 };
 } // namespace
 

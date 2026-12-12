@@ -329,6 +329,7 @@ extern bool promoPending;
 extern int promoFrom;
 extern int promoTo;
 extern bool aiEnabled;
+extern bool boardFromOnline; // Batch 1D: the displayed board belongs to an online session (set by online setup/SYNC, cleared only by a local StartGame); the AI tick refuses it even after aiEnabled is restored as a preference
 extern bool aiPlaysWhite;
 extern int aiLevel;
 extern bool aiPending;
@@ -1124,6 +1125,9 @@ enum UiStrId {
     // Batch 1C reconnect/recovery additions, appended last.
     UIS_ON_RECONNECTING, UIS_ON_SYNCING, UIS_ON_PEER_GONE_JOINER,
     UIS_ON_LEGACY, UIS_ON_RECONNECT_FIRST, UIS_ON_WAITING_ELAPSED,
+    // Batch 1D terminal/Leave additions, appended last.
+    UIS_ON_PEER_LEFT, UIS_ON_GAME_FINISHED, UIS_ON_LEAVE_CONFIRM,
+    UIS_ON_FINISHED_LEAVE, UIS_GO_HINT_ONLINE, UIS_ON_REJECTED,
     UIS_COUNT
 };
 int UiCommittedLang(); // the ONE committed language: 1 Arabic, 0 English (the Pawn's persisted selector, read through PawnStateRef - never a second state)

@@ -712,6 +712,329 @@ int main(int argc, char** argv) {
         gOnline = OnlineGameState{};
     }
 
+
+    // ---- Batch 1D: Finished rows, Leave confirmation, HUD ----
+    {
+        auto fakeOnline = [&](OnlineRole role, OnlinePhase phase,
+                              OnlineStatus status, bool gone) {
+            gOnline = OnlineGameState{};
+            gOnline.role = role;
+            gOnline.phase = phase;
+            gOnline.status = status;
+            gOnline.peerGone = gone;
+            gOnline.peerState = gone ? OnlinePeerState::Gone
+                                     : OnlinePeerState::Live;
+            gOnline.peerGoneSinceMs = 1000;
+            gameOver = phase == OnlinePhase::Finished;
+        };
+        // Finished pause rows (D2): one Leave, row 4 by state.
+        fakeOnline(OnlineRole::Host, OnlinePhase::Finished,
+                   OnlineStatus::GameFinished, false);
+        Check(PauseRowLabel(4) == UiStringIn(UIS_ON_GAME_FINISHED, 0) &&
+              PauseRowLabel(5) == UiStringIn(UIS_ON_LEAVE, 0),
+              "1d-ui: finished connected host rows");
+        fakeOnline(OnlineRole::Joiner, OnlinePhase::Finished,
+                   OnlineStatus::GameFinished, false);
+        Check(PauseRowLabel(4) == UiStringIn(UIS_ON_GAME_FINISHED, 0),
+              "1d-ui: finished connected joiner row 4 info");
+        fakeOnline(OnlineRole::Joiner, OnlinePhase::Finished,
+                   OnlineStatus::PeerGone, true);
+        Check(PauseRowLabel(4) == UiStringIn(UIS_ON_RECONNECT, 0),
+              "1d-ui: finished disconnected joiner keeps Reconnect");
+        fakeOnline(OnlineRole::Joiner, OnlinePhase::Finished,
+                   OnlineStatus::HostEnded, true);
+        Check(PauseRowLabel(4) == UiStringIn(UIS_ON_GAME_FINISHED, 0),
+              "1d-ui: no Reconnect after HostEnded");
+        fakeOnline(OnlineRole::Host, OnlinePhase::Finished,
+                   OnlineStatus::PeerLeft, true);
+        Check(PauseRowLabel(4) == UiStringIn(UIS_ON_GAME_FINISHED, 0),
+              "1d-ui: host finished+gone row 4 info, never Reconnect");
+        // Row 4 info activation does nothing.
+        paused = true; pauseSel = 4;
+        PauseActivate();
+        Check(paused && gOnline.phase == OnlinePhase::Finished,
+              "1d-ui: Game finished row is non-interactive");
+        // Leave from Finished is immediate (no confirmation).
+        ui = UI_GAME; paused = true; pauseSel = 5;
+        PauseActivate();
+        Check(!OnlineSessionActive() && ui == UI_MENU && !paused,
+              "1d-ui: Leave from Finished immediate");
+        gameOver = false;
+
+        // Two-step Leave confirmation (unfinished game).
+        fakeOnline(OnlineRole::Host, OnlinePhase::InGame,
+                   OnlineStatus::Connected, false);
+        ui = UI_GAME; paused = true; pauseSel = 5;
+        Check(PauseRowLabel(5) == UiStringIn(UIS_ON_LEAVE, 0),
+              "1d-ui: leave row plain before arming");
+        PauseActivate();
+        Check(OnlineSessionActive() && paused &&
+              PauseRowLabel(5) == UiStringIn(UIS_ON_LEAVE_CONFIRM, 0),
+              "1d-ui: first press arms with consequence");
+        OnKeyboard(27, 0, 0);  // Esc cancels, pause stays
+        Check(paused && OnlineSessionActive() &&
+              PauseRowLabel(5) == UiStringIn(UIS_ON_LEAVE, 0),
+              "1d-ui: Esc disarms confirmation");
+        PauseActivate();  // arm again
+        OnSpecial(GLUT_KEY_DOWN, 0, 0);  // focus change disarms
+        Check(PauseRowLabel(5) == UiStringIn(UIS_ON_LEAVE, 0),
+              "1d-ui: focus change disarms confirmation");
+        pauseSel = 5;
+        PauseActivate();  // arm
+        gOnline.status = OnlineStatus::PeerGone;  // state change
+        gOnline.phase = OnlinePhase::PeerGone;
+        gOnline.peerGone = true;
+        Check(PauseRowLabel(5) == UiStringIn(UIS_ON_LEAVE, 0) &&
+              OnlineSessionActive(),
+              "1d-ui: state change disarms confirmation");
+        PauseActivate();  // arm in PeerGone
+        Check(PauseRowLabel(5) == UiStringIn(UIS_ON_LEAVE_CONFIRM, 0),
+              "1d-ui: PeerGone leave also confirms");
+        PauseActivate();  // second press leaves
+        Check(!OnlineSessionActive() && ui == UI_MENU,
+              "1d-ui: second press leaves session");
+
+        // HUD failure reasons + finished variants, EN+AR.
+        for (int lang = 0; lang <= 1; lang++) {
+            PawnStateRef().lang = lang;
+            string recon = UiStringIn(UIS_ON_PEER_GONE_JOINER, lang);
+            struct { OnlineStatus st; UiStrId id; const char* n; }
+            reasons[] = {
+                {OnlineStatus::AuthFailed, UIS_ON_AUTH_FAILED, "auth"},
+                {OnlineStatus::ConnectFailed, UIS_ON_CONNECT_FAILED, "connect"},
+                {OnlineStatus::Rejected, UIS_ON_REJECTED, "rejected"},
+            };
+            for (auto& r : reasons) {
+                fakeOnline(OnlineRole::Joiner, OnlinePhase::PeerGone,
+                           r.st, true);
+                string txt = OnlinePeerGoneHudText(61000);
+                Check(txt.find(UiStringIn(r.id, lang)) != string::npos &&
+                      txt.find(recon) != string::npos,
+                      lang ? "1d-ui: joiner failure reason HUD (AR)"
+                           : "1d-ui: joiner failure reason HUD (EN)");
+            }
+            fakeOnline(OnlineRole::Joiner, OnlinePhase::PeerGone,
+                       OnlineStatus::PeerGone, true);
+            Check(OnlinePeerGoneHudText(61000) == recon,
+                  lang ? "1d-ui: generic PeerGone HUD unchanged (AR)"
+                       : "1d-ui: generic PeerGone HUD unchanged (EN)");
+            fakeOnline(OnlineRole::Host, OnlinePhase::Finished,
+                       OnlineStatus::PeerGone, true);
+            string hostTxt = OnlinePeerGoneHudText(61000);
+            Check(hostTxt.find(UiStringIn(UIS_ON_GAME_FINISHED, lang)) != string::npos &&
+                  hostTxt.find("1:00") != string::npos &&
+                  hostTxt.find(recon) == string::npos,
+                  lang ? "1d-ui: host finished awaiting HUD (AR)"
+                       : "1d-ui: host finished awaiting HUD (EN)");
+            fakeOnline(OnlineRole::Joiner, OnlinePhase::Finished,
+                       OnlineStatus::HostEnded, true);
+            string endTxt = OnlinePeerGoneHudText(61000);
+            Check(endTxt == UiStringIn(UIS_ON_HOST_ENDED, lang),
+                  lang ? "1d-ui: HostEnded HUD final (AR)"
+                       : "1d-ui: HostEnded HUD final (EN)");
+            fakeOnline(OnlineRole::Host, OnlinePhase::Finished,
+                       OnlineStatus::PeerLeft, true);
+            Check(OnlinePeerGoneHudText(61000) ==
+                      UiStringIn(UIS_ON_PEER_LEFT, lang),
+                  lang ? "1d-ui: PeerLeft HUD (AR)"
+                       : "1d-ui: PeerLeft HUD (EN)");
+        }
+        PawnStateRef().lang = 0;
+        gameOver = false;
+        gOnline = OnlineGameState{};
+
+        // New strings parity + confirm label fits panel EN+AR.
+        const UiStrId ids[] = {UIS_ON_PEER_LEFT, UIS_ON_GAME_FINISHED,
+                               UIS_ON_LEAVE_CONFIRM, UIS_ON_FINISHED_LEAVE,
+                               UIS_GO_HINT_ONLINE, UIS_ON_REJECTED};
+        bool parity = true, bytesOk = true;
+        for (UiStrId id : ids) {
+            if (!UiStringIn(id, 0)[0] || !UiStringIn(id, 1)[0])
+                parity = false;
+            if (strlen(UiStringIn(id, 0)) >= 200 ||
+                strlen(UiStringIn(id, 1)) >= 200) bytesOk = false;
+        }
+        Check(parity && bytesOk, "1d-ui: new strings EN+AR, byte-sane");
+        ShellLayout L = ComputeShellLayout(1280, 800, 2);
+        bool fit = true;
+        for (int lang = 0; lang <= 1; lang++) {
+            PawnStateRef().lang = lang;
+            string row = RowVisual(UiString(UIS_ON_LEAVE_CONFIRM));
+            if (UITextWidthAtHeight(row.c_str(), MENU_TEXT_SIZE, 0, 1280) >
+                (L.px1 - L.px0 - 48 * L.s)) fit = false;
+        }
+        PawnStateRef().lang = 0;
+        Check(fit, "1d-ui: Leave confirmation label fits panel EN+AR");
+
+        // AI safeguard: restored aiEnabled never moves on the
+        // online board; a local StartGame owns the board again.
+        Restart();
+        boardFromOnline = true;
+        aiEnabled = true; aiPlaysWhite = true;
+        aiPending = true; aiAfterAnim = false;
+        ui = UI_GAME; paused = false; reviewing = false;
+        OnTimer(0);
+        Check(!AIThinkBusy() && moveLog.empty(),
+              "1d-ui: AI does not think on abandoned online board");
+        playAsBlack = true;
+        StartGame(true);
+        Check(!boardFromOnline && aiEnabled && aiPlaysWhite &&
+              aiPending,
+              "1d-ui: local StartGame clears board ownership, AI armed");
+        aiPending = false; aiEnabled = false; playAsBlack = false;
+        Restart();
+    }
+
+
+    // ---- Batch 1D fix round: legacy / mode / retired rows ----
+    {
+        auto fakeOnline = [&](OnlineRole role, OnlinePhase phase,
+                              OnlineStatus status, bool gone) {
+            gOnline = OnlineGameState{};
+            gOnline.role = role;
+            gOnline.phase = phase;
+            gOnline.status = status;
+            gOnline.peerGone = gone;
+            gOnline.peerState = gone ? OnlinePeerState::Failed
+                                     : OnlinePeerState::Live;
+            gOnline.peerGoneSinceMs = 1000;
+            gameOver = phase == OnlinePhase::Finished;
+        };
+        auto onlineLabels = [&]() {
+            string all;
+            int n = OnlineStopCount();
+            for (int i = 0; i < n; i++)
+                all += OnlineRowLabel(i) + "|";
+            return all;
+        };
+        string recon = UiStringIn(UIS_ON_RECONNECT, 0);
+        // Legacy PeerGone: pause info row + Leave, Online page
+        // explanation + Leave, no Reconnect anywhere, direct
+        // manager call refused.
+        fakeOnline(OnlineRole::Joiner, OnlinePhase::PeerGone,
+                   OnlineStatus::LegacySession, true);
+        onlineMode = 1;
+        Check(PauseRowLabel(4) == UiStringIn(UIS_ON_LEGACY, 0) &&
+              PauseRowLabel(5) == UiStringIn(UIS_ON_LEAVE, 0),
+              "1d-fix-ui: PeerGone+Legacy pause rows, no Reconnect");
+        paused = true; pauseSel = 4; PauseActivate();
+        Check(paused && OnlineSessionActive(),
+              "1d-fix-ui: legacy pause row non-interactive");
+        Check(onlineLabels().find(recon) == string::npos &&
+              onlineLabels().find(UiStringIn(UIS_ON_LEGACY, 0)) != string::npos &&
+              onlineLabels().find(UiStringIn(UIS_ON_LEAVE, 0)) != string::npos,
+              "1d-fix-ui: PeerGone+Legacy Online page, no Reconnect");
+        OnlineReconnect();
+        Check(!gOnline.reconnecting &&
+              gOnline.phase == OnlinePhase::PeerGone,
+              "1d-fix-ui: direct Reconnect refused, PeerGone+Legacy");
+        // Legacy Finished: same, row 4 stays Game finished.
+        fakeOnline(OnlineRole::Joiner, OnlinePhase::Finished,
+                   OnlineStatus::LegacySession, true);
+        Check(PauseRowLabel(4) == UiStringIn(UIS_ON_GAME_FINISHED, 0) &&
+              PauseRowLabel(5) == UiStringIn(UIS_ON_LEAVE, 0),
+              "1d-fix-ui: Finished+Legacy pause rows, no Reconnect");
+        Check(onlineLabels().find(recon) == string::npos &&
+              onlineLabels().find(UiStringIn(UIS_ON_LEGACY, 0)) != string::npos,
+              "1d-fix-ui: Finished+Legacy Online page, no Reconnect");
+        OnlineReconnect();
+        Check(!gOnline.reconnecting &&
+              gOnline.phase == OnlinePhase::Finished,
+              "1d-fix-ui: direct Reconnect refused, Finished+Legacy");
+        gameOver = false;
+
+        // Remotely retired live game: HUD text + pause info
+        // row (both directions, EN+AR), activation no-op.
+        for (int lang = 0; lang <= 1; lang++) {
+            PawnStateRef().lang = lang;
+            fakeOnline(OnlineRole::Joiner, OnlinePhase::Failed,
+                       OnlineStatus::HostEnded, true);
+            gOnline.remoteRetired = true; gameOver = false;
+            Check(OnlinePeerGoneHudText(61000) ==
+                      UiStringIn(UIS_ON_HOST_ENDED, lang) &&
+                  PauseRowLabel(4) == UiStringIn(UIS_ON_HOST_ENDED, lang),
+                  lang ? "1d-fix-ui: retired HostEnded HUD/row (AR)"
+                       : "1d-fix-ui: retired HostEnded HUD/row (EN)");
+            fakeOnline(OnlineRole::Host, OnlinePhase::Failed,
+                       OnlineStatus::PeerLeft, true);
+            gOnline.remoteRetired = true; gameOver = false;
+            Check(OnlinePeerGoneHudText(61000) ==
+                      UiStringIn(UIS_ON_PEER_LEFT, lang) &&
+                  PauseRowLabel(4) == UiStringIn(UIS_ON_PEER_LEFT, lang),
+                  lang ? "1d-fix-ui: retired PeerLeft HUD/row (AR)"
+                       : "1d-fix-ui: retired PeerLeft HUD/row (EN)");
+        }
+        PawnStateRef().lang = 0;
+        paused = true; pauseSel = 4; PauseActivate();
+        Check(paused && OnlineSessionActive() &&
+              gOnline.phase == OnlinePhase::Failed,
+              "1d-fix-ui: retired info row non-interactive");
+        // Failed initial connection is NOT remote-retired:
+        // no final-departure row is invented for it.
+        fakeOnline(OnlineRole::Joiner, OnlinePhase::Failed,
+                   OnlineStatus::ConnectFailed, true);
+        gameOver = false;
+        Check(!gOnline.remoteRetired &&
+              PauseRowLabel(4) == UiStringIn(UIS_PAUSE_RESTART, 0),
+              "1d-fix-ui: failed initial connection not retired");
+
+        // Mutation boundaries incl. StartGame under the
+        // retired state (online suite proves the other five
+        // after actual remote departures).
+        gOnline = OnlineGameState{};
+        Restart();
+        {
+            Move m; m.from = 52; m.to = 36; m.promo = 0;
+            m.isEP = false; m.isCastleK = m.isCastleQ = false;
+            DoMove(m, true, PAWN_SRC_PLAYER);
+        }
+        fakeOnline(OnlineRole::Host, OnlinePhase::Failed,
+                   OnlineStatus::PeerLeft, true);
+        gOnline.remoteRetired = true; gameOver = false;
+        aiEnabled = false; ui = UI_GAME;
+        {
+            Move m; m.from = 12; m.to = 28; m.promo = 0;
+            m.isEP = false; m.isCastleK = m.isCastleQ = false;
+            DoMove(m, true, PAWN_SRC_PLAYER);
+        }
+        Undo(); Restart();
+        bool pgnBlocked = !ParsePGN("1. d4 d5");
+        EnterReview();
+        StartGame(true);
+        Check(moveLog.size() == 1 && pgnBlocked && !reviewing &&
+              !aiEnabled && OnlineSessionActive(),
+              "1d-fix-ui: all mutation boundaries blocked when retired");
+        gOnline = OnlineGameState{};
+        Restart();
+
+        // Mode switch cannot bypass Leave confirmation:
+        // first activation (Enter path) arms only, second
+        // leaves and only then flips the mode.
+        fakeOnline(OnlineRole::Host, OnlinePhase::InGame,
+                   OnlineStatus::Connected, false);
+        onlineMode = 0; onlineSel = 0;
+        ui = UI_MENU; menuPage = MenuPage::Online;
+        OnlineActivate();
+        Check(OnlineSessionActive() && onlineMode == 0 &&
+              OnlineRowLabel(0) ==
+                  UiStringIn(UIS_ON_LEAVE_CONFIRM, 0),
+              "1d-fix-ui: Mode first press arms, session intact");
+        OnlineActivate();
+        Check(!OnlineSessionActive() && onlineMode == 1,
+              "1d-fix-ui: Mode second press leaves, then switches");
+        // Arrow/adjust path shares the confirmation.
+        fakeOnline(OnlineRole::Joiner, OnlinePhase::PeerGone,
+                   OnlineStatus::PeerGone, true);
+        onlineMode = 1; onlineSel = 0;
+        OnlineAdjust(1);
+        Check(OnlineSessionActive() && onlineMode == 1,
+              "1d-fix-ui: Mode arrow first press arms only");
+        LeaveDisarm();
+        gOnline = OnlineGameState{};
+        onlineMode = 0; gameOver = false; paused = false;
+        ui = UI_MENU; menuPage = MenuPage::Main;
+    }
+
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)
 
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);

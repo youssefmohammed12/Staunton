@@ -14,7 +14,11 @@ extern const char* const kOnlineTcNames[4];
 enum class OnlineRole { Off, Host, Joiner };
 enum class OnlinePhase {
     Idle, Hosting, PeerWaiting, Connecting, WaitingStart,
-    InGame, PeerGone, Failed
+    InGame, PeerGone, Failed,
+    Finished  // Batch 1D: terminal game; connection state is
+              // the orthogonal OnlinePeerState axis, so
+              // Finished+Live / +Gone / +Syncing all exist
+              // and a reconnect never revives the game
 };
 // UI-facing status, mapped to bilingual strings by ui.cpp.
 enum class OnlineStatus {
@@ -23,7 +27,9 @@ enum class OnlineStatus {
     BadCode, ConnectFailed, AuthFailed, Rejected, Desync, HostEnded,
     ManualForward, AddrMismatch,
     Syncing,        // reconnect authenticated, SYNC/ACK outstanding (1C)
-    LegacySession   // peer's SYNC terminal semantics predate 1C (1C)
+    LegacySession,  // peer's SYNC terminal semantics predate 1C (1C)
+    PeerLeft,       // joiner intentionally left: final (1D D4b)
+    GameFinished    // terminal, connected: Leave when ready (1D)
 };
 
 // Explicit peer-connection states (Batch 1C, D4): replacement
@@ -74,6 +80,15 @@ struct OnlineGameState {
                                // duplicate Reconnect is refused
     uint64_t peerGoneSinceMs = 0; // poll clock when PeerGone began
                                   // (0 = not gone); HUD elapsed (D6)
+    bool remoteRetired = false; // 1D fix: intentional remote
+                                  // Leave retired reconnectability
+                                  // but local ownership/presentation
+                                  // remain until own Leave. This
+                                  // distinguishes a remotely retired
+                                  // Failed game (board still owned,
+                                  // HUD/pause show HostEnded/PeerLeft)
+                                  // from a failed initial connection
+                                  // that never owned the game.
 };
 extern OnlineGameState gOnline;
 
@@ -200,7 +215,14 @@ void OnlineReconnect();               // PeerGone -> rejoin with lastKnownPly
 void OnlinePoll(uint64_t nowMs);
 
 // Move routing for the input path. OnlineActive() is true while
-// an online game exists (InGame or PeerGone). OnlineHumanTurn()
+// an online game is playable/recoverable (InGame, PeerGone or
+// Finished). It deliberately excludes Failed: a remotely retired
+// unfinished game is Failed+remoteRetired - gameplay is over but
+// local ownership (OnlineSessionActive, the 1B firewall, held
+// preferences) persists until the local player's own Leave, while
+// a failed initial connection is Failed without remoteRetired and
+// never owned the board (1D fix round).
+// OnlineHumanTurn()
 // is true when the local player may move right now.
 // OnlineLocalMove consumes a human move attempt: the host
 // validates, commits and applies it; the joiner proposes it and
@@ -245,9 +267,10 @@ void OnlineTestDropConnection();
 // be discarded without touching board, clocks or status.
 void OnlineTestInjectStaleEvent();
 
-// Test hooks (1C fix round, retained tuple): retain the
-// current (session, generation, Closed event) tuple, replace
-// the peer, then deliver the retained tuple - it must be
-// discarded whole by the generation guard.
+// Test hooks (1C fix round, retained tuple; 1D seam cleanup):
+// retain the current (generation, Closed event) ONLY - no
+// session pointer, dangling or otherwise - replace the peer,
+// then deliver the retained pair; the generation guard itself
+// must discard it whole.
 void OnlineTestRetainPeerEvent();
 void OnlineTestDeliverRetainedPeerEvent();
