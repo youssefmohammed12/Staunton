@@ -186,6 +186,28 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     fs::create_directory(SettingsTmpPath(),ec); Check(!SaveSettingsOrStatus()&&PersistenceSaveFailed(),"2A L6 save failure surfaced standing");
     fs::remove_all(SettingsTmpPath(),ec); Check(SaveSettingsOrStatus()&&!PersistenceSaveFailed(),"2A L6 later success clears failure");
 
+
+    // Batch 2B: pure export helpers (this suite has no GLUT
+    // init, so the posting SavePGN/ParsePGN paths are covered in
+    // the engine suite; here the canonical serialisation and the
+    // TimeControl export form are pinned)
+    {
+        GameState fenState;
+        for (int i = 0; i < 64; i++) fenState.b[i] = 0;
+        fenState.b[4] = -KING; fenState.b[60] = KING; fenState.b[63] = ROOK; fenState.b[0] = -ROOK;
+        fenState.wt = false; fenState.castling = 1 | 8; fenState.ep = -1; fenState.half = 37;
+        Check(SerializeFEN(fenState, 4321) == "r3k3/8/8/8/8/8/8/4K2R b Kq - 37 4321",
+              "2B D2 settings: FEN serialisation canonical (Kq order, counters exact)");
+        int keepTc = activeTc;
+        activeTc = 0;
+        Check(BuildPGN().find("[TimeControl \"600+0\"]") != string::npos,
+              "2B D7 settings: BuildPGN exports 600+0 for the 10+0 preset");
+        activeTc = 5;
+        Check(BuildPGN().find("[TimeControl \"-\"]") != string::npos,
+              "2B D7 settings: BuildPGN exports - for no clock");
+        activeTc = keepTc;
+    }
+
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures;
 }

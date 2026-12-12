@@ -1315,9 +1315,9 @@ const UiStrPair kUiStrings[UIS_COUNT] = {
     { "Draw - threefold repetition", "تعادل - تكرار ثلاثي" },
     { "Could not write game.pgn", "تعذّرت كتابة game.pgn" },
     { "Saved to game.pgn", "حُفظت في game.pgn" },
-    { "PGN load failed - the file is malformed (unbalanced brackets) - your game was kept", "فشل تحميل PGN - الملف تالف (أقواس غير متوازنة) - احتُفظ بلعبتك" },
+    { "PGN load failed - the file is malformed - your game was kept", "فشل تحميل PGN - الملف تالف - احتُفظ بلعبتك" },
     { "PGN load failed - no moves found - your game was kept", "فشل تحميل PGN - لم يتم العثور على نقلات - احتُفظ بلعبتك" },
-    { "game.pgn not found next to the game", "لم يتم العثور على game.pgn بجانب اللعبة" },
+    { "game.pgn not found", "لم يتم العثور على game.pgn" },
     { "Reviewing move %d of %d - U for live", "مراجعة النقلة %d من %d - U للعودة إلى اللعب" },
     { "White - press X again to resign", "الأبيض - اضغط X مرة أخرى للاستسلام" },
     { "Black - press X again to resign", "الأسود - اضغط X مرة أخرى للاستسلام" },
@@ -1344,7 +1344,7 @@ const UiStrPair kUiStrings[UIS_COUNT] = {
     { "Hint: %s", "تلميح: %s" },
     // Pawn status posts (§2.12 + G2/G3 addendum, POST-01..42)
     { "auto-play choice could not be saved", "تعذّر حفظ اختيار التشغيل التلقائي" },
-    { "game.pgn not found next to the game", "لم يتم العثور على game.pgn بجانب اللعبة" },
+    { "game.pgn not found", "لم يتم العثور على game.pgn" },
     { "he has a question for you first - it appears on this page", "لديه سؤال لك أولًا - يظهر في هذه الصفحة" },
     { "he has a question for you first - it is on the Settings page", "لديه سؤال لك أولًا - إنه في صفحة الإعدادات" },
     { "he is waiting with a question at the Main menu", "ينتظرك بسؤال في القائمة الرئيسية" },
@@ -1484,6 +1484,14 @@ const UiStrPair kUiStrings[UIS_COUNT] = {
     { "Game finished - pause to leave", "انتهت المباراة - أوقف مؤقتًا للمغادرة" },
     { "Arrows: review   -   P: save PGN   -   Esc: pause to leave", "الأسهم: المراجعة   -   P: حفظ PGN   -   Esc: إيقاف مؤقت للمغادرة" },
     { "The host rejected the reconnect", "رفض المضيف إعادة الاتصال" },
+    // Batch 2B PGN refusals + generic load-failure post (appended last)
+    { "PGN load failed - the set-up position (FEN) is invalid - your game was kept", "فشل تحميل PGN - وضع البداية (FEN) غير صالح - احتُفظ بلعبتك" },
+    { "PGN load failed - the result contradicts the game - your game was kept", "فشل تحميل PGN - النتيجة تتعارض مع اللعبة - احتُفظ بلعبتك" },
+    { "PGN load failed - the file holds more than one game - your game was kept", "فشل تحميل PGN - يحتوي الملف على أكثر من لعبة - احتُفظ بلعبتك" },
+    { "PGN load failed - this chess variant is not supported - your game was kept", "فشل تحميل PGN - هذا النوع من الشطرنج غير مدعوم - احتُفظ بلعبتك" },
+    { "PGN load failed - the file is too large - your game was kept", "فشل تحميل PGN - الملف كبير جدًا - احتُفظ بلعبتك" },
+    { "PGN load failed - the file could not be read - your game was kept", "فشل تحميل PGN - تعذّرت قراءة الملف - احتُفظ بلعبتك" },
+    { "PGN load failed - your game was kept", "فشل تحميل PGN - احتُفظ بلعبتك" },
 };
 } // namespace
 
@@ -1617,6 +1625,17 @@ string GameStatusDisplayIn(const GameStatus& st, const GameEndState& end, int la
         case GS_PGN_NO_MOVES: return UiStringIn(UIS_ST_13, lang);
         case GS_PGN_FAILED_AT: return PgnFailedAtDisplay(st, lang);
         case GS_PGN_NOT_FOUND: return UiStringIn(UIS_ST_14, lang);
+        case GS_PGN_REFUSED: // Batch 2B: the typed reason selects the named refusal
+            switch (p.pgnReason) {
+                case PgnRefusalReason::SetupInvalid: return UiStringIn(UIS_PGN_REFUSED_SETUP, lang);
+                case PgnRefusalReason::ConflictingResult: return UiStringIn(UIS_PGN_REFUSED_CONFLICT, lang);
+                case PgnRefusalReason::MultipleGames: return UiStringIn(UIS_PGN_REFUSED_MULTIPLE, lang);
+                case PgnRefusalReason::Variant: return UiStringIn(UIS_PGN_REFUSED_VARIANT, lang);
+                case PgnRefusalReason::TooLarge: return UiStringIn(UIS_PGN_REFUSED_TOO_LARGE, lang);
+                case PgnRefusalReason::ReadFailed: return UiStringIn(UIS_PGN_REFUSED_READ, lang);
+                case PgnRefusalReason::NoReason: break;
+            }
+            return UiStringIn(UIS_POST_PGN_LOAD_FAILED, lang);
         case GS_PGN_LOADED: return PgnLoadedDisplay(st, end, lang);
         case GS_REVIEWING: {
             char b[256];
@@ -1705,6 +1724,7 @@ string PawnPostDisplayIn(PawnPostId id, const PawnPostPayload& p, int lang) {
             }
             return "";
         case POST_PGN_NOT_FOUND: return UiStringIn(UIS_POST_02, lang);
+        case POST_PGN_LOAD_FAILED: return UiStringIn(UIS_POST_PGN_LOAD_FAILED, lang);
         case POST_QUESTION_THIS_PAGE: return UiStringIn(UIS_POST_03, lang);
         case POST_QUESTION_ON_SETTINGS: return UiStringIn(UIS_POST_04, lang);
         case POST_QUESTION_AT_MAIN: return UiStringIn(UIS_POST_05, lang);

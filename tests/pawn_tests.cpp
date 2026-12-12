@@ -5085,13 +5085,23 @@ int main(int argc, char** argv) {
         Stage3Fixture();
         aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
         gameResult = "1-0"; gameOver = true; PawnNoteGameFinished(); gameOver = false; // the slot holds end_win
-        Check(ParsePGN("1. f3 e5 2. g4 Qh4# 0-1"), "recorder: setup - the mating PGN imports");
+        Check(ParsePGN("1. f3 e5 2. g4 Qh4# 0-1") == PgnLoadResult::Loaded, "recorder: setup - the mating PGN imports");
         Check(!g_RecArmed && g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_win") == 0,
               "recorder: a successful import disarms (a loaded game is never eligible), records nothing itself, and leaves the slot untouched");
         aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
         PawnNoteQueenCapture(PAWN_SRC_SYSTEM, QUEEN); // a fact the failed import must restore
-        Check(!ParsePGN("1. e4 e5 2. Ke3"), "recorder: setup - an illegal move fails the import");
+        Check(ParsePGN("1. e4 e5 2. Ke3") != PgnLoadResult::Loaded, "recorder: setup - an illegal move fails the import");
         Check(g_RecArmed && g_RecQueenLost, "recorder: a failed import restores the recorder whole - armed state and queen fact alike");
+        // Batch 2B: a pre-parse refusal (variant/FEN) never opens
+        // the recorder transaction; a successful FEN import disarms
+        Check(ParsePGN("[Variant \"Atomic\"]\n\n1. e4") == PgnLoadResult::Variant &&
+              g_RecArmed && g_RecQueenLost,
+              "2B recorder: pre-parse refusal leaves the recorder untouched");
+        Check(ParsePGN("[SetUp \"1\"]\n[FEN \"4k3/8/8/8/8/8/8/4K2R w - - 0 1\"]\n\n") == PgnLoadResult::Loaded &&
+              !g_RecArmed,
+              "2B recorder: successful FEN import disarms like any loaded game");
+        aiEnabled = true; aiPlaysWhite = false; PawnNoteFreshGame();
+        PawnNoteQueenCapture(PAWN_SRC_SYSTEM, QUEEN);
         gameResult = "1-0"; gameOver = true; PawnNoteGameFinished();
         Check(g_ResultSlotPending && strcmp(g_ResultSlotLine, "end_queen_lost") == 0, "recorder: the restored recorder goes on to record the restored game");
         gameOver = false; aiEnabled = false;

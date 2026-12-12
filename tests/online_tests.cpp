@@ -2105,7 +2105,15 @@ int main(int, char**) {
         CheckTrue("1b: Undo refused while session owns game",
                   moveLog.size() == 1);
         CheckTrue("1b: ParsePGN refused whole",
-                  !ParsePGN("1. d4 d5") && moveLog.size() == 1);
+                  ParsePGN("1. d4 d5") == PgnLoadResult::OnlineLocked && moveLog.size() == 1);
+        // Batch 2B: the session guard precedes ALL new parsing -
+        // a FEN/variant file hears OnlineLocked, never a refusal
+        // reason computed from its contents
+        CheckTrue("2B: FEN/variant PGN refused OnlineLocked before parsing",
+                  ParsePGN("[Variant \"Atomic\"]\n[SetUp \"1\"]\n"
+                           "[FEN \"4k3/8/8/8/8/8/8/4K2R w - - 0 1\"]\n\n") ==
+                      PgnLoadResult::OnlineLocked &&
+                  moveLog.size() == 1 && !gameSetup.fromFen);
         for (const Move& m : LegalMoves(state, state.wt))
             if (m.from == 12 && m.to == 28) { DoMove(m, true); break; }
         CheckTrue("1b: direct DoMove refused (AI path)",
@@ -2120,7 +2128,7 @@ int main(int, char**) {
         // Fix round: LoadPGN entry guard refuses before file read.
         SetGameStatus(GS_NONE);
         CheckTrue("1b-fix: LoadPGN refused at entry, locked status",
-                  !LoadPGN() && moveLog.size() == 1 &&
+                  LoadPGN() == PgnLoadResult::OnlineLocked && moveLog.size() == 1 &&
                   gameStatus.code == GS_ONLINE_LOCKED);
         // The internal allowance is implementation-private now;
         // authoritative setup/commit paths are exercised by the
@@ -2913,7 +2921,7 @@ int main(int, char**) {
             m.isEP = false; m.isCastleK = m.isCastleQ = false;
             DoMove(m, true, PAWN_SRC_PLAYER);
             Undo(); Restart();
-            bool pgn = ParsePGN("1. d4 d5");
+            bool pgn = ParsePGN("1. d4 d5") == PgnLoadResult::Loaded;
             EnterReview();
             return OnlineSessionActive() && !OnlineActive() &&
                    gOnline.remoteRetired &&
@@ -2945,7 +2953,7 @@ int main(int, char**) {
                       gOnline.status == OnlineStatus::GameFinished &&
                       !drawOfferPending && gOnline.proposalPending);
             Restart(); Undo();
-            bool pgnBlocked = !ParsePGN("1. d4 d5");
+            bool pgnBlocked = ParsePGN("1. d4 d5") == PgnLoadResult::OnlineLocked;
             EnterReview();
             CheckTrue("1d-term: firewall holds in Finished",
                       moveLog.size() == 1 && OnlineActive() &&

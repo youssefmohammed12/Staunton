@@ -232,27 +232,27 @@ int main(int, char**) {
     {
         Restart();
         aiEnabled = false;
-        Check(ParsePGN("1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1-0"), "PGN with spaced move numbers loads");
+        Check(ParsePGN("1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1-0") == PgnLoadResult::Loaded, "PGN with spaced move numbers loads");
         Check(moveLog.size() == 6 && state.b[SQ(1, 5)] == BISHOP && gameOver,
               "spaced PGN reaches the expected position and honours the result token");
         Restart();
-        Check(ParsePGN("1.e4 e5 2.Nf3 Nc6 3.Bb5 a6"), "PGN with compact move numbers loads (v1.61)");
+        Check(ParsePGN("1.e4 e5 2.Nf3 Nc6 3.Bb5 a6") == PgnLoadResult::Loaded, "PGN with compact move numbers loads (v1.61)");
         Check(moveLog.size() == 6 && state.b[SQ(1, 5)] == BISHOP && !gameOver,
               "compact PGN reaches the same position as the spaced form");
         Restart();
-        Check(ParsePGN("1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.O-O Nf6 5.d3 O-O"), "compact PGN with castling loads");
+        Check(ParsePGN("1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.O-O Nf6 5.d3 O-O") == PgnLoadResult::Loaded, "compact PGN with castling loads");
         Check(state.b[SQ(6, 1)] == KING && state.b[SQ(6, 8)] == -KING, "both kings castled in the compact game");
         Restart();
-        Check(ParsePGN("1.e4 d6 2.e5 f5 3.exf6"), "compact PGN with en passant loads");
+        Check(ParsePGN("1.e4 d6 2.e5 f5 3.exf6") == PgnLoadResult::Loaded, "compact PGN with en passant loads");
         Check(state.b[SQ(5, 6)] == PAWN, "the en passant pawn lands on f6");
         Restart();
-        Check(ParsePGN("1.h4 a5 2.h5 a4 3.h6 a3 4.hxg7 axb2 5.gxh8=Q bxa1=Q"),
+        Check(ParsePGN("1.h4 a5 2.h5 a4 3.h6 a3 4.hxg7 axb2 5.gxh8=Q bxa1=Q") == PgnLoadResult::Loaded,
               "compact PGN with promotions and a 5... token loads");
         Check(state.b[SQ(7, 8)] == QUEEN && state.b[SQ(0, 1)] == -QUEEN, "both promotions landed");
         // malformed input must roll back and keep the live game
         Restart();
-        Check(ParsePGN("1. e4"), "setup game for the rollback test loads");
-        Check(!ParsePGN("1. d4 d5 2. Blah"), "a PGN with an illegal token is rejected");
+        Check(ParsePGN("1. e4") == PgnLoadResult::Loaded, "setup game for the rollback test loads");
+        Check(ParsePGN("1. d4 d5 2. Blah") != PgnLoadResult::Loaded, "a PGN with an illegal token is rejected");
         Check(moveLog.size() == 1 && state.b[SQ(4, 4)] == PAWN, "the live game survives a rejected PGN");
     }
     // ---------- undo behaviour (v1.61 regression) ----------
@@ -631,7 +631,7 @@ int main(int, char**) {
     // Round 3 regressions: A2 (save from review) and A6 (empty/tag-only PGN + quoted ']' in tag)
     {
         Restart();
-        Check(ParsePGN("1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7#"), "setup decisive game for review-save test");
+        Check(ParsePGN("1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7#") == PgnLoadResult::Loaded, "setup decisive game for review-save test");
         Check(gameOver && GameResult() == "1-0", "checkmate sets GameResult to 1-0");
         EnterReview();
         ShowPly(0);
@@ -639,17 +639,17 @@ int main(int, char**) {
         Check(pgnOut.find("[Result \"1-0\"]") != string::npos, "A2: BuildPGN preserves 1-0 while reviewing");
         ExitReview();
 
-        Check(!ParsePGN("[Event \"Empty Game\"]\n\n"), "A6: tag-only PGN with zero moves is rejected");
+        Check(ParsePGN("[Event \"Empty Game\"]\n\n") != PgnLoadResult::Loaded, "A6: tag-only PGN with zero moves is rejected");
         Check(moveLog.size() == 7 && gameOver && GameResult() == "1-0", "A6: rejected tag-only PGN preserves the live game");
 
-        Check(ParsePGN("[Event \"Open [Group A]\"]\n\n1. d4 d5 *"), "A6: PGN with ']' inside quoted tag value loads");
+        Check(ParsePGN("[Event \"Open [Group A]\"]\n\n1. d4 d5 *") == PgnLoadResult::Loaded, "A6: PGN with ']' inside quoted tag value loads");
         Check(moveLog.size() == 2, "A6: quoted-bracket tag PGN applied both moves");
     }
     // Round 4 regressions: A1 (ExitReview preserves non-board endings), A2 (Undo AI-as-White + started), A3 (Resign guards), B1 (GameSnapshot preserves gameResult)
     {
         // A1: ExitReview preserves resigned ending & result
         Restart();
-        Check(ParsePGN("1. e4 e5"), "R4 A1: setup game for resign-review test");
+        Check(ParsePGN("1. e4 e5") == PgnLoadResult::Loaded, "R4 A1: setup game for resign-review test");
         Resign(); Resign();
         Check(gameOver && GameResult() == "0-1", "R4 A1: White resignation sets gameOver and 0-1");
         EnterReview(); ShowPly(0); ExitReview();
@@ -697,11 +697,470 @@ int main(int, char**) {
     // Round 5 regression: B1 (Undo resets lastDrawDeclinePly)
     {
         Restart();
-        Check(ParsePGN("1. e4 e5"), "R5 B1: setup short game for draw-decline undo test");
+        Check(ParsePGN("1. e4 e5") == PgnLoadResult::Loaded, "R5 B1: setup short game for draw-decline undo test");
         lastDrawDeclinePly = (int)moveLog.size();
         Check(lastDrawDeclinePly != -1, "R5 B1: lastDrawDeclinePly armed at current ply");
         Undo();
         Check(lastDrawDeclinePly == -1, "R5 B1: Undo resets lastDrawDeclinePly");
+    }
+    // ---------- Batch 2B: PGN import honesty ----------
+    {
+        auto fenPgn = [](const char* fen, const char* moves) {
+            return string("[SetUp \"1\"]\n[FEN \"") + fen + "\"]\n\n" + moves;
+        };
+        auto boardEq = [](const GameState& a, const GameState& b) {
+            for (int i = 0; i < 64; i++) if (a.b[i] != b.b[i]) return false;
+            return a.wt == b.wt && a.castling == b.castling && a.ep == b.ep && a.half == b.half;
+        };
+        aiEnabled = false; tcIndex = 0;
+        // D1: Black-to-move FEN, numbering, round-trip, ply 0
+        Restart();
+        Check(ParsePGN(fenPgn("4k3/8/8/8/8/8/8/4K2R b - - 0 23", "23... Kd7 24. Rh7+ Ke6")) == PgnLoadResult::Loaded,
+              "2B D1: black-to-move FEN with 23... movetext loads");
+        Check(gameSetup.fromFen && gameSetup.fullmove == 23 && !gameSetup.initial.wt && moveLog.size() == 3,
+              "2B D1: setup record carries origin side/fullmove");
+        {
+            string out = BuildPGN();
+            Check(out.find("[SetUp \"1\"]") != string::npos &&
+                  out.find("[FEN \"4k3/8/8/8/8/8/8/4K2R b - - 0 23\"]") != string::npos &&
+                  out.find("23... Kd7 24. Rh7+ Ke6") != string::npos,
+                  "2B D1: export re-emits SetUp/FEN and 23... numbering");
+            GameState before = state;
+            Check(ParsePGN(out) == PgnLoadResult::Loaded && boardEq(state, before) && moveLog.size() == 3,
+                  "2B D1: save->load round-trip reproduces the FEN game");
+        }
+        EnterReview(); ShowPly(0);
+        Check(boardEq(state, gameSetup.initial), "2B D6: setup position is ply 0 in review");
+        ExitReview();
+        while (!moveLog.empty()) Undo();
+        Check(boardEq(state, gameSetup.initial) && !started, "2B D6: undo floor is the setup position");
+        Undo();
+        Check(boardEq(state, gameSetup.initial), "2B D6: undo at ply 0 is a no-op");
+        Restart();
+        Check(!gameSetup.fromFen && BuildPGN().find("[SetUp") == string::npos,
+              "2B D1: Restart clears the setup record, export clean");
+        // D1/D2: castling + ep from FEN, fifty from halfmove 99
+        Check(ParsePGN(fenPgn("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "1. O-O O-O-O")) == PgnLoadResult::Loaded &&
+              state.b[SQ(6, 1)] == KING && state.b[SQ(2, 8)] == -KING,
+              "2B D1: FEN castling rights castle both sides");
+        Check(ParsePGN(fenPgn("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "1. exd6")) == PgnLoadResult::Loaded &&
+              state.b[SQ(3, 6)] == PAWN && state.b[SQ(3, 5)] == 0,
+              "2B D1: FEN en-passant capture as first move");
+        Check(ParsePGN(fenPgn("4k3/8/8/8/8/8/8/4K2R w - - 99 40", "40. Rh2")) == PgnLoadResult::Loaded &&
+              gameOver && gameEnd.kind == GameEndKind::FiftyMove,
+              "2B D2: halfmove 99 + quiet move ends fifty-move");
+        // finished set-ups load finished with the board reason
+        Check(ParsePGN(string("[Result \"*\"]\n") +
+                       fenPgn("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3", "*")) == PgnLoadResult::Loaded &&
+              gameOver && gameEnd.kind == GameEndKind::Checkmate,
+              "2B D1: checkmate FEN loads finished, Result * agrees");
+        Check(ParsePGN(fenPgn("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", "*")) == PgnLoadResult::Loaded &&
+              gameOver && gameEnd.kind == GameEndKind::Stalemate,
+              "2B D1: stalemate FEN loads finished");
+        Check(ParsePGN(fenPgn("4k3/8/8/8/8/8/8/4K3 w - - 0 1", "*")) == PgnLoadResult::Loaded &&
+              gameOver && gameEnd.kind == GameEndKind::InsufficientMaterial,
+              "2B D1: insufficient-material FEN loads finished");
+        // zero-move FEN: puzzle playable / decisive finished
+        Check(ParsePGN(fenPgn("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "")) == PgnLoadResult::Loaded &&
+              !gameOver && !started && moveLog.empty(),
+              "2B D3: zero-move FEN puzzle loads playable, clocks unstarted");
+        Check(ParsePGN(string("[Result \"1-0\"]\n") +
+                       fenPgn("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "1-0")) == PgnLoadResult::Loaded &&
+              gameOver && gameEnd.kind == GameEndKind::ImportedResult,
+              "2B D3: zero-move FEN + decisive result loads finished ImportedResult");
+        // standard-FEN normalisation vs standard placement at move 23
+        Check(ParsePGN(fenPgn("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "1. e4")) == PgnLoadResult::Loaded &&
+              !gameSetup.fromFen && BuildPGN().find("[SetUp") == string::npos,
+              "2B D2: standard-start FEN normalises, export has no SetUp/FEN");
+        Check(ParsePGN(fenPgn("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 23", "23. e4")) == PgnLoadResult::Loaded &&
+              gameSetup.fromFen && BuildPGN().find("23. e4") != string::npos,
+              "2B D2: standard placement at fullmove 23 stays a setup game");
+        // fix round: zero-move source table - explicit standard
+        // FEN is a FEN import even though it normalises
+        Check(ParsePGN("[Event \"x\"]\n\n") == PgnLoadResult::NoMoves,
+              "2B fix: standard PGN, no moves, no FEN -> NoMoves");
+        Check(ParsePGN(fenPgn("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "")) == PgnLoadResult::Loaded &&
+              !gameOver && !gameSetup.fromFen && moveLog.empty() &&
+              BuildPGN().find("[SetUp") == string::npos,
+              "2B fix: standard-start FEN, no moves -> Loaded normalised standard game");
+        Check(ParsePGN(string("[Result \"1-0\"]\n") +
+                       fenPgn("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "1-0")) == PgnLoadResult::Loaded &&
+              gameOver && gameEnd.kind == GameEndKind::ImportedResult && !gameSetup.fromFen,
+              "2B fix: standard-start FEN + decisive result, no moves -> Loaded ImportedResult");
+        Check(ParsePGN(fenPgn("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "")) == PgnLoadResult::Loaded &&
+              gameSetup.fromFen && !gameOver,
+              "2B fix: non-standard FEN, no moves -> Loaded setup game");
+        // fix round: currentLegal invariant after zero-move FEN seed
+        {
+            vector<Move> expect = LegalMoves(state, state.wt);
+            bool same = expect.size() == currentLegal.size();
+            for (size_t k = 0; same && k < expect.size(); k++) {
+                bool found = false;
+                for (size_t j = 0; j < currentLegal.size(); j++)
+                    if (currentLegal[j].from == expect[k].from &&
+                        currentLegal[j].to == expect[k].to &&
+                        currentLegal[j].promo == expect[k].promo) found = true;
+                if (!found) same = false;
+            }
+            Check(same && !currentLegal.empty(),
+                  "2B fix: currentLegal matches imported zero-move FEN position");
+            Check(PlaySq(SQ(7, 1), SQ(7, 2)) && moveLog.size() == 1 &&
+                  currentLegal.size() == LegalMoves(state, state.wt).size(),
+                  "2B fix: first move from zero-move FEN plays, cache follows");
+        }
+        // castling permutation, ep without adjacent pawn, counters preserved
+        Check(ParsePGN(fenPgn("r3k2r/8/8/8/8/8/8/R3K2R w qK - 0 1", "")) == PgnLoadResult::Loaded &&
+              BuildPGN().find(" w Kq - 0 1") != string::npos,
+              "2B D2: castling permutation qK loads, exports canonical Kq");
+        Check(ParsePGN(fenPgn("4k3/8/8/3p4/8/8/8/4K3 w - d6 0 1", "")) == PgnLoadResult::Loaded &&
+              BuildPGN().find(" w - d6 0 1") != string::npos,
+              "2B D2: ep square with no adjacent enemy pawn loads and is preserved");
+        Check(ParsePGN(fenPgn("4k3/8/8/8/8/8/8/4K2R w - - 37 4321", "")) == PgnLoadResult::Loaded &&
+              BuildPGN().find(" w - - 37 4321") != string::npos,
+              "2B D2: accepted counters re-export exactly (37/4321)");
+        Check(ParsePGN(fenPgn("4k3/8/8/8/8/8/8/4K2R w - - 137 4321", "")) == PgnLoadResult::Loaded &&
+              gameOver && BuildPGN().find(" w - - 137 4321") != string::npos,
+              "2B D2: halfmove 137 preserved, EvaluateEnd ends it");
+        // invalid FEN battery: named refusal, live game kept
+        Restart();
+        Check(ParsePGN("1. e4 e5") == PgnLoadResult::Loaded, "2B: setup game for FEN refusal battery");
+        {
+            const char* badFen[] = {
+                "4k3/8/8/8/8/8/4K3 w - - 0 1",          // 7 ranks
+                "5k3/8/8/8/8/8/8/4K3 w - - 0 1",        // rank sums to 9
+                "8/8/8/8/8/8/8/4K3 w - - 0 1",          // missing black king
+                "4k3/8/8/8/8/8/8/3KK3 w - - 0 1",       // two white kings
+                "P3k3/8/8/8/8/8/8/4K3 w - - 0 1",       // pawn on rank 8
+                "8/8/8/8/8/8/4k3/4K3 w - - 0 1",        // adjacent kings
+                "4k3/8/8/8/8/8/4R3/4K3 w - - 0 1",      // side not to move in check
+                "4k3/8/8/8/8/8/8/4K3 w K - 0 1",        // castling right without rook
+                "4k3/8/8/4P3/8/8/8/4K3 w - d6 0 1",     // ep square, no pawn behind
+                "3pk3/3p4/8/3pP3/8/8/8/4K3 w - d6 0 1", // ep origin occupied
+                "4k3/8/8/8/8/8/8/4K3 w - - x 1",        // halfmove non-numeric
+                "4k3/8/8/8/8/8/8/4K3 w - - 0 0",        // fullmove 0
+                "4k3/8/8/8/8/8/8/4K3 w - - 0 999999999",// fullmove overflow digits
+                "4k3/8/8/8/8/8/8/4K3 w - - 1001 1",     // halfmove beyond limit
+                "4k3/8/8/8/8/8/8/4K3 w - - 0 100001",   // fullmove beyond limit
+                "r3k2r/8/8/8/8/8/8/R3K2R w KK - 0 1",    // duplicated castling letter
+                "4k3/8/8/8/8/8/8/4K3 w - e6 0 1",       // ep square without pawn
+                "4k3/8/8/8/8/8/8/4K3 x - - 0 1",        // bad side field
+                "4k3/8/8/8/8/8/8/4K3 w - - 0",          // five fields
+            };
+            bool allRefused = true;
+            for (size_t k = 0; k < sizeof(badFen) / sizeof(badFen[0]); k++)
+                if (ParsePGN(fenPgn(badFen[k], "")) != PgnLoadResult::SetupInvalid) allRefused = false;
+            Check(allRefused && moveLog.size() == 2 && state.b[SQ(4, 4)] == PAWN &&
+                  gameStatus.code == GS_PGN_REFUSED &&
+                  gameStatus.payload.pgnReason == PgnRefusalReason::SetupInvalid,
+                  "2B D2: invalid FEN battery refused setup-invalid, live game kept");
+        }
+        Check(ParsePGN(fenPgn("r3k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1", "")) == PgnLoadResult::Variant,
+              "2B D2/D4: Chess960 castling letters refused as variant");
+        Check(ParsePGN("[SetUp \"1\"]\n\n1. e4") == PgnLoadResult::SetupInvalid,
+              "2B D2: SetUp without FEN refused");
+        Check(ParsePGN("[FEN \"4k3/8/8/8/8/8/8/4K3 w - - 0 1\"]\n\n") == PgnLoadResult::SetupInvalid,
+              "2B D2: FEN without SetUp refused");
+        Check(ParsePGN("[SetUp \"0\"]\n[FEN \"4k3/8/8/8/8/8/8/4K3 w - - 0 1\"]\n\n") == PgnLoadResult::SetupInvalid,
+              "2B D2: SetUp 0 with FEN refused");
+        Check(ParsePGN("[SetUp \"1\"]\n[FEN \"4k3/8/8/8/8/8/8/4K2R w - - 0 1\"]\n"
+                       "[FEN \"4k3/8/8/8/8/8/8/4K3 w - - 0 1\"]\n\n") == PgnLoadResult::SetupInvalid,
+              "2B D2: conflicting duplicate FEN refused");
+        Check(ParsePGN("[Result \"1-0\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0") == PgnLoadResult::Loaded,
+              "2B D2: identical duplicate tags tolerated");
+        Check(moveLog.size() == 2, "2B D2: refusals never replaced the kept game");
+        // extra-queen / extra-rook tray capacity + flight slots (D1)
+        {
+            settings.anim = true;
+            Check(ParsePGN(fenPgn("q2qk2q/8/8/8/8/8/8/R3K2R w - - 0 1", "")) == PgnLoadResult::Loaded,
+                  "2B D1: three-black-queen FEN loads");
+            int missW[7], missB[7], totW = 0, totB = 0;
+            TrayMissingCounts(false, missW, missB, totW, totB);
+            Check(missB[QUEEN] == 0 && totB == 0, "2B D1: no phantom tray capture at setup");
+            {
+                vector<Move> mv = LegalMoves(state, state.wt);
+                bool done = false;
+                for (size_t k = 0; k < mv.size(); k++)
+                    if (mv[k].from == SQ(0, 1) && mv[k].to == SQ(0, 8)) { DoMove(mv[k], false); done = true; }
+                Check(done, "2B D1: capture first extra queen (Rxa8)");
+            }
+            float tz1 = capFlight.tz;
+            Check(capFlight.active && capFlight.code == -QUEEN, "2B D1: first extra queen flies");
+            Check(PlaySq(SQ(4, 8), SQ(3, 7)), "2B D1: black king steps aside");
+            // DoMove (non-instant) for the flight destination
+            {
+                vector<Move> mv = LegalMoves(state, state.wt);
+                bool done = false;
+                for (size_t k = 0; k < mv.size(); k++)
+                    if (mv[k].from == SQ(7, 1) && mv[k].to == SQ(7, 8)) { DoMove(mv[k], false); done = true; }
+                Check(done, "2B D1: capture second extra queen (Rxh8)");
+            }
+            TrayMissingCounts(false, missW, missB, totW, totB);
+            Check(missB[QUEEN] == 2 && totB == 2 && capFlight.tz != tz1,
+                  "2B D1: two captured extra queens, distinct tray slots, capacity uncapped");
+            Check(ParsePGN(fenPgn("r2rk2r/8/8/8/8/8/8/R3K2R w - - 0 1", "1. Rxa8 Kd7 2. Rxh8")) == PgnLoadResult::Loaded,
+                  "2B D1: extra-rook FEN game loads");
+            TrayMissingCounts(false, missW, missB, totW, totB);
+            Check(missB[ROOK] == 2 && totB == 2, "2B D1: two captured extra rooks held in tray");
+            capFlight.active = false; anim.active = false;
+        }
+        // D3 result reconciliation
+        Restart();
+        Check(ParsePGN("[Result \"1-0\"]\n\n1. e4 e5") == PgnLoadResult::Loaded &&
+              gameOver && gameEnd.kind == GameEndKind::ImportedResult &&
+              gameEnd.imported == PgnLoadedEndingKind::WhiteWins,
+              "2B D3: tag-only result ends the game ImportedResult");
+        Check(ParsePGN("1. e4 e5 0-1") == PgnLoadResult::Loaded && gameOver &&
+              gameEnd.imported == PgnLoadedEndingKind::BlackWins,
+              "2B D3: token-only result ends the game");
+        Check(ParsePGN("[Result \"1/2-1/2\"]\n\n1. e4 e5 1/2-1/2") == PgnLoadResult::Loaded && gameOver,
+              "2B D3: tag and marker agreeing (draw) loads finished");
+        Check(ParsePGN("[Result \"*\"]\n\n1. e4 e5 *") == PgnLoadResult::Loaded && !gameOver,
+              "2B D3: both channels * loads playable");
+        {
+            const char* conflicts[] = {
+                "[Result \"1-0\"]\n\n1. e4 e5 0-1",
+                "[Result \"1-0\"]\n\n1. e4 e5 1/2-1/2",
+                "[Result \"*\"]\n\n1. e4 e5 1-0",
+                "[Result \"1-0\"]\n\n1. e4 e5 *",
+                "[Result \"1-0\"]\n\n1. f3 e5 2. g4 Qh4#",        // tag vs mate
+                "1. f3 e5 2. g4 Qh4# 1-0",                        // marker vs mate
+                "[Result \"1/2-1/2\"]\n\n1. f3 e5 2. g4 Qh4# 1/2-1/2", // draw on mate board
+            };
+            bool allRefused = true;
+            for (size_t k = 0; k < sizeof(conflicts) / sizeof(conflicts[0]); k++)
+                if (ParsePGN(conflicts[k]) != PgnLoadResult::ConflictingResult) allRefused = false;
+            Check(allRefused && !gameOver && moveLog.size() == 2,
+                  "2B D3: every tag/marker/board conflict refuses, game kept");
+        }
+        Check(ParsePGN(string("[Result \"1-0\"]\n") +
+                       fenPgn("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", "1-0")) == PgnLoadResult::ConflictingResult,
+              "2B D3: decisive result on stalemate board refuses");
+        Check(ParsePGN("[Result \"0-1\"]\n\n1. f3 e5 2. g4 Qh4# 0-1") == PgnLoadResult::Loaded &&
+              gameOver && gameEnd.kind == GameEndKind::Checkmate,
+              "2B D3: result agreeing with mate loads with the board reason");
+        Check(ParsePGN("[Result \"*\"]\n\n1. f3 e5 2. g4 Qh4#") == PgnLoadResult::Loaded &&
+              gameOver && gameEnd.kind == GameEndKind::Checkmate,
+              "2B D3: single-channel * tag never overrides a mate board");
+        Check(ParsePGN("1. e4 e5 *") == PgnLoadResult::Loaded && !gameOver,
+              "2B D3: single-channel * marker leaves unfinished board playable");
+        Check(ParsePGN("1. f3 e5 2. g4 Qh4#") == PgnLoadResult::Loaded && gameOver,
+              "2B D3: neither channel, board decides (mate)");
+        Check(ParsePGN("1. e4 e5") == PgnLoadResult::Loaded && !gameOver,
+              "2B D3: neither channel, board decides (unfinished)");
+        Check(ParsePGN("[Result \"2-0\"]\n\n1. e4") == PgnLoadResult::Malformed &&
+              ParsePGN("[Result \"\"]\n\n1. e4") == PgnLoadResult::Malformed,
+              "2B D3: invalid Result values refused malformed");
+        Check(ParsePGN("[Result \"1-0\"]\n\n") == PgnLoadResult::NoMoves &&
+              ParsePGN("[Result \"*\"]\n\n") == PgnLoadResult::NoMoves,
+              "2B D3: zero-move standard PGN refused even with decisive tag (A6)");
+        // D4 structure / variant / escape
+        Check(ParsePGN("1. e4 e5 1-0\n[Event \"Second\"]\n\n1. d4") == PgnLoadResult::MultipleGames,
+              "2B D4: second game after marker refused");
+        Check(ParsePGN("1. e4 e5\n[Event \"Second\"]\n\n1. d4") == PgnLoadResult::MultipleGames,
+              "2B D4: tag section after movetext refused");
+        Check(ParsePGN("1. e4 e5 1-0 {done} $1 ; tail\n") == PgnLoadResult::Loaded,
+              "2B D4: trailing comments and NAGs tolerated");
+        Check(ParsePGN("1. e4 e5 1-0 0-1") == PgnLoadResult::MultipleGames &&
+              ParsePGN("1. e4 e5 1-0 Nf3") == PgnLoadResult::MultipleGames,
+              "2B D4: second marker / move after termination refused");
+        Check(ParsePGN("[Variant \"Chess960\"]\n\n1. e4") == PgnLoadResult::Variant &&
+              ParsePGN("[Variant \"Atomic\"]\n\n1. e4") == PgnLoadResult::Variant &&
+              ParsePGN("[Variant \"standard\"]\n\n1. e4") == PgnLoadResult::Loaded,
+              "2B D4: variant refused by name, Standard (any case) loads");
+        Check(ParsePGN("%escape line\n1. e4 e5") == PgnLoadResult::Loaded,
+              "2B D4: % in first column is an escape line");
+        Check(ParsePGN(" %escape\n1. e4") != PgnLoadResult::Loaded &&
+              ParsePGN("1. e4 %x e5") == PgnLoadResult::FailedSan,
+              "2B D4: indented/mid-line % is a failed token, never skipped");
+        Check(ParsePGN("1. e4 {[%clk 0:09:59]} e5") == PgnLoadResult::Loaded,
+              "2B D4: [%clk] comment command ignored");
+        Check(ParsePGN("1. e4 (1. d4 d5) e5 ; sideline\n2. Nf3") == PgnLoadResult::Loaded && moveLog.size() == 3,
+              "2B D4: variations/comments stripped, mainline imported");
+        // D5 move numbers
+        Check(ParsePGN("7. e4 e5") == PgnLoadResult::Malformed,
+              "2B D5: wrong move number refused");
+        Check(ParsePGN(fenPgn("4k3/8/8/8/8/8/8/4K2R b - - 0 23", "23. Kd7")) == PgnLoadResult::Malformed,
+              "2B D5: white dots for a black-first FEN refused");
+        Check(ParsePGN(fenPgn("4k3/8/8/8/8/8/8/4K2R b - - 0 23", "23... Kd7 24... Rh7")) == PgnLoadResult::Malformed,
+              "2B D5: black dots on the following white move refused");
+        Check(ParsePGN("e4 e5 Nf3") == PgnLoadResult::Loaded,
+              "2B D5: missing move numbers load");
+        Check(ParsePGN("1 e4") == PgnLoadResult::Malformed &&
+              ParsePGN("999999999999. e4") == PgnLoadResult::Malformed,
+              "2B D5: bare number and overflow number refused");
+        // D7 TimeControl
+        {
+            const char* supported[5] = {"600+0", "300+0", "180+2", "300+3", "900+10"};
+            bool ok = true;
+            for (int k = 0; k < 5; k++) {
+                tcIndex = 2;
+                string pgn = string("[TimeControl \"") + supported[k] + "\"]\n\n1. e4 e5";
+                if (ParsePGN(pgn) != PgnLoadResult::Loaded || activeTc != k ||
+                    tcIndex != 2 || !clocksOn) ok = false;
+            }
+            Check(ok, "2B D7: each supported TimeControl sets activeTc only, tcIndex untouched");
+            const char* noClock[] = {"-", "?", "40/7200", "600", "10+0", "600+00", " 600+0", "*"};
+            ok = true;
+            for (size_t k = 0; k < sizeof(noClock) / sizeof(noClock[0]); k++) {
+                tcIndex = 0;
+                string pgn = string("[TimeControl \"") + noClock[k] + "\"]\n\n1. e4 e5";
+                if (ParsePGN(pgn) != PgnLoadResult::Loaded || activeTc != 5 ||
+                    clocksOn || tcIndex != 0) ok = false;
+            }
+            Check(ok, "2B D7: -/?/unsupported/display-form TimeControl loads no-clock");
+            tcIndex = 0;
+            Check(ParsePGN("1. e4 e5") == PgnLoadResult::Loaded && activeTc == 5 && !clocksOn && tcIndex == 0,
+                  "2B D7: missing TimeControl loads no-clock, never the preset");
+            Check(ParsePGN("[TimeControl \"600+0\"]\n\n1. e4 e5") == PgnLoadResult::Loaded &&
+                  BuildPGN().find("[TimeControl \"600+0\"]") != string::npos,
+                  "2B D7: export emits seconds-form TimeControl and round-trips");
+            tcIndex = 0;
+        }
+        // D8 bounds (direct text)
+        Check(ParsePGN(string(4u * 1024u * 1024u + 1, ' ')) == PgnLoadResult::TooLarge,
+              "2B D8: text over 4 MiB refused too-large");
+        {
+            string many;
+            for (int k = 0; k < 20001; k++) many += "e4 ";
+            Check(ParsePGN(many) == PgnLoadResult::TooLarge,
+                  "2B D8: ply cap refuses before replay");
+        }
+        {
+            string numbers;
+            for (int k = 0; k < 60001; k++) numbers += "1. ";
+            Check(ParsePGN(numbers) == PgnLoadResult::TooLarge,
+                  "2B fix: >60000 move-number tokens refuse TooLarge in pre-parse");
+            string nags;
+            for (int k = 0; k < 60001; k++) nags += "$1 ";
+            Check(ParsePGN(nags) == PgnLoadResult::TooLarge,
+                  "2B fix: >60000 NAG tokens refuse TooLarge in pre-parse");
+        }
+        Check(ParsePGN(string("1. e4 ") + string(65, 'x')) == PgnLoadResult::Malformed,
+              "2B D8: single-token length cap refuses");
+        {
+            string nul = "1. e4";
+            nul += '\0';
+            nul += " e5";
+            Check(ParsePGN(nul) == PgnLoadResult::Malformed, "2B D8: NUL byte refuses as binary");
+        }
+        Check(ParsePGN(string("\xEF\xBB\xBF") + "1. e4 e5\r\n2. Nf3\r\n") == PgnLoadResult::Loaded,
+              "2B D8: BOM + CRLF loads");
+        // D6 transient contract: hint / review / promo / animation / AI
+        Restart(); aiEnabled = false;
+        Check(ParsePGN("1. e4 e5") == PgnLoadResult::Loaded, "2B D6: setup game for transient contract");
+        hintFrom = SQ(6, 1); hintTo = SQ(5, 3); hintSan = "Nf3"; hintUntilMs = 999999;
+        Check(ParsePGN("1. d4 Blah") == PgnLoadResult::FailedSan &&
+              hintFrom == SQ(6, 1) && hintTo == SQ(5, 3) && hintSan == "Nf3" && hintUntilMs == 999999,
+              "2B L4: failed import restores hint arrow/SAN/deadline whole");
+        Check(ParsePGN("[Variant \"Atomic\"]\n\n1. d4") == PgnLoadResult::Variant && hintUntilMs == 999999,
+              "2B L4: pre-parse refusal leaves the hint untouched");
+        EnterReview(); ReviewStep(-1); // review ply 0, the setup position
+        {
+            GameState backupBefore = liveBackup;
+            Check(ParsePGN("1. d4 Blah") == PgnLoadResult::FailedSan &&
+                  reviewing && reviewPly == 0 && boardEq(liveBackup, backupBefore),
+                  "2B D6: failed import during review restores review exactly");
+            Check(ParsePGN("1. d4 d5") == PgnLoadResult::Loaded && !reviewing && reviewPly == -1 &&
+                  moveLog.size() == 2,
+                  "2B D6: successful import during review replaces game, exits review");
+        }
+        promoPending = true; promoFrom = SQ(4, 7); promoTo = SQ(4, 8);
+        Check(ParsePGN("1. c4 Blah") == PgnLoadResult::FailedSan &&
+              promoPending && promoFrom == SQ(4, 7) && promoTo == SQ(4, 8),
+              "2B D6: failed import restores pending promotion exactly");
+        Check(ParsePGN("1. c4 c5") == PgnLoadResult::Loaded && !promoPending && promoFrom == -1,
+              "2B D6: successful import clears pending promotion");
+        anim.active = true; anim.t = 0.5f; anim.code = PAWN;
+        capFlight.active = true; capFlight.code = -QUEEN; capFlight.tz = 0.26f;
+        Check(ParsePGN("1. g3 Blah") == PgnLoadResult::FailedSan &&
+              anim.active && anim.t == 0.5f && capFlight.active && capFlight.tz == 0.26f,
+              "2B D6: failed import restores animation/flight exactly");
+        Check(ParsePGN("1. g3 g6") == PgnLoadResult::Loaded && !anim.active && !capFlight.active,
+              "2B D6: successful import clears transient animation state");
+        aiEnabled = true; aiPlaysWhite = false; aiPending = true; aiWait = 0.3f;
+        boardFromOnline = true;
+        Check(ParsePGN("1. h3 Blah") == PgnLoadResult::FailedSan &&
+              aiEnabled && aiPending && aiWait == 0.3f && boardFromOnline,
+              "2B D6: failed import preserves AI flags and boardFromOnline");
+        Check(ParsePGN("1. h3") == PgnLoadResult::Loaded &&
+              aiEnabled && aiPending && !boardFromOnline,
+              "2B D6: successful local import preserves AI, re-arms pending, clears boardFromOnline");
+        aiEnabled = false; aiPending = false;
+        // D8 file paths: bounded load + backup copy-and-publish
+        {
+            auto writeFile = [](const char* path, const string& bytes) {
+                FILE* f = fopen(path, "wb");
+                if (f) { fwrite(bytes.data(), 1, bytes.size(), f); fclose(f); }
+            };
+            auto readFile = [](const char* path) {
+                FILE* f = fopen(path, "rb");
+                if (!f) return string("\x01missing");
+                string out; char b[4096]; size_t n;
+                while ((n = fread(b, 1, sizeof(b), f)) > 0) out.append(b, n);
+                fclose(f);
+                return out;
+            };
+            remove("game.pgn"); remove("game.pgn.bak");
+            Check(LoadPGN() == PgnLoadResult::NotFound &&
+                  gameStatus.code == GS_PGN_NOT_FOUND,
+                  "2B D8: absent game.pgn is NotFound");
+            Restart();
+            SavePGN();
+            Check(gameStatus.code == GS_PGN_SAVED && readFile("game.pgn.bak") == "\x01missing" &&
+                  gPgnSaveOrderForTest == "N",
+                  "2B D8: first-ever save proceeds without backup");
+            writeFile("game.pgn", "OLD-GAME-BYTES\n");
+            SavePGN();
+            Check(readFile("game.pgn.bak") == "OLD-GAME-BYTES\n" &&
+                  readFile("game.pgn").find("[Event") != string::npos &&
+                  gPgnSaveOrderForTest == "BN",
+                  "2B D8: backup holds previous bytes, published before the new PGN");
+            // abort stages leave the old file byte-identical
+            bool* hooks[4] = {&gPgnTestFailExistingRead, &gPgnTestFailBackupTemp,
+                              &gPgnTestFailBackupPublish, &gPgnTestFailNewTemp};
+            bool abortsOk = true;
+            for (int k = 0; k < 4; k++) {
+                writeFile("game.pgn", "KEEP-ME\n");
+                *hooks[k] = true;
+                SavePGN();
+                *hooks[k] = false;
+                if (readFile("game.pgn") != "KEEP-ME\n" ||
+                    gameStatus.code != GS_PGN_WRITE_FAILED) abortsOk = false;
+            }
+            Check(abortsOk, "2B D8: unreadable/temp/publish aborts leave old game.pgn untouched");
+            writeFile("game.pgn", "KEEP-ME-2\n");
+            gPgnTestFailNewPublish = true;
+            SavePGN();
+            gPgnTestFailNewPublish = false;
+            Check(readFile("game.pgn") == "KEEP-ME-2\n" &&
+                  readFile("game.pgn.bak") == "KEEP-ME-2\n",
+                  "2B D8: failure after backup publish leaves old file, .bak holds its copy");
+            gFileReplaceFailDirSyncForTest = true;
+            SavePGN();
+            gFileReplaceFailDirSyncForTest = false;
+            Check(gameStatus.code == GS_PGN_SAVED,
+                  "2B D8: dir-sync-unconfirmed publishes are saved, never an abort");
+            // bounded load from disk
+            writeFile("game.pgn", "1. e4 e5\n");
+            gPgnTestLoadReadError = true;
+            Check(LoadPGN() == PgnLoadResult::ReadError &&
+                  gameStatus.payload.pgnReason == PgnRefusalReason::ReadFailed,
+                  "2B D8: mid-read error reports read-failed, not malformed");
+            gPgnTestLoadReadError = false;
+            writeFile("game.pgn", string(4u * 1024u * 1024u + 1, ' '));
+            Check(LoadPGN() == PgnLoadResult::TooLarge,
+                  "2B D8: cap+1 file refuses too-large before replay");
+            {
+                string atCap = "1. e4 {";
+                atCap += string(4u * 1024u * 1024u - atCap.size() - 1, ' ');
+                atCap += "}";
+                writeFile("game.pgn", atCap);
+                Check(LoadPGN() == PgnLoadResult::Loaded && moveLog.size() == 1,
+                      "2B D8: file exactly at the 4 MiB cap loads");
+            }
+            remove("game.pgn"); remove("game.pgn.bak");
+            Restart(); aiEnabled = false; tcIndex = 0;
+        }
     }
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures;

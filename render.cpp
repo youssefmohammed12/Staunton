@@ -1632,20 +1632,11 @@ void DrawBoard() {
 }
 
 void DrawCapturedTrays() {
-    const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
-    int curW[7] = {0}, curB[7] = {0};
-    for (int i = 0; i < 64; i++) {
-        int p = state.b[i];
-        if (p > 0) curW[p]++; else if (p < 0) curB[-p]++;
-    }
-    int missW[7], missB[7];
-    for (int t = 1; t < 7; t++) { missW[t] = initCount[t] - curW[t]; missB[t] = initCount[t] - curB[t]; }
-    if (capFlight.active) {
-        if (capFlight.code > 0) { if (missW[capFlight.code] > 0) missW[capFlight.code]--; }
-        else { int tc = -capFlight.code; if (missB[tc] > 0) missB[tc]--; }
-    }
-    int totalB = 0, totalW = 0;
-    for (int t = 1; t <= 5; t++) { totalB += missB[t]; totalW += missW[t]; }
+    // Batch 2B (D1): set-up-aware baselines/capacity from the one
+    // shared tray computation - extra queens/rooks are held, no
+    // phantom captures from a set-up position
+    int missW[7], missB[7], totalW = 0, totalB = 0;
+    TrayMissingCounts(true, missW, missB, totalW, totalB);
     int idx = 0;
     for (int t = QUEEN; t >= PAWN; t--) {
         for (int k = 0; k < missB[t]; k++) {
@@ -1836,24 +1827,11 @@ void DrawShadowCasters(const float m[16], bool includeTrays) {
         CastOneShadow(m, capFlight.code, px, pz, ps, py);
     }
     if (includeTrays) {   // captured trays - same layout as DrawCapturedTrays
-        const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
-        int curW[7] = {0}, curB[7] = {0};
-        for (int i = 0; i < 64; i++) {
-            int p = state.b[i];
-            if (p > 0) curW[p]++; else if (p < 0) curB[-p]++;
-        }
-        int missW[7], missB[7];
-        for (int t = 1; t < 7; t++) { missW[t] = initCount[t] - curW[t]; missB[t] = initCount[t] - curB[t]; }
-        //the flying piece leaves the tray for the whole
-        // flight - the same condition DrawCapturedTrays uses. The old
-        // test keyed on the move animation, which ends before the
-        // flight does, so the tray shadow appeared mid-flight.
-        if (capFlight.active) {
-            if (capFlight.code > 0) { if (missW[capFlight.code] > 0) missW[capFlight.code]--; }
-            else { int tc = -capFlight.code; if (missB[tc] > 0) missB[tc]--; }
-        }
-        int totalB = 0, totalW = 0;
-        for (int t = 1; t <= 5; t++) { totalB += missB[t]; totalW += missW[t]; }
+        // Batch 2B (D1): the shared set-up-aware tray computation;
+        // the flying piece leaves the tray (and its shadow) for
+        // the whole flight, as DrawCapturedTrays does
+        int missW[7], missB[7], totalW = 0, totalB = 0;
+        TrayMissingCounts(true, missW, missB, totalW, totalB);
         int idx = 0;
         for (int t = QUEEN; t >= PAWN; t--)
             for (int k = 0; k < missB[t]; k++) {

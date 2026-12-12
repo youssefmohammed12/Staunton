@@ -109,13 +109,27 @@ struct Settings {
     int culltight = 0;   // tight-cascade caster culling (a Graphics option): 0 = off (the default) - the tight map receives every caster; 1 = casters certainly outside the tight frustum are skipped in the tight passes only. Pixel-identical either way; it only avoids drawing what the tight map cannot see
 };
 struct GameState {
-    int b[64];
-    bool wt;
-    int castling;     // bits: 1 WK, 2 WQ, 4 BK, 8 BQ
-    int ep;
-    int half;
-    float wc, bc;
+    int b[64] = {0};
+    bool wt = true;
+    int castling = 15;     // bits: 1 WK, 2 WQ, 4 BK, 8 BQ
+    int ep = -1;
+    int half = 0;
+    float wc = 0.0f, bc = 0.0f;
 };
+// Batch 2B (D1): the local game's starting-position record. A
+// standard game carries the standard start with fromFen=false; a
+// FEN import carries the validated set-up position (clocks filled
+// from the imported time control) and its fullmove number. It is
+// ply 0's identity: BuildPGN numbering/tags, HUD rows and the
+// captured-tray baselines all derive from it. Restart() clears it
+// back to standard (online setup reaches Restart too, so no
+// set-up record ever leaks into a session game).
+struct GameSetup {
+    bool fromFen = false;
+    GameState initial;
+    int fullmove = 1;
+};
+extern GameSetup gameSetup;
 struct Move {
     int from, to;
     int promo;
@@ -224,12 +238,27 @@ enum GameStatusId {
     GS_MUSIC_OUTPUT_STUCK, GS_MUSIC_SWITCH_RESTORED, GS_MUSIC_SWITCH_STOPPED,
     GS_TC_SET, GS_TC_NEXT_GAME,
     GS_ONLINE_LOCKED, // Batch 1B: a local-only operation refused while a session owns the game
-    GS_ONLINE_RECONNECT_FIRST // Batch 1C: resign/draw refused while disconnected - reconnect first
+    GS_ONLINE_RECONNECT_FIRST, // Batch 1C: resign/draw refused while disconnected - reconnect first
+    GS_PGN_REFUSED // Batch 2B: a named PGN refusal; the reason rides the payload (PgnRefusalReason)
     // GS_PROMO_CHOICE / GS_HINT fit the census inventory (ST-39/40)
     // but never travel through this channel (spec F3): their
     // identities live at their own draw sites.
 };
 enum class PgnLoadedEndingKind { SideToMove, WhiteWins, BlackWins, Draw };
+// Batch 2B (D6/D9): the typed PGN load outcome every caller
+// branches on - never display text, never re-derived from the
+// status after the fact.
+enum class PgnLoadResult {
+    Loaded, OnlineLocked, NotFound, ReadError, TooLarge, Malformed,
+    NoMoves, FailedSan, SetupInvalid, ConflictingResult,
+    MultipleGames, Variant
+};
+// The GS_PGN_REFUSED payload reason (D9): one status identity,
+// typed reasons rendered EN/AR in ui_text.cpp.
+enum class PgnRefusalReason {
+    NoReason, SetupInvalid, ConflictingResult, MultipleGames, Variant,
+    TooLarge, ReadFailed
+};
 struct PgnLoadedPayload {
     int moveCount = 0;
     PgnLoadedEndingKind ending = PgnLoadedEndingKind::SideToMove;
@@ -244,6 +273,7 @@ struct GameStatusPayload {
     string san;                // GS_PGN_FAILED_AT: notation, never translated
     string filename;           // GS_PGN_WRITE_FAILED / _SAVED / _NOT_FOUND (today always "game.pgn")
     PgnLoadedPayload pgn;      // GS_PGN_LOADED
+    PgnRefusalReason pgnReason = PgnRefusalReason::NoReason; // GS_PGN_REFUSED
 };
 struct GameStatus {
     GameStatusId code = GS_SIDE_TO_MOVE;
@@ -308,7 +338,8 @@ enum PawnPostId {
     POST_TOUR_BEGIN_MAIN,   // payload: again
     POST_GUIDE_BEGIN_HERE,  // payload: page (0 Settings, 1 Graphics), again
     POST_COND_RESET_ARM,    // DERIVED (spec §6.3): identity without storage
-    POST_COND_TOUR_PAUSED   // DERIVED: payload cell 0..8 selects the matrix text
+    POST_COND_TOUR_PAUSED,  // DERIVED: payload cell 0..8 selects the matrix text
+    POST_PGN_LOAD_FAILED    // Batch 2B (L3): generic PGN load failure - not "not found" unless the file is absent
 };
 struct PawnPostPayload {
     PawnChoiceId choice = PCHOICE_AUTOPLAY;
@@ -329,7 +360,7 @@ extern bool promoPending;
 extern int promoFrom;
 extern int promoTo;
 extern bool aiEnabled;
-extern bool boardFromOnline; // Batch 1D: the displayed board belongs to an online session (set by online setup/SYNC, cleared only by a local StartGame); the AI tick refuses it even after aiEnabled is restored as a preference
+extern bool boardFromOnline; // Batch 1D: the displayed board belongs to an online session (set by online setup/SYNC, cleared by a local StartGame or a successful local PGN import (Batch 2B)); the AI tick refuses it even after aiEnabled is restored as a preference
 extern bool aiPlaysWhite;
 extern int aiLevel;
 extern bool aiPending;
@@ -762,8 +793,29 @@ void Restart();
 string GameResult();
 string BuildPGN();
 void SavePGN();
-bool ParsePGN(const string& text);
-bool LoadPGN();
+PgnLoadResult ParsePGN(const string& text);
+PgnLoadResult LoadPGN();
+string SerializeFEN(const GameState& s, int fullmove); // Batch 2B: canonical FEN (castling in KQkq order)
+// Batch 2B (D1): the one captured-tray computation every consumer
+// shares (tray draw, tray shadows, capture-flight destination).
+// Baselines are the set-up position's piece counts (standard
+// counts for a standard game), missing counts clamped at zero so
+// promoted extras never go negative. excludeFlight drops the
+// in-flight piece from its tray while it flies.
+void TrayMissingCounts(bool excludeFlight, int missW[7], int missB[7], int& totalW, int& totalB);
+int TraySlotIndex(int capturedCode, const int miss[7], int total); // the captured piece's slot in its tray layout
+// Batch 2B test seams for the PGN file paths (D8): each forces
+// one stage of LoadPGN/SavePGN to fail so fixtures can assert
+// the abort/order contract (PublishedUnconfirmed is forced via
+// gFileReplaceFailDirSyncForTest). All default
+// false; nothing in the game sets them.
+extern bool gPgnTestLoadReadError;
+extern bool gPgnTestFailExistingRead;
+extern bool gPgnTestFailBackupTemp;
+extern bool gPgnTestFailBackupPublish;
+extern bool gPgnTestFailNewTemp;
+extern bool gPgnTestFailNewPublish;
+extern string gPgnSaveOrderForTest; // 'B'/'N' appended as each publish is attempted, in order
 int SquareFromName(const string& s, size_t off);
 void ShowPly(int ply);
 void EnterReview();
@@ -1145,6 +1197,10 @@ enum UiStrId {
     // Batch 1D terminal/Leave additions, appended last.
     UIS_ON_PEER_LEFT, UIS_ON_GAME_FINISHED, UIS_ON_LEAVE_CONFIRM,
     UIS_ON_FINISHED_LEAVE, UIS_GO_HINT_ONLINE, UIS_ON_REJECTED,
+    // Batch 2B PGN refusals + generic load-failure post, appended last.
+    UIS_PGN_REFUSED_SETUP, UIS_PGN_REFUSED_CONFLICT, UIS_PGN_REFUSED_MULTIPLE,
+    UIS_PGN_REFUSED_VARIANT, UIS_PGN_REFUSED_TOO_LARGE, UIS_PGN_REFUSED_READ,
+    UIS_POST_PGN_LOAD_FAILED,
     UIS_COUNT
 };
 int UiCommittedLang(); // the ONE committed language: 1 Arabic, 0 English (the Pawn's persisted selector, read through PawnStateRef - never a second state)

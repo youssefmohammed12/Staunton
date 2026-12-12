@@ -7,6 +7,7 @@
 #include <condition_variable> // the test synchronization hooks
 #include <chrono>
 #include <random>
+#include <cerrno>
 #ifndef _WIN32
 #include <unistd.h>
 #include <fcntl.h>
@@ -157,6 +158,61 @@ GameState InitialState() {
     s.wt = true; s.castling = 15; s.ep = -1; s.half = 0;
     s.wc = TC_LIST[tcIndex].base; s.bc = TC_LIST[tcIndex].base;
     return s;
+}
+
+// Batch 2B (D1): the set-up record (see Staunton.h). Standard by
+// default; Restart() re-clears it, ParsePGN installs an imported
+// one only on the commit path.
+static GameSetup StandardSetup() {
+    GameSetup g;
+    g.fromFen = false;
+    g.initial = InitialState();
+    g.fullmove = 1;
+    return g;
+}
+GameSetup gameSetup = StandardSetup();
+
+void TrayMissingCounts(bool excludeFlight, int missW[7], int missB[7], int& totalW, int& totalB) {
+    // Baseline = the set-up position's own counts, so extra
+    // queens/rooks in a FEN game have real tray capacity and a
+    // missing queen shows no phantom capture. A standard game's
+    // baseline is the standard counts, byte-identical to before.
+    int baseW[7] = {0}, baseB[7] = {0};
+    if (gameSetup.fromFen) {
+        for (int i = 0; i < 64; i++) {
+            int pc = gameSetup.initial.b[i];
+            if (pc > 0) baseW[pc]++; else if (pc < 0) baseB[-pc]++;
+        }
+    } else {
+        const int stdCount[7] = {0, 8, 2, 2, 2, 1, 1};
+        for (int t = 0; t < 7; t++) baseW[t] = baseB[t] = stdCount[t];
+    }
+    int curW[7] = {0}, curB[7] = {0};
+    for (int i = 0; i < 64; i++) {
+        int pc = state.b[i];
+        if (pc > 0) curW[pc]++; else if (pc < 0) curB[-pc]++;
+    }
+    for (int t = 0; t < 7; t++) {
+        missW[t] = baseW[t] - curW[t]; if (missW[t] < 0) missW[t] = 0; // promoted extras clamp, never negative
+        missB[t] = baseB[t] - curB[t]; if (missB[t] < 0) missB[t] = 0;
+    }
+    if (excludeFlight && capFlight.active) {
+        int tc = abs(capFlight.code);
+        if (capFlight.code > 0) { if (missW[tc] > 0) missW[tc]--; }
+        else if (missB[tc] > 0) missB[tc]--;
+    }
+    totalW = totalB = 0;
+    for (int t = PAWN; t <= QUEEN; t++) { totalW += missW[t]; totalB += missB[t]; }
+}
+
+int TraySlotIndex(int capturedCode, const int miss[7], int total) {
+    int tc = abs(capturedCode);
+    int idx = 0;
+    for (int t = QUEEN; t > tc; t--) idx += miss[t];
+    idx += miss[tc] - 1; // this capture is the newest of its type in the tray order
+    if (idx < 0) idx = 0;
+    if (total > 0 && idx > total - 1) idx = total - 1;
+    return idx;
 }
 
 string PositionKey(const GameState& s) {
@@ -521,19 +577,16 @@ void DoMove(const Move& m, bool instant, int moveSource) {
         capFlight.sz = anim.capturedSq / 8 - 4 + 0.5f;
         capFlight.t = 0.0f;
         // destination: the slot this piece will occupy in its tray,
-        // replicating the tray layout on the post-capture position
-        const int initC[7] = {0, 8, 2, 2, 2, 1, 1};
-        int cur[7] = {0};
-        for (int i = 0; i < 64; i++) {
-            int p = state.b[i];
-            if ((capFlight.code > 0 && p > 0) || (capFlight.code < 0 && p < 0)) cur[abs(p)]++;
-        }
-        int tc = abs(capFlight.code), total = 0, idx = 0;
-        for (int t = 1; t < 7; t++) total += initC[t] - cur[t];
-        for (int t = QUEEN; t > tc; t--) idx += initC[t] - cur[t];
-        idx += (initC[tc] - cur[tc]) - 1;
-        capFlight.tx = (capFlight.code > 0) ? -4.85f : 4.85f;
-        capFlight.tz = (idx - (total - 1) / 2.0f) * 0.52f;
+        // from the shared set-up-aware tray computation (D1) on the
+        // post-capture position - extra queens/rooks land in real,
+        // distinct slots
+        int missW[7], missB[7], totalW = 0, totalB = 0;
+        TrayMissingCounts(false, missW, missB, totalW, totalB);
+        bool whiteTray = capFlight.code > 0;
+        int total = whiteTray ? totalW : totalB;
+        int idx = TraySlotIndex(capFlight.code, whiteTray ? missW : missB, total);
+        capFlight.tx = whiteTray ? -4.85f : 4.85f;
+        capFlight.tz = total > 0 ? (idx - (total - 1) / 2.0f) * 0.52f : 0.0f;
     }
     if (!instant && clocksOn && TC_LIST[activeTc].inc > 0.0f) {
         if (moverWhite) state.wc += TC_LIST[activeTc].inc;
@@ -615,6 +668,7 @@ void Undo() {
 void Restart() {
     if (OnlineLocalMutationBlocked()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
     AIInvalidate();
+    gameSetup = StandardSetup(); // Batch 2B: a fresh local (or online) game is standard-start
     activeTc = tcIndex;
     clocksOn = TC_LIST[tcIndex].base > 0.0f;
     reviewing = false;
@@ -644,9 +698,55 @@ void Restart() {
 }
 
 // ----------------------------- PGN save / load -----------------------------
+// Batch 2B: PGN import honesty (M8/L3/L4/L5). Shape (D9): one
+// pre-parse pass over the bounded text decides every structural
+// refusal BEFORE snapshot/Restart/recorder - tags of interest,
+// FEN validation, variant, result-tag/marker equality, trailing
+// content, move-number agreement - then replay runs the existing
+// transaction (snapshot -> seed from the set-up -> SAN replay ->
+// result reconciliation -> commit or whole rollback).
 string GameResult() {
     if (!gameOver) return "*";
     return gameResult;
+}
+
+string SerializeFEN(const GameState& s, int fullmove) {
+    string out;
+    const char* letters = " pnbrqk";
+    for (int r = 0; r < 8; r++) {
+        int empty = 0;
+        for (int c = 0; c < 8; c++) {
+            int pc = s.b[r * 8 + c];
+            if (pc == 0) { empty++; continue; }
+            if (empty) { out += char('0' + empty); empty = 0; }
+            char ch = letters[abs(pc)];
+            out += pc > 0 ? char(ch - 'a' + 'A') : ch;
+        }
+        if (empty) out += char('0' + empty);
+        if (r < 7) out += '/';
+    }
+    out += s.wt ? " w " : " b ";
+    string cast;
+    if (s.castling & 1) cast += 'K';
+    if (s.castling & 2) cast += 'Q';
+    if (s.castling & 4) cast += 'k';
+    if (s.castling & 8) cast += 'q';
+    out += cast.empty() ? "-" : cast;
+    out += ' ';
+    out += s.ep >= 0 ? SquareName(s.ep) : "-";
+    out += ' ' + to_string(s.half);
+    out += ' ' + to_string(fullmove);
+    return out;
+}
+
+// The fullmove number the NEXT ply belongs to, given the origin
+// and how many plies are already in the log.
+static int FullmoveAtPly(const GameSetup& setup, int ply) {
+    if (setup.initial.wt) return setup.fullmove + ply / 2;
+    return setup.fullmove + (ply + 1) / 2;
+}
+static bool WhiteAtPly(const GameSetup& setup, int ply) {
+    return setup.initial.wt == (ply % 2 == 0);
 }
 
 string BuildPGN() {
@@ -663,9 +763,23 @@ string BuildPGN() {
     out += "[Round \"-\"]\n";
     out += "[White \"" + whiteName + "\"]\n";
     out += "[Black \"" + blackName + "\"]\n";
-    out += "[Result \"" + GameResult() + "\"]\n\n";
+    out += "[Result \"" + GameResult() + "\"]\n";
+    if (gameSetup.fromFen) {
+        // canonical re-serialisation of the set-up, never the
+        // file's raw string (D1) - save -> load round-trips
+        out += "[SetUp \"1\"]\n";
+        out += "[FEN \"" + SerializeFEN(gameSetup.initial, gameSetup.fullmove) + "\"]\n";
+    }
+    // D7: the clock round-trips in PGN seconds form; "-" is the
+    // no-clock game. tcIndex (the player's preset) is not read.
+    static const char* tcTag[6] = {"600+0", "300+0", "180+2", "300+3", "900+10", "-"};
+    int tc = activeTc >= 0 && activeTc < 6 ? activeTc : 5;
+    out += string("[TimeControl \"") + tcTag[tc] + "\"]\n\n";
     for (size_t i = 0; i < moveLog.size(); i++) {
-        if (i % 2 == 0) out += to_string(i / 2 + 1) + ". ";
+        if (WhiteAtPly(gameSetup, (int)i))
+            out += to_string(FullmoveAtPly(gameSetup, (int)i)) + ". ";
+        else if (i == 0)
+            out += to_string(FullmoveAtPly(gameSetup, 0)) + "... ";
         out += moveLog[i] + " ";
     }
     out += GameResult();
@@ -705,86 +819,585 @@ FileReplaceResult FileReplaceEx(const char* tmpPath, const char* finalPath) {
 bool FileReplace(const char* tmpPath, const char* finalPath) {
     return FileReplaceEx(tmpPath, finalPath) != FileReplaceResult::Failed;
 }
-static string PgnTmpPath() {
+static string PgnTmpPath(const char* base) {
 #ifdef _WIN32
-    return "game.pgn." + to_string((long long)_getpid()) + ".tmp";
+    return string(base) + "." + to_string((long long)_getpid()) + ".tmp";
 #else
-    return "game.pgn." + to_string((long long)getpid()) + ".tmp";
+    return string(base) + "." + to_string((long long)getpid()) + ".tmp";
 #endif
 }
 
-void SavePGN() {
-    string pgn = BuildPGN();
-    string tmp = PgnTmpPath(); // Batch 2A L8: instance-safe temp, final target unchanged
+// Batch 2B (D8) test seams - see Staunton.h.
+bool gPgnTestLoadReadError = false;
+bool gPgnTestFailExistingRead = false;
+bool gPgnTestFailBackupTemp = false;
+bool gPgnTestFailBackupPublish = false;
+bool gPgnTestFailNewTemp = false;
+bool gPgnTestFailNewPublish = false;
+string gPgnSaveOrderForTest;
+
+static void PgnSaveFailed() {
+    SetGameStatus(GS_PGN_WRITE_FAILED);
+    gameStatus.payload.filename = "game.pgn";
+    glutPostRedisplay();
+}
+
+// Write bytes to a PID temp, flush/sync/checked-close. The temp
+// is removed on any failure; true only when it is publish-ready.
+static bool WritePgnTemp(const string& tmp, const string& bytes, bool failForTest) {
     FILE* f = fopen(tmp.c_str(), "wb");
-    if (!f) { SetGameStatus(GS_PGN_WRITE_FAILED); gameStatus.payload.filename = "game.pgn"; glutPostRedisplay(); return; }
-    bool wok = fwrite(pgn.data(), 1, pgn.size(), f) == pgn.size();
+    if (!f) return false;
+    bool wok = fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
     bool sok = wok && FileSync(f);
     bool cok = (fclose(f) == 0);
-    FileReplaceResult rr = (wok && sok && cok) ? FileReplaceEx(tmp.c_str(), "game.pgn")
-                                               : FileReplaceResult::Failed;
+    if (failForTest) wok = false;
+    if (!wok || !sok || !cok) { remove(tmp.c_str()); return false; }
+    return true;
+}
+
+void SavePGN() {
+    // D8 backup copy-and-publish: the existing game.pgn is first
+    // preserved as game.pgn.bak (streamed copy -> PID temp ->
+    // flush/sync/close -> FileReplaceEx publish) and ONLY THEN is
+    // the new PGN published. Any backup failure aborts with the
+    // old game.pgn byte-identical; PublishedUnconfirmed on either
+    // publish counts as published (the 2A tri-state).
+    gPgnSaveOrderForTest.clear();
+    string pgn = BuildPGN();
+    errno = 0;
+    FILE* existing = fopen("game.pgn", "rb");
+    if (existing || errno != ENOENT) {
+        // present (or present-but-unreadable): the backup is owed
+        bool ok = existing != nullptr && !gPgnTestFailExistingRead;
+        string bakTmp = PgnTmpPath("game.pgn.bak");
+        FILE* tf = ok ? fopen(bakTmp.c_str(), "wb") : nullptr;
+        if (ok && !tf) ok = false;
+        if (ok) {
+            char buf[8192];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof(buf), existing)) > 0) {
+                if (fwrite(buf, 1, n, tf) != n) { ok = false; break; }
+            }
+            if (ferror(existing)) ok = false;
+            if (gPgnTestFailBackupTemp) ok = false;
+            bool sok = FileSync(tf);
+            bool cok = (fclose(tf) == 0);
+            if (!sok || !cok) ok = false;
+        } else if (tf) {
+            fclose(tf);
+        }
+        if (existing) fclose(existing);
+        if (!ok) { remove(bakTmp.c_str()); PgnSaveFailed(); return; }
+        gPgnSaveOrderForTest += 'B';
+        FileReplaceResult br = gPgnTestFailBackupPublish
+            ? FileReplaceResult::Failed
+            : FileReplaceEx(bakTmp.c_str(), "game.pgn.bak");
+        if (br == FileReplaceResult::Failed) {
+            remove(bakTmp.c_str());
+            PgnSaveFailed(); // old game.pgn untouched
+            return;
+        }
+        // PublishedUnconfirmed == published: proceed either way
+    }
+    string tmp = PgnTmpPath("game.pgn");
+    if (!WritePgnTemp(tmp, pgn, gPgnTestFailNewTemp)) { PgnSaveFailed(); return; }
+    gPgnSaveOrderForTest += 'N';
+    FileReplaceResult rr = gPgnTestFailNewPublish
+        ? FileReplaceResult::Failed
+        : FileReplaceEx(tmp.c_str(), "game.pgn");
     if (rr == FileReplaceResult::Failed) {
         remove(tmp.c_str());
-        SetGameStatus(GS_PGN_WRITE_FAILED); gameStatus.payload.filename = "game.pgn";
-        glutPostRedisplay();
+        PgnSaveFailed(); // old game.pgn untouched; .bak holds its copy
         return;
     }
-    // PublishedUnconfirmed: game.pgn IS the new game; only power-loss
-    // durability of the directory entry is unconfirmed. Reporting
-    // write-failed would misstate the published state.
+    // PublishedUnconfirmed: published, durability unconfirmed at worst: saved
     SetGameStatus(GS_PGN_SAVED); gameStatus.payload.filename = "game.pgn";
     glutPostRedisplay();
 }
 
-bool ParsePGN(const string& text) {
-    // Refused whole, before any parsing side effect: importing
-    // over a session-owned game is a local mutation (1B). The
-    // status says why, replacing the old not-found post.
-    if (OnlineLocalMutationBlocked()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return false; }
-    // strip tag pairs [ ... ] and { ... } comments, then tokenise
-    string body;
-    bool inTag = false, inTagQuote = false, inTagEsc = false, inBrace = false;
-    int varDepth = 0;
-    bool malformed = false;
-    for (size_t i = 0; i < text.size(); i++) {
-        char ch = text[i];
-        if (inTag) {
-            if (inTagQuote) {
-                if (inTagEsc) { inTagEsc = false; }
-                else if (ch == '\\') { inTagEsc = true; }
-                else if (ch == '"') { inTagQuote = false; }
-            } else {
-                if (ch == '"') inTagQuote = true;
-                else if (ch == ']') inTag = false;
+namespace {
+// ---- Batch 2B pre-parse (D9) ----
+const size_t kPgnMaxBytes = 4u * 1024u * 1024u; // D8: 4 MiB
+const int kPgnMaxPlies = 20000;
+const int kPgnMaxTokens = 60000;
+const size_t kPgnMaxTokenBytes = 64;
+const size_t kPgnMaxTagValueBytes = 1024;
+
+struct PgnToken {
+    bool isNumber = false;
+    int number = 0;
+    bool blackDots = false;
+    int ply = 0;      // SAN count so far when this token appeared
+    string san;       // raw SAN when !isNumber
+};
+struct PgnImport {
+    GameSetup setup;
+    int activeTc = 5; // No clock until a supported TimeControl says otherwise (D7)
+    bool hasResultTag = false;
+    string resultTag;
+    bool hasMarker = false;
+    string marker;
+    vector<PgnToken> tokens;
+    int sanCount = 0;
+    bool hasFen = false; // source explicitly carried a valid FEN tag,
+                         // even if it normalised to the standard start
+};
+
+bool IsResultValue(const string& v) {
+    return v == "1-0" || v == "0-1" || v == "1/2-1/2" || v == "*";
+}
+string LowerAscii(string v) {
+    for (size_t i = 0; i < v.size(); i++)
+        if (v[i] >= 'A' && v[i] <= 'Z') v[i] = char(v[i] - 'A' + 'a');
+    return v;
+}
+// Defensive counter parse: digits only, value within [lo, hi],
+// overflow refused rather than wrapped (D2/D5).
+bool ParseBoundedInt(const string& v, int lo, int hi, int& out) {
+    if (v.empty() || v.size() > 9) return false;
+    long long n = 0;
+    for (size_t i = 0; i < v.size(); i++) {
+        if (v[i] < '0' || v[i] > '9') return false;
+        n = n * 10 + (v[i] - '0');
+        if (n > hi) return false;
+    }
+    if (n < lo) return false;
+    out = (int)n;
+    return true;
+}
+
+// FEN validation (D2): structural + legality, refuse whole.
+// Returns Loaded (setup filled), SetupInvalid, or Variant for
+// Chess960 castling letters.
+PgnLoadResult ParseFEN(const string& fen, GameSetup& setup) {
+    vector<string> f;
+    size_t i = 0;
+    while (i < fen.size()) {
+        while (i < fen.size() && (fen[i] == ' ' || fen[i] == '\t')) i++;
+        if (i >= fen.size()) break;
+        size_t j = i;
+        while (j < fen.size() && fen[j] != ' ' && fen[j] != '\t') j++;
+        f.push_back(fen.substr(i, j - i));
+        i = j;
+    }
+    if (f.size() != 6) return PgnLoadResult::SetupInvalid;
+    GameState s;
+    for (int k = 0; k < 64; k++) s.b[k] = 0;
+    // placement: 8 ranks x 8 files
+    {
+        int r = 0, c = 0;
+        bool prevDigit = false;
+        for (size_t k = 0; k <= f[0].size(); k++) {
+            char ch = k < f[0].size() ? f[0][k] : '/';
+            if (ch == '/') {
+                if (c != 8 || r > 7) return PgnLoadResult::SetupInvalid;
+                r++; c = 0; prevDigit = false;
+                continue;
             }
+            if (r > 7) return PgnLoadResult::SetupInvalid;
+            if (ch >= '1' && ch <= '8') {
+                if (prevDigit) return PgnLoadResult::SetupInvalid;
+                c += ch - '0';
+                if (c > 8) return PgnLoadResult::SetupInvalid;
+                prevDigit = true;
+                continue;
+            }
+            prevDigit = false;
+            int t = 0;
+            switch (ch) {
+                case 'P': case 'p': t = PAWN; break;
+                case 'N': case 'n': t = KNIGHT; break;
+                case 'B': case 'b': t = BISHOP; break;
+                case 'R': case 'r': t = ROOK; break;
+                case 'Q': case 'q': t = QUEEN; break;
+                case 'K': case 'k': t = KING; break;
+                default: return PgnLoadResult::SetupInvalid;
+            }
+            if (c >= 8) return PgnLoadResult::SetupInvalid;
+            s.b[r * 8 + c] = (ch >= 'A' && ch <= 'Z') ? t : -t;
+            c++;
+        }
+        if (r != 8) return PgnLoadResult::SetupInvalid;
+    }
+    if (f[1] == "w") s.wt = true;
+    else if (f[1] == "b") s.wt = false;
+    else return PgnLoadResult::SetupInvalid;
+    // castling: "-" or a duplicate-free subset of KQkq in any
+    // permutation (export canonicalises); file letters are 960
+    s.castling = 0;
+    if (f[2] != "-") {
+        if (f[2].empty() || f[2].size() > 4) return PgnLoadResult::SetupInvalid;
+        for (size_t k = 0; k < f[2].size(); k++) {
+            char ch = f[2][k];
+            int bit = ch == 'K' ? 1 : ch == 'Q' ? 2 : ch == 'k' ? 4 : ch == 'q' ? 8 : 0;
+            if (!bit) {
+                if ((ch >= 'a' && ch <= 'h') || (ch >= 'A' && ch <= 'H'))
+                    return PgnLoadResult::Variant;
+                return PgnLoadResult::SetupInvalid;
+            }
+            if (s.castling & bit) return PgnLoadResult::SetupInvalid;
+            s.castling |= bit;
+        }
+    }
+    // en passant
+    s.ep = -1;
+    if (f[3] != "-") {
+        if (f[3].size() != 2 || f[3][0] < 'a' || f[3][0] > 'h' ||
+            (f[3][1] != '3' && f[3][1] != '6'))
+            return PgnLoadResult::SetupInvalid;
+        int file = f[3][0] - 'a';
+        bool rank6 = f[3][1] == '6'; // black just double-moved; White to move
+        if (rank6 != s.wt) return PgnLoadResult::SetupInvalid;
+        int epRow = rank6 ? 2 : 5;
+        int pawnRow = rank6 ? 3 : 4;   // the pawn that just double-moved
+        int originRow = rank6 ? 1 : 6; // where it started
+        int pawn = rank6 ? -PAWN : PAWN;
+        if (s.b[epRow * 8 + file] != 0 || s.b[pawnRow * 8 + file] != pawn ||
+            s.b[originRow * 8 + file] != 0)
+            return PgnLoadResult::SetupInvalid;
+        // no adjacent enemy pawn is required (D2): the recorded
+        // double push is accepted as written
+        s.ep = epRow * 8 + file;
+    }
+    int fullmove = 1;
+    if (!ParseBoundedInt(f[4], 0, 1000, s.half)) return PgnLoadResult::SetupInvalid;
+    if (!ParseBoundedInt(f[5], 1, 100000, fullmove)) return PgnLoadResult::SetupInvalid;
+    // legality: one king per side, no pawns on rank 1/8, kings
+    // not adjacent, side not to move not in check, castling
+    // rights backed by king and rook on their home squares
+    int wk = -1, bk = -1;
+    for (int k = 0; k < 64; k++) {
+        int pc = s.b[k];
+        if (pc == KING) { if (wk >= 0) return PgnLoadResult::SetupInvalid; wk = k; }
+        if (pc == -KING) { if (bk >= 0) return PgnLoadResult::SetupInvalid; bk = k; }
+        if (abs(pc) == PAWN && (k / 8 == 0 || k / 8 == 7))
+            return PgnLoadResult::SetupInvalid;
+    }
+    if (wk < 0 || bk < 0) return PgnLoadResult::SetupInvalid;
+    if (abs(wk / 8 - bk / 8) <= 1 && abs(wk % 8 - bk % 8) <= 1)
+        return PgnLoadResult::SetupInvalid;
+    if ((s.castling & 1) && !(s.b[60] == KING && s.b[63] == ROOK)) return PgnLoadResult::SetupInvalid;
+    if ((s.castling & 2) && !(s.b[60] == KING && s.b[56] == ROOK)) return PgnLoadResult::SetupInvalid;
+    if ((s.castling & 4) && !(s.b[4] == -KING && s.b[7] == -ROOK)) return PgnLoadResult::SetupInvalid;
+    if ((s.castling & 8) && !(s.b[4] == -KING && s.b[0] == -ROOK)) return PgnLoadResult::SetupInvalid;
+    if (InCheck(s, !s.wt)) return PgnLoadResult::SetupInvalid;
+    s.wc = s.bc = 0.0f; // clocks filled from the imported control at seed time
+    setup.fromFen = true;
+    setup.initial = s;
+    setup.fullmove = fullmove;
+    // a FEN identical to the standard start in every field
+    // normalises to a standard game (D2); the same placement at
+    // any other counter/side stays a set-up game
+    GameState std0 = InitialState();
+    bool sameBoard = true;
+    for (int k = 0; k < 64; k++) if (s.b[k] != std0.b[k]) sameBoard = false;
+    if (sameBoard && s.wt && s.castling == 15 && s.ep == -1 &&
+        s.half == 0 && fullmove == 1) {
+        setup.fromFen = false;
+        setup.initial = std0;
+        setup.fullmove = 1;
+    }
+    return PgnLoadResult::Loaded;
+}
+
+void SetPgnFailureStatus(PgnLoadResult r, const string& san = "", int applied = 0) {
+    switch (r) {
+        case PgnLoadResult::NotFound:
+            SetGameStatus(GS_PGN_NOT_FOUND); gameStatus.payload.filename = "game.pgn"; break;
+        case PgnLoadResult::Malformed: SetGameStatus(GS_PGN_MALFORMED); break;
+        case PgnLoadResult::NoMoves: SetGameStatus(GS_PGN_NO_MOVES); break;
+        case PgnLoadResult::FailedSan:
+            SetGameStatus(GS_PGN_FAILED_AT);
+            gameStatus.payload.san = san; gameStatus.payload.count = applied; break;
+        case PgnLoadResult::OnlineLocked: SetGameStatus(GS_ONLINE_LOCKED); break;
+        default: {
+            SetGameStatus(GS_PGN_REFUSED);
+            gameStatus.payload.pgnReason =
+                r == PgnLoadResult::SetupInvalid ? PgnRefusalReason::SetupInvalid :
+                r == PgnLoadResult::ConflictingResult ? PgnRefusalReason::ConflictingResult :
+                r == PgnLoadResult::MultipleGames ? PgnRefusalReason::MultipleGames :
+                r == PgnLoadResult::Variant ? PgnRefusalReason::Variant :
+                r == PgnLoadResult::TooLarge ? PgnRefusalReason::TooLarge :
+                PgnRefusalReason::ReadFailed;
+            break;
+        }
+    }
+    glutPostRedisplay();
+}
+
+// The structural pre-parse. On Loaded, `imp` is fully validated
+// except SAN legality and result-vs-board, which only replay can
+// judge. No game state is touched here.
+PgnLoadResult PreParsePGN(const string& rawText, PgnImport& imp) {
+    if (rawText.size() > kPgnMaxBytes) return PgnLoadResult::TooLarge;
+    string text = rawText;
+    if (text.size() >= 3 && (unsigned char)text[0] == 0xEF &&
+        (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
+        text.erase(0, 3); // BOM accepted (D8); CRLF rides the whitespace rules
+    if (text.find('\0') != string::npos) return PgnLoadResult::Malformed; // binary, not PGN
+
+    // tags of interest, with duplicate tracking
+    struct TagSlot { bool present = false; string value; };
+    TagSlot tagResult, tagSetUp, tagFen, tagVariant, tagTc;
+    PgnLoadResult tagConflict = PgnLoadResult::Loaded;
+    auto noteTag = [&](const string& name, const string& value) {
+        TagSlot* slot = nullptr;
+        PgnLoadResult conflictKind = PgnLoadResult::Malformed;
+        if (name == "Result") { slot = &tagResult; conflictKind = PgnLoadResult::ConflictingResult; }
+        else if (name == "SetUp") { slot = &tagSetUp; conflictKind = PgnLoadResult::SetupInvalid; }
+        else if (name == "FEN") { slot = &tagFen; conflictKind = PgnLoadResult::SetupInvalid; }
+        else if (name == "Variant") { slot = &tagVariant; conflictKind = PgnLoadResult::Variant; }
+        else if (name == "TimeControl") { slot = &tagTc; conflictKind = PgnLoadResult::Malformed; }
+        if (!slot) return; // unknown tags ignored, as before
+        if (slot->present && slot->value != value &&
+            tagConflict == PgnLoadResult::Loaded)
+            tagConflict = conflictKind; // conflicting duplicates refuse; identical ones are tolerated
+        slot->present = true;
+        slot->value = value;
+    };
+
+    bool movetextBegun = false;
+    bool terminated = false;
+    int varDepth = 0;
+    string tok;
+    PgnLoadResult scanError = PgnLoadResult::Loaded;
+    int movetextTokens = 0; // every movetext token: SAN, move
+                            // numbers, NAGs and the result marker
+    auto countToken = [&]() {
+        if (++movetextTokens > kPgnMaxTokens) {
+            scanError = PgnLoadResult::TooLarge;
+            return false;
+        }
+        return true;
+    };
+    auto flushToken = [&]() {
+        if (tok.empty() || scanError != PgnLoadResult::Loaded) { tok.clear(); return; }
+        string t = tok;
+        tok.clear();
+        if (!countToken()) return;
+        if (t.size() > kPgnMaxTokenBytes) { scanError = PgnLoadResult::Malformed; return; }
+        if (terminated) {
+            // D4: after the marker only whitespace, comments and
+            // NAGs may follow
+            bool nag = t.size() > 1 && t[0] == '$';
+            for (size_t k = 1; nag && k < t.size(); k++)
+                if (t[k] < '0' || t[k] > '9') nag = false;
+            if (!nag) scanError = PgnLoadResult::MultipleGames;
+            return;
+        }
+        if (IsResultValue(t)) {
+            imp.hasMarker = true;
+            imp.marker = t;
+            terminated = true;
+            movetextBegun = true;
+            return;
+        }
+        if (t[0] == '$') { // NAG: skipped, mainline only
+            bool nag = t.size() > 1;
+            for (size_t k = 1; nag && k < t.size(); k++)
+                if (t[k] < '0' || t[k] > '9') nag = false;
+            if (!nag) scanError = PgnLoadResult::Malformed;
+            return;
+        }
+        // move-number prefix: digits then dots, glued or standalone
+        size_t p = 0;
+        bool gluedNumber = false;
+        while (p < t.size() && t[p] >= '0' && t[p] <= '9') p++;
+        if (p > 0 && p < t.size() && t[p] == '.') {
+            size_t q = p;
+            while (q < t.size() && t[q] == '.') q++;
+            int dots = (int)(q - p);
+            if (dots != 1 && dots != 3) { scanError = PgnLoadResult::Malformed; return; }
+            int num = 0;
+            if (!ParseBoundedInt(t.substr(0, p), 1, 1000000, num)) {
+                scanError = PgnLoadResult::Malformed; return;
+            }
+            PgnToken nt;
+            nt.isNumber = true; nt.number = num; nt.blackDots = dots == 3;
+            nt.ply = imp.sanCount;
+            imp.tokens.push_back(nt);
+            movetextBegun = true;
+            gluedNumber = true;
+            t = t.substr(q);
+            if (t.empty()) return;
+            if (IsResultValue(t) || t[0] == '$') { scanError = PgnLoadResult::Malformed; return; }
+        } else if (p == t.size()) {
+            scanError = PgnLoadResult::Malformed; // a bare number is neither SAN nor indicator (D5)
+            return;
+        }
+        // a glued move number already counted above; the SAN it
+        // prefixes is a second movetext token
+        if (gluedNumber && !countToken()) return;
+        if (imp.sanCount >= kPgnMaxPlies) { scanError = PgnLoadResult::TooLarge; return; }
+        PgnToken st;
+        st.san = t;
+        st.ply = imp.sanCount;
+        imp.tokens.push_back(st);
+        imp.sanCount++;
+        movetextBegun = true;
+    };
+
+    size_t i = 0;
+    bool lineStart = true; // '%' escapes only in the first column (D4)
+    while (i < text.size() && scanError == PgnLoadResult::Loaded) {
+        char ch = text[i];
+        if (ch == '\n') { flushToken(); lineStart = true; i++; continue; }
+        if (lineStart && ch == '%' && varDepth == 0) {
+            flushToken();
+            while (i < text.size() && text[i] != '\n') i++; // escape line, skipped whole
             continue;
         }
-        if (inBrace) { if (ch == '}') inBrace = false; continue; }
-        // a ';' comment runs to end-of-line and is recognised BEFORE
-        // any structural character, inside variations too - its
-        // contents (brackets included) must never touch the depth counter
-        if (ch == ';') { while (i < text.size() && text[i] != '\n') i++; continue; }
-        if (ch == '[') { inTag = true; inTagQuote = false; inTagEsc = false; continue; }
-        if (ch == '{') { inBrace = true; continue; }
-        if (ch == '(') { varDepth++; continue; }
-        if (ch == ')') { if (varDepth > 0) varDepth--; else malformed = true; continue; }
-        if (varDepth > 0) continue; // variation contents are not mainline moves
-        if (ch == ']' || ch == '}') { malformed = true; continue; } // a closer with nothing open
-        body += ch;
+        lineStart = false;
+        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\f' || ch == '\v') {
+            flushToken(); i++; continue;
+        }
+        if (ch == ';') { // line comment, recognised before any structure
+            flushToken();
+            while (i < text.size() && text[i] != '\n') i++;
+            continue;
+        }
+        if (ch == '{') { // brace comment (also inside variations)
+            flushToken();
+            i++;
+            while (i < text.size() && text[i] != '}') i++;
+            if (i >= text.size()) { scanError = PgnLoadResult::Malformed; break; }
+            i++;
+            continue;
+        }
+        if (varDepth > 0) {
+            if (ch == '(') varDepth++;
+            else if (ch == ')') varDepth--;
+            i++;
+            continue; // variation contents are not mainline
+        }
+        if (ch == '(') {
+            flushToken();
+            if (terminated) { scanError = PgnLoadResult::MultipleGames; break; }
+            varDepth = 1; i++; continue;
+        }
+        if (ch == ')' || ch == '}' || ch == ']') {
+            scanError = PgnLoadResult::Malformed; break; // a closer with nothing open
+        }
+        if (ch == '[') {
+            flushToken();
+            if (scanError != PgnLoadResult::Loaded) break;
+            // a tag section after movetext (or after the marker)
+            // is a second game (D4)
+            if (movetextBegun || terminated) { scanError = PgnLoadResult::MultipleGames; break; }
+            i++;
+            while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) i++;
+            size_t nameStart = i;
+            while (i < text.size() &&
+                   ((text[i] >= 'A' && text[i] <= 'Z') || (text[i] >= 'a' && text[i] <= 'z') ||
+                    (text[i] >= '0' && text[i] <= '9') || text[i] == '_')) i++;
+            string name = text.substr(nameStart, i - nameStart);
+            while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) i++;
+            if (name.empty() || name.size() > 64 || i >= text.size() || text[i] != '"') {
+                scanError = PgnLoadResult::Malformed; break;
+            }
+            i++; // opening quote
+            string value;
+            bool closed = false;
+            while (i < text.size()) {
+                char vc = text[i];
+                if (vc == '\\' && i + 1 < text.size()) { value += text[i + 1]; i += 2; continue; }
+                if (vc == '"') { closed = true; i++; break; }
+                if (vc == '\n') break;
+                value += vc;
+                i++;
+                if (value.size() > kPgnMaxTagValueBytes) break;
+            }
+            if (!closed || value.size() > kPgnMaxTagValueBytes) {
+                scanError = PgnLoadResult::Malformed; break;
+            }
+            while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) i++;
+            if (i >= text.size() || text[i] != ']') { scanError = PgnLoadResult::Malformed; break; }
+            i++;
+            noteTag(name, value);
+            continue;
+        }
+        tok += ch;
+        i++;
     }
-    // the structure must balance. An unclosed tag, comment or
-    // variation (or a stray closer) makes the file malformed - reject
-    // it here, before Restart(), so a truncated PGN can never replace
-    // the live game with a partial import
-    if (inTag || inBrace || varDepth > 0) malformed = true;
-    if (malformed) {
-        SetGameStatus(GS_PGN_MALFORMED);
-        glutPostRedisplay();
-        return false;
+    flushToken();
+    if (scanError != PgnLoadResult::Loaded) return scanError;
+    if (varDepth > 0) return PgnLoadResult::Malformed;
+    if (tagConflict != PgnLoadResult::Loaded) return tagConflict;
+
+    // Variant is checked before FEN so the player hears the real
+    // reason (D4)
+    if (tagVariant.present && LowerAscii(tagVariant.value) != "standard")
+        return PgnLoadResult::Variant;
+    if (tagResult.present && !IsResultValue(tagResult.value))
+        return PgnLoadResult::Malformed;
+    imp.hasResultTag = tagResult.present;
+    imp.resultTag = tagResult.value;
+
+    // SetUp/FEN pairing (D2): refused by name, never guessed
+    imp.setup = StandardSetup();
+    if (tagSetUp.present && tagSetUp.value != "0" && tagSetUp.value != "1")
+        return PgnLoadResult::SetupInvalid;
+    if (tagFen.present) {
+        if (!tagSetUp.present || tagSetUp.value != "1")
+            return PgnLoadResult::SetupInvalid;
+        PgnLoadResult fr = ParseFEN(tagFen.value, imp.setup);
+        if (fr != PgnLoadResult::Loaded) return fr;
+        imp.hasFen = true; // normalisation must not erase this (D3)
+    } else if (tagSetUp.present && tagSetUp.value == "1") {
+        return PgnLoadResult::SetupInvalid;
     }
-    // loading is transactional - snapshot the live game and restore it
-    // whole if the file turns out to be invalid, instead of destroying
-    // the game in progress and leaving a half-import behind
+
+    // TimeControl (D7): exact supported seconds forms only;
+    // anything else - including a missing tag - is No clock, and
+    // tcIndex is never touched
+    imp.activeTc = 5;
+    if (tagTc.present) {
+        static const char* supported[5] = {"600+0", "300+0", "180+2", "300+3", "900+10"};
+        for (int k = 0; k < 5; k++)
+            if (tagTc.value == supported[k]) imp.activeTc = k;
+    }
+
+    // Result tag vs marker: exact equality when both spoke,
+    // '*' included (D3)
+    if (imp.hasResultTag && imp.hasMarker && imp.resultTag != imp.marker)
+        return PgnLoadResult::ConflictingResult;
+
+    // Move numbers that are present must agree with the origin
+    // (D5); absence is fine
+    for (size_t k = 0; k < imp.tokens.size(); k++) {
+        const PgnToken& t = imp.tokens[k];
+        if (!t.isNumber) continue;
+        bool expectWhite = WhiteAtPly(imp.setup, t.ply);
+        if (t.blackDots == expectWhite) return PgnLoadResult::Malformed;
+        if (t.number != FullmoveAtPly(imp.setup, t.ply)) return PgnLoadResult::Malformed;
+    }
+
+    // Zero moves: a FEN position is a valid puzzle (D3); a
+    // standard tag-only PGN stays refused (the A6 rule)
+    if (imp.sanCount == 0 && !imp.hasFen) return PgnLoadResult::NoMoves;
+    return PgnLoadResult::Loaded;
+}
+} // namespace
+
+PgnLoadResult ParsePGN(const string& text) {
+    // Refused whole, before any parsing side effect: importing
+    // over a session-owned game is a local mutation (1B).
+    if (OnlineLocalMutationBlocked()) {
+        SetPgnFailureStatus(PgnLoadResult::OnlineLocked);
+        return PgnLoadResult::OnlineLocked;
+    }
+    PgnImport imp;
+    PgnLoadResult pre = PreParsePGN(text, imp);
+    if (pre != PgnLoadResult::Loaded) {
+        // structural refusal: the live game (hint, review, AI,
+        // pending promotion, animation) is exactly as it was;
+        // only the status carries the news
+        SetPgnFailureStatus(pre);
+        return pre;
+    }
+    // loading is transactional - snapshot the live game whole and
+    // restore it on any replay failure (D6: "your game was kept"
+    // means the state the player was actually in)
     struct Snap {
         GameState state; vector<GameState> undoStack;
         vector<string> positionHistory, moveLog, coordHistory;
@@ -793,8 +1406,16 @@ bool ParsePGN(const string& text) {
         bool reviewing, resignArmed, drawOfferPending, clocksOn;
         GameStatus status; GameEndState end;
         string hintSan, gameResult; float aiWait;
-        int hintFrom, hintTo;
-        int selectedFrom, lastMoveFrom, lastMoveTo, reviewPly, lastDrawDeclinePly, activeTc;
+        int hintFrom, hintTo, hintUntilMs;
+        int selectedFrom, hoverSq, lastMoveFrom, lastMoveTo, reviewPly;
+        int lastDrawDeclinePly, activeTc, promoFrom, promoTo;
+        bool resignArmWhite, drawOfferByWhite, boardFromOnline;
+        int resignArmUntilMs;
+        float promoSpin;
+        GameState liveBackup;
+        bool liveGameOverBackup; string liveGameResultBackup;
+        GameStatus liveStatusBackup; GameEndState liveGameEndBackup;
+        GameSetup setup;
         AnimState anim; CapFlight capFlight;
     } snap;
     snap.state = state; snap.undoStack = undoStack;
@@ -804,93 +1425,21 @@ bool ParsePGN(const string& text) {
     snap.aiPending = aiPending; snap.aiAfterAnim = aiAfterAnim;
     snap.reviewing = reviewing; snap.resignArmed = resignArmed; snap.drawOfferPending = drawOfferPending;
     snap.clocksOn = clocksOn; snap.status = gameStatus; snap.end = gameEnd; snap.aiWait = aiWait;
-    snap.selectedFrom = selectedFrom; snap.lastMoveFrom = lastMoveFrom; snap.lastMoveTo = lastMoveTo;
+    snap.selectedFrom = selectedFrom; snap.hoverSq = hoverSq;
+    snap.lastMoveFrom = lastMoveFrom; snap.lastMoveTo = lastMoveTo;
     snap.reviewPly = reviewPly; snap.lastDrawDeclinePly = lastDrawDeclinePly; snap.activeTc = activeTc;
+    snap.promoFrom = promoFrom; snap.promoTo = promoTo; snap.promoSpin = promoSpin;
+    snap.resignArmWhite = resignArmWhite; snap.resignArmUntilMs = resignArmUntilMs;
+    snap.drawOfferByWhite = drawOfferByWhite; snap.boardFromOnline = boardFromOnline;
+    snap.liveBackup = liveBackup; snap.liveGameOverBackup = liveGameOverBackup;
+    snap.liveGameResultBackup = liveGameResultBackup;
+    snap.liveStatusBackup = liveStatusBackup; snap.liveGameEndBackup = liveGameEndBackup;
+    snap.setup = gameSetup;
     snap.anim = anim; snap.capFlight = capFlight;
-    snap.hintFrom = hintFrom; snap.hintTo = hintTo; snap.hintSan = hintSan; snap.gameResult = gameResult;
-    PawnRecorderImportBegin(); // the recorder's own transaction (Stage 3) opens beside this one: its notes are suppressed for the import's internal restart and instant moves, and its saved state joins the restore discipline below
-    Restart();
-    stringstream ss(body);
-    string tok;
-    string result;
-    int applied = 0;
-    while (ss >> tok) {
-        if (tok == "1-0" || tok == "0-1" || tok == "1/2-1/2" || tok == "*") { result = tok; break; }
-        // compact move numbers glued to the move - "1.e4", "1...e5",
-        // "23.Nf3" - strip a leading digits-and-dots prefix before the
-        // SAN match. The result tokens are checked first, and "0-0"
-        // castling is safe: its digit is followed by '-', not a dot,
-        // so nothing is stripped.
-        {
-            size_t p = 0;
-            while (p < tok.size() && tok[p] >= '0' && tok[p] <= '9') p++;
-            if (p > 0 && p < tok.size() && tok[p] == '.') {
-                while (p < tok.size() && tok[p] == '.') p++;
-                tok = tok.substr(p);
-                if (tok.empty()) continue;
-            }
-        }
-        // skip move numbers like "1." or "3..."
-        bool isNum = true;
-        for (size_t i = 0; i < tok.size(); i++) {
-            char ch = tok[i];
-            if ((ch >= '0' && ch <= '9') || ch == '.') continue;
-            isNum = false; break;
-        }
-        if (isNum) continue;
-        if (tok[0] == '$') continue;
-        // normalise: zeros castling, drop ( ) variation marks, + # ! ?
-        string san;
-        for (size_t i = 0; i < tok.size(); i++) {
-            char ch = tok[i];
-            if (ch == '(' || ch == ')' || ch == '+' || ch == '#' || ch == '!' || ch == '?') continue;
-            san += ch;
-        }
-        if (san.rfind("0-0-0", 0) == 0) san = "O-O-O" + san.substr(5);
-        else if (san.rfind("0-0", 0) == 0) san = "O-O" + san.substr(3);
-        if (san.empty()) continue;
-        vector<Move> legal = LegalMoves(state, state.wt);
-        bool found = false;
-        for (size_t i = 0; i < legal.size(); i++) {
-            if (Notation(state, legal[i], legal) == san) {
-                DoMove(legal[i], true);
-                found = true; applied++;
-                break;
-            }
-        }
-        if (!found) {
-            state = snap.state; undoStack = snap.undoStack;
-            positionHistory = snap.positionHistory; moveLog = snap.moveLog; coordHistory = snap.coordHistory;
-            currentLegal = snap.currentLegal;
-            gameOver = snap.gameOver; started = snap.started; promoPending = snap.promoPending;
-            aiPending = snap.aiPending; aiAfterAnim = snap.aiAfterAnim;
-            reviewing = snap.reviewing; resignArmed = snap.resignArmed; drawOfferPending = snap.drawOfferPending;
-            clocksOn = snap.clocksOn; aiWait = snap.aiWait;
-            selectedFrom = snap.selectedFrom; lastMoveFrom = snap.lastMoveFrom; lastMoveTo = snap.lastMoveTo;
-            reviewPly = snap.reviewPly; lastDrawDeclinePly = snap.lastDrawDeclinePly; activeTc = snap.activeTc;
-            anim = snap.anim; capFlight = snap.capFlight;
-            hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintSan = snap.hintSan; gameResult = snap.gameResult;
-            gameEnd = snap.end; // the kept game's end state returns with it; the failure becomes the status (the snapshot's own status is NOT restored - the failure is the news)
-            SetGameStatus(GS_PGN_FAILED_AT); gameStatus.payload.san = san; gameStatus.payload.count = applied;
-            PawnRecorderImportEnd(false); // a failed import restores the recorder whole (Stage 3)
-            glutPostRedisplay();
-            return false;
-        }
-    }
-    // a PGN that ended by resignation or agreement carries its
-    // result as a token, not a mating position - honour it, so the loaded
-    // game is finished rather than playable-on
-    string outcome;
-    if (!gameOver && (result == "1-0" || result == "0-1" || result == "1/2-1/2")) {
-        gameOver = true;
-        gameResult = result;
-        gameEnd.kind = GameEndKind::ImportedResult; // this path fires only when !gameOver, so it never overwrites a board kind the replay set (spec §0)
-        gameEnd.imported = result == "1-0" ? PgnLoadedEndingKind::WhiteWins
-                         : result == "0-1" ? PgnLoadedEndingKind::BlackWins
-                         : PgnLoadedEndingKind::Draw; // the result kind lives in the end state, so the panel keeps it after the loaded status is replaced (Step 2 fix round)
-        outcome = result; // the honoured token; its kind is derived at the status assignment below
-    }
-    if (applied == 0 && outcome.empty()) {
+    snap.hintFrom = hintFrom; snap.hintTo = hintTo; snap.hintSan = hintSan;
+    snap.hintUntilMs = hintUntilMs; // L4: the deadline rides the snapshot
+    snap.gameResult = gameResult;
+    auto rollback = [&](PgnLoadResult r, const string& san, int applied) {
         state = snap.state; undoStack = snap.undoStack;
         positionHistory = snap.positionHistory; moveLog = snap.moveLog; coordHistory = snap.coordHistory;
         currentLegal = snap.currentLegal;
@@ -898,22 +1447,130 @@ bool ParsePGN(const string& text) {
         aiPending = snap.aiPending; aiAfterAnim = snap.aiAfterAnim;
         reviewing = snap.reviewing; resignArmed = snap.resignArmed; drawOfferPending = snap.drawOfferPending;
         clocksOn = snap.clocksOn; aiWait = snap.aiWait;
-        selectedFrom = snap.selectedFrom; lastMoveFrom = snap.lastMoveFrom; lastMoveTo = snap.lastMoveTo;
+        selectedFrom = snap.selectedFrom; hoverSq = snap.hoverSq;
+        lastMoveFrom = snap.lastMoveFrom; lastMoveTo = snap.lastMoveTo;
         reviewPly = snap.reviewPly; lastDrawDeclinePly = snap.lastDrawDeclinePly; activeTc = snap.activeTc;
+        promoFrom = snap.promoFrom; promoTo = snap.promoTo; promoSpin = snap.promoSpin;
+        resignArmWhite = snap.resignArmWhite; resignArmUntilMs = snap.resignArmUntilMs;
+        drawOfferByWhite = snap.drawOfferByWhite; boardFromOnline = snap.boardFromOnline;
+        liveBackup = snap.liveBackup; liveGameOverBackup = snap.liveGameOverBackup;
+        liveGameResultBackup = snap.liveGameResultBackup;
+        liveStatusBackup = snap.liveStatusBackup; liveGameEndBackup = snap.liveGameEndBackup;
+        gameSetup = snap.setup;
         anim = snap.anim; capFlight = snap.capFlight;
-        hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintSan = snap.hintSan; gameResult = snap.gameResult;
+        // displayed hint restored whole, deadline included (L4);
+        // hintEpoch is deliberately NOT rolled back - an in-flight
+        // hint search stays invalidated (D6)
+        hintFrom = snap.hintFrom; hintTo = snap.hintTo; hintSan = snap.hintSan;
+        hintUntilMs = snap.hintUntilMs;
+        gameResult = snap.gameResult;
         gameEnd = snap.end;
-        SetGameStatus(GS_PGN_NO_MOVES);
-        PawnRecorderImportEnd(false); // a failed import restores the recorder whole (Stage 3)
-        glutPostRedisplay();
-        return false;
-    }
-    aiPending = aiEnabled && !gameOver && state.wt == aiPlaysWhite;
+        SetPgnFailureStatus(r, san, applied);
+        PawnRecorderImportEnd(false);
+        return r;
+    };
+    PawnRecorderImportBegin(); // recorder suppression + saved state join the transaction
+    // Seed from the set-up (D1/D6): the imported game replaces
+    // the live game whole - review exited and its backup pair
+    // cleared, pending promotion and transient state cleared,
+    // the set-up position is ply 0. Installed AFTER the snapshot
+    // (and instead of Restart, which would clear the set-up and
+    // adopt tcIndex).
+    AIInvalidate();
+    gameSetup = imp.setup;
+    activeTc = imp.activeTc;
+    clocksOn = TC_LIST[activeTc].base > 0.0f;
+    gameSetup.initial.wc = gameSetup.initial.bc = TC_LIST[activeTc].base;
+    state = gameSetup.initial;
+    undoStack.clear();
+    moveLog.clear();
+    coordHistory.clear();
+    positionHistory.clear();
+    positionHistory.push_back(PositionKey(state));
+    reviewing = false;
+    reviewPly = -1;
+    liveBackup = state;
+    liveGameOverBackup = false;
+    liveGameResultBackup = "*";
+    liveStatusBackup = GameStatus();
+    liveGameEndBackup = GameEndState();
+    resignArmed = false;
+    resignArmWhite = false;
+    resignArmUntilMs = 0;
+    drawOfferPending = false;
+    drawOfferByWhite = false;
+    lastDrawDeclinePly = -1;
+    selectedFrom = -1;
+    hoverSq = -1;
+    promoPending = false;
+    promoFrom = promoTo = -1;
+    promoSpin = 0.0f;
+    aiPending = false;
+    aiAfterAnim = false;
     aiWait = 0.0f;
-    // the loaded status replaces the replay's own status; gameEnd
-    // is NOT touched by this assignment - the board-ended reason
-    // stays in the end state, where the display and the game-over
-    // panel read it (spec §0/Note C)
+    anim = AnimState();
+    capFlight = CapFlight();
+    hintFrom = hintTo = -1;
+    hintSan.clear();
+    hintUntilMs = 0;
+    started = false;
+    lastMoveFrom = lastMoveTo = -1;
+    // legal-move cache invariant: rebuilt for the seeded position
+    // explicitly, never inherited from the replaced game;
+    // EvaluateEnd() refreshes it again on every path
+    currentLegal = LegalMoves(state, state.wt);
+    EvaluateEnd(); // a mate/stalemate/material/fifty set-up loads already finished
+    int applied = 0;
+    for (size_t k = 0; k < imp.tokens.size(); k++) {
+        const PgnToken& t = imp.tokens[k];
+        if (t.isNumber) continue;
+        // normalise: zeros castling, drop + # ! ? suffixes
+        string san;
+        for (size_t j = 0; j < t.san.size(); j++) {
+            char ch = t.san[j];
+            if (ch == '+' || ch == '#' || ch == '!' || ch == '?') continue;
+            san += ch;
+        }
+        if (san.rfind("0-0-0", 0) == 0) san = "O-O-O" + san.substr(5);
+        else if (san.rfind("0-0", 0) == 0) san = "O-O" + san.substr(3);
+        if (san.empty() || gameOver) // a move after a board ending is not playable-on
+            return rollback(PgnLoadResult::FailedSan, san.empty() ? t.san : san, applied);
+        vector<Move> legal = LegalMoves(state, state.wt);
+        bool found = false;
+        for (size_t j = 0; j < legal.size(); j++) {
+            if (Notation(state, legal[j], legal) == san) {
+                DoMove(legal[j], true);
+                found = true; applied++;
+                break;
+            }
+        }
+        if (!found) return rollback(PgnLoadResult::FailedSan, san, applied);
+    }
+    // Result reconciliation (D3): tag and marker already agree
+    // exactly (or one channel is silent); a single-channel '*'
+    // is unspecified and never overrides the board; neither
+    // channel means the board decides.
+    string result = imp.hasResultTag ? imp.resultTag : imp.hasMarker ? imp.marker : "";
+    string outcome;
+    if (result == "1-0" || result == "0-1" || result == "1/2-1/2") {
+        if (gameOver && gameResult != result)
+            return rollback(PgnLoadResult::ConflictingResult, "", applied);
+        if (!gameOver) {
+            gameOver = true;
+            gameResult = result;
+            gameEnd.kind = GameEndKind::ImportedResult;
+            gameEnd.imported = result == "1-0" ? PgnLoadedEndingKind::WhiteWins
+                             : result == "0-1" ? PgnLoadedEndingKind::BlackWins
+                             : PgnLoadedEndingKind::Draw;
+        }
+        outcome = result; // agreeing board ending keeps the board's reason in gameEnd
+    }
+    // commit: a successful local import owns the board again
+    boardFromOnline = false;
+    started = applied > 0;
+    aiPending = aiEnabled && !gameOver && state.wt == aiPlaysWhite;
+    aiAfterAnim = false;
+    aiWait = 0.0f;
     SetGameStatus(GS_PGN_LOADED);
     gameStatus.payload.pgn.moveCount = applied;
     if (!gameOver) {
@@ -924,26 +1581,55 @@ bool ParsePGN(const string& text) {
                                        : outcome == "0-1" ? PgnLoadedEndingKind::BlackWins
                                        : PgnLoadedEndingKind::Draw;
     } else {
-        // board-ended: the payload carries the kind the end identity implies (Note C)
         gameStatus.payload.pgn.ending = gameEnd.kind == GameEndKind::Checkmate
             ? (gameEnd.side == Side::White ? PgnLoadedEndingKind::WhiteWins : PgnLoadedEndingKind::BlackWins)
             : PgnLoadedEndingKind::Draw;
     }
-    PawnRecorderImportEnd(true); // a successful import leaves the recorder disarmed: the loaded game is never eligible (Stage 3)
+    PawnRecorderImportEnd(true); // a loaded game is never recorder-eligible
     glutPostRedisplay();
-    return true;
+    return PgnLoadResult::Loaded;
 }
 
-bool LoadPGN() {
-    // Entry guard (1B fix round): refuse before any file read,
-    // so a future caller cannot bypass the pre-read refusal the
-    // visible callers already promise. ParsePGN stays guarded too.
-    if (OnlineLocalMutationBlocked()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return false; }
-    ifstream in("game.pgn");
-    if (!in) { SetGameStatus(GS_PGN_NOT_FOUND); gameStatus.payload.filename = "game.pgn"; glutPostRedisplay(); return false; }
-    stringstream ss;
-    ss << in.rdbuf();
-    return ParsePGN(ss.str());
+PgnLoadResult LoadPGN() {
+    // Entry guard (1B fix round): refuse before any file read.
+    if (OnlineLocalMutationBlocked()) {
+        SetPgnFailureStatus(PgnLoadResult::OnlineLocked);
+        return PgnLoadResult::OnlineLocked;
+    }
+    // D8: bounded read - at most cap+1 bytes; not-found,
+    // read-error and too-large are three distinct outcomes
+    errno = 0;
+    FILE* in = fopen("game.pgn", "rb");
+    if (!in) {
+        PgnLoadResult r = errno == ENOENT ? PgnLoadResult::NotFound
+                                          : PgnLoadResult::ReadError;
+        SetPgnFailureStatus(r);
+        return r;
+    }
+    string text;
+    char buf[16384];
+    bool readError = gPgnTestLoadReadError;
+    while (!readError && text.size() <= kPgnMaxBytes) {
+        size_t want = sizeof(buf);
+        size_t room = kPgnMaxBytes + 1 - text.size();
+        if (want > room) want = room;
+        size_t n = fread(buf, 1, want, in);
+        if (n > 0) text.append(buf, n);
+        if (n < want) {
+            if (ferror(in)) readError = true;
+            break;
+        }
+    }
+    fclose(in);
+    if (readError) {
+        SetPgnFailureStatus(PgnLoadResult::ReadError);
+        return PgnLoadResult::ReadError;
+    }
+    if (text.size() > kPgnMaxBytes) {
+        SetPgnFailureStatus(PgnLoadResult::TooLarge);
+        return PgnLoadResult::TooLarge;
+    }
+    return ParsePGN(text);
 }
 
 // ----------------------------- full game snapshot -----------------------------
@@ -960,8 +1646,13 @@ struct GameSnap {
     bool reviewing, resignArmed, drawOfferPending, clocksOn;
     GameStatus status; GameEndState end;
     string hintSan, gameResult; float aiWait;
-    int hintFrom, hintTo;
+    int hintFrom, hintTo, hintUntilMs; // Batch 2B mirror completeness; restore still invalidates the hint (below)
     int selectedFrom, lastMoveFrom, lastMoveTo, reviewPly, lastDrawDeclinePly, activeTc;
+    int promoFrom, promoTo;
+    bool resignArmWhite, drawOfferByWhite, boardFromOnline;
+    int resignArmUntilMs;
+    float promoSpin;
+    GameSetup setup; // Batch 2B: the set-up record rides the mirror whole
     AnimState anim; CapFlight capFlight;
     GameState liveBackup; // one field beyond ParsePGN's set - the suite's own review step overwrites liveBackup via EnterReview, so an owner who launched the tests mid-review would otherwise get the scratch game back when exiting review
     bool liveGameOverBackup; string liveGameResultBackup; GameStatus liveStatusBackup; GameEndState liveGameEndBackup;
@@ -984,6 +1675,11 @@ void GameSnapshotSave() {
     g_gameSnap.liveBackup = liveBackup;
     g_gameSnap.liveGameOverBackup = liveGameOverBackup; g_gameSnap.liveGameResultBackup = liveGameResultBackup; g_gameSnap.liveStatusBackup = liveStatusBackup; g_gameSnap.liveGameEndBackup = liveGameEndBackup;
     g_gameSnap.hintFrom = hintFrom; g_gameSnap.hintTo = hintTo; g_gameSnap.hintSan = hintSan;
+    g_gameSnap.hintUntilMs = hintUntilMs;
+    g_gameSnap.promoFrom = promoFrom; g_gameSnap.promoTo = promoTo; g_gameSnap.promoSpin = promoSpin;
+    g_gameSnap.resignArmWhite = resignArmWhite; g_gameSnap.resignArmUntilMs = resignArmUntilMs;
+    g_gameSnap.drawOfferByWhite = drawOfferByWhite; g_gameSnap.boardFromOnline = boardFromOnline;
+    g_gameSnap.setup = gameSetup;
     g_gameSnapValid = true;
 }
 
@@ -1002,6 +1698,11 @@ bool GameSnapshotRestore() {
     liveBackup = g_gameSnap.liveBackup;
     liveGameOverBackup = g_gameSnap.liveGameOverBackup; liveGameResultBackup = g_gameSnap.liveGameResultBackup; liveStatusBackup = g_gameSnap.liveStatusBackup; liveGameEndBackup = g_gameSnap.liveGameEndBackup;
     hintFrom = g_gameSnap.hintFrom; hintTo = g_gameSnap.hintTo; hintSan = g_gameSnap.hintSan;
+    hintUntilMs = g_gameSnap.hintUntilMs;
+    promoFrom = g_gameSnap.promoFrom; promoTo = g_gameSnap.promoTo; promoSpin = g_gameSnap.promoSpin;
+    resignArmWhite = g_gameSnap.resignArmWhite; resignArmUntilMs = g_gameSnap.resignArmUntilMs;
+    drawOfferByWhite = g_gameSnap.drawOfferByWhite; boardFromOnline = g_gameSnap.boardFromOnline;
+    gameSetup = g_gameSnap.setup;
     HintInvalidate(); // AFTER the snapshot's hint fields are restored - the restored overlay belongs to the snapshot's moment and must not reappear, and no worker result may land on the restored position
     glutPostRedisplay();
     return true;

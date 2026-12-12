@@ -405,6 +405,24 @@ static GameOverLayout ComputeGameOverLayout(int w, int h, int subtitleLines) {
     return L;
 }
 
+// Batch 2B (D1): HUD move rows number from the set-up origin -
+// a Black-first FEN game opens "23... Nf3", then "24. ...".
+// Extracted so the ui suite asserts the rows directly.
+static vector<string> HudMoveRows() {
+    vector<string> rows;
+    for (size_t ply = 0; ply < moveLog.size(); ply++) {
+        bool whiteMove = gameSetup.initial.wt == (ply % 2 == 0);
+        int fullmove = gameSetup.initial.wt
+            ? gameSetup.fullmove + (int)ply / 2
+            : gameSetup.fullmove + ((int)ply + 1) / 2;
+        if (whiteMove) rows.push_back(to_string(fullmove) + ".  " + moveLog[ply]);
+        else if (ply == 0) rows.push_back(to_string(fullmove) + "...  " + moveLog[ply]);
+        else rows.back() += "    " + moveLog[ply];
+    }
+    size_t firstRow = rows.size() > 8 ? rows.size() - 8 : 0; // the last 8 full moves
+    return vector<string>(rows.begin() + firstRow, rows.end());
+}
+
 void DrawHUD() {
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
@@ -468,16 +486,15 @@ void DrawHUD() {
             hc.status = UiString(UIS_ON_FWD_LOST); // forwarding unverified mid-match: warn without interrupting play (1A round 3)
         if (hc.status.empty() && PersistenceSaveFailed()) hc.status = UiString(UIS_POST_43); // fallback only: never displace stronger game/online status (fix L6)
         hc.status = RowVisual(hc.status);
-        const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
         const int val[7] = {0, 100, 320, 330, 500, 900, 0};
         int curW[7] = {0}, curB[7] = {0};
         for (int i = 0; i < 64; i++) {
             int p = state.b[i];
             if (p > 0) curW[p]++; else if (p < 0) curB[-p]++;
         }
-        int matDiff = 0;
+        int matDiff = 0; // current-material difference; any baseline cancels (Batch 2B: set-up-safe)
         for (int t = PAWN; t <= QUEEN; t++)
-            matDiff += ((initCount[t] - curB[t]) - (initCount[t] - curW[t])) * val[t];
+            matDiff += (curW[t] - curB[t]) * val[t];
         // the eval/material formats: the census's EN payloads
         // normalize the code's double-space composition, so
         // English keeps the legacy composition byte-for-byte and
@@ -496,14 +513,7 @@ void DrawHUD() {
             hc.matLine = RowVisual(mb);
         }
         { char cb[160]; snprintf(cb, sizeof(cb), UiString(UIS_FMT_HUD_CLOCK_THEME), TcDisplayName(activeTc), THEMES[themeIndex].name); hc.clockThemeLine = RowVisual(cb); } // the table's EN format is the legacy composition verbatim ("Clock  %s    Theme  %s")
-        size_t total = moveLog.size();
-        size_t full = (total + 1) / 2;
-        size_t firstFull = full > 8 ? full - 8 : 0; // the last 8 full moves
-        for (size_t f = firstFull; f * 2 < total; f++) {
-            string row = to_string(f + 1) + ".  " + moveLog[f * 2];
-            if (f * 2 + 1 < total) row += "    " + moveLog[f * 2 + 1];
-            hc.moveRows.push_back(row);
-        }
+        hc.moveRows = HudMoveRows();
         hc.expanded = settings.panel;
     }
     HUDLayout HL = ComputeHUDLayout(winW, winH, hc);
@@ -929,12 +939,27 @@ void MenuActivate() {
             case 0: MenuSetLook(!RichActive()); break; // Enter on the Look group toggles it (the setting rows' Enter = adjust precedent)
             case 1: menuPage = MenuPage::NewGame; break;
             case 2: menuPage = MenuPage::Online; onlineSel = 0; break;
-            case 3:
+            case 3: {
                 if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); break; } // session owns the game (1A/1B)
-                aiEnabled = false;
-                if (LoadPGN()) { paused = false; PawnStatusDismiss(); ui = UI_GAME; }
-                else PawnStatusPost(POST_PGN_NOT_FOUND); // posted on ANY LoadPGN failure, as before - the site carries the identity, not the failure's taxonomy
+                // Batch 2B (L3/D6): AI turns off only AFTER a
+                // successful menu load; a failure changes nothing
+                // (aiEnabled/aiPending exactly as before, so a kept
+                // AI-to-move game still gets its move), and the
+                // pawn post names the actual failure family
+                PgnLoadResult loadResult = LoadPGN();
+                if (loadResult == PgnLoadResult::Loaded) {
+                    aiEnabled = false;
+                    aiPending = false;
+                    aiAfterAnim = false;
+                    aiWait = 0.0f;
+                    paused = false; PawnStatusDismiss(); ui = UI_GAME;
+                } else if (loadResult == PgnLoadResult::NotFound) {
+                    PawnStatusPost(POST_PGN_NOT_FOUND);
+                } else if (loadResult != PgnLoadResult::OnlineLocked) {
+                    PawnStatusPost(POST_PGN_LOAD_FAILED);
+                }
                 break;
+            }
             case 4: settingsReturn = 0; settingsSel = 0; ui = UI_SETTINGS; PawnNoteSettingsFocus(UI_SETTINGS, 0); break; // the page opens on row 0: the initial focus is a focus event (the guide's seam)
             case 5: graphicsReturn = 0; graphicsSel = 0; ui = UI_GRAPHICS; PawnNoteSettingsFocus(UI_GRAPHICS, 0); break;
             case 6: controlsReturn = 0; ui = UI_CONTROLS; break;
@@ -4168,7 +4193,7 @@ static void TestBeginInteg(int step) {
     switch (step) {
         case 116: g_testNow = "Restart invalidates the cache"; Restart(); g_tdPhase = TD_WAIT_SETTLE; break;
         case 117: g_testNow = "PGN load invalidates the cache";
-            g_pgnOk = ParsePGN("1. e4 e5 2. Nf3 Nc6 3. Bb5 a6");
+            g_pgnOk = ParsePGN("1. e4 e5 2. Nf3 Nc6 3. Bb5 a6") == PgnLoadResult::Loaded;
             g_tdPhase = TD_WAIT_SETTLE; break;
         case 118: g_testNow = "Review navigation invalidates the cache"; ReviewStep(-1); g_tdPhase = TD_WAIT_SETTLE; break;
         case 119: g_testNow = "Review navigation invalidates the cache";
@@ -4855,7 +4880,14 @@ void OnKeyboard(unsigned char key, int, int) {
     else if (k == 'p') SavePGN();
     else if (k == 'l') {
         if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); }
-        else LoadPGN();
+        else {
+            // Batch 2B (D6): keyboard load preserves the AI
+            // setting (the menu contract differs); ParsePGN's
+            // commit re-arms aiPending when the AI is to move in
+            // the loaded game, and a failure changes nothing
+            PgnLoadResult loadResult = LoadPGN();
+            (void)loadResult; // the typed result's status already carries the news
+        }
     }
     else if (key == '1' || key == '2' || key == '3') {
         if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }

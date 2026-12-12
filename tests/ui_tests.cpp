@@ -368,8 +368,8 @@ int main(int argc, char** argv) {
         eq(disp(GS_MUSIC_SAVE_FAILED, Side::White, false, 0), "Music choice could not be saved", "step2: music save (HUD case)");
         eq(disp(GS_PGN_SAVED, Side::White, false, 0), "Saved to game.pgn", "step2: pgn saved");
         eq(disp(GS_PGN_WRITE_FAILED, Side::White, false, 0), "Could not write game.pgn", "step2: pgn write failed");
-        eq(disp(GS_PGN_NOT_FOUND, Side::White, false, 0), "game.pgn not found next to the game", "step2: pgn not found (HUD form)");
-        eq(disp(GS_PGN_MALFORMED, Side::White, false, 0), "PGN load failed - the file is malformed (unbalanced brackets) - your game was kept", "step2: pgn malformed");
+        eq(disp(GS_PGN_NOT_FOUND, Side::White, false, 0), "game.pgn not found", "step2: pgn not found (HUD form)");
+        eq(disp(GS_PGN_MALFORMED, Side::White, false, 0), "PGN load failed - the file is malformed - your game was kept", "step2: pgn malformed");
         eq(disp(GS_PGN_NO_MOVES, Side::White, false, 0), "PGN load failed - no moves found - your game was kept", "step2: pgn no moves");
         { GameStatus g; g.code = GS_REVIEWING; g.payload.ply = 3; g.payload.total = 10;
           eq(GameStatusDisplayIn(g, GameEndState(), 0), "Reviewing move 3 of 10 - U for live", "step2: reviewing"); }
@@ -440,7 +440,7 @@ int main(int argc, char** argv) {
         // gameEnd + real PGN loads (the suite's CWD is its scratch dir)
         {
             FILE* f = fopen("game.pgn", "wb"); fputs("1. f3 e5 2. g4 Qh4# 0-1\n", f); fclose(f);
-            Check(LoadPGN(), "step2 pgn: fool's mate loads");
+            Check(LoadPGN() == PgnLoadResult::Loaded, "step2 pgn: fool's mate loads");
             Check(gameStatus.code == GS_PGN_LOADED && gameStatus.payload.pgn.moveCount == 4 && gameStatus.payload.pgn.ending == PgnLoadedEndingKind::BlackWins, "step2 pgn: loaded identity + payload (board-ended; the count is plies, as the legacy text counted)");
             Check(gameOver && gameEnd.kind == GameEndKind::Checkmate && gameEnd.side == Side::Black, "step2 pgn: gameEnd carries the mate");
             string t, sb; GameOverParts(t, sb);
@@ -450,7 +450,7 @@ int main(int argc, char** argv) {
         }
         {
             FILE* f = fopen("game.pgn", "wb"); fputs("1. e4 e5 1-0\n", f); fclose(f);
-            Check(LoadPGN(), "step2 pgn: token-ended game loads");
+            Check(LoadPGN() == PgnLoadResult::Loaded, "step2 pgn: token-ended game loads");
             Check(gameStatus.code == GS_PGN_LOADED && gameEnd.kind == GameEndKind::ImportedResult, "step2 pgn: gameEnd is the imported result");
             string t, sb; GameOverParts(t, sb);
             eq(t, "White wins", "step2 pgn: panel title (token)"); eq(sb, "final result imported from PGN", "step2 pgn: panel reason (token)");
@@ -458,7 +458,7 @@ int main(int argc, char** argv) {
         {
             // Step 2 fix round (a): an end standing outranks a later status overwrite - the panel keeps the result; the status line keeps the news
             FILE* f = fopen("game.pgn", "wb"); fputs("1. f3 e5 2. g4 Qh4# 0-1\n", f); fclose(f);
-            Check(LoadPGN(), "step2 fix: fool's mate reloads for the overwrite case");
+            Check(LoadPGN() == PgnLoadResult::Loaded, "step2 fix: fool's mate reloads for the overwrite case");
             SetGameStatus(GS_MUSIC_NO_RESPONSE); // the M-key failure standing over the finished game
             string t, sb; GameOverParts(t, sb);
             eq(t, "Black wins", "step2 fix: panel title survives a music-status overwrite");
@@ -470,14 +470,14 @@ int main(int argc, char** argv) {
         {
             // Step 2 fix round (b): an imported result survives the loaded status being replaced - it lives in gameEnd, not in the loaded payload
             FILE* f = fopen("game.pgn", "wb"); fputs("1. e4 e5 1-0\n", f); fclose(f);
-            Check(LoadPGN(), "step2 fix: token-ended game reloads for the replacement case");
+            Check(LoadPGN() == PgnLoadResult::Loaded, "step2 fix: token-ended game reloads for the replacement case");
             Check(gameEnd.kind == GameEndKind::ImportedResult && gameEnd.imported == PgnLoadedEndingKind::WhiteWins, "step2 fix: gameEnd carries the imported result kind");
             SetGameStatus(GS_TC_SET); // a later status replaces GS_PGN_LOADED outright
             string t, sb; GameOverParts(t, sb);
             eq(t, "White wins", "step2 fix: panel title survives the loaded status being replaced");
             eq(sb, "final result imported from PGN", "step2 fix: panel reason survives the loaded status being replaced");
             f = fopen("game.pgn", "wb"); fputs("1. e4 e5 1/2-1/2\n", f); fclose(f);
-            Check(LoadPGN(), "step2 fix: draw-token game loads");
+            Check(LoadPGN() == PgnLoadResult::Loaded, "step2 fix: draw-token game loads");
             Check(gameEnd.imported == PgnLoadedEndingKind::Draw, "step2 fix: gameEnd carries the imported draw");
             SetGameStatus(GS_MUSIC_NO_RESPONSE);
             GameOverParts(t, sb);
@@ -485,7 +485,7 @@ int main(int argc, char** argv) {
         }
         {
             FILE* f = fopen("game.pgn", "wb"); fputs("1. e4 Zz9\n", f); fclose(f);
-            Check(!LoadPGN(), "step2 pgn: a bad SAN fails the load");
+            Check(LoadPGN() != PgnLoadResult::Loaded, "step2 pgn: a bad SAN fails the load");
             Check(gameStatus.code == GS_PGN_FAILED_AT && gameStatus.payload.count == 1 && gameStatus.payload.san == "Zz9", "step2 pgn: failed-at identity + payload");
         }
         {
@@ -999,7 +999,7 @@ int main(int argc, char** argv) {
             DoMove(m, true, PAWN_SRC_PLAYER);
         }
         Undo(); Restart();
-        bool pgnBlocked = !ParsePGN("1. d4 d5");
+        bool pgnBlocked = ParsePGN("1. d4 d5") == PgnLoadResult::OnlineLocked;
         EnterReview();
         StartGame(true);
         Check(moveLog.size() == 1 && pgnBlocked && !reviewing &&
@@ -1063,6 +1063,96 @@ int main(int argc, char** argv) {
 #else
         Check(false, "2A-fix L11 ui_tests must define STAUNTON_VALIDATE_PHASE4");
 #endif
+    }
+
+    // ---------- Batch 2B: menu/keyboard AI contract, strings, HUD rows ----------
+    {
+        auto eq = [](const string& got, const string& want, const char* what) {
+            if (got != want) printf("  2B mismatch (%s):\n    got  [%s]\n    want [%s]\n", what, got.c_str(), want.c_str());
+            Check(got == want, what);
+        };
+        auto writePgn = [](const char* bytes) {
+            FILE* f = fopen("game.pgn", "wb");
+            if (f) { fputs(bytes, f); fclose(f); }
+        };
+        PawnStateRef().lang = 0;
+        // refusal identities render named EN/AR, never display-text logic
+        {
+            struct Row { PgnRefusalReason reason; const char* en; };
+            const Row rows[] = {
+                {PgnRefusalReason::SetupInvalid, "PGN load failed - the set-up position (FEN) is invalid - your game was kept"},
+                {PgnRefusalReason::ConflictingResult, "PGN load failed - the result contradicts the game - your game was kept"},
+                {PgnRefusalReason::MultipleGames, "PGN load failed - the file holds more than one game - your game was kept"},
+                {PgnRefusalReason::Variant, "PGN load failed - this chess variant is not supported - your game was kept"},
+                {PgnRefusalReason::TooLarge, "PGN load failed - the file is too large - your game was kept"},
+                {PgnRefusalReason::ReadFailed, "PGN load failed - the file could not be read - your game was kept"},
+            };
+            bool enOk = true, arOk = true;
+            for (size_t k = 0; k < sizeof(rows) / sizeof(rows[0]); k++) {
+                GameStatus g; g.code = GS_PGN_REFUSED; g.payload.pgnReason = rows[k].reason;
+                if (GameStatusDisplayIn(g, GameEndState(), 0) != rows[k].en) enOk = false;
+                string ar = GameStatusDisplayIn(g, GameEndState(), 1);
+                if (ar.empty() || ar == rows[k].en) arOk = false;
+            }
+            Check(enOk, "2B D9: every refusal reason renders its named EN status");
+            Check(arOk, "2B D10: every refusal reason renders an AR status");
+            eq(PawnPostDisplayIn(POST_PGN_LOAD_FAILED, PawnPostPayload(), 0),
+               "PGN load failed - your game was kept", "2B L3: generic load-failure pawn post EN");
+            Check(PawnPostDisplayIn(POST_PGN_LOAD_FAILED, PawnPostPayload(), 1) !=
+                  PawnPostDisplayIn(POST_PGN_LOAD_FAILED, PawnPostPayload(), 0),
+                  "2B L3: generic load-failure pawn post AR");
+            eq(PawnPostDisplayIn(POST_PGN_NOT_FOUND, PawnPostPayload(), 0),
+               "game.pgn not found", "2B D8: not-found post no longer claims next to the game");
+        }
+        // HUD rows number from the setup origin
+        Check(ParsePGN("[SetUp \"1\"]\n[FEN \"4k3/8/8/8/8/8/8/4K2R b - - 0 23\"]\n\n23... Kd7 24. Rh7+ Ke6") == PgnLoadResult::Loaded,
+              "2B HUD: black-first FEN game loads for row numbering");
+        {
+            vector<string> rows = HudMoveRows();
+            Check(rows.size() == 2 && rows[0] == "23...  Kd7" && rows[1] == "24.  Rh7+    Ke6",
+                  "2B D1: HUD rows open 23... then 24. for a black-first setup");
+        }
+        // menu load failure: AI preserved, generic post (never not-found)
+        Restart();
+        Check(ParsePGN("1. e4") == PgnLoadResult::Loaded, "2B L3: setup AI-to-move game");
+        aiEnabled = true; aiPlaysWhite = false; aiPending = true; aiWait = 0.3f;
+        writePgn("1. d4 Blah\n");
+        ui = UI_MENU; menuPage = MenuPage::Main; mainMenuSel = 3;
+        PawnStatusDismiss();
+        MenuActivate();
+        Check(aiEnabled && aiPending && aiWait == 0.3f && moveLog.size() == 1,
+              "2B L3: menu load failure preserves aiEnabled/aiPending exactly");
+        eq(string(PawnStatusView()), "PGN load failed - your game was kept",
+           "2B L3: malformed menu load posts generic failure, not not-found");
+        // menu not-found: its own post, AI preserved
+        remove("game.pgn");
+        PawnStatusDismiss();
+        MenuActivate();
+        Check(aiEnabled && aiPending, "2B L3: menu not-found preserves AI");
+        eq(string(PawnStatusView()), "game.pgn not found",
+           "2B L3: absent file keeps the not-found post");
+        // menu load success: AI off, pending cleared, game page
+        writePgn("1. d4 d5\n");
+        MenuActivate();
+        Check(!aiEnabled && !aiPending && !aiAfterAnim && ui == UI_GAME && moveLog.size() == 2,
+              "2B D6: menu load success turns AI off and clears pending");
+        // keyboard L success preserves AI and arms pending for AI to move
+        aiEnabled = true; aiPlaysWhite = false; aiPending = false;
+        writePgn("1. c4\n");
+        ui = UI_GAME; paused = false;
+        OnKeyboard('l', 0, 0);
+        Check(aiEnabled && aiPending && moveLog.size() == 1,
+              "2B D6: keyboard L success preserves AI, arms aiPending");
+        // keyboard L failure changes nothing
+        writePgn("1. g3 Blah\n");
+        aiWait = 0.25f;
+        OnKeyboard('l', 0, 0);
+        Check(aiEnabled && aiPending && aiWait == 0.25f && moveLog.size() == 1,
+              "2B D6: keyboard L failure preserves AI state exactly");
+        aiEnabled = false; aiPending = false;
+        remove("game.pgn"); remove("game.pgn.bak");
+        Restart();
+        ui = UI_MENU; menuPage = MenuPage::Main;
     }
 
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)
