@@ -10,8 +10,16 @@ report kept with the project). Loudness was matched to track 1 by
 RMS (within 1 dB) with peaks kept at or below -1 dBFS.
 
 Track 1 — "Staunton Theme" (music.wav)
-  The game's original bundled music track, shipped with Staunton
-  since its earliest builds.
+  Project-generated: synthesised programmatically for Staunton on
+  25 Nov 2026 (v1.6) — a 64-second A-minor loop of pads and sparse
+  plucked notes, seamless. No third-party samples, loops, recordings
+  or sound libraries were used.
+
+Sound effects (move.wav, capture.wav, check.wav, end.wav)
+  Project-generated: synthesised programmatically for Staunton on
+  25 Nov 2026 (v1.5) — a soft wooden tok, a lower thud, a two-note
+  ping and a three-note finish. No third-party samples, loops,
+  recordings or sound libraries were used.
 
 Track 2 — "SchoolDay" (music2.wav)
   Artist: KiluaBoy

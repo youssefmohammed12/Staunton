@@ -4,10 +4,13 @@ A complete 3D chess game in C++ with OpenGL/GLUT — full rules, a built-in
 engine opponent, two-player local play, host-and-join online play, an
 English/Arabic interface, and real Staunton piece models in four lit scenes.
 
-Personal project by Youssef Mohamed. The repository is private and no
-licence has been chosen yet for the game's own code; that decision belongs
-to the release step and is still open. Third-party material keeps its own
-terms — see [ASSETS.md](ASSETS.md).
+Personal project by Youssef Mohamed. The game's own code (the
+owner-authored C/C++ sources and test suites) is licensed under the
+MIT License — see [LICENSE](LICENSE) for the exact scope, which
+excludes third-party and vendored components, fonts, assets and
+documentation. Third-party material keeps its own terms — see
+[ASSETS.md](ASSETS.md) and
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
 Current version string: `v1.99.1` (a pre-release audit has since landed in
 batches; the version bump is the owner's release act and has not happened).
@@ -195,14 +198,16 @@ Full provenance, licences and the asset inventory live in
   texture: Poly Haven "Dark Wooden Planks" (CC0); environment lighting
   derived from Poly Haven's `cayley_interior` HDRI (CC0).
 - Music: five tracks documented in `sounds/CREDITS.txt` (tracks 2–5 are
-  CC0 recordings; track 1 and the sound effects are flagged there as
-  provenance still to be recorded by the owner).
+  CC0 recordings; track 1 and the sound effects are project-generated —
+  synthesised programmatically for Staunton, with no third-party samples,
+  loops, recordings or sound libraries used).
 - Fonts: Manrope and Cairo, SIL Open Font License 1.1 (licence files in
   `fonts/`).
 - Vendored code: SheenBidi (Apache-2.0, `sheenbidi/LICENSE`) for Arabic
   text shaping, and stb_truetype (MIT/Unlicense dual licence, in-file)
   for font rasterisation. freeglut is a runtime dependency and is not
-  shipped in this repository.
+  shipped in this repository. Licence texts and notices for all of
+  these are collected in `THIRD-PARTY-NOTICES.txt`.
 
 Development history lives in [DEVLOG.md](DEVLOG.md); the plan forward is
 in [ROADMAP.md](ROADMAP.md).

@@ -8,10 +8,11 @@ no attribution legally; the credits are given anyway, and the licences
 that do impose conditions (Apache-2.0, the SIL Open Font License) are
 carried in the tree as noted.
 
-The game's own code has no licence yet — the owner has not chosen one,
-and that decision is part of the pending release step. Whatever licence
-is eventually chosen for the code does **not** relicense the third-party
-material below; each item keeps its own terms.
+The game's own code — the owner-authored C/C++ sources and test
+suites — is licensed under the **MIT License**; see `LICENSE` for the
+exact scope. That licence does **not** relicense the third-party
+material below, the fonts, the assets or this documentation; each
+item keeps its own terms, collected in `THIRD-PARTY-NOTICES.txt`.
 
 ## Repository completeness
 
@@ -35,7 +36,8 @@ game, and the repository is known-incomplete in exactly that one group.
   `scenes.cpp`, `ui.cpp`, `ui_text.cpp`, `audio.cpp`, `pawn.cpp`,
   `online_*.cpp`, `Staunton.h`, `arabic_pipeline.h`, `online_*.h` and
   the `tests/` suites. Written for Staunton (with AI assistance, openly —
-  see DEVLOG.md). Licence: undecided, owner's release-step decision.
+  see DEVLOG.md). Licence: MIT (see `LICENSE`, code and test suites
+  only).
 - **Procedural piece textures** — `textures/hi/` and `textures/lo/`
   (24 BMPs each: light/dark and Classic finishes per piece) are baked by
   the game's own texture code; the Polyy.AI pack's own textures were
@@ -101,12 +103,14 @@ game, and the repository is known-incomplete in exactly that one group.
   **CC0 1.0**, as stated on their source pages. Full details, source
   URLs and loop-conversion figures: `sounds/CREDITS.txt`.
 - **Music track 1 and sound effects** — `sounds/music.wav` ("Staunton
-  Theme", the game's original bundled track) and `sounds/move.wav`,
-  `capture.wav`, `check.wav`, `end.wav`: **provenance not yet
-  recorded**. Only the owner can supply it (or choose replacements);
-  this is an open gate for any public release and is tracked in the
-  release step. Nothing in this file should be read as a licence claim
-  for these five files.
+  Theme") and `sounds/move.wav`, `capture.wav`, `check.wav`,
+  `end.wav`: **project-generated**. Synthesised programmatically for
+  Staunton on 25 Nov 2026 (v1.5 sound effects; v1.6 Track 1, a
+  64-second A-minor loop of pads and sparse plucked notes). No
+  third-party samples, loops, recordings or sound libraries were
+  used. Recorded in the project's 25 Nov 2026 development records
+  (synthesised WAVs delivered for the game; DEVLOG v1.5/v1.6) and
+  attested by the owner on 12 Dec 2026.
 
 ### Fonts
 
@@ -128,8 +132,8 @@ game, and the repository is known-incomplete in exactly that one group.
 - **freeglut** — windowing/input runtime dependency, **not shipped in
   this repository** (the builder installs it; a standalone build carries
   `freeglut.dll`). freeglut is distributed under an MIT-style (X11)
-  licence; any release archive that bundles the DLL should carry its
-  licence text — noted for the release step.
+  licence; its licence text is carried in `THIRD-PARTY-NOTICES.txt`
+  for any release archive that bundles the DLL.
 - **Windows system libraries** — `opengl32`, `glu32`, `bcrypt` (CNG
   crypto backend) and `ws2_32` (Winsock) are operating-system
   components linked at build time, not redistributed material.
