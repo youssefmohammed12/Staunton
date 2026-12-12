@@ -565,7 +565,7 @@ int main(int argc, char** argv) {
             Check(sn >= 2, "step2 fix wrap: the Arabic paragraph wraps to at least two subtitle lines");
             checkOrder(subLines, arWords, "step2 fix wrap: subtitle lines keep the logical word order (line 1 holds the beginning)");
             string dlines[2];
-            int dn = WrapDescLines(arPara, 684, 700, dlines); // a width at which this paragraph takes exactly the two stored lines
+            int dn = WrapDescLines(arPara, 684, 700, 700, dlines); // a width at which this paragraph takes exactly the two stored lines
             Check(dn == 2, "step2 fix wrap: the Arabic paragraph wraps to two description lines");
             if (dn >= 2) checkOrder(vector<string>(dlines, dlines + 2), arWords, "step2 fix wrap: description lines keep the logical word order");
             PawnStateRef().lang = 0;
@@ -577,7 +577,7 @@ int main(int argc, char** argv) {
             for (const string& L : enSub) rejoined += (rejoined.empty() ? "" : " ") + L;
             Check(en >= 2 && rejoined == enPara, "step2 fix wrap: the English subtitle control rejoins byte-identically");
             string edlines[2];
-            int edn = WrapDescLines(enPara, 564, 700, edlines); // a width at which this paragraph takes exactly the two stored lines
+            int edn = WrapDescLines(enPara, 564, 700, 700, edlines); // a width at which this paragraph takes exactly the two stored lines
             string erejoined;
             for (int li = 0; li < edn && li < 2; li++) erejoined += (erejoined.empty() ? "" : " ") + edlines[li];
             Check(edn == 2 && erejoined == enPara, "step2 fix wrap: the English description control rejoins byte-identically");
@@ -593,7 +593,7 @@ int main(int argc, char** argv) {
             vector<string> lines;
             int n = WrapSubtitleLines(disp, 700, 700, lines);
             bool fits = n >= 1;
-            for (const string& L : lines) if (UITextWidthAtHeight(L.c_str(), 14, 0, 700) > 412.6f) fits = false;
+            for (const string& L : lines) if (UITextWidthAtSize(L.c_str(), 14, 0, 700, 700) > 412.6f) fits = false;
             Check(fits, "step2 fix: G5 Arabic wraps inside the notice panel's inner width");
             PawnStateRef().lang = 0;
         }
@@ -678,7 +678,7 @@ int main(int argc, char** argv) {
         for (int lang = 0; lang <= 1; lang++) {
             PawnStateRef().lang = lang;
             string row = RowVisual(UiString(UIS_ON_RECONNECTING));
-            if (UITextWidthAtHeight(row.c_str(), MENU_TEXT_SIZE, 0, 1280) >
+            if (UITextWidthAtSize(row.c_str(), MENU_TEXT_SIZE, 0, 1280, 800) >
                 (L.px1 - L.px0 - 48 * L.s)) fit = false;
         }
         PawnStateRef().lang = 0;
@@ -862,7 +862,7 @@ int main(int argc, char** argv) {
         for (int lang = 0; lang <= 1; lang++) {
             PawnStateRef().lang = lang;
             string row = RowVisual(UiString(UIS_ON_LEAVE_CONFIRM));
-            if (UITextWidthAtHeight(row.c_str(), MENU_TEXT_SIZE, 0, 1280) >
+            if (UITextWidthAtSize(row.c_str(), MENU_TEXT_SIZE, 0, 1280, 800) >
                 (L.px1 - L.px0 - 48 * L.s)) fit = false;
         }
         PawnStateRef().lang = 0;
@@ -1338,7 +1338,7 @@ int main(int argc, char** argv) {
             HUDContent hc; hc.nameW=RowVisualIn(UiStringIn(UIS_HUD_YOU,lg),lg); hc.nameB=RowVisualIn(peerNm,lg);
             hc.nameWLogical=UiStringIn(UIS_HUD_YOU,lg); hc.nameBLogical=peerNm; hc.clockW="15:00"; hc.clockB="15:00";
             HUDLayout HL = ComputeHUDLayout(w,h,hc,lg);
-            float cwB = UITextWidthAtHeight("15:00", 21, 1, h);
+            float cwB = UITextWidthAtSize("15:00", 21, 1, w, h);
             float availB = HL.bW - 14*s - cwB - 18*s;
             HudNamePresentation NP = HudNamePresent(peerNm, availB, w, h, lg);
             if (!NP.fallback)
@@ -1370,7 +1370,7 @@ int main(int argc, char** argv) {
         // wrap -> plate-backed block below the clock plate. Peer on
         // the white (left) plate so the side plate cannot overlap it.
         for (int lg = 0; lg < 2; lg++) {
-            int w = 320, h = 700; float s = UiLayoutScaleFor(w,h);
+            int w = 240, h = 700; float s = UiLayoutScaleFor(w,h);
             PawnStateRef().lang = lg;
             ui = UI_GAME; paused = false; clocksOn = true; state.wc = 900; state.bc = 900;
             string peerNm = lg==1 ? ar24 : w24;
@@ -1381,7 +1381,7 @@ int main(int argc, char** argv) {
             HUDContent hc; hc.nameB=RowVisualIn(UiStringIn(UIS_HUD_YOU,lg),lg); hc.nameW=RowVisualIn(peerNm,lg);
             hc.nameBLogical=UiStringIn(UIS_HUD_YOU,lg); hc.nameWLogical=peerNm; hc.clockW="15:00"; hc.clockB="15:00";
             HUDLayout HL = ComputeHUDLayout(w,h,hc,lg);
-            float cwW = UITextWidthAtHeight("15:00", 21, 1, h);
+            float cwW = UITextWidthAtSize("15:00", 21, 1, w, h);
             float availW = HL.wW - 14*s - cwW - 18*s;
             HudNamePresentation NP = HudNamePresent(peerNm, availW, w, h, lg);
             float bx0 = HL.wX0; if (bx0 + NP.spanW > w - 10*s) bx0 = w - 10*s - NP.spanW; if (bx0 < 10*s) bx0 = 10*s;
@@ -1400,6 +1400,77 @@ int main(int argc, char** argv) {
         ui = UI_MENU; menuPage = MenuPage::Main;
     }
 
+
+
+    // ---- Batch 3B-scale C7: width-aware scale formula,
+    // containment, below-floor contract, pixel captures ----
+    {
+        auto nearF = [](float a, float b){ return fabsf(a-b) < 0.002f; };
+        Check(nearF(UiLayoutScaleFor(700,700), 1.0f), "3B-scale: 700x700 reference s=1 exactly");
+        Check(nearF(UiLayoutScaleFor(1280,720), 720.0f/700.0f), "3B-scale: wide window height-bound");
+        Check(nearF(UiLayoutScaleFor(400,1000), 396.0f/696.0f), "3B-scale: tall/narrow 400x1000 width-bound (w-4)/696");
+        Check(nearF(UiLayoutScaleFor(500,900), 496.0f/696.0f), "3B-scale: 500x900 width-bound");
+        Check(nearF(UiLayoutScaleFor(700,350), 0.5f), "3B-scale: small landscape 700x350 height-bound");
+        Check(UiWindowBelowFloor(639,700) && UiWindowBelowFloor(700,479) && !UiWindowBelowFloor(640,480),
+              "3B-scale: supported floor 640x480");
+        bool contain = true;
+        for (int w = 200; w <= 1600; w += 37) for (int h : {350,480,700,1000}) {
+            float s = UiLayoutScaleFor(w,h);
+            if (696.0f*s > w - 3.9f) contain = false; // Controls plate + 2px margins
+            ShellLayout L = ComputeShellLayout(w,h,0);
+            if (L.px0 < -0.6f || L.px1 > w + 0.6f) contain = false;
+        }
+        Check(contain, "3B-scale: Controls plate + shell panel contained at every swept size");
+        // fix round: degenerate sizes - no positive scale floor.
+        // Containment must hold all the way down (the old 0.05
+        // floor overflowed a 30px window); w<=4/h<=0 is the
+        // defined zero-scale degenerate policy.
+        bool tinyContain = true;
+        for (int w = 5; w <= 200; w++) for (int h : {5,30,35,100,350,700}) {
+            float s = UiLayoutScaleFor(w,h);
+            if (!(s > 0.0f) || 696.0f*s > w - 3.9f) tinyContain = false;
+            if (700.0f*s > h + 0.6f) tinyContain = false;
+        }
+        Check(tinyContain, "3B-scale fix: containment holds at degenerate sizes, no scale floor");
+        Check(nearF(UiLayoutScaleFor(30,700), 26.0f/696.0f) && 696.0f*UiLayoutScaleFor(30,700) <= 26.1f,
+              "3B-scale fix: 30px window plate is 26px, contained (was 34.8 under the 0.05 floor)");
+        Check(UiLayoutScaleFor(4,700) == 0.0f && UiLayoutScaleFor(1,700) == 0.0f
+              && UiLayoutScaleFor(700,0) == 0.0f && UiWindowBelowFloor(4,700),
+              "3B-scale fix: w<=4 or h<=0 is zero-scale degenerate, below-floor policy applies");
+        // Graphics two-column breakpoint: plate 844s contained
+        bool gfxOk = true;
+        for (int w = 640; w <= 1600; w += 16) {
+            SettingsLayout L = ComputeSettingsLayout(w, 700, 1);
+            float s = UiLayoutScaleFor(w,700);
+            float plateW = (L.mode == 1 ? 844.0f : 668.0f) * s;
+            if (plateW > w + 0.6f) gfxOk = false;
+        }
+        Check(gfxOk, "3B-scale: Graphics plate (single/two-column) contained, breakpoint 848s");
+        // pixel captures: real DrawControls/DrawMenu surfaces
+        settings.uianim = false;
+        const int csizes[3][2] = {{400,1000},{500,900},{700,350}};
+        for (auto& sz : csizes) for (int lg = 0; lg < 2; lg++) {
+            int w = sz[0], h = sz[1]; float s = UiLayoutScaleFor(w,h);
+            PawnStateRef().lang = lg; winW = w; winH = h; glViewport(0,0,w,h);
+            ui = UI_CONTROLS;
+            glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT); DrawControls(); glFinish();
+            vector<unsigned char> px((size_t)w*h*3);
+            glReadBuffer(GL_BACK); glReadPixels(0,0,w,h,GL_RGB,GL_UNSIGNED_BYTE,px.data());
+            long ink = 0; int minX=w,maxX=-1;
+            for (int y=0;y<h;y++) for (int x=0;x<w;x++) { size_t o=((size_t)y*w+x)*3;
+                if (px[o]>40||px[o+1]>40||px[o+2]>40) { ink++; if(x<minX)minX=x; if(x>maxX)maxX=x; } }
+            printf("[batch3b-pixel] controls %dx%d lang=%d s=%.3f ink=%ld bbox x %d..%d plate %.0f..%.0f\n",
+                   w,h,lg,s,ink,minX,maxX,w/2.0f-348*s,w/2.0f+348*s);
+            Check(ink > 500, "3B-scale pixel: Controls surface ink present narrow/tall/landscape");
+            Check(minX >= w/2.0f-348*s-4 && maxX <= w/2.0f+348*s+4,
+                  "3B-scale pixel: Controls ink contained in plate span");
+            char fn[128]; snprintf(fn,sizeof(fn),"batch3b_controls_%dx%d_lang%d.ppm",w,h,lg);
+            FILE* f=fopen(fn,"wb");
+            if (f) { fprintf(f,"P6\n%d %d\n255\n",w,h);
+                for (int y=h-1;y>=0;y--) fwrite(&px[(size_t)y*w*3],1,(size_t)w*3,f); fclose(f); }
+        }
+        PawnStateRef().lang = 0; ui = UI_MENU; menuPage = MenuPage::Main; winW = 700; winH = 700;
+    }
 
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)
 

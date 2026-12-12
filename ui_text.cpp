@@ -833,20 +833,41 @@ float UITextWidth(const char* text, float sizePx, int weight) {
 // window (the HUD layout validator). Same advance path, same
 // SmallTextBitmap predicate; only the height behind the
 // effective size differs.
+// Batch 3B-scale (C7): width-aware. Wmax=696 is the widest
+// required layout at reference scale (Controls plate, cx+-348s,
+// ui.cpp DrawControls); Settings single-column is 620s, shell
+// panel 460s. Graphics two-column (796s) is optional: its
+// breakpoint w>=840s keeps it inside the window, and below it
+// the 620s single column is the required layout. g=2px margin
+// each side. s=min(h/700,(w-4)/696): tall/narrow windows scale
+// down instead of overflowing; 700x700 -> s=1 exactly,
+// reference geometry unchanged. Below-floor contract: supported
+// floor is 640x480; below it scale keeps shrinking (horizontal
+// containment still holds, nothing clips off-window) and
+// decorative version text is hidden (UiWindowBelowFloor) -
+// essential controls/text remain presented, best-effort.
+// Degenerate windows (fix round): there is NO positive scale
+// floor - a floor would break containment exactly where the
+// window is smallest (30px wide: (30-4)/696=0.037, plate 26px
+// contained; a 0.05 floor made it 34.8px, overflowing). The
+// formula shrinks without bound for every w>4, h>0. At w<=4
+// or h<=0 there is no interior to contain anything in: scale
+// is 0, layouts collapse to the window centre/edges, and the
+// below-floor contract (no new pawn presence, decorative text
+// hidden) is the whole presentation policy until a real size
+// returns.
 float UiLayoutScaleFor(int w, int h) {
-    (void)w; // Batch 3A: height-based, exactly as before. C7 (3B scale)
-    // changes ONLY this formula to width-aware; every layout and
-    // the text backend already consume this one source.
-    return h / 700.0f;
+    if (w <= 4 || h <= 0) return 0.0f;
+    float hs = h / 700.0f;
+    float ws = (w - 4.0f) / 696.0f;
+    return hs < ws ? hs : ws;
 }
+bool UiWindowBelowFloor(int w, int h) { return w < 640 || h < 480; }
 float UiLayoutScale() { return UiLayoutScaleFor(winW, winH); }
 float UITextWidthAtSize(const char* text, float sizePx, int weight, int w, int h) {
     if (!text) return 0.0f;
     if (weight < 0 || weight >= kWeights) weight = 0;
     return WidthAtEff(text, weight, sizePx * UiLayoutScaleFor(w, h));
-}
-float UITextWidthAtHeight(const char* text, float sizePx, int weight, int h) {
-    return UITextWidthAtSize(text, sizePx, weight, h, h);
 }
 
 // the fade multiplier. One application point at the head of

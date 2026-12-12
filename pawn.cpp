@@ -3466,6 +3466,13 @@ static void PawnGuideServiceFor(const PawnGuideDef& G, PawnGuideRt& R, int nowMs
         return;
     }
 
+    if (UiWindowBelowFloor(winW, winH) && g_Dlg.active && !g_Dlg.complete && R.show != GSHOW_NONE && !R.suspended) {
+        // 3B-scale below-floor: a mid-line show suspends (no
+        // invisible delivery); a FINISHED bubble's dismissal
+        // still processes below, arming pending restoration.
+        PawnGuideSuspendLiveShow(G, R, nowMs);
+        return;
+    }
     if (!PawnFamilyLayoutViable(winW, winH, G.isSettings ? 0 : 1)) {
         // no placement: no presence AND no guide activity (fix
         // round, P1). The presence gate has always refused to
@@ -5655,6 +5662,7 @@ static void PawnFamilyAmbientPresent(const char* lineId, int homePage, int nowMs
 // him exactly as everywhere else, and a collapsed layout gates
 // him too: no placement, no presence.
 static bool PawnFamilyPresent() {
+    if (UiWindowBelowFloor(winW, winH) && !g_Dlg.active) return false; // 3B-scale below-floor: no new presence; an existing bubble stays drawn/clickable so dismissal remains possible
     if (g_Pawn.consent != 1 || !g_Pawn.enabled) return false;
     if (!PawnFamilyLayoutViable(winW, winH, ui == UI_GRAPHICS ? 1 : 0)) return false;
     if (g_XRoadShow != XSHOW_NONE && g_XRoadHome == ui) return true; // §5.3/§8.8: the CROSSROADS EXCEPTION, ahead of the tour gate - while one of the three crossroads presentations (question, stay acknowledgement, to-guide acknowledgement) is active on its home page, presence holds even while the tour runs unsuspended. It grants nothing else, and the moment no crossroads presentation is active the refusal below applies in full
@@ -5686,7 +5694,7 @@ static bool PawnFamilyPresent() {
 // their own bubble width, not the Main page's (Stage 2: the
 // Stage 1 draw wrapped family lines at the Main width, which
 // overflowed the narrow family bubble it drew them into).
-static int PawnWrapTextLangV(const char* text, float maxW, int h, vector<string>& out, bool arabic) {
+static int PawnWrapTextLangV(const char* text, float maxW, int winW, int h, vector<string>& out, bool arabic) {
     int lines = 0;
     string cur;
     const char* p = text;
@@ -5700,8 +5708,8 @@ static int PawnWrapTextLangV(const char* text, float maxW, int h, vector<string>
         // the string the bubble will actually draw. The lines the
         // wrap returns stay LOGICAL; the draw shapes them.
         string cand = cur.empty() ? word : cur + " " + word;
-        float candW = arabic ? UITextWidthAtHeight(PawnShapeVisual(cand).c_str(), 14, 0, h)
-                             : UITextWidthAtHeight(cand.c_str(), 14, 0, h);
+        float candW = arabic ? UITextWidthAtSize(PawnShapeVisual(cand).c_str(), 14, 0, winW, h)
+                             : UITextWidthAtSize(cand.c_str(), 14, 0, winW, h);
         if (!cur.empty() && candW > maxW) {
             out.push_back(cur);
             lines++; cur = word;
@@ -5716,25 +5724,25 @@ static int PawnWrapTextLangV(const char* text, float maxW, int h, vector<string>
     return lines;
 }
 
-static int PawnWrapTextLang(const char* text, float maxW, int h, string out[4], bool arabic) {
-    vector<string> v; int n = PawnWrapTextLangV(text, maxW, h, v, arabic);
+static int PawnWrapTextLang(const char* text, float maxW, int winW, int h, string out[4], bool arabic) {
+    vector<string> v; int n = PawnWrapTextLangV(text, maxW, winW, h, v, arabic);
     for (int i = 0; i < n && i < 4; i++) out[i] = v[i];
     return n;
 }
-static int PawnWrapText(const char* text, float maxW, int h, string out[4]) {
-    return PawnWrapTextLang(text, maxW, h, out, false);
+static int PawnWrapText(const char* text, float maxW, int winW, int h, string out[4]) {
+    return PawnWrapTextLang(text, maxW, winW, h, out, false);
 }
 
 // The Main layout's wrap, kept as the named entry the suite and
 // the Main draw have always used.
 int PawnWrapLine(const char* text, int w, int h, string out[4]) {
     PawnLayout L = ComputePawnLayout(w, h);
-    return PawnWrapText(text, L.bubTextW, h, out);
+    return PawnWrapText(text, L.bubTextW, w, h, out);
 }
 int PawnWrapLineLang(const char* text, int w, int h, int lang, int layout) {
     PawnLayout L = layout >= 0 ? ComputePawnLayoutFamily(w, h, layout) : ComputePawnLayout(w, h);
     vector<string> v;
-    return PawnWrapTextLangV(text, L.bubTextW, h, v, lang == 1);
+    return PawnWrapTextLangV(text, L.bubTextW, w, h, v, lang == 1);
 }
 
 // ---------------- §6.4.7: the fit gate's shared machinery ----------------
@@ -5784,14 +5792,14 @@ static int PawnCurrentChipSet() {
 // are up (after stacking, the widest single pill + 24s), whichever
 // is larger. One computation for the gate and the draw.
 struct PawnChipFit { int rows = 0; bool stacked = false; float totalW = 0, widestW = 0, floor = 0; };
-static PawnChipFit PawnChipFitForLang(int chipSet, float span, float s, int lang, int h) {
+static PawnChipFit PawnChipFitForLang(int chipSet, float span, float s, int lang, int winW, int h) {
     PawnChipFit F;
     F.floor = 140.0f * s;
     const char* labels[2]; int ids[2]; bool enabled[2];
     int n = PawnChipDefsFor(chipSet, lang, labels, ids, enabled); // explicit language: gate passes speaking lang, tests pass each arm
     if (n <= 0) return F;
     for (int i = 0; i < n; i++) {
-        float pw = UITextWidthAtHeight(labels[i], 13, 0, h) + 22.0f * s;
+        float pw = UITextWidthAtSize(labels[i], 13, 0, winW, h) + 22.0f * s;
         F.totalW += pw;
         if (pw > F.widestW) F.widestW = pw;
     }
@@ -5804,7 +5812,7 @@ static PawnChipFit PawnChipFitForLang(int chipSet, float span, float s, int lang
 }
 
 static PawnChipFit PawnChipFitFor(int chipSet, float span, float s) {
-    return PawnChipFitForLang(chipSet, span, s, PawnEffectiveLang(), winH);
+    return PawnChipFitForLang(chipSet, span, s, PawnEffectiveLang(), winW, winH);
 }
 // §6.4.7: the shared fit predicate. Inputs: the presentation's
 // home page (which fixes the family layout via
@@ -5818,6 +5826,7 @@ static PawnChipFit PawnChipFitFor(int chipSet, float span, float s) {
 // lifecycle, including the draw's clamp if the window shrinks
 // under it.
 bool PawnFamilyLineFitsAt(const char* lineId, int homePage, int chipSet, int w, int h, int lang) {
+    if (UiWindowBelowFloor(w, h)) return false; // 3B-scale below-floor contract: guide presentation defers, never delivers at unreadable scale
     const PawnLineDef* def = PawnFindLine(lineId);
     if (!def) return false;
     PawnLayout L = ComputePawnLayoutFamily(w, h, homePage == UI_GRAPHICS ? 1 : 0);
@@ -5825,10 +5834,10 @@ bool PawnFamilyLineFitsAt(const char* lineId, int homePage, int chipSet, int w, 
     float s = L.s;
     string lines[4];
     int gateLang = lang;
-    int nLines = PawnWrapTextLang(PawnLineTextFor(def, gateLang), L.bubTextW, h, lines, gateLang == 1);
+    int nLines = PawnWrapTextLang(PawnLineTextFor(def, gateLang), L.bubTextW, w, h, lines, gateLang == 1);
     if (nLines > 4) return false; // Batch 3A: a family presentation that needs >4 lines does not fit - reject, never truncate
     float span = L.bubX1 - L.bubX0;
-    PawnChipFit F = PawnChipFitForLang(chipSet, span, s, gateLang, h);
+    PawnChipFit F = PawnChipFitForLang(chipSet, span, s, gateLang, w, h);
     if (span < F.floor) return false; // §6.4.5: below the applicable floor, the presentation collapses (defers, never consumes)
     float reqH = 10.0f * s + 16.0f * s * (float)nLines + 32.0f * s * (float)F.rows + 8.0f * s;
     if (reqH > L.bubY1 - L.bubY0) return false; // §6.4.6: vertical fit - exceeds the page's span, the presentation defers
@@ -5942,7 +5951,7 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
     if (g_Dlg.active) {
         // Batch 3A: complete presentation - every wrapped line is
         // drawn (the bubble grows); nothing is clamped away.
-        nLines = PawnWrapTextLangV(g_Dlg.text, L.bubTextW, winH, lines, g_Dlg.lang == 1);
+        nLines = PawnWrapTextLangV(g_Dlg.text, L.bubTextW, winW, winH, lines, g_Dlg.lang == 1);
         for (int i = 0; i < nLines; i++) lineChars.push_back(PawnCountChars(lines[i].c_str()));
     }
     // §6.4 (v1.97.0): the bubble FITS its text. The wrap above ran
@@ -5966,8 +5975,8 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
     float fitW = 0.0f;
     for (int i = 0; i < nLines; i++) {
         float lw = (g_Dlg.active && g_Dlg.lang == 1)
-            ? UITextWidthAtHeight(PawnShapeVisual(lines[i]).c_str(), 14, 0, winH) // the fitted width is the SHAPED line's, as drawn
-            : UITextWidthAtHeight(lines[i].c_str(), 14, 0, winH);
+            ? UITextWidthAtSize(PawnShapeVisual(lines[i]).c_str(), 14, 0, winW, winH) // the fitted width is the SHAPED line's, as drawn
+            : UITextWidthAtSize(lines[i].c_str(), 14, 0, winW, winH);
         if (lw > fitW) fitW = lw;
     }
     if (chipsStep) {
@@ -6068,7 +6077,7 @@ static void PawnDrawBubble(const PawnLayout& L, bool chipsStep) {
             // - the text's right edge sits at the bubble's right
             // margin, mirroring the English left margin.
             string vis = PawnShapeVisual(part);
-            float tw = UITextWidthAtHeight(vis.c_str(), 14, 0, winH);
+            float tw = UITextWidthAtSize(vis.c_str(), 14, 0, winW, winH);
             UITextDraw(x1 - 12.0f * s - tw, base, 14, 0, 0.94f, 0.93f, 0.88f, 1.0f, vis.c_str());
         } else {
             UITextDraw(x0 + 12.0f * s, base, 14, 0, 0.94f, 0.93f, 0.88f, 1.0f, part.c_str());

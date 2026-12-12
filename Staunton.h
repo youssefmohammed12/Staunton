@@ -1039,9 +1039,9 @@ void UITextDraw(float x, float baselineY, float sizePx, int weight, float r, flo
 void UITextSetAlphaMul(float m); // scoped fade multiplier - UITextDraw multiplies the caller's alpha by it (never replaces it); callers push/restore around a surface pass
 void UITextDrawCentered(float cx, float baselineY, float sizePx, int weight, float r, float g, float b, float a, const char* text);
 float UITextWidth(const char* text, float sizePx, int weight);
-float UITextWidthAtHeight(const char* text, float sizePx, int weight, int h); // measure as if the window were h px tall
 float UiLayoutScaleFor(int w, int h); // Batch 3A: THE UI scale source (initially height-based; C7 changes only this formula)
 float UiLayoutScale(); // UiLayoutScaleFor(winW, winH)
+bool UiWindowBelowFloor(int w, int h); // Batch 3B-scale: supported floor 640x480; below it decorative text hides, containment holds
 float UITextWidthAtSize(const char* text, float sizePx, int weight, int w, int h);
 int NextChar(const char*& p); // decode one UTF-8 character and advance (ui_text.cpp); consumers measure and draw through this one iterator so they cannot drift
 // ---------------- the UI string table (ui_text.cpp) ----------------

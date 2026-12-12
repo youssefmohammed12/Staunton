@@ -33,7 +33,7 @@ string ClockText(float seconds) {
 
 // ---------------- the HUD ----------------
 // Content is gathered by DrawHUD first; ComputeHUDLayout only
-// measures (through UITextWidthAtHeight, at the layout's own
+// measures (through UITextWidthAtSize, at the layout's own
 // height) and computes geometry - no GL, no glutGet, no state.
 // Text sizes are NOMINAL reference sizes; the text module
 // scales them by window height itself. Geometry scales by
@@ -47,6 +47,7 @@ static float FitTextSizeIn(const string& logical, float size, float floorSize, f
 struct HudRowPresentation { float size; vector<string> lines; };
 static HudRowPresentation HudRowPresent(const string& logical, float inner, int w, int h, int lang);
 static const char* TcDisplayName(int idx); // likewise defined below
+static void DrawFittedCentered(float cx, float baseline, float size, float floorSize, float maxW, float pitch, int weight, float r, float g, float b, const string& logical);
 static const char* TcDisplayNameIn(int idx, int lang) {
     return strcmp(TC_LIST[idx].name, "No clock") == 0 ? UiStringIn(UIS_VAL_NO_CLOCK, lang) : TC_LIST[idx].name;
 }
@@ -115,9 +116,9 @@ static HudNamePresentation HudNamePresent(const string& logical, float avail, in
     P.lines = WrapTextLinesIn(logical, span - 16.0f * s, P.size, 0, w, h, lang);
     return P;
 }
-static float HUDClockPlateW(const string& name, const string& clk, int h, float s) {
-    float need = UITextWidthAtHeight(name.c_str(), 13, 0, h) + 18 * s
-               + UITextWidthAtHeight(clk.c_str(), 21, 1, h) + 28 * s;
+static float HUDClockPlateW(const string& name, const string& clk, int w, int h, float s) {
+    float need = UITextWidthAtSize(name.c_str(), 13, 0, w, h) + 18 * s
+               + UITextWidthAtSize(clk.c_str(), 21, 1, w, h) + 28 * s;
     float minW = 176 * s;
     return need > minW ? need : minW;
 }
@@ -130,8 +131,8 @@ static HUDLayout ComputeHUDLayout(int w, int h, const HUDContent& c, int lang) {
     L.plateTop = h - L.topMargin;
     L.nameBase = L.plateTop - L.plateH + 15 * s;
     L.clockBase = L.nameBase;
-    L.wW = HUDClockPlateW(c.nameW, c.clockW, h, s);
-    L.bW = HUDClockPlateW(c.nameB, c.clockB, h, s);
+    L.wW = HUDClockPlateW(c.nameW, c.clockW, w, h, s);
+    L.bW = HUDClockPlateW(c.nameB, c.clockB, w, h, s);
     // C6: plates never collide - each caps at half the window
     // (name text auto-fits inside its plate at draw time).
     float plateCap = w / 2.0f - L.marginX - 4 * s;
@@ -141,7 +142,7 @@ static HUDLayout ComputeHUDLayout(int w, int h, const HUDContent& c, int lang) {
     // status plate: bottom edge 26 ref, height 32 ref, baseline +11
     L.statusBot = 26 * s;
     L.statusBase = L.statusBot + 11 * s;
-    L.statusW = c.status.empty() ? 0 : UITextWidthAtHeight(c.status.c_str(), 16, 0, h) + 32 * s;
+    L.statusW = c.status.empty() ? 0 : UITextWidthAtSize(c.status.c_str(), 16, 0, w, h) + 32 * s;
     // side plate
     L.sideTop = h - 62 * s;
     L.sideX1 = w - 10 * s;
@@ -172,7 +173,7 @@ static HUDLayout ComputeHUDLayout(int w, int h, const HUDContent& c, int lang) {
 // HUDContent and calls the REAL ComputeHUDLayout, then asserts
 // against the returned geometry - so the test proves the layout
 // function itself, not a re-derivation of its formulas. Content
-// widths are measured through UITextWidthAtHeight and compared
+// widths are measured through UITextWidthAtSize and compared
 // with the layout's own inner width. Never fatal.
 static void ValidateHUDLayout() {
     // Batch 3A: cache identity = language + dimensions + scale;
@@ -182,8 +183,8 @@ static void ValidateHUDLayout() {
     if (seenLang == lang && seenW == winW && seenH == winH && seenScale == sc) return;
     seenLang = lang; seenW = winW; seenH = winH; seenScale = sc;
   for (int vlang = 0; vlang < 2; vlang++) {
-    const int sizes[3][2] = {{700, 700}, {1280, 720}, {1536, 864}};
-    for (int i = 0; i < 3; i++) {
+    const int sizes[5][2] = {{700, 700}, {1280, 720}, {1536, 864}, {640, 480}, {640, 1000}}; // 3B-scale: floor + tall/narrow
+    for (int i = 0; i < 5; i++) {
         int w = sizes[i][0], h = sizes[i][1];
         float s = UiLayoutScaleFor(w, h);
         char why[220] = "";
@@ -234,7 +235,7 @@ static void ValidateHUDLayout() {
             }
         const char* rows[2] = {"128. exd8=Q#    Qhxd5+", "88. Nbxd5+    exd8=Q#"};
         for (int r = 0; r < 2 && !why[0]; r++) {
-            float rw = UITextWidthAtHeight(rows[r], 14, 0, h);
+            float rw = UITextWidthAtSize(rows[r], FitTextSizeIn(rows[r], 14.0f, 9.0f, inner, 0, w, h, vlang), 0, w, h);
             if (rw > inner) snprintf(why, sizeof(why), "side row '%s' %.0f > inner %.0f", rows[r], rw, inner);
         }
         if (!why[0]) { HudRowPresentation RP = HudRowPresent(c.clockThemeLogical, inner, w, h, vlang);
@@ -244,7 +245,7 @@ static void ValidateHUDLayout() {
             for (auto& ln : RP.lines) if (UITextWidthAtSize(ln.c_str(), RP.size, 0, w, h) > inner + 0.6f)
                 snprintf(why, sizeof(why), "actual material line lang %d exceeds inner", vlang); }
         if (!why[0]) {
-            float ew = UITextWidthAtHeight(c.evalLine.c_str(), 14, 1, h);
+            float ew = UITextWidthAtSize(c.evalLine.c_str(), 14, 1, w, h);
             if (ew > inner - 82 * s - 8 * s) snprintf(why, sizeof(why), "Eval row lang %d %.0f reaches eval bar (inner %.0f)", vlang, ew, inner);
         }
         // C6: drawn name size floor + fallback containment, actual worst names
@@ -253,7 +254,7 @@ static void ValidateHUDLayout() {
             const float plateWs[2] = {L.wW, L.bW};
             const char* clks[2] = {c.clockW.c_str(), c.clockB.c_str()};
             for (int side = 0; side < 2 && !why[0]; side++) {
-                float cw = UITextWidthAtHeight(clks[side], 21, 1, h);
+                float cw = UITextWidthAtSize(clks[side], 21, 1, w, h);
                 float avail = plateWs[side] - 14 * s - cw - 18 * s;
                 HudNamePresentation P = HudNamePresent(logicals[side], avail, w, h, vlang);
                 if (P.size < 11.0f) snprintf(why, sizeof(why), "HUD name size %.1f below floor lang %d", P.size, vlang);
@@ -268,8 +269,8 @@ static void ValidateHUDLayout() {
         if (!why[0]) {
             HUDContent cc = c; cc.expanded = false;
             HUDLayout LC = ComputeHUDLayout(w, h, cc, vlang);
-            float ew = UITextWidthAtHeight(cc.evalLine.c_str(), 14, 1, h);
-            float tw = UITextWidthAtHeight(RowVisualIn(UiStringIn(UIS_HUD_TAB, vlang), vlang).c_str(), 12, 0, h);
+            float ew = UITextWidthAtSize(cc.evalLine.c_str(), 14, 1, w, h);
+            float tw = UITextWidthAtSize(RowVisualIn(UiStringIn(UIS_HUD_TAB, vlang), vlang).c_str(), 12, 0, w, h);
             if (ew + 8 * s + tw > LC.sideInnerW)
                 snprintf(why, sizeof(why), "collapsed Eval+Tab %.0f + %.0f > inner %.0f", ew, tw, LC.sideInnerW);
             HudRowPresentation RP = HudRowPresent(cc.matLogical, LC.sideInnerW, w, h, vlang);
@@ -444,7 +445,7 @@ static int WrapSubtitleLines(const string& textIn, int w, int h, vector<string>&
     while (i <= textIn.size()) {
         size_t j = textIn.find(' ', i);
         string word = textIn.substr(i, j == string::npos ? string::npos : j - i);
-        if (!cur.empty() && UITextWidthAtHeight(RowVisual(cur + " " + word).c_str(), 14, 0, h) > maxW) {
+        if (!cur.empty() && UITextWidthAtSize(RowVisual(cur + " " + word).c_str(), 14, 0, w, h) > maxW) {
             out.push_back(RowVisual(cur)); cur = word;
         } else cur = cur.empty() ? word : cur + " " + word;
         if (j == string::npos) break;
@@ -737,8 +738,9 @@ void DrawHUD() {
                         if (li + 1 < RP.lines.size()) ty -= HL.rowPitch;
                     }
                 }
-                else if (row.kind == 3) UITextDraw(tx, ty, 14, 0, 0.95f, 0.93f, 0.88f, 1.0f, row.text.c_str());
-                else UITextDraw(tx, ty, 14, 0, 0.66f, 0.65f, 0.60f, 1.0f, row.text.c_str());
+                else { float ms = FitTextSizeIn(row.text, 14.0f, 9.0f, HL.sideInnerW, 0, winW, winH, UiCommittedLang()); // 3B-scale narrow fit
+                    if (row.kind == 3) UITextDraw(tx, ty, ms, 0, 0.95f, 0.93f, 0.88f, 1.0f, row.text.c_str());
+                    else UITextDraw(tx, ty, ms, 0, 0.66f, 0.65f, 0.60f, 1.0f, row.text.c_str()); }
                 ty -= HL.rowPitch;
                 if (row.kind == 4) {
                     if (!hc.moveRows.empty()) {
@@ -814,7 +816,13 @@ void DrawHUD() {
             // 1D: while a session owns the finished game the
             // hint must not advertise N (refused by the 1B
             // firewall); review/save/pause-to-leave are real.
-            UITextDrawCentered(cx, G.hintBase + rise, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(OnlineSessionActive() ? string(UiString(UIS_GO_HINT_ONLINE)) : UiCommittedLang() == 1 ? string(UiString(UIS_GO_HINT)) : string("N: new game   -   arrows: review   -   P: save PGN")).c_str());
+            { string hint = OnlineSessionActive() ? string(UiString(UIS_GO_HINT_ONLINE)) : UiCommittedLang() == 1 ? string(UiString(UIS_GO_HINT)) : string("N: new game   -   arrows: review   -   P: save PGN");
+              // 3B-scale fix: a wrapped (two-line) hint sits 4s
+              // lower so its plate top clears the subtitle block
+              // at the 640x480 floor (validator-proven crowding).
+              float hs = FitTextSizeIn(hint, 12.0f, 11.0f, G.innerW, 0, winW, winH, UiCommittedLang());
+              bool hintWraps = UITextWidth(RowVisual(hint).c_str(), hs, 0) > G.innerW + 0.6f;
+              DrawFittedCentered(cx, G.hintBase + rise - (hintWraps ? 4.0f * G.s : 0.0f), 12.0f, 11.0f, G.innerW, 14.0f * UiLayoutScale(), 0, 0.55f, 0.57f, 0.53f, hint); }
         }
     }
 
@@ -2045,7 +2053,7 @@ static void GraphicsRowDesc(int i, string& text, int& vis, int& cost, string& no
 // nominal sizes; geometry scales by s = UiLayoutScale(), unclamped.
 struct SettingsLayout {
     int kind = 0;
-    int mode = 0; // Graphics only - 0 = single column, 1 = two columns (w >= 840*s)
+    int mode = 0; // Graphics only - 0 = single column, 1 = two columns (w >= 848*s, 3B-scale)
     float s = 1;
     int rows = 0;
     float titleBase = 0, pitch = 0;
@@ -2082,7 +2090,7 @@ static SettingsLayout ComputeSettingsLayout(int w, int h, int kind) {
     if (kind == 0) { firstRow = h - 266 * s; regionBottom = 44 * s; }
     else { firstRow = h - 148 * s; regionBottom = 156 * s; }
     L.regionBottom = regionBottom;
-    L.mode = (kind == 1 && w >= 840 * s) ? 1 : 0;
+    L.mode = (kind == 1 && w >= 848 * s) ? 1 : 0;
     L.meterOff = (L.mode == 1) ? 185 * s : 135 * s;
     if (L.mode == 1) {
         L.textSize = 17;
@@ -2306,7 +2314,7 @@ static void DrawPawnStatusLine(float cx, float baseline, float maxW) {
 // screenshot). Returns the true line count (the validator
 // asserts it never exceeds two for any description the game can
 // produce); drawing uses the first two.
-static int WrapDescLines(const string& textIn, int w, int h, string out[2]) {
+static int WrapDescLines(const string& textIn, int w, int winW, int h, string out[2]) { // w=plate width, winW=window width (3B-scale: scale is width-aware)
     // Step 2 (D4 hazard) + fix round: descriptions wrap on
     // LOGICAL-order words, each candidate line shaped for
     // measurement (the stock wrap measured the unshaped logical
@@ -2317,14 +2325,14 @@ static int WrapDescLines(const string& textIn, int w, int h, string out[2]) {
     // Step 2 build) reversed a wrapped Arabic description across
     // its lines. English: RowVisual is the identity - measured
     // and stored strings are byte-identical to the stock wrap.
-    float maxW = w - 64.0f * (UiLayoutScaleFor(w, h));
+    float maxW = w - 64.0f * (UiLayoutScaleFor(winW, h));
     int lines = 0;
     string cur; // the logical-order candidate line
     size_t i = 0;
     while (i <= textIn.size()) {
         size_t j = textIn.find(' ', i);
         string word = textIn.substr(i, j == string::npos ? string::npos : j - i);
-        if (!cur.empty() && UITextWidthAtHeight(RowVisual(cur + " " + word).c_str(), 14, 0, h) > maxW) {
+        if (!cur.empty() && UITextWidthAtSize(RowVisual(cur + " " + word).c_str(), 14, 0, winW, h) > maxW) {
             if (lines < 2) out[lines] = RowVisual(cur);
             lines++; cur = word;
         } else {
@@ -2551,10 +2559,10 @@ static void ValidateSettingsLayoutIn(int vlang) {
     sort(notes.begin(), notes.end());
     notes.erase(unique(notes.begin(), notes.end()), notes.end());
 
-    // the exact responsive breakpoint - 839 single, 840
-    // two-column, 841 two-column
+    // the exact responsive breakpoint - 847 single, 848
+    // two-column (3B-scale: 844s plate + 2px margins)
     if (!why[0]) {
-        const int probes[5] = {830, 839, 840, 841, 850};
+        const int probes[5] = {830, 847, 848, 849, 850};
         const int wantMode[5] = {0, 0, 1, 1, 1};
         for (int i = 0; i < 5; i++) {
             SettingsLayout P = ComputeSettingsLayout(probes[i], 700, 1);
@@ -2562,8 +2570,8 @@ static void ValidateSettingsLayoutIn(int vlang) {
         }
     }
 
-    const int sizes[3][2] = {{700, 700}, {1280, 720}, {1536, 864}};
-    for (int si = 0; si < 3; si++) {
+    const int sizes[5][2] = {{700, 700}, {1280, 720}, {1536, 864}, {640, 480}, {640, 1000}}; // 3B-scale: floor + tall/narrow
+    for (int si = 0; si < 5; si++) {
         int w = sizes[si][0], h = sizes[si][1];
         float s = UiLayoutScaleFor(w, h);
         char fail[260] = "";
@@ -2572,7 +2580,7 @@ static void ValidateSettingsLayoutIn(int vlang) {
             SettingsLayout L = ComputeSettingsLayout(w, h, kind);
             // mode expectations - Settings is never two-column;
             // Graphics is at the owner's sizes
-            int wantMode = (kind == 1 && w >= 840 * s) ? 1 : 0;
+            int wantMode = (kind == 1 && w >= 848 * s) ? 1 : 0;
             if (L.mode != wantMode) snprintf(fail, sizeof(fail), "kind %d mode %d, expected %d at %dx%d", kind, L.mode, wantMode, w, h);
             if (!fail[0]) {
                 if (L.mode == 1) { if (fabsf(L.pitch - 36 * s) > 0.01f || L.textSize != 17) snprintf(fail, sizeof(fail), "two-column pitch/text %.1f/%.0f, expected 36/17", L.pitch, L.textSize); }
@@ -2651,12 +2659,12 @@ static void ValidateSettingsLayoutIn(int vlang) {
         }
         SettingsLayout L = ComputeSettingsLayout(w, h, 1);
         float ts = L.textSize;
-        float glyphW = UITextWidthAtHeight("<", ts, 0, h);
+        float glyphW = UITextWidthAtSize("<", ts, 0, w, h);
         const char* worstValues[6] = {"Recommended (Very High)", "Rich (unavailable - Classic)", "1536x864 (confirming...)", "Native (confirming...)", "8x (unavailable)", "4x (2x active)"};
         const char* worstLabels[5] = {"Performance overlay", "Cinematic camera", "Aniso filtering", "Post processing", "Effects volume"};
         float worstValW = 0;
-        for (size_t i = 0; i < parts.size(); i++) { float vw = UITextWidthAtHeight(parts[i].second.c_str(), ts, 0, h); if (vw > worstValW) worstValW = vw; }
-        for (int i = 0; i < 6; i++) { float vw = UITextWidthAtHeight(worstValues[i], ts, 0, h); if (vw > worstValW) worstValW = vw; }
+        for (size_t i = 0; i < parts.size(); i++) { float vw = UITextWidthAtSize(parts[i].second.c_str(), ts, 0, w, h); if (vw > worstValW) worstValW = vw; }
+        for (int i = 0; i < 6; i++) { float vw = UITextWidthAtSize(worstValues[i], ts, 0, w, h); if (vw > worstValW) worstValW = vw; }
         // representative rows: row 0 single-column; rows 0 and 9
         // two-column. EVERY label/value fixture (the full parts
         // sweep plus the worst-case literals) is measured against
@@ -2672,18 +2680,18 @@ static void ValidateSettingsLayoutIn(int vlang) {
             float labelColW = L.rowActL0[r] - L.rowLabelX[r] - 6 * s;
             float valueColW = (L.rowArrowR[r] - L.rowArrowL[r]) - glyphW - 16 * s;
             for (size_t i = 0; i < parts.size() && !fail[0]; i++) {
-                if (!parts[i].first.empty() && [&]{ float lw = UITextWidthAtHeight(parts[i].first.c_str(), ts, 0, h);
+                if (!parts[i].first.empty() && [&]{ float lw = UITextWidthAtSize(parts[i].first.c_str(), ts, 0, w, h);
                         float fs = lw > labelColW ? ts * labelColW / lw : ts; if (fs < 12.0f) fs = 12.0f;
-                        return UITextWidthAtHeight(parts[i].first.c_str(), fs, 0, h) > labelColW + 0.6f; }())
+                        return UITextWidthAtSize(parts[i].first.c_str(), fs, 0, w, h) > labelColW + 0.6f; }())
                     snprintf(fail, sizeof(fail), "label '%s' wider than its column", parts[i].first.c_str());
-                else if (!parts[i].second.empty() && UITextWidthAtHeight(parts[i].second.c_str(), ts, 0, h) > valueColW)
+                else if (!parts[i].second.empty() && UITextWidthAtSize(parts[i].second.c_str(), ts, 0, w, h) > valueColW)
                     snprintf(fail, sizeof(fail), "value '%s' wider than its column", parts[i].second.c_str());
             }
             for (int i = 0; i < 6 && !fail[0]; i++)
-                if (UITextWidthAtHeight(worstValues[i], ts, 0, h) > valueColW)
+                if (UITextWidthAtSize(worstValues[i], ts, 0, w, h) > valueColW)
                     snprintf(fail, sizeof(fail), "worst-case value '%s' wider than its column", worstValues[i]);
             for (int i = 0; i < 5 && !fail[0]; i++)
-                if (UITextWidthAtHeight(worstLabels[i], ts, 0, h) > labelColW)
+                if (UITextWidthAtSize(worstLabels[i], ts, 0, w, h) > labelColW)
                     snprintf(fail, sizeof(fail), "worst-case label '%s' wider than its column", worstLabels[i]);
         }
         // the action-rect property: no action rect overlaps the
@@ -2702,14 +2710,14 @@ static void ValidateSettingsLayoutIn(int vlang) {
             // card's own width - the plate span the DrawGraphics
             // draw wraps to - not the window's (see WrapDescLines)
             float plateW = (L.rowHitX1[L.rows - 1] + 24.0f * s) - (L.rowHitX0[L.rows - 1] - 24.0f * s);
-            int n = WrapDescLines(descs[i], (int)plateW, h, lines);
+            int n = WrapDescLines(descs[i], (int)plateW, w, h, lines);
             if (n > 2) snprintf(fail, sizeof(fail), "description wraps to %d lines: '%s'", n, descs[i].c_str());
             // prove the wrapped lines themselves fit - a single
             // word wider than the line bypasses the wrap condition
             // when the current line is empty
             float maxW = plateW - 64.0f * s;
             for (int li = 0; li < n && li < 2 && !fail[0]; li++)
-                if (UITextWidthAtHeight(lines[li].c_str(), 14, 0, h) > maxW + 0.6f)
+                if (UITextWidthAtSize(lines[li].c_str(), 14, 0, w, h) > maxW + 0.6f)
                     snprintf(fail, sizeof(fail), "description line wider than the detail area: '%s'", lines[li].c_str());
         }
         if (!fail[0]) {
@@ -2717,8 +2725,8 @@ static void ValidateSettingsLayoutIn(int vlang) {
             // fixtures actually produced - each note must start
             // after the cost meter's final block and end inside
             // the window
-            if (UITextWidthAtHeight(RowVisual(UiString(UIS_METER_VISUAL)).c_str(), 11, 0, h) > 170 * s ||
-                UITextWidthAtHeight(RowVisual(UiString(UIS_METER_COST)).c_str(), 11, 0, h) > 170 * s)
+            if (UITextWidthAtSize(RowVisual(UiString(UIS_METER_VISUAL)).c_str(), 11, 0, w, h) > 170 * s ||
+                UITextWidthAtSize(RowVisual(UiString(UIS_METER_COST)).c_str(), 11, 0, w, h) > 170 * s)
                 snprintf(fail, sizeof(fail), "a meter label is wider than its span");
             float meterCx = w / 2.0f + L.meterOff;
             float blocksEnd = meterCx - 50 * s + 4 * L.meterBlockPitch + L.meterBlockW;
@@ -2726,7 +2734,7 @@ static void ValidateSettingsLayoutIn(int vlang) {
             if (!fail[0] && noteStart < blocksEnd)
                 snprintf(fail, sizeof(fail), "meter note starts before the final block ends");
             for (size_t i = 0; i < notes.size() && !fail[0]; i++) {
-                float end = noteStart + UITextWidthAtHeight(notes[i].c_str(), 12, 0, h);
+                float end = noteStart + UITextWidthAtSize(notes[i].c_str(), 12, 0, w, h);
                 if (end > w - 8 * s) snprintf(fail, sizeof(fail), "meter note '%s' runs off the window", notes[i].c_str());
             }
         }
@@ -2932,7 +2940,7 @@ static void ValidatePhase4In(int vlang) {
             float plateW7 = (L7.rowHitX1[0] + 24.0f * L7.s) - (L7.rowHitX0[0] - 24.0f * L7.s);
             for (int r = 6; r <= 10 && !sfail[0]; r++) {
                 string dlines[2];
-                int dn = WrapDescLines(PawnSettingsRowDesc(r), (int)plateW7, 700, dlines);
+                int dn = WrapDescLines(PawnSettingsRowDesc(r), (int)plateW7, 700, 700, dlines);
                 if (dn < 1 && PawnSettingsRowDesc(r)[0]) snprintf(sfail, sizeof(sfail), "the row %d description wraps to %d lines at the plate width", r, dn); // 3A: >2 lines present completely plate-backed; empty desc is 0 lines
             }
         }
@@ -3001,11 +3009,16 @@ static void ValidatePhase4In(int vlang) {
     // and the panel-growth case: a long synthetic subtitle (the
     // old fallback fixture's text, kept as a pure wrap input)
     const char* fallbackWrap = "Loaded 31 moves from PGN - The game ended in unusual circumstances after a long and complicated struggle across the whole board and neither side could find a way to break the balance despite many attempts";
-    string hintStr = vlang == 1 ? RowVisualIn(UiStringIn(UIS_GO_HINT, 1), 1) : string("N: new game   -   arrows: review   -   P: save PGN");
+    // 3B-scale fix2: hint fixtures stay LOGICAL, exactly as the
+    // draw path hands them to DrawFittedCentered - FitTextSizeIn
+    // and WrapTextLinesIn shape internally, so pre-shaping here
+    // double-shaped the Arabic arm and validated a presentation
+    // the game never draws.
+    string hintStr = vlang == 1 ? string(UiStringIn(UIS_GO_HINT, 1)) : string("N: new game   -   arrows: review   -   P: save PGN");
     const char* hintText = hintStr.c_str();
 
-    const int sizes[3][2] = {{700, 700}, {1280, 720}, {1536, 864}};
-    for (int si = 0; si < 3; si++) {
+    const int sizes[5][2] = {{700, 700}, {1280, 720}, {1536, 864}, {640, 480}, {640, 1000}}; // 3B-scale: floor + tall/narrow
+    for (int si = 0; si < 5; si++) {
         int w = sizes[si][0], h = sizes[si][1];
         float s = UiLayoutScaleFor(w, h);
         char fail[220] = "";
@@ -3015,20 +3028,54 @@ static void ValidatePhase4In(int vlang) {
         if (!fail[0]) {
             GameOverLayout G2 = ComputeGameOverLayout(w, h, 2);
             if (fabsf((G2.y1 - G2.y0) - 128 * s) > 0.6f) snprintf(fail, sizeof(fail), "base panel height %.1f, expected %.1f", G2.y1 - G2.y0, 128 * s);
-            else if (UITextWidthAtHeight(hintText, 12, 0, h) > G2.innerW) snprintf(fail, sizeof(fail), "the hint is wider than the panel's inner width");
+            else { // 3B-scale fix: BOTH hint variants (ordinary +
+                // online), horizontal fit AND vertical clearance:
+                // a wrapped hint's plate top (DrawFittedCentered
+                // geometry: baseline + pitch/2*(lines-1) + 10s)
+                // must stay clear of the subtitle block (worst
+                // two-line subtitle bottom baseline - descent)
+                // and inside the panel.
+                string hints[2] = { hintStr, string(UiStringIn(UIS_GO_HINT_ONLINE, vlang)) }; // logical, as drawn (fix2)
+                for (int hi = 0; hi < 2 && !fail[0]; hi++) {
+                    float hs = FitTextSizeIn(hints[hi], 12.0f, 11.0f, G2.innerW, 0, w, h, vlang);
+                    int hlines = 1;
+                    // mirror DrawFittedCentered: the fit decision
+                    // measures the SHAPED string at the fitted size
+                    if (UITextWidthAtSize(RowVisualIn(hints[hi], vlang).c_str(), hs, 0, w, h) > G2.innerW + 0.6f) {
+                        vector<string> wl = WrapTextLinesIn(hints[hi], G2.innerW, 11.0f, 0, w, h, vlang);
+                        hlines = (int)wl.size();
+                        for (auto& ln : wl)
+                            if (UITextWidthAtSize(ln.c_str(), 11.0f, 0, w, h) > G2.innerW + 0.6f)
+                                snprintf(fail, sizeof(fail), "hint variant %d wider than panel inner width", hi);
+                    }
+                    // exact DrawFittedCentered plate geometry
+                    // (fix2): baseline is hintBase, or 4s lower
+                    // when wrapped (draw); pitch is 14s, so the
+                    // plate extends pitch/2*(lines-1) both ways
+                    // from the baseline, +10s top / -5s bottom.
+                    float hintBaseline = G2.hintBase - (hlines > 1 ? 4.0f * s : 0.0f);
+                    float hintTop = hintBaseline + 14.0f * s * 0.5f * (float)(hlines - 1) + 10.0f * s;
+                    float hintBottom = hintBaseline - 14.0f * s * 0.5f * (float)(hlines - 1) - 5.0f * s;
+                    float subBot = G2.subBase0 - G2.subPitch - 3.0f * s; // two-line subtitle descent
+                    if (!fail[0] && hlines > 1 && hintTop > subBot - 2.0f * s)
+                        snprintf(fail, sizeof(fail), "hint variant %d wrapped plate crowds subtitle (top %.1f subBot %.1f)", hi, hintTop, subBot);
+                    if (!fail[0] && (hintTop > G2.y1 || hintBottom < G2.y0))
+                        snprintf(fail, sizeof(fail), "hint variant %d escapes panel vertically (top %.1f bottom %.1f panel %.1f..%.1f)", hi, hintTop, hintBottom, G2.y0, G2.y1);
+                }
+                (void)hintText; }
             for (int i = 0; i < 11 && !fail[0]; i++) {
                 vector<string> lines;
                 int n = WrapSubtitleLines(fixtures[i].sub, w, h, lines);
                 GameOverLayout G = ComputeGameOverLayout(w, h, n);
                 if (G.x0 < 0 || G.x1 > w || G.y0 < 0 || G.y1 > h) snprintf(fail, sizeof(fail), "fixture %d panel escapes the window", i);
-                else if (UITextWidthAtHeight(fixtures[i].title, 28, 1, h) > G.innerW) snprintf(fail, sizeof(fail), "fixture %d title wider than the inner width", i);
+                else if (UITextWidthAtSize(fixtures[i].title, 28, 1, w, h) > G.innerW) snprintf(fail, sizeof(fail), "fixture %d title wider than the inner width", i);
                 else if (i == 10) { // fixture 10's own subtitle is one line now; the two-line growth is proven on the synthetic wrap case
                     vector<string> tl; int tn = WrapSubtitleLines(twoLineSub, w, h, tl);
                     if (tn < 2) snprintf(fail, sizeof(fail), "the two-line wrap case wrapped to %d lines", tn); // growth case: >=2 lines, panel grows
                 }
                 else {
                     for (int li = 0; li < n && !fail[0]; li++)
-                        if (UITextWidthAtHeight(lines[li].c_str(), 14, 0, h) > G.innerW + 0.6f)
+                        if (UITextWidthAtSize(lines[li].c_str(), 14, 0, w, h) > G.innerW + 0.6f)
                             snprintf(fail, sizeof(fail), "fixture %d wrapped line wider than the inner width", i);
                     // the clearance is the layout's own
                     // arithmetic, measured - 36*s with one
@@ -3054,7 +3101,7 @@ static void ValidatePhase4In(int vlang) {
                 else if (G.y0 < 0 || G.y1 > h) snprintf(fail, sizeof(fail), "the grown panel escapes the window");
                 else {
                     for (int li = 0; li < n && !fail[0]; li++)
-                        if (UITextWidthAtHeight(lines[li].c_str(), 14, 0, h) > G.innerW + 0.6f)
+                        if (UITextWidthAtSize(lines[li].c_str(), 14, 0, w, h) > G.innerW + 0.6f)
                             snprintf(fail, sizeof(fail), "fallback line %d wider than the inner width", li);
                     float gap = (G.subBase0 - (n - 1) * G.subPitch) - G.hintBase;
                     if (!fail[0] && fabsf(gap - 19 * s) > 0.6f) snprintf(fail, sizeof(fail), "fallback subtitle/hint gap %.1f, expected %.1f", gap, 19 * s);
@@ -3089,7 +3136,7 @@ static void ValidatePhase4In(int vlang) {
                 int n = (c == 0) ? 10 : 12;
                 float maxKey = 0, maxAct = 0;
                 for (int i = 0; i < n; i++) {
-                    float kw = UITextWidthAtHeight(rows[i].key, 13, 1, h);
+                    float kw = UITextWidthAtSize(rows[i].key, 13, 1, w, h);
                     float avail = (c == 0 ? C.keyX[1] - 12 * s : w / 2.0f + 348 * s - 14 * s) - C.actX[c];
                     float fs = FitTextSizeIn(UiStringIn(rows[i].act, vlang), 13, 11.0f, avail, 0, w, h, vlang);
                     float aw = 0;
@@ -3110,7 +3157,7 @@ static void ValidatePhase4In(int vlang) {
                 if (lastRow < C.footBase + 24 * s) snprintf(fail, sizeof(fail), "controls last row crowds the footer");
             }
             if (!fail[0]) { // the footer's own edges - width and bottom text bounds
-                if (UITextWidthAtHeight("Esc or click to go back", 12, 0, h) > w - 16 * s) snprintf(fail, sizeof(fail), "controls footer is wider than the window");
+                if (UITextWidthAtSize("Esc or click to go back", 12, 0, w, h) > w - 16 * s) snprintf(fail, sizeof(fail), "controls footer is wider than the window");
                 else if (C.footBase - 4 * s < 0) snprintf(fail, sizeof(fail), "controls footer text escapes the bottom"); // the 12px descent is ~3*s, rounded up
             }
             if (!fail[0] && w == 700 && h == 700 && C.pitch < 24 * s) snprintf(fail, sizeof(fail), "controls pitch %.1f is below the comfortable floor at 700x700", C.pitch);
@@ -3616,8 +3663,8 @@ static void ValidateOnlineContent() {
         UIS_ON_MANUAL_FWD, UIS_ON_CGNAT, UIS_ON_CONNECT_FAILED, UIS_ON_AUTH_FAILED,
         UIS_ON_DESYNC, UIS_ON_PEER_GONE, UIS_ON_RECONNECT_FIRST, UIS_ON_BAD_CODE,
         UIS_ON_HOST_ENDED, UIS_ON_FWD_LOST, UIS_ON_LOCKED, UIS_ON_REJECTED };
-    const int sizes[3][2] = {{700,700},{1280,720},{1536,864}};
-    for (int si = 0; si < 3; si++) {
+    const int sizes[5][2] = {{700,700},{1280,720},{1536,864},{640,480},{640,1000}}; // 3B-scale
+    for (int si = 0; si < 5; si++) {
         int w = sizes[si][0], h = sizes[si][1]; float s = UiLayoutScaleFor(w, h);
         float washW = 404.0f * s;
         char fail[200] = "";
@@ -3694,12 +3741,12 @@ static void ValidateShellLayout(int kind, const ShellLayout& L) {
                                          UIS_CARD_NOT_AVAILABLE, UIS_CARD_CLASSIC_RUNNING };
             for (int lg = 0; lg < 2 && !fail; lg++)
             for (int i = 0; i < 6 && !fail; i++)
-                { float fs = FitTextSizeIn(UiStringIn(lineIds[i], lg), 12.0f, 10.0f, 180 * s, 0, winW, winH, lg);
-                  if (fs < 10.0f || UITextWidthAtSize(RowVisualIn(UiStringIn(lineIds[i], lg), lg).c_str(), fs, 0, winW, winH) > 180 * s + 0.5f) { fail = "a card line exceeds the usable card width at fitted size"; printf("[menu-layout] card line id %d lang %d fitted %.1f width %.0f usable %.0f\n", (int)lineIds[i], lg, fs, UITextWidthAtSize(RowVisualIn(UiStringIn(lineIds[i], lg), lg).c_str(), fs, 0, winW, winH), 180*s); } }
+                { float fs = FitTextSizeIn(UiStringIn(lineIds[i], lg), 12.0f, 10.0f, 182 * s, 0, winW, winH, lg);
+                  if (fs < 10.0f || UITextWidthAtSize(RowVisualIn(UiStringIn(lineIds[i], lg), lg).c_str(), fs, 0, winW, winH) > 182 * s + 0.5f) { fail = "a card line exceeds the usable card width at fitted size"; printf("[menu-layout] card line id %d lang %d fitted %.1f width %.0f usable %.0f\n", (int)lineIds[i], lg, fs, UITextWidthAtSize(RowVisualIn(UiStringIn(lineIds[i], lg), lg).c_str(), fs, 0, winW, winH), 182*s); } }
             for (int lg = 0; lg < 2 && !fail; lg++) {
                 const char* titles[2] = {"CLASSIC", "RICH"};
                 for (int ti = 0; ti < 2 && !fail; ti++)
-                    if (12 * s + UITextWidth(titles[ti], 20, 1) + 8 * s + UITextWidth(RowVisualIn(UiStringIn(UIS_CARD_ACTIVE, lg), lg).c_str(), 12, 0) + 12 * s + 10 * s > 196 * s + 0.5f)
+                    if (12 * s + UITextWidthAtSize(titles[ti], 20, 1, winW, winH) + 8 * s + UITextWidthAtSize(RowVisualIn(UiStringIn(UIS_CARD_ACTIVE, lg), lg).c_str(), 12, 0, winW, winH) + 12 * s + 10 * s > 196 * s + 0.5f)
                         fail = "card title + Active marker exceed the usable width (explicit lang)";
             }
         }
@@ -4114,8 +4161,8 @@ void DrawMenu() {
         DrawPawnStatusLine(cx, L.hintBase, (L.px1 - L.px0) - 56 * L.s);
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(UiString(UIS_MENU_FOOTER_HINT)).c_str());
-    if (!(PawnStatusView()[0] && UITextWidth(RowVisual(PawnStatusLogical()).c_str(), 11.0f, 0) > (L.px1 - L.px0) - 56 * L.s + 0.6f))
-        UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton " STAUNTON_VERSION);
+    if (!UiWindowBelowFloor(winW, winH) && !(PawnStatusView()[0] && UITextWidth(RowVisual(PawnStatusLogical()).c_str(), 11.0f, 0) > (L.px1 - L.px0) - 56 * L.s + 0.6f))
+        UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton " STAUNTON_VERSION); // decorative: hidden below floor (3B-scale contract)
     if (menuPage == MenuPage::Main) DrawMusicControl(L); // Main page only
     EndOverlay();
 }

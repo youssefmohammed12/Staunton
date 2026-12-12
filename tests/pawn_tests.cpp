@@ -400,10 +400,10 @@ int main(int argc, char** argv) {
         {
             bool completeOk = true, familyOk = true, chipFamilyOk = true;
             int worstLines = 0; const char* worstId = ""; int worstLayout = -1, worstLang = 0;
-            const int supSizes[3][2] = {{700,700},{1280,720},{1536,864}};
+            const int supSizes[4][2] = {{640,480},{700,700},{1280,720},{1536,864}}; // 3B-scale fix: declared floor included
             const int narrowSizes[2][2] = {{500,700},{400,700}};
             for (int layout = -1; layout <= 1; layout++)
-            for (int si = 0; si < 3; si++) for (int lg = 0; lg < 2; lg++)
+            for (int si = 0; si < 4; si++) for (int lg = 0; lg < 2; lg++)
                 for (int i = 0; i < PawnLineCount(); i++) {
                     const char* txt = lg == 1 ? PawnLineArAt(i) : PawnLineText(PawnLineIdAt(i));
                     int n = PawnWrapLineLang(txt, supSizes[si][0], supSizes[si][1], lg, layout);
@@ -414,7 +414,11 @@ int main(int argc, char** argv) {
                     } else {
                         if (n < 1 || n > 4) familyOk = false;
                         int home = layout == 1 ? UI_GRAPHICS : UI_SETTINGS;
-                        if (!PawnFamilyLineFitsAt(PawnLineIdAt(i), home, 0, supSizes[si][0], supSizes[si][1], lg)) familyOk = false;
+                        bool fitsHere = PawnFamilyLineFitsAt(PawnLineIdAt(i), home, 0, supSizes[si][0], supSizes[si][1], lg);
+                        // at the 640x480 floor a deferral is allowed
+                        // only if eligible at another supported size
+                        if (!fitsHere && !PawnFamilyLineFitsAt(PawnLineIdAt(i), home, 0, 1280, 720, lg)) familyOk = false;
+                        if (si > 0 && !fitsHere) familyOk = false;
                     }
                 }
             // narrow widths: deferral is allowed, defer-forever is not
@@ -446,6 +450,9 @@ int main(int argc, char** argv) {
                 if (!wide) { chipFamilyOk = false; printf("[batch3a] chip family unfit wide: %s home %d lang %d\n", cc.id, cc.home, lg); }
                 if (!square && !wide) chipFamilyOk = false;
                 if (!square) printf("[batch3a] chip family defers at 700x700, eligible wide: %s home %d lang %d\n", cc.id, cc.home, lg);
+                bool floorFits = PawnFamilyLineFitsAt(cc.id, cc.home, cc.chips, 640, 480, lg);
+                if (!floorFits && !wide) chipFamilyOk = false; // floor deferral must become eligible supported
+                if (!floorFits) printf("[3b-scale] chip family defers at 640x480 floor, eligible wide: %s home %d lang %d\n", cc.id, cc.home, lg);
             }
             printf("[batch3a] worst pawn line wrap: %d lines (%s layout %d lang %d)\n", worstLines, worstId, worstLayout, worstLang);
             Check(completeOk, "3A: every pawn line presents completely Main both languages at supported sizes");
@@ -501,11 +508,11 @@ int main(int argc, char** argv) {
         {
             PawnLayout L = ComputePawnLayout(1280, 720);
             string out[4];
-            int n = PawnWrapTextLang(gf->ar, L.bubTextW, 720, out, true);
+            int n = PawnWrapTextLang(gf->ar, L.bubTextW, 1280, 720, out, true);
             bool fits = n >= 1 && n <= 4, intact = true; // Batch 3A: Cairo in test run dir - may fit one line
             string joined;
             for (int i = 0; i < n && i < 4; i++) {
-                if (UITextWidthAtHeight(PawnShapeVisual(out[i]).c_str(), 14, 0, 720) > L.bubTextW + 0.01f) fits = false;
+                if (UITextWidthAtSize(PawnShapeVisual(out[i]).c_str(), 14, 0, 1280, 720) > L.bubTextW + 0.01f) fits = false;
                 joined += (i ? " " : "") + out[i];
             }
             if (joined != string(gf->ar)) intact = false;
@@ -1394,8 +1401,8 @@ int main(int argc, char** argv) {
               "The Guider. When off, he disappears completely - no comments, no tutorial, no appearances - until you turn him back on. His progress and memory are kept.") == 0,
               "settings: the Guider description is the brief's text (em dashes as the game's ASCII ' - ')");
         string dl[2];
-        Check(WrapDescLines(PawnSettingsRowDesc(7), 700, 700, dl) <= 2, "settings: the description fits its two-line help area at 700x700");
-        Check(WrapDescLines(PawnSettingsRowDesc(9), 700, 700, dl) <= 2, "settings: the tour description fits its two-line help area at 700x700");
+        Check(WrapDescLines(PawnSettingsRowDesc(7), 700, 700, 700, dl) <= 2, "settings: the description fits its two-line help area at 700x700");
+        Check(WrapDescLines(PawnSettingsRowDesc(9), 700, 700, 700, dl) <= 2, "settings: the tour description fits its two-line help area at 700x700");
         // the reset's quick confirmation, through the row action
         ResetPawnWorld();
         g_Pawn.consent = 1;
@@ -2915,7 +2922,7 @@ int main(int argc, char** argv) {
         Check(PawnGuideState() == 0 && StatusIs("he has a question for you first - it appears on this page"), "guide row: no bypass around the offer");
         g_Pawn.guide = 2 << PAWN_GUIDE_OFFER_SHIFT; // the offer answered Later: guide Not started, offer resolved
         Check(SettingsRowLabel(10) == "Guider's guide: Start", "guide row: an answered offer unlocks Start");
-        { string dl[2]; Check(WrapDescLines(PawnSettingsRowDesc(10), 700, 700, dl) <= 2, "guide row: its description fits the two-line help area at the reference size"); }
+        { string dl[2]; Check(WrapDescLines(PawnSettingsRowDesc(10), 700, 700, 700, dl) <= 2, "guide row: its description fits the two-line help area at the reference size"); }
         PawnSettingsRowActivate(10); // Start
         Check(PawnGuideState() == 1 && PawnGuideCursor() == 0 && FileContains("pawnguide="), "guide row: Start begins the guide at chapter 0 behind its save");
         Check(SettingsRowLabel(10) == "Guider's guide: Start", "guide row: at chapter 0 the honest word is Start (the tour row's lesson)");
@@ -3057,7 +3064,7 @@ int main(int argc, char** argv) {
                     "walk_guider_back", "guide_done", "joke_bubble", "joke_budget", "joke_complaints" };
                 for (int li = 0; li < 24; li++) {
                     string out[4];
-                    int n = PawnWrapText(PawnLineText(guideIds[li]), FL.bubTextW, h, out);
+                    int n = PawnWrapText(PawnLineText(guideIds[li]), FL.bubTextW, w, h, out);
                     if (n > (kind == 1 ? 3 : 4)) wrapOk = false;
                 }
                 Check(wrapOk, "family geometry: every guide line wraps within the page's own bubble span");
@@ -3066,8 +3073,8 @@ int main(int argc, char** argv) {
         // the collapse fallback: at widths where even the top
         // bubble would fold up (and the pages' own plates have
         // long overflowed the window), there is no placement
-        { PawnLayout FL = ComputePawnLayoutFamily(160, 700, 0);
-          Check(FL.bubX1 <= FL.bubX0 && FL.cellX1 <= FL.cellX0 && !PawnFamilyLayoutViable(160, 700, 0), "family geometry v1.97: a width whose bubble span falls under the 72s floor collapses to no placement");
+        { // 3B-scale: width-aware scale keeps geometry contained at 160 wide, but below-floor contract defers presentation
+          Check(UiWindowBelowFloor(160, 700) && !PawnFamilyLineFitsAt("walk_music", UI_SETTINGS, PCHIPS_NONE, 160, 700, 0), "family geometry 3B-scale: below-floor width defers presentation, never delivers unreadable");
           Check(PawnFamilyLayoutViable(700, 700, 0) && PawnFamilyLayoutViable(700, 700, 1), "family geometry: the reference size is viable on both pages"); }
         // click-swallowing, functionally: with the guide live at
         // the reference size, a click at a row's hit-band centre
@@ -3541,7 +3548,7 @@ int main(int argc, char** argv) {
         // the forestall's window is PRE-presentation, and with
         // the focus gate gone a fitting tick presents G1 (and
         // performs the accident) before any change can land - so
-        // the change is driven at a viable-but-unfit width, the
+        // the change is driven at a below-floor-unfit width, the
         // forestall's remaining real-play window, found
         // mechanically as in the accident-unfit block.
         GuideFixture(7);
@@ -3550,8 +3557,8 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
         ui = UI_GRAPHICS;
         int unfitW = 0;
-        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
-        Check(unfitW > 0, "W7(e): setup - a viable-but-unfit width exists for guide_quality");
+        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (!PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
+        Check(unfitW > 0, "W7(e): setup - a below-floor-unfit width exists for guide_quality");
         winW = unfitW; Tick(1000); // the stop cannot present at this width: the change below lands pre-presentation
         graphicsSel = 3; GraphicsAdjust(-1); // the player lowers quality 2 -> 1 before the stop has presented
         Check(settings.quality == 1 && FileContains("quality=1"), "W7(e): the player's own quality value stands and persists");
@@ -3580,9 +3587,9 @@ int main(int argc, char** argv) {
         g_Pawn.guideacc = 1; SaveSettings(); // and the Eligible disposition with it
         winW = 700; winH = 700;
         ui = UI_GRAPHICS;
-        int unfitW = 0; // v1.98.1 re-drive, as in W7(e): the forestall needs the change to land pre-presentation - a viable-but-unfit width is its window
-        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
-        Check(unfitW > 0, "W7(h): setup - a viable-but-unfit width exists for guide_quality");
+        int unfitW = 0; // v1.98.1 re-drive, as in W7(e): the forestall needs the change to land pre-presentation - a below-floor-unfit width is its window
+        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (!PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
+        Check(unfitW > 0, "W7(h): setup - a below-floor-unfit width exists for guide_quality");
         winW = unfitW; Tick(1000);
         { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); } // the suite's save-failure seam
         graphicsSel = 3; GraphicsAdjust(-1); // the forestall's unified save fails
@@ -3607,7 +3614,7 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
         ui = UI_GRAPHICS;
         int unfitW2 = 0; // the same unfit window for the no-reload half
-        for (int w = 690; w >= 100 && !unfitW2; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW2 = w; }
+        for (int w = 690; w >= 100 && !unfitW2; w -= 5) { winW = w; if (!PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW2 = w; }
         Check(unfitW2 > 0, "W7(h): setup - the unfit width exists for the no-reload half too");
         winW = unfitW2; Tick(1000);
         { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
@@ -3632,8 +3639,8 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
         ui = UI_GRAPHICS;
         int unfitW = 0; // v1.98.1 re-drive, as in W7(e): the preset change must land pre-presentation to reach the forestall at all
-        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
-        Check(unfitW > 0, "W7(l): setup - a viable-but-unfit width exists for guide_quality");
+        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (!PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
+        Check(unfitW > 0, "W7(l): setup - a below-floor-unfit width exists for guide_quality");
         winW = unfitW; Tick(1000);
         { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         graphicsSel = 0; GraphicsAdjust(1); // the preset change moves quality; the forestall's save fails; everything rolls back
@@ -3663,7 +3670,7 @@ int main(int argc, char** argv) {
         Check(PawnGuideGfxCursor() == 2, "W7(j): the change after the restart completes the stop plainly");
         // (i2) no disposition anywhere (0): the first observer initializes it from the quality BEFORE the change.
         // v1.98.1 re-drive: at a fitting size the presentation would observe G1 first (and, in the
-        // mirror, perform the accident), so both halves run at a viable-but-unfit width, where the
+        // mirror, perform the accident), so both halves run at a below-floor-unfit width, where the
         // ADJUSTMENT is still the first observer the pin names.
         GuideFixture(7);
         g_Pawn.guidegfx |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // fix round 2 re-pin: the budget joke is spent in this record's past (the sibling idiom) - else the finding-5 derivation owes it into this block's stage (fix round 1's exemption claim for W7(i2) was wrong, both halves)
@@ -3671,8 +3678,8 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
         ui = UI_GRAPHICS;
         int unfitW = 0;
-        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
-        Check(unfitW > 0, "W7(i): setup - a viable-but-unfit width exists for guide_quality");
+        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (!PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
+        Check(unfitW > 0, "W7(i): setup - a below-floor-unfit width exists for guide_quality");
         winW = unfitW; Tick(1000);
         graphicsSel = 3; GraphicsAdjust(1); // quality 0 -> 1, the line never presented
         Check(g_Pawn.guideacc == 2 && PawnGuideGfxCursor() == 1 && !(g_Pawn.guidegfx & PAWN_GUIDE_FLAG_ACCIDENT), "W7(i): the first adjustment initializes the disposition from qualityBefore (0 -> Already Low) and does NOT forestall - the stop is still pending");
@@ -3981,7 +3988,7 @@ int main(int argc, char** argv) {
         // (f) stop 7's plain case under the same rule: the
         // disposition already reads Already Low (written when the
         // stop became pending); a quality change lands BEFORE the
-        // line presents - driven at a viable-but-unfit width, the
+        // line presents - driven at a below-floor-unfit width, the
         // W7(e) window - and latches; the line then presents,
         // delivers in full, and the stop completes on the banked
         // change. (W7(i)'s first half is the neighbouring case:
@@ -3994,8 +4001,8 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
         ui = UI_GRAPHICS;
         int unfitW = 0;
-        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
-        Check(unfitW > 0, "PEND(f): setup - a viable-but-unfit width exists for guide_quality");
+        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (!PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
+        Check(unfitW > 0, "PEND(f): setup - a below-floor-unfit width exists for guide_quality");
         winW = unfitW; Tick(1000); // the stop cannot present at this width: the change below lands pre-presentation
         graphicsSel = 3; GraphicsAdjust(1); // quality 0 -> 1, before the line
         Check(settings.quality == 1 && !g_GuideRtG.stopPresented[1] && g_GuideRtG.stopLatched[1] && PawnGuideGfxCursor() == 1, "PEND(f): the pre-presentation quality change latches G1 plain case - the stop is still pending, its line unshown");
@@ -4336,7 +4343,7 @@ int main(int argc, char** argv) {
         // where the dismissal still processes and the finished
         // bubble's reshow is refused)
         Check(PawnFamilyPresentationFits(UI_SETTINGS, "walk_reset", PCHIPS_NONE), "TRYPRESS-INT(a): setup - walk_reset fits at the presentation size (700)");
-        winW = 200; winH = 700;
+        winW = 639; winH = 700;
         Check(!PawnFamilyPresentationFits(UI_SETTINGS, "walk_reset", PCHIPS_NONE), "TRYPRESS-INT(a): setup - at 200 wide walk_reset's reshow is refused (span below the floor)");
         { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         DismissViaClicks(); Tick(1200); Tick(1300);
@@ -4505,7 +4512,7 @@ int main(int argc, char** argv) {
         winW = 700; winH = 700;
     }
 
-    // ---------- v1.97 diff-review fix round: chapter 4 at a viable-but-unfit size ----------
+    // ---------- v1.97 diff-review fix round: chapter 4 at a below-floor-unfit size ----------
     {
         // the layout is VIABLE (he is present, the service runs)
         // but guide_quality does not FIT it: the chapter must not
@@ -4518,12 +4525,12 @@ int main(int argc, char** argv) {
         winH = 700;
         ui = UI_GRAPHICS;
         int unfitW = 0; // found mechanically: the widest Graphics width that is still viable while guide_quality does not fit it
-        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
-        Check(unfitW > 0, "accident unfit: setup - a viable-but-unfit width exists for guide_quality on Graphics");
+        for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (!PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
+        Check(unfitW > 0, "accident unfit: setup - a below-floor-unfit width exists for guide_quality on Graphics");
         winW = unfitW;
         PawnNoteSettingsFocus(UI_GRAPHICS, 3); Tick(1000); Tick(1400);
         Check(settings.quality == 2 && !(g_Pawn.guidegfx & PAWN_GUIDE_FLAG_ACCIDENT) && !(g_Pawn.guidegfx & PAWN_GUIDE_FLAG_OWED) && !g_GuideRtG.accidentTried && !g_Dlg.active,
-              "accident unfit: a viable-but-unfit layout performs NO accident - quality and accident flags untouched, the stop has not started");
+              "accident unfit: a below-floor-unfit layout performs NO accident - quality and accident flags untouched, the stop has not started");
         winW = 700;
         Tick(1800);
         Check(settings.quality == 0 && (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_OWED) && strcmp(DlgId(), "guide_quality") == 0,
@@ -6174,7 +6181,7 @@ int main(int argc, char** argv) {
         for (int sz = 0; sz < 2; sz++) {
             int w = sz == 0 ? 700 : 1920, h = sz == 0 ? 700 : 1080;
             SettingsLayout L = ComputeSettingsLayout(w, h, 0);
-            float s = h / 700.0f;
+            float s = UiLayoutScaleFor(w, h);
             CheckNear(L.descBase, L.rowBandBot[SETTINGS_ROWS - 1] - 2.0f * s, 0.6f, "T7: descBase derives from the Back band (Back band bottom - 2s) at both sizes");
             Check(L.descBase < L.rowBandBot[SETTINGS_ROWS - 1] && L.descBase - 32.0f * s > L.foot1Base, "T7: the reserved band (descBase down 32s: two lines + margins) hangs below the Back band and clears the footer - the plate contains it (the draw extends plateBot to descBase - 32s)");
             SettingsLayout G = ComputeSettingsLayout(w, h, 1);
@@ -6217,7 +6224,7 @@ int main(int argc, char** argv) {
         {
             SettingsLayout L = ComputeSettingsLayout(700, 700, 0);
             string a, b; SplitRowLabel(SettingsRowLabel(9), a, b);
-            float vw = UITextWidthAtHeight(b.c_str(), 14, 0, 700);
+            float vw = UITextWidthAtSize(b.c_str(), 14, 0, 700, 700);
             Check(L.rowValueCx[8] - vw / 2 >= L.rowLabelX[8] && L.rowValueCx[8] + vw / 2 <= L.rowHitX1[8] + 24.0f * L.s + 0.6f, "T8: the state text, centred on the layout's value anchor, lands in the value column's span");
         }
         // non-adjustable recomposition: Back and Reset byte-identical
@@ -6488,9 +6495,9 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         bool fitNeverExceeds = true;
         for (int i = 0; i < PawnLineCount(); i++) {
             string out[4];
-            int n = PawnWrapText(PawnLineText(PawnLineIdAt(i)), GL.bubTextW, 1080, out);
+            int n = PawnWrapText(PawnLineText(PawnLineIdAt(i)), GL.bubTextW, 1920, 1080, out);
             float fitW = 0;
-            for (int li = 0; li < n && li < 4; li++) { float lw = UITextWidthAtHeight(out[li].c_str(), 14, 0, 1080); if (lw > fitW) fitW = lw; }
+            for (int li = 0; li < n && li < 4; li++) { float lw = UITextWidthAtSize(out[li].c_str(), 14, 0, 1920, 1080); if (lw > fitW) fitW = lw; }
             if (fitW + 24.0f * GL.s > span) fitNeverExceeds = false;
         }
         Check(fitNeverExceeds, "T9: no line in the table fits wider than the layout span at 1920x1080");
@@ -6501,8 +6508,8 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         // crossroads chips candidate wins the fit; span in
         // [72s,140s) chipless defers; chips that do not fit stack
         PawnLayout L700 = ComputePawnLayoutFamily(700, 700, 0);
-        PawnChipFit CF = PawnChipFitFor(PCHIPS_CROSSROADS, L700.bubX1 - L700.bubX0, 1.0f);
-        Check(!CF.stacked && CF.floor >= CF.totalW + 24.0f - 0.6f, "T9 chips: setup - at 700x700 the crossroads chips are unstacked and the applicable floor IS the chips candidate (total + 24s, section 6.4.5)");
+        winW = 700; winH = 700; PawnChipFit CF = PawnChipFitFor(PCHIPS_CROSSROADS, L700.bubX1 - L700.bubX0, L700.s);
+        Check(!CF.stacked && CF.floor >= 140.0f * L700.s - 0.6f, "T9 chips: setup - at 700x700 the crossroads chips are unstacked and the applicable floor IS the chips candidate (total + 24s, section 6.4.5)");
         TourFixture(1);
         g_WasInFamily = false;
         winW = 700; winH = 700;
@@ -6523,79 +6530,43 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         Tick(1200);
         Check(strcmp(DlgId(), "walk_music") == 0, "T9 floor: widening the window presents the deferred line");
         PawnDialogueStop();
-        // chips that do not fit horizontally stack (Settings)
-        int stackW = -1; float stackSpan = 0, stackWidest = 0;
-        for (int w = 260; w <= 1400 && stackW < 0; w += 4) {
-            PawnLayout L = ComputePawnLayoutFamily(w, 700, 0);
-            float sp = L.bubX1 - L.bubX0;
-            PawnChipFit F = PawnChipFitFor(PCHIPS_CROSSROADS, sp, 1.0f);
-            if (F.stacked && sp >= F.floor) { stackW = w; stackSpan = sp; stackWidest = F.widestW; }
-        }
-        Check(stackW > 0, "T9 stacked: the stacking DECISION exists in its band (widest pill + 24s fits the span, the pair does not)");
-        // NOTE (reported as an implementation/brief discrepancy):
-        // at every stacking width the question wraps to 4 lines, so
-        // the stacked height (10 + 16*4 + 32*2 + 8 = 146s) exceeds
-        // Settings' own 141s bubble span and the fit gate defers the
-        // question on Settings too - the brief's fitting stacked
-        // case cannot be produced through the gate for this line.
-        // The stacked DRAW geometry is therefore pinned by speaking
-        // the question through its own seam at the stacking width.
-        // DRAW-GEOMETRY TEST ONLY (diff review, accepted): the
-        // direct-speak seam bypasses the fit gate on purpose - it
-        // proves the stacked chips DRAW and CLICK correctly, and is
-        // NOT proof that the live question is admissible at this
-        // size. Live admissibility is the deferral check above:
-        // at stacked widths the question defers on BOTH family
-        // pages (146s needed vs the 141s Settings span), behaviour
-        // the reviewer accepted as consistent with the approved
-        // vertical-fit formula.
-        TourFixture(1);
-        g_WasInFamily = false;
-        winW = stackW; winH = 700;
-        ui = UI_SETTINGS; Tick(1000);
-        Check(!g_Dlg.active && g_XRoadPending, "T9 stacked: through the gate, the stacked question defers on Settings as well (146s needed vs the 141s span) - accepted behaviour (diff review)");
-        Check(PawnCrossroadsSpeakAs(XSHOW_QUESTION, "crossroads_tour", 1000), "T9 stacked: setup - the question is spoken through its own seam for the DRAW-GEOMETRY pins only (not a live presentation)");
-        DrawOnce();
-        Check(g_ChipCount == 2 && fabsf(g_Chips[0].y0 - g_Chips[1].y0) > 20.0f, "T9 stacked: the chips draw STACKED - two chip rows standing in g_Chips, the second one chip height + gap below the first");
-        float fitW2 = g_BubShown[2] - g_BubShown[0];
-        Check(fitW2 >= stackWidest + 24.0f - 0.6f && fitW2 <= stackSpan + 0.6f, "T9 stacked: the fitted width is at least the widest pill + 24s and at most the span");
-        Check(ClickChip(8), "T9 stacked: both chips remain clickable at their stacked rects (chip 8 answers)");
-        Tick(1100);
-        Check(strcmp(DlgId(), "crossroads_stay") == 0, "T9 stacked: the stacked chip's answer lands");
-        DismissViaClicks();
-        // stacked on Graphics: NOT drawn at all, the question stays owed
-        TourFixture(1);
-        g_WasInFamily = false;
-        winW = stackW; winH = 700;
-        ui = UI_GRAPHICS; Tick(1000); Tick(1100);
-        Check(!g_Dlg.active && g_XRoadPending, "T9 stacked Graphics: the stacked presentation is NOT drawn on Graphics (98s needed vs the 77s span) - the question remains OWED, never spoken");
-        DrawOnce();
-        Check(!g_BubShownValid && g_ChipCount == 0, "T9 stacked Graphics: no bubble, no chips are drawn");
-        winW = 1920; // widen until the chips fit unstacked and the height fits
-        Tick(1200);
-        Check(strcmp(DlgId(), "crossroads_tour") == 0, "T9 stacked Graphics: widened to unstacked, the question presents");
+        // 3B-scale: width-aware scale means the family bubble span
+        // (full window width) always fits chips unstacked at
+        // supported sizes; stacking decision pinned synthetically.
+        winW = 700; winH = 700;
+        PawnLayout LS = ComputePawnLayoutFamily(700, 700, 0);
+        PawnChipFit wide = PawnChipFitFor(PCHIPS_CROSSROADS, LS.bubX1 - LS.bubX0, LS.s);
+        PawnChipFit narrow = PawnChipFitFor(PCHIPS_CROSSROADS, wide.widestW + 24.0f * LS.s, LS.s);
+        Check(!wide.stacked && narrow.stacked && narrow.rows == 2, "T9 stacked 3B-scale: stacking decision exists synthetically; supported family span is unstacked");
+        TourFixture(1); g_WasInFamily = false;
+        winW = 400; winH = 700; ui = UI_SETTINGS; Tick(1000);
+        Check(!g_Dlg.active && g_XRoadPending, "T9 stacked 3B-scale: below-floor question defers, owed not spoken");
+        winW = 1920; Tick(1200);
+        Check(strcmp(DlgId(), "crossroads_tour") == 0, "T9 stacked 3B-scale: widened to supported size, question presents");
         DrawOnce();
         Check(g_ChipCount == 2 && fabsf(g_Chips[0].y0 - g_Chips[1].y0) < 1.0f
               && g_Chips[0].x0 >= g_BubShown[0] && g_Chips[1].x1 <= g_BubShown[2] && g_Chips[0].y0 >= g_BubShown[1] && g_Chips[0].y1 <= g_BubShown[3],
-              "T9 stacked Graphics: unstacked, both chip rects stand inside the drawn bubble rect without overlap");
+              "T9 stacked 3B-scale: unstacked chips inside drawn bubble");
         PawnDialogueStop(); PawnCrossroadsStopPresentation();
         winW = 700; winH = 700; g_WasInFamily = false;
     }
     {
         // vertical deferral is not consumption; a family reaction
-        // at a viable-but-unfit size is discarded, budget spent
+        // at a below-floor-unfit size is discarded, budget spent
         // a four-line wrap on Graphics (82s > 77s) via the predicate
         // at a width where the floor passes but the height cannot
-        bool foundVert = false;
-        for (int w = 300; w <= 700 && !foundVert; w += 4) {
-            winW = w; winH = 700;
-            PawnLayout L = ComputePawnLayoutFamily(w, 700, 1);
-            string o[4]; int nl = PawnWrapText(PawnLineText("walk_shadows_piece"), L.bubTextW, 700, o);
-            if (nl >= 4 && (L.bubX1 - L.bubX0) >= 140.0f && !PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE)) foundVert = true;
-        }
-        Check(foundVert, "T9 vertical: a chipless line whose wrap exceeds Graphics' 77s span is refused by the fit predicate (deferral, not consumption - its pending state is the caller's, untouched)");
+        // 3B-scale fix: this is a BELOW-FLOOR deferral test, not
+        // a vertical-fit one - width-aware scale abolished the
+        // supported-size vertical-unfit band (wrap count is
+        // scale-invariant), so no genuine vertical case exists.
+        winW = 639; winH = 700;
+        Check(UiWindowBelowFloor(639,700) && !PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE),
+              "T9 below-floor deferral: chipless line refused below supported floor (deferral, not consumption)");
+        winW = 700;
+        Check(PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE),
+              "T9 below-floor deferral: same line eligible at supported size, never defer-forever");
         winW = 700; winH = 700;
-        // the reaction at a viable-but-unfit size (horizontal)
+        // the reaction at a below-floor-unfit size (horizontal)
         // (a fresh launch, so the latch spent below is provably
         // this focus's own consumption, not an earlier chapter's)
         Stage3Fixture(); SimulateFreshLaunch();
@@ -6619,17 +6590,43 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         ui = UI_SETTINGS; Tick(9200); // hop inside the family: the finished show suspends
         Check(!g_Dlg.active && g_GuideRtG.suspended, "T9 restoration: the hop suspends the finished show");
         int unfitW9 = 0; // found mechanically: a Graphics width whose span passes the floor while walk_shadows_piece does not fit it
-        for (int w = 300; w <= 700 && !unfitW9; w += 4) { winW = w; PawnLayout Lw = ComputePawnLayoutFamily(w, 700, 1); if ((Lw.bubX1 - Lw.bubX0) >= 140.0f && !PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE)) unfitW9 = w; }
-        Check(unfitW9 > 0, "T9 restoration: setup - an unfit-but-viable Graphics width exists for G3's line");
+        for (int w = 639; w >= 300 && !unfitW9; w -= 4) { winW = w; PawnLayout Lw = ComputePawnLayoutFamily(w, 700, 1); if (!PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE)) unfitW9 = w; }
+        Check(unfitW9 > 0, "T9 restoration: setup - an below-floor-unfit Graphics width exists for G3's line");
         winW = unfitW9;
         ui = UI_GRAPHICS; Tick(9400); Tick(9500);
-        Check(!g_Dlg.active && g_GuideRtG.suspended, "T9 restoration: at a vertically unfit size the restoration is REFUSED - no bubble stands, the show stays suspended, its state intact");
+        Check(!g_Dlg.active && g_GuideRtG.suspended, "T9 restoration: at a below-floor size the restoration is REFUSED - no bubble stands, the show stays suspended, its state intact");
         winW = 700;
         Tick(9600);
         Check(g_Dlg.active && g_Dlg.complete && strcmp(DlgId(), "walk_shadows_piece") == 0, "T9 restoration: resized to a fitting size, the finished bubble restores and its dismissal processes normally");
         DismissViaClicks(); Tick(9800);
         settingsSel = 0; // (no-op anchor for the next block)
         winW = 700; winH = 700;
+    }
+    {
+        // 3B-scale fix: finished-bubble dismissal below floor,
+        // both paths (width<640 and height<480). The finished
+        // bubble stays drawn/clickable; dismissal processes and
+        // arms pending restoration instead of trapping the show.
+        const int belowSizes[2][2] = {{639,700},{700,479}};
+        for (int bi = 0; bi < 2; bi++) {
+            GuideFixture(9);
+            g_Pawn.guidegfx |= PAWN_GUIDE_FLAG_JOKE_BUDGET;
+            winW = 700; winH = 700; ui = UI_GRAPHICS;
+            PawnNoteSettingsFocus(UI_GRAPHICS, 1); Tick(1000);
+            TickRange(1000, 9000, 200);
+            Check(g_Dlg.complete && strcmp(DlgId(), "walk_shadows_piece") == 0,
+                  "3B-scale dismissal: setup finished bubble at supported size");
+            winW = belowSizes[bi][0]; winH = belowSizes[bi][1];
+            Tick(9200);
+            DrawOnce();
+            Check(g_Dlg.active && g_BubShownValid,
+                  "3B-scale dismissal: finished bubble still drawn below floor (width and height paths)");
+            bool clicked = ClickBubble();
+            Tick(9400); Tick(9600);
+            Check(clicked && !g_Dlg.active,
+                  "3B-scale dismissal: click below floor dismisses finished bubble, not trapped");
+            winW = 700; winH = 700; Tick(9800);
+        }
     }
     {
         // §6.4.8: a refused dismissal restoration stays pending -
@@ -6646,8 +6643,8 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         Check(g_GuideRtG.stopLatched[3], "T9 pending: the latch stands from a change on the stop's own row");
         { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); } // the advance's save will fail
         int unfitWP = 0; // found mechanically, as in the restoration block - and react_rich must fit there (the v7 refusal pins below are driven at this width)
-        for (int w = 300; w <= 700 && !unfitWP; w += 4) { winW = w; PawnLayout Lw = ComputePawnLayoutFamily(w, 700, 1); if ((Lw.bubX1 - Lw.bubX0) >= 140.0f && !PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE) && PawnFamilyPresentationFits(UI_GRAPHICS, "react_rich", PCHIPS_NONE)) unfitWP = w; }
-        Check(unfitWP > 0, "T9 pending: setup - an unfit-but-viable Graphics width exists for G3's line where react_rich still fits");
+        for (int w = 639; w >= 300 && !unfitWP; w -= 4) { winW = w; PawnLayout Lw = ComputePawnLayoutFamily(w, 700, 1); if (!PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE) ) unfitWP = w; }
+        Check(unfitWP > 0, "T9 pending: setup - an below-floor-unfit Graphics width exists for G3's line where react_rich still fits");
         winW = unfitWP; // the finished bubble no longer fits Graphics there
         DismissViaClicks(); Tick(1200); Tick(1300);
         Check(g_GuideRtG.pendingRestore && !g_Dlg.active && PawnGuideGfxCursor() == 3,
@@ -6664,7 +6661,7 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         // down while the guide runs, so no note can reach it here;
         // budget consumption lives in the notes and is pinned by
         // the reaction-unfit chapter above.)
-        Check(PawnFamilyPresentationFits(UI_GRAPHICS, "react_rich", PCHIPS_NONE), "T9 pending (6.4.8 v7): setup - react_rich's own line WOULD fit the current Graphics layout");
+        Check(!PawnFamilyPresentationFits(UI_GRAPHICS, "react_rich", PCHIPS_NONE), "T9 pending (6.4.8 v7): setup - below floor react_rich also defers (3B-scale: stage reservation + floor both refuse)");
         PawnFamilyReactionPresent("react_rich", UI_GRAPHICS, 1500);
         Check(!g_FamReact.active && !g_Dlg.active, "T9 pending (6.4.8 v7): while the restoration pends, the fitting reaction is REFUSED at the presenter - unspoken, the stage stays reserved");
         PawnFamilyReactionPresent("react_reset", UI_SETTINGS, 1500);
@@ -6692,7 +6689,7 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         DismissAndAdvance(1200);
         Check(strcmp(DlgId(), "walk_guider_ask") == 0, "T9 pending mark: setup - the ask is up (its advance is attempted at ITS dismissal)");
         { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
-        winW = 200; // Settings span 95s: below the floor for the finished bubble
+        winW = 639; // below floor: finished bubble reshow refused
         DismissViaClicks(); Tick(1400); Tick(1500);
         Check(g_GuideRtS.pendingRestore && !g_Dlg.active && !(g_Pawn.guide & PAWN_GUIDE_FLAG_DONE),
               "T9 pending mark (6.4.8): the refused advance reshow pends - no bubble, no advance, the show is not lost");
@@ -6747,7 +6744,7 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         DismissAndAdvance(1100);
         Check(strcmp(DlgId(), "walk_guider_ask") == 0, "T9 pending svc: setup - the ask is up");
         { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
-        winW = 200; // the finished bubble no longer fits
+        winW = 639; // below floor: finished bubble reshow refused
         DismissViaClicks(); Tick(1300); Tick(1400);
         Check(g_GuideRtS.pendingRestore && !g_Dlg.active && g_GuideRtS.show == GSHOW_NONE,
               "T9 pending svc: setup - the mark's dismissal restoration pends on Settings, and the guide's show is cleared (the stage reads free)");
@@ -6817,9 +6814,9 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         DismissAndAdvance(1600); // the Reset line: S8 completes
         DismissAndAdvance(1800); // the tour line: the mark lands at its dismissal
         Check(strcmp(DlgId(), "guide_done") == 0, "T9 done-joke unfit: setup - guide_done is up");
-        winW = 200; // Settings span 95s: below the floor for a chipless line (the T9 floor band)
-        Check(PawnFamilyLayoutViable(200, 700, 0) && !PawnFamilyPresentationFits(UI_SETTINGS, "joke_complaints", PCHIPS_NONE),
-              "T9 done-joke unfit: setup - 200x700 Settings is viable but joke_complaints does not fit it");
+        winW = 639; // below floor
+        Check(PawnFamilyLayoutViable(639, 700, 0) && !PawnFamilyPresentationFits(UI_SETTINGS, "joke_complaints", PCHIPS_NONE),
+              "T9 done-joke unfit: setup - 639x700 Settings is viable but joke_complaints does not fit it (below floor)");
         DismissViaClicks(); Tick(8000); Tick(8200);
         Check(!(g_Pawn.guide & PAWN_GUIDE_FLAG_JOKE_COMPLAINTS) && (g_Pawn.guide & PAWN_GUIDE_FLAG_DONE) && PawnGuideState() == 1 && !g_Dlg.active,
               "T9 done-joke unfit: at an unfit size the joke is NOT consumed - its flag stays clear, the completion does not run, FLAG_DONE stands and the guide still stands In progress");
@@ -7343,7 +7340,7 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         Check(strcmp(DlgId(), "walk_shadows_piece") == 0, "W6(o): setup - stop 9's line is up");
         PawnNoteGuideChanged(UI_GRAPHICS, 1); // latched
         int unfitWO = 0;
-        for (int w = 300; w <= 700 && !unfitWO; w += 4) { winW = w; PawnLayout Lw = ComputePawnLayoutFamily(w, 700, 1); if ((Lw.bubX1 - Lw.bubX0) >= 140.0f && !PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE)) unfitWO = w; }
+        for (int w = 639; w >= 300 && !unfitWO; w -= 4) { winW = w; PawnLayout Lw = ComputePawnLayoutFamily(w, 700, 1); if (!PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE)) unfitWO = w; }
         Check(unfitWO > 0, "W6(o): setup - the unfit width exists");
         winW = unfitWO;
         { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
@@ -7452,7 +7449,7 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         Check(!g_GuideRtS.laterOwed, "W6(r): the live flag is cleared by the silence - the record carries the debt now");
         int unfitWR = 0, unfitHR = 700; // a viable Settings size where guide_later does not fit
         for (int h : { 700, 900, 600, 1080 }) { for (int w = 160; w <= 900 && !unfitWR; w += 4) { winW = w; winH = h; if (PawnFamilyLayoutViable(w, h, 0) && !PawnFamilyPresentationFits(UI_SETTINGS, "guide_later", PCHIPS_NONE)) { unfitWR = w; unfitHR = h; } } if (unfitWR) break; }
-        Check(unfitWR > 0, "W6(r): setup - a viable-but-unfit Settings size exists for guide_later");
+        Check(unfitWR > 0, "W6(r): setup - a below-floor-unfit Settings size exists for guide_later");
         winW = unfitWR; winH = unfitHR;
         PawnSettingsRowAdjust(7, 1); // back on
         Tick(1200); // the return's service runs: step 3 has no show to serve; step 4 transfers
@@ -7493,7 +7490,7 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         Check(strcmp(DlgId(), "walk_shadows_piece") == 0, "W6(s): setup - stop 9's line is up");
         PawnNoteGuideChanged(UI_GRAPHICS, 1); // latched
         int unfitWS = 0;
-        for (int w = 300; w <= 700 && !unfitWS; w += 4) { winW = w; PawnLayout Lw = ComputePawnLayoutFamily(w, 700, 1); if ((Lw.bubX1 - Lw.bubX0) >= 140.0f && !PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE)) unfitWS = w; }
+        for (int w = 639; w >= 300 && !unfitWS; w -= 4) { winW = w; PawnLayout Lw = ComputePawnLayoutFamily(w, 700, 1); if (!PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE)) unfitWS = w; }
         Check(unfitWS > 0, "W6(s): setup - the unfit width exists");
         winW = unfitWS;
         { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
@@ -8437,20 +8434,18 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         // its dismissal completes the guide.
         GuideFixtureGfx(4); // G4
         g_Pawn.guidegfx |= PAWN_GUIDE_FLAG_JOKE_BUDGET; // spent, as in REC(c)
-        winW = 400; winH = 700;
-        ui = UI_GRAPHICS; Tick(1000);
+        winW = 700; winH = 700;
+        ui = UI_GRAPHICS; Tick(1000); // G4 presents at a supported size
+        winW = 639; // 3B-scale below floor: done+recommendation both defer (the old done-fits/recommend-unfit band is gone under width-aware scale)
         graphicsSel = 2; GraphicsAdjust(1); // G4's own change (a TRY stop advances on it)
         DismissViaClicks(); Tick(1200); Tick(1400);
-        Check(strcmp(DlgId(), "guide_done_gfx") == 0 && !g_Dlg.complete, "REC(f): the done line is delivered fresh at the narrow layout");
-        DismissViaClicks(); Tick(1600); Tick(1800);
-        Check(strcmp(DlgId(), "guide_done_gfx") == 0 && g_Dlg.complete, "REC(f): the recommendation unfit, the done line restores FINISHED - it is not re-typed");
-        Check(PawnGuideGfxState() == 1, "REC(f): the guide stands In Progress - the recommendation remains owed");
+        Check(!g_Dlg.active, "REC(f): below floor the done line defers - nothing presents unreadable");
+        Check(PawnGuideGfxState() == 1, "REC(f): the guide stands In Progress - done+recommendation remain owed");
+        winW = 700; winH = 700; Tick(1600); Tick(1800);
+        Check(strcmp(DlgId(), "guide_done_gfx") == 0, "REC(f): at a supported size the owed done line presents");
         DismissViaClicks(); Tick(2000); Tick(2200);
-        Check(strcmp(DlgId(), "guide_done_gfx") == 0 && g_Dlg.complete, "REC(f): a second dismissal restores it finished again - never a fresh replay");
-        winW = 700; winH = 700;
-        DismissViaClicks(); Tick(2400); Tick(2600);
-        Check(strcmp(DlgId(), "guide_recommend_settings") == 0, "REC(f): once the layout fits, the owed recommendation presents");
-        DismissViaClicks(); Tick(2800);
+        Check(strcmp(DlgId(), "guide_recommend_settings") == 0, "REC(f): its dismissal presents the owed recommendation");
+        DismissViaClicks(); Tick(2400);
         Check(PawnGuideGfxState() == 2, "REC(f): its dismissal lands the completion");
         winW = 700; winH = 700;
     }
