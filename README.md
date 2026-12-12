@@ -155,18 +155,17 @@ to its working directory** — it does not look beside the executable. So:
 - Without `fonts/` the game still runs on its built-in GLUT text
   fallback (Arabic then degrades, since it needs the Cairo faces).
 
-### Repository completeness (read before cloning)
+### Repository completeness
 
-The asset folders in this repository are not yet the whole shipped set:
-59 Study room textures (`textures/room_*.bmp`, 103.03 MB / 98.25 MiB)
-currently exist only in the owner's staging tree and are not in the
-repository. A fresh clone builds and plays, but the Study's room models
-will lack their surface textures until the owner decides how the full
-asset set is published (a release-step decision, still open). Everything
-else in the game's asset inventory is present in the repository; the
-freeglut runtime DLL is not part of that inventory — it is a separately
-installed or bundled runtime dependency (see the standalone layout
-above). See [ASSETS.md](ASSETS.md) for the full inventory.
+The repository carries the game's complete asset set: every model
+folder (`models/`, `models-hi/`, `models-lo/` and `models-room/` —
+including the 14 Study room models and their materials) and every
+texture (including the 59 Study room textures, `textures/room_*.bmp`)
+is present, so a fresh clone builds and renders the Study room fully
+textured. The only runtime piece not in the repository is the freeglut
+DLL — a separately installed or bundled runtime dependency (see the
+standalone layout above), not part of the game's asset inventory. See
+[ASSETS.md](ASSETS.md) for the full inventory.
 
 ## Developer notes
 

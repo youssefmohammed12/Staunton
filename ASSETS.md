@@ -21,14 +21,13 @@ tree (three unreferenced textures were removed in the pre-release audit:
 `textures/env_irr.bmp`, `textures/planks_diff.jpg` and
 `textures/room_lamp_m1_nor.bmp` are gone and are not listed).
 
-One gap is known and open: the 59 Study room textures
-(`textures/room_*.bmp`, 103,025,778 bytes = 103.03 MB / 98.25 MiB)
-exist in the owner's staging tree
-but are **not yet in this repository**. A fresh clone therefore renders
-the Study's room models without their surface textures. Publishing the
-complete asset set (repository, release archive, or both) is an owner
-decision in the release step; until then this file describes the shipped
-game, and the repository is known-incomplete in exactly that one group.
+The repository is complete: the 59 Study room textures
+(`textures/room_*.bmp`, 103,025,778 bytes = 103.03 MB / 98.25 MiB) and
+the 14 Study room models with their materials (`models-room/*.obj` and
+`*.mtl`, 37,217,767 bytes) are present in this repository, so a fresh
+clone renders the Study room fully textured. This file describes the
+shipped game and the repository alike. The freeglut runtime DLL remains
+a separate runtime dependency, not a repository asset.
 
 ## Project-authored material
 
