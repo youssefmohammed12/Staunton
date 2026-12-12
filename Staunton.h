@@ -152,7 +152,20 @@ struct CapFlight {
     float sx = 0, sz = 0, tx = 0, tz = 0;
     float t = 0.0f, dur = 0.6f;
 };
-struct TimeControl { const char* name; float base; float inc; };
+// Batch 4B (D6): a time control's identity is an enum value, not
+// its table position or its display name. The numeric values are
+// the persisted/wire-adjacent indices and must never reorder.
+enum TcId { TC_10_0 = 0, TC_5_0 = 1, TC_3_2 = 2, TC_5_3 = 3, TC_15_10 = 4, TC_NO_CLOCK = 5, TC_ID_COUNT = 6 };
+struct TimeControl { TcId id; const char* name; float base; float inc; };
+// Batch 4B (D2 as amended): domain counts are shared compile-time
+// extents declared once here; each defining TU writes its table
+// unsized and static_asserts the actual initializer count, so a
+// table/count drift fails compilation in either direction.
+constexpr int TC_COUNT = TC_ID_COUNT;
+constexpr int THEME_COUNT = 4;
+constexpr int SCENE_COUNT = 4;
+constexpr int RES_LADDER_COUNT = 7;
+constexpr int MUSIC_TRACK_COUNT = 5;
 struct Theme { const char* name; float light[3]; float dark[3]; float frame[3]; float coord[3]; };
 enum UiState { UI_MENU, UI_CONTROLS, UI_GAME, UI_SETTINGS, UI_GRAPHICS, UI_TESTS };
 typedef GLuint (*PFNCREATESHADER)(GLenum);
@@ -382,11 +395,11 @@ extern int hintFrom;
 extern int hintTo;
 extern int hintUntilMs;
 extern string hintSan; // the standing hint's SAN only (notation, never translated); the display composes it through UIS_ST_40 at draw time (spec §1G/F3)
-extern const TimeControl TC_LIST[6];
+extern const TimeControl TC_LIST[TC_COUNT];
 extern int tcIndex;
 extern int activeTc;
 extern bool clocksOn;
-extern const Theme THEMES[4];
+extern const Theme THEMES[THEME_COUNT];
 extern int themeIndex;
 extern bool reviewing;
 extern int reviewPly;
@@ -503,8 +516,7 @@ extern bool roomLoaded;
 extern bool baseLoaded;
 extern bool hiLoaded;
 extern bool loLoaded;
-extern const SceneDef SCENES[4];
-extern const int SCENE_COUNT;
+extern const SceneDef SCENES[SCENE_COUNT];
 extern float liveLightPos[3];
 extern int soloIdx;
 // Batch 4A (D2): row counts are shared compile-time extents,
@@ -534,7 +546,7 @@ int RecommendTier(); // the hardware guess for the Recommended preset (ui.cpp): 
 // Windows-only). The preference lives in Settings (resw/resh); applied modes,
 // the confirmation transaction and restoration live behind these calls so
 // ui.cpp never touches a display mode directly.
-extern const int RES_LADDER[7][2]; // the Resolution row's cycle: {0,0} Native first, then ascending
+extern const int RES_LADDER[RES_LADDER_COUNT][2]; // the Resolution row's cycle: {0,0} Native first, then ascending
 extern int gNativeDispW, gNativeDispH; // the display size captured at startup BEFORE any mode application - RecommendTier's stable input for the whole session (0 = not captured yet)
 void ResApplyChoice(int w, int h); // the Resolution row's entry point: windowed apply+save, Native handling, or the fullscreen confirmation transaction
 bool ResConfirmActive(); // a fullscreen mode change is verifying or awaiting the user's answer - input is modal while true
@@ -639,7 +651,7 @@ struct PawnState {
     int resetArmed = 0; // the one-shot reset flag (pawnreset)
     int guide = 0;      // the packed Settings-guide record (pawnguide, Phase 3; separated in v1.98.4): state, stop cursor, the SHARED offer resolution (bits 6-7 - the one offer lives here, §5 of the Separation brief), the guide_done marker, guide_natural_ever, the Settings jokes' flags and BUGS_SPENT - pawn.cpp's helpers are the only readers/writers
     int stats = 0;      // the stats record (pawnstats, Phase 3): the last-visit day stamp as a local YYYYMMDD value; 0 = never stamped
-    int covered = 0;    // the Settings guide's covered record (pawncovered, Wave 2; narrowed in v1.98.4): bit k stands when stop Sk of the Settings guide has been covered - by the guide itself, or (bit 3) by the tour's scene beat; mask 0x1FF after the separation migration (the loader holds the unified 0x3FFF width until the migration consumes it); the guide reads it for the scene stop's variant line, the tour never reads it
+    int covered = 0;    // the Settings guide's covered record (pawncovered, Wave 2; narrowed in v1.98.4): bit k stands when stop Sk of the Settings guide has been covered - by the guide itself, or (bit 3) by the tour's scene beat; mask 0x3FF (ten stops, bits 0-9) after the separation migration (the loader holds the unified 0x3FFF width until the migration consumes it); the guide reads it for the scene stop's variant line, the tour never reads it
     int guideacc = 0;   // the accident disposition (guideacc, Wave 2): the Graphics guide's G1 eligibility snapshot, written in the same checked transaction that lands the Graphics cursor on G1 - 0 none recorded / 1 Eligible / 2 Already Low; cleared to 0 inside G1's completion transactions
     int guidegfx = 0;   // the packed Graphics-guide record (pawnguidegfx, v1.98.4): state, stop cursor, the accident's flags (ACCIDENT/OWED), the done marker, guide_natural_ever and the budget joke's flag - same packing style as pawnguide, no offer field - pawn.cpp's helpers are the only readers/writers
     int coveredgfx = 0; // the Graphics guide's covered record (pawncoveredgfx, v1.98.4): bit k stands when stop Gk has been covered; mask 0x1F

@@ -1894,12 +1894,13 @@ const float PIECE_RIM_POS[4] = {0.0f, 6.5f, -7.5f, 1.0f};
 // reaches 0.028), not part of the Garden's excess, and scaling it
 // only here would make the Garden's blacks darker than the same
 // pieces elsewhere. Deliberately untouched.
-static const float CLASSIC_PIECE_GAIN_BY_SCENE[4] = {1.0f, 1.0f, 0.90f, 1.0f};
+static const float CLASSIC_PIECE_GAIN_BY_SCENE[] = {1.0f, 1.0f, 0.90f, 1.0f};
+static_assert((int)(sizeof(CLASSIC_PIECE_GAIN_BY_SCENE) / sizeof(CLASSIC_PIECE_GAIN_BY_SCENE[0])) == SCENE_COUNT, "one Classic piece gain per scene");
 static float gPieceGainL0[12];
 static bool gPieceGainArmed = false;
 void PieceRimBegin() {
     float gain = 1.0f;
-    if (!RichActive()) { int sc = settings.scene < 0 ? 0 : (settings.scene > 3 ? 3 : settings.scene); gain = CLASSIC_PIECE_GAIN_BY_SCENE[sc]; }
+    if (!RichActive()) { int sc = settings.scene < 0 ? 0 : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene); gain = CLASSIC_PIECE_GAIN_BY_SCENE[sc]; }
     glLightfv(GL_LIGHT2, GL_POSITION, PIECE_RIM_POS);
     { float spec[4] = {0.8f * gain, 0.77f * gain, 0.72f * gain, 1.0f}; glLightfv(GL_LIGHT2, GL_SPECULAR, spec); } // warm white
     { float z[4] = {0.0f, 0.0f, 0.0f, 1.0f}; glLightfv(GL_LIGHT2, GL_DIFFUSE, z); glLightfv(GL_LIGHT2, GL_AMBIENT, z); }

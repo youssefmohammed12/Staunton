@@ -109,6 +109,15 @@ static bool PlaySq(int from, int to, int promo = 0) {
 }
 
 int main(int, char**) {
+    // ---------- Batch 4B: domain-count identity ----------
+    {
+        bool idsOk = TC_COUNT == 6 && THEME_COUNT == 4 && SCENE_COUNT == 4;
+        for (int i = 0; i < TC_COUNT; i++) idsOk = idsOk && (int)TC_LIST[i].id == i;
+        Check(idsOk, "4B: TC identities sit at their indices; domain counts unchanged");
+        Check(TC_LIST[TC_NO_CLOCK].base == 0.0f && TC_LIST[TC_15_10].base == 900.0f &&
+              TC_LIST[TC_10_0].base == 600.0f,
+              "4B: named TC identities carry the same clocks as before");
+    }
     // ---------- move generation: perft ----------
     {
         GameState s = InitialState();

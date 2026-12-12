@@ -84,20 +84,24 @@ int hintUntilMs = 0;
 string hintSan;
 
 // ----------------------------- time controls, themes, review -----------------------------
-const TimeControl TC_LIST[6] = {
-    {"10+0", 600.0f, 0.0f}, {"5+0", 300.0f, 0.0f}, {"3+2", 180.0f, 2.0f},
-    {"5+3", 300.0f, 3.0f}, {"15+10", 900.0f, 10.0f}, {"No clock", 0.0f, 0.0f}
+const TimeControl TC_LIST[] = {
+    {TC_10_0, "10+0", 600.0f, 0.0f}, {TC_5_0, "5+0", 300.0f, 0.0f}, {TC_3_2, "3+2", 180.0f, 2.0f},
+    {TC_5_3, "5+3", 300.0f, 3.0f}, {TC_15_10, "15+10", 900.0f, 10.0f}, {TC_NO_CLOCK, "No clock", 0.0f, 0.0f}
 };
+static_assert((int)(sizeof(TC_LIST) / sizeof(TC_LIST[0])) == TC_COUNT, "TC_LIST must hold exactly TC_COUNT entries");
+// (identity-at-own-index is pinned by the engine suite: TC_LIST
+// has external linkage, so it cannot be constexpr-read here)
 int tcIndex = 0;        // chosen preset (applies at Restart)
 int activeTc = 0;       // preset the current game's clocks came from
 bool clocksOn = true;
 
-const Theme THEMES[4] = {
+const Theme THEMES[] = {
     {"Classic",    {1.0f, 1.0f, 1.0f}, {0.0f, 0.0f, 0.0f}, {0.45f, 0.30f, 0.16f}, {0.87f, 0.79f, 0.63f}}, // Classic theme: pure black and white squares, as the theme has always been. v1.99.0 pulled the pair toward each other chasing piece-separation ratios; the owner playthrough (C8) restored the identity - the rim and the warm black finish carry black-on-dark (measured: the amended floor still clears, see the v1.99.1 report). Frame/coords unchanged
     {"Walnut",     {0.93f, 0.85f, 0.71f}, {0.52f, 0.35f, 0.19f}, {0.30f, 0.19f, 0.10f}, {0.85f, 0.75f, 0.58f}},
     {"Tournament", {0.95f, 0.93f, 0.82f}, {0.24f, 0.44f, 0.29f}, {0.16f, 0.26f, 0.18f}, {0.80f, 0.85f, 0.75f}},
     {"Slate",      {0.78f, 0.83f, 0.88f}, {0.33f, 0.40f, 0.51f}, {0.20f, 0.22f, 0.26f}, {0.75f, 0.79f, 0.84f}}
 };
+static_assert((int)(sizeof(THEMES) / sizeof(THEMES[0])) == THEME_COUNT, "THEMES must hold exactly THEME_COUNT entries");
 int themeIndex = 0;
 
 bool reviewing = false;
@@ -772,8 +776,9 @@ string BuildPGN() {
     }
     // D7: the clock round-trips in PGN seconds form; "-" is the
     // no-clock game. tcIndex (the player's preset) is not read.
-    static const char* tcTag[6] = {"600+0", "300+0", "180+2", "300+3", "900+10", "-"};
-    int tc = activeTc >= 0 && activeTc < 6 ? activeTc : 5;
+    static const char* tcTag[] = {"600+0", "300+0", "180+2", "300+3", "900+10", "-"};
+    static_assert((int)(sizeof(tcTag) / sizeof(tcTag[0])) == TC_COUNT, "the PGN TimeControl tag table must cover every TC identity");
+    int tc = activeTc >= 0 && activeTc < TC_COUNT ? activeTc : TC_NO_CLOCK;
     out += string("[TimeControl \"") + tcTag[tc] + "\"]\n\n";
     for (size_t i = 0; i < moveLog.size(); i++) {
         if (WhiteAtPly(gameSetup, (int)i))
@@ -932,7 +937,7 @@ struct PgnToken {
 };
 struct PgnImport {
     GameSetup setup;
-    int activeTc = 5; // No clock until a supported TimeControl says otherwise (D7)
+    int activeTc = TC_NO_CLOCK; // No clock until a supported TimeControl says otherwise (D7)
     bool hasResultTag = false;
     string resultTag;
     bool hasMarker = false;
@@ -1350,10 +1355,14 @@ PgnLoadResult PreParsePGN(const string& rawText, PgnImport& imp) {
     // TimeControl (D7): exact supported seconds forms only;
     // anything else - including a missing tag - is No clock, and
     // tcIndex is never touched
-    imp.activeTc = 5;
+    imp.activeTc = TC_NO_CLOCK;
     if (tagTc.present) {
-        static const char* supported[5] = {"600+0", "300+0", "180+2", "300+3", "900+10"};
-        for (int k = 0; k < 5; k++)
+        // the clocked identities only (every identity before
+        // TC_NO_CLOCK); "-" and anything unsupported stay No clock
+        static const char* supported[] = {"600+0", "300+0", "180+2", "300+3", "900+10"};
+        static_assert((int)(sizeof(supported) / sizeof(supported[0])) == TC_NO_CLOCK,
+                      "the supported PGN TimeControl forms must cover every clocked TC identity");
+        for (int k = 0; k < TC_NO_CLOCK; k++)
             if (tagTc.value == supported[k]) imp.activeTc = k;
     }
 

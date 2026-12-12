@@ -425,13 +425,13 @@ void DrawPieceAt(int code, int row, int col) {
 // ----------------------------- scenes -----------------------------
 // The board sits in a place now. Each scene brings its own light,
 // air (fog) and set dressing; Classic is the original empty white.
-const SceneDef SCENES[4] = {
+const SceneDef SCENES[] = {
     {"Classic",   {1.00f, 1.00f, 1.00f}, {5.0f, 10.0f, 5.0f},  {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {1.00f, 1.00f, 1.00f}, 0.0f,   0},
     {"The Study", {0.10f, 0.07f, 0.05f}, {3.5f, 6.5f, 2.5f},   {1.00f, 0.85f, 0.62f}, {0.22f, 0.16f, 0.10f}, {0.10f, 0.07f, 0.05f}, 0.016f, 1},
     {"The Garden",{0.62f, 0.78f, 0.92f}, {8.0f, 14.0f, 4.0f},  {1.00f, 1.00f, 0.97f}, {0.36f, 0.36f, 0.33f}, {0.62f, 0.78f, 0.92f}, 0.007f, 2},
     {"Midnight",  {0.03f, 0.04f, 0.08f}, {-6.0f, 9.0f, -3.0f}, {0.65f, 0.75f, 1.00f}, {0.10f, 0.12f, 0.20f}, {0.03f, 0.04f, 0.08f}, 0.015f, 3} // fog 0.015: thin enough that the tree ring stays visible
 };
-const int SCENE_COUNT = 4;
+static_assert((int)(sizeof(SCENES) / sizeof(SCENES[0])) == SCENE_COUNT, "SCENES must hold exactly SCENE_COUNT entries");
 
 // ---------------- tight-cascade caster culling ----------------
 // The tight cascade costs as much as the wide one although its
@@ -1311,7 +1311,7 @@ static void MatMul4(float out[16], const float a[16], const float b[16]) {
 // be hard-coded at their call sites, so the table changes no
 // picture - it changes where the numbers live. lightRadius and
 // lightAngle feed true PCSS; penScale/gate/blend feed the shader.
-static const ShadowConfig SHADOW_CFG[4] = {
+static const ShadowConfig SHADOW_CFG[] = {
     // scene 0 (Classic board scene): no dressing - a board-only map serves Rich piece shadows here (a valid board-only configuration, both cascades the same frustum); a distant light with a small angular radius
     { { 13.0f, 4.0f, 42.0f, true }, { 13.0f, 4.0f, 42.0f, true }, 11.0f, 12.5f, 0.0f, 0.020f, 150.0f, 0.30f, 0.55f },
     // scene 1, the Study - the lamp: a finite light, world radius
@@ -1321,7 +1321,14 @@ static const ShadowConfig SHADOW_CFG[4] = {
     // scene 3, Midnight - the moon: a distant light, angular radius
     { { 20.0f, 1.0f, 60.0f, true }, { 12.5f, 1.0f, 60.0f, true }, 11.0f, 12.5f, 0.0f, 0.006f, 150.0f, 0.30f, 0.55f },
 };
-const ShadowConfig& CurrentShadowCfg() { return SHADOW_CFG[settings.scene]; }
+static_assert((int)(sizeof(SHADOW_CFG) / sizeof(SHADOW_CFG[0])) == SCENE_COUNT, "SHADOW_CFG must hold one entry per scene");
+// Batch 4B (H8): a defensive clamped READ for an out-of-domain
+// scene value; the persisted setting itself is never modified,
+// and every valid scene reads exactly as before.
+const ShadowConfig& CurrentShadowCfg() {
+    int sc = settings.scene < 0 ? 0 : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene);
+    return SHADOW_CFG[sc];
+}
 
 // ---------------- per-pass profiler (CPU timing) ----------------
 // Built to answer what the tier totals could not: the tight-cascade

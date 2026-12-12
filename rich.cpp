@@ -970,8 +970,9 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
     pUniform1f(uLocEnvAmt, 0.0f); // no photo reflection unless a surface opts in
     {   // falloff and reflection strength follow the scene's own
         // light - an intimate lamp pools, a moon stays faint, a sun carries
-        static const float attenByScene[4] = {0.030f, 0.045f, 0.010f, 0.055f};
-        int sc = settings.scene < 0 ? 0 : (settings.scene > 3 ? 3 : settings.scene);
+        static const float attenByScene[] = {0.030f, 0.045f, 0.010f, 0.055f};
+        static_assert((int)(sizeof(attenByScene) / sizeof(attenByScene[0])) == SCENE_COUNT, "one attenuation value per scene");
+        int sc = settings.scene < 0 ? 0 : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene);
         pUniform1f(uLocAtten, attenByScene[sc]);
         // diffuse IBL gain per scene, calibrated on the frozen
         // four-scene means (probe method: the ambient cut 1.15 ->
@@ -988,7 +989,8 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
         // {S0: 0.00/1.75, S1: 0.91/5.46, S2: 3.29/3.69, S3: 0.58/7.40}.
         // Scene 0's ambient is nil (A = 0), so its gain is set by
         // eye against its bright baseline instead.
-        static const float iblByScene[4] = {0.50f, 0.14f, 0.76f, 0.15f};
+        static const float iblByScene[] = {0.50f, 0.14f, 0.76f, 0.15f};
+        static_assert((int)(sizeof(iblByScene) / sizeof(iblByScene[0])) == SCENE_COUNT, "one IBL gain per scene");
         pUniform1f(uLocIblAmt, iblByScene[sc]);
         float dc[4] = {0.4f, 0.4f, 0.4f, 1.0f};
         glGetLightfv(GL_LIGHT0, GL_DIFFUSE, dc);
@@ -1071,7 +1073,8 @@ static const float RICH_RIM_STRENGTH = 0.35f;
 // the measurement, are the Garden's alone. The scene's own light,
 // lawn and sky are never touched - only the pieces' response, and
 // only inside this window.
-static const float RICH_PIECE_GAIN_BY_SCENE[4] = {1.0f, 1.0f, 0.65f, 1.0f};
+static const float RICH_PIECE_GAIN_BY_SCENE[] = {1.0f, 1.0f, 0.65f, 1.0f};
+static_assert((int)(sizeof(RICH_PIECE_GAIN_BY_SCENE) / sizeof(RICH_PIECE_GAIN_BY_SCENE[0])) == SCENE_COUNT, "one Rich piece gain per scene");
 void RichRimBegin() {
     if (!RichActive() || uLocRim < 0) return;
     float m[16];
@@ -1083,7 +1086,7 @@ void RichRimBegin() {
     pUniform3f(uLocRimPos, ex, ey, ez);
     pUniform3f(uLocRimCol, 1.0f, 0.90f, 0.76f); // warm white, linear
     pUniform1f(uLocRim, RICH_RIM_STRENGTH);
-    { int sc = settings.scene < 0 ? 0 : (settings.scene > 3 ? 3 : settings.scene); pUniform1f(uLocPieceGain, RICH_PIECE_GAIN_BY_SCENE[sc]); }
+    { int sc = settings.scene < 0 ? 0 : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene); pUniform1f(uLocPieceGain, RICH_PIECE_GAIN_BY_SCENE[sc]); }
 }
 void RichRimEnd() { if (!RichActive()) return; if (uLocRim >= 0) pUniform1f(uLocRim, 0.0f); if (uLocPieceGain >= 0) pUniform1f(uLocPieceGain, 1.0f); }
 
@@ -1803,9 +1806,10 @@ void PostComposite() {
         // 4.14% / 3.44% / 2.12%. That partial extraction IS the
         // restraint. Subject to the owner's look verdict, like the
         // IBL gains.
-        static const float bloomKneeByScene[4][2] = {
+        static const float bloomKneeByScene[][2] = {
             {1.00f, 1.60f}, {0.42f, 0.85f}, {0.80f, 1.30f}, {0.30f, 0.70f}};
-        int sc = settings.scene < 0 ? 0 : (settings.scene > 3 ? 3 : settings.scene);
+        static_assert((int)(sizeof(bloomKneeByScene) / sizeof(bloomKneeByScene[0])) == SCENE_COUNT, "one bloom knee per scene");
+        int sc = settings.scene < 0 ? 0 : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene);
         pUniform2f(pbrLocKnee, bloomKneeByScene[sc][0], bloomKneeByScene[sc][1]);
     }
     glBindTexture(GL_TEXTURE_2D, postTex);

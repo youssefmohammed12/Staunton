@@ -96,8 +96,9 @@ bool PersistenceSaveFailed() { return g_persistenceSaveFailed; }
 static vector<string> g_preservedSettingsLines;
 static bool gFirstRunApplied = false;
 static bool gFirstRunPending = false;
-const int RES_LADDER[7][2] = { {0, 0}, {1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160} };
-static bool ResIsLadderPair(int w, int h) { for (int i = 1; i < 7; i++) if (RES_LADDER[i][0] == w && RES_LADDER[i][1] == h) return true; return false; }
+const int RES_LADDER[][2] = { {0, 0}, {1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160} };
+static_assert((int)(sizeof(RES_LADDER) / sizeof(RES_LADDER[0])) == RES_LADDER_COUNT, "RES_LADDER must hold exactly RES_LADDER_COUNT rungs");
+static bool ResIsLadderPair(int w, int h) { for (int i = 1; i < RES_LADDER_COUNT; i++) if (RES_LADDER[i][0] == w && RES_LADDER[i][1] == h) return true; return false; }
 int gNativeDispW = 0, gNativeDispH = 0;
 string SettingsTmpPath() {
 #ifdef _WIN32
@@ -245,7 +246,7 @@ static void LoadSettingsFrom(const string& path) {
                 else if(key=="shadows")settings.shadows=max(0,min(2,v));
                 else if(key=="anim")settings.anim=(v!=0);
                 else if(key=="cam")settings.camSpeed=max(0,min(2,v));
-                else if(key=="scene")settings.scene=max(0,min(3,v));
+                else if(key=="scene")settings.scene=max(0,min(SCENE_COUNT-1,v));
                 else if(key=="quality")settings.quality=max(0,min(2,v));
                 else if(key=="perf")settings.perf=(v!=0);
                 else if(key=="fullscreen")settings.fullscreen=(v!=0);
@@ -1630,7 +1631,7 @@ struct BenchSceneResult {
     int shWide = 0, shTight = 0, shRawWide = 0, shRawTight = 0, shPcss = 0;
 };
 static int benchMsaaSnapEff = 0; //the effective count the live measurement must keep matching
-static BenchSceneResult benchResults[4];
+static BenchSceneResult benchResults[SCENE_COUNT];
 
 // -------------------- audit matrix mode --------------------
 // Requested by benchmatrix=1 alongside bench=1 (one-shot, consumed
@@ -1667,15 +1668,15 @@ static const BenchMatrixCfg BENCH_MATRIX[] = {
     { "msaa4",     -1, -1, -1,   -1, -1, -1,  4, -1, -1 },
     { "culltight", -1, -1, -1,   -1, -1, -1, -1, -1,  1 },
 };
-static const int BENCH_MATRIX_COUNT = 13;
+static constexpr int BENCH_MATRIX_COUNT = (int)(sizeof(BENCH_MATRIX) / sizeof(BENCH_MATRIX[0])); // derived from the table (13 today)
 struct BenchCfgFields { int shadows, sceneshadow, studymap, mapsize, post, fxaa, hdrmsaa, boarddetail, culltight; };
 static BenchCfgFields benchMxBase; // the launched values, captured in BenchConsume before any entry applies
 static bool benchMatrix = false;
 static bool benchMxRichChecked = false; //the first measurement-open verifies Rich actually activated (a rich=1 setting alone does not prove it)
 static int benchMxPass = 0, benchMxPos = 0; // pass 0/1; position within the pass (pass 1 walks the table in reverse)
-static BenchSceneResult benchMxResults[2][13][3]; // [pass][config][scene - 1]
+static BenchSceneResult benchMxResults[2][BENCH_MATRIX_COUNT][SCENE_COUNT - 1]; // [pass][config][scene - 1]
 struct BenchMxSnap { BenchCfgFields f; char label[64]; };
-static BenchMxSnap benchMxSnap[2][13]; // [pass][config], recorded when the configuration was applied
+static BenchMxSnap benchMxSnap[2][BENCH_MATRIX_COUNT]; // [pass][config], recorded when the configuration was applied
 static int BenchMatrixCfgAt(int pass, int pos) { return pass == 0 ? pos : (BENCH_MATRIX_COUNT - 1 - pos); }
 static void BenchMatrixApply(int pass, int cfg) {
     const BenchMatrixCfg& c = BENCH_MATRIX[cfg];
@@ -1710,12 +1711,12 @@ static BenchSceneResult& BenchResultSlot() { // the result record the current se
 }
 static bool BenchAdvance() { // advance to the next segment; true = the run is complete
     if (!benchMatrix) {
-        if (benchSceneIdx >= 3) return true;
+        if (benchSceneIdx >= SCENE_COUNT - 1) return true;
         benchSceneIdx++;
         settings.scene = benchSceneIdx;
         return false;
     }
-    if (benchSceneIdx < 3) { benchSceneIdx++; settings.scene = benchSceneIdx; return false; }
+    if (benchSceneIdx < SCENE_COUNT - 1) { benchSceneIdx++; settings.scene = benchSceneIdx; return false; }
     benchMxPos++;
     if (benchMxPos >= BENCH_MATRIX_COUNT) {
         benchMxPass++;
@@ -1931,12 +1932,12 @@ static void BenchFinishRun() {
             for (int pos = 0; pos < BENCH_MATRIX_COUNT; pos++) {
                 int cfg = BenchMatrixCfgAt(p, pos);
                 const BenchMxSnap& sn = benchMxSnap[p][cfg];
-                for (int s = 1; s <= 3; s++)
+                for (int s = 1; s < SCENE_COUNT; s++)
                     BenchAppendRow(out, benchMxResults[p][cfg][s - 1], s, sn.label,
                                    sn.f.shadows, sn.f.sceneshadow, sn.f.post, sn.f.mapsize, sn.f.studymap, sn.f.culltight, sn.f.fxaa, sn.f.boarddetail);
             }
     } else {
-        for (int s = 0; s < 4; s++)
+        for (int s = 0; s < SCENE_COUNT; s++)
             BenchAppendRow(out, benchResults[s], s, settings.benchlabel[0] ? settings.benchlabel : STAUNTON_VERSION,
                            settings.shadows, settings.sceneshadow, settings.post, settings.mapsize, settings.studymap, settings.culltight, settings.fxaa, settings.boarddetail);
     }
@@ -1947,14 +1948,14 @@ static void BenchFinishRun() {
         for (int p = 0; p < 2; p++)
             for (int pos = 0; pos < BENCH_MATRIX_COUNT; pos++) {
                 int cfg = BenchMatrixCfgAt(p, pos);
-                for (int s = 1; s <= 3; s++) {
+                for (int s = 1; s < SCENE_COUNT; s++) {
                     const BenchSceneResult& r = benchMxResults[p][cfg][s - 1];
                     printf("[bench] %s scene %d (%s): %d frames, avg %.3f ms (%.1f fps), p95 %.3f ms, p99 %.3f ms\n",
                            benchMxSnap[p][cfg].label, s, SCENES[s].name, r.frames, r.avgMs, r.avgFps, r.p95Ms, r.p99Ms);
                 }
             }
     } else {
-        for (int s = 0; s < 4; s++) {
+        for (int s = 0; s < SCENE_COUNT; s++) {
             const BenchSceneResult& r = benchResults[s];
             printf("[bench] scene %d (%s): %d frames, avg %.3f ms (%.1f fps), p95 %.3f ms, p99 %.3f ms\n",
                    s, SCENES[s].name, r.frames, r.avgMs, r.avgFps, r.p95Ms, r.p99Ms);
@@ -2454,7 +2455,7 @@ void InitGraphics(int argc, char** argv) {
         }
         SavePGN();
         themeIndex = 2;
-        tcIndex = 3; activeTc = 3;
+        tcIndex = TC_5_3; activeTc = TC_5_3;
         EnterReview();
         ReviewStep(-1);
         ReviewStep(-1);

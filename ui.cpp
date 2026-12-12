@@ -49,7 +49,7 @@ static HudRowPresentation HudRowPresent(const string& logical, float inner, int 
 static const char* TcDisplayName(int idx); // likewise defined below
 static void DrawFittedCentered(float cx, float baseline, float size, float floorSize, float maxW, float pitch, int weight, float r, float g, float b, const string& logical);
 static const char* TcDisplayNameIn(int idx, int lang) {
-    return strcmp(TC_LIST[idx].name, "No clock") == 0 ? UiStringIn(UIS_VAL_NO_CLOCK, lang) : TC_LIST[idx].name;
+    return TC_LIST[idx].id == TC_NO_CLOCK ? UiStringIn(UIS_VAL_NO_CLOCK, lang) : TC_LIST[idx].name;
 }
 
 struct HUDContent {
@@ -1104,8 +1104,8 @@ void MenuAdjust(int dir) {
     switch (newGameSel) {
         case NG_DIFFICULTY_STOP: aiLevel = (aiLevel + dir + 3) % 3; break;
         case NG_PLAY_AS_STOP: playAsBlack = !playAsBlack; break;
-        case NG_TIME_CONTROL_STOP: tcIndex = (tcIndex + dir + 6) % 6; break;
-        case NG_THEME_STOP: themeIndex = (themeIndex + dir + 4) % 4; break;
+        case NG_TIME_CONTROL_STOP: tcIndex = (tcIndex + dir + TC_COUNT) % TC_COUNT; break;
+        case NG_THEME_STOP: themeIndex = (themeIndex + dir + THEME_COUNT) % THEME_COUNT; break;
         case NG_SCENE_STOP: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; SceneOverrideClear(); SaveSettingsOrStatus(); break;
     }
     glutPostRedisplay();
@@ -1735,7 +1735,7 @@ void OnlineAdjust(int dir) {
     switch (rows[onlineSel]) {
         case ON_MODE: ModeSwitchActivate(); break;
         case ON_COLOUR: onlineColour = (onlineColour + dir + 3) % 3; break;
-        case ON_TC: onlineTcChoice = (onlineTcChoice + dir + 4) % 4; break;
+        case ON_TC: onlineTcChoice = (onlineTcChoice + dir + ONLINE_TC_COUNT) % ONLINE_TC_COUNT; break;
         case ON_PORT: onlinePort += dir; if (onlinePort < 1024) onlinePort = 1024; if (onlinePort > 65535) onlinePort = 65535; break;
         case ON_CONN: onlinePublic = onlinePublic ? 0 : 1; break;
         default: break;
@@ -2075,7 +2075,7 @@ void SettingsAdjust(int dir) {
         case 1: settings.sfxVol = max(0, min(100, settings.sfxVol + dir * 5)); break;
         case 2: settings.camSpeed = (settings.camSpeed + dir + 3) % 3; break;
         case 3: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; break;
-        case 4: themeIndex = (themeIndex + dir + 4) % 4; break;
+        case 4: themeIndex = (themeIndex + dir + THEME_COUNT) % THEME_COUNT; break;
         case 5: if (dir != 0) settings.uianim = !settings.uianim; break; // the Graphics bool-row pattern
     }
     if (settings.scene != fpScene) SceneOverrideClear();
@@ -3026,7 +3026,7 @@ static void ValidateSettingsLayoutIn(int vlang) {
     settings = savedSettings;
     settings.musicVol = 100; settings.sfxVol = 100;
     for (int sc = 0; sc < SCENE_COUNT; sc++) { settings.scene = sc;
-        for (int th = 0; th < 4; th++) { themeIndex = th;
+        for (int th = 0; th < THEME_COUNT; th++) { themeIndex = th;
             for (int cs = 0; cs < 3; cs++) { settings.camSpeed = cs;
                 for (int i = 0; i < SETTINGS_ROWS; i++) addParts(SettingsRowLabel(i)); } } }
     for (int p = 0; p < PRESET_TIERS; p++) { // the preset row's tier states (+ Recommended/Custom below)
@@ -3801,8 +3801,8 @@ void GraphicsAdjust(int dir) {
         case 7: if (dir != 0) ToggleFullscreen(); break;
         case 8: { // cycle the ladder (Native first, then ascending); main.cpp's ResApplyChoice owns what applying means per mode - this row never saves a pending value itself (see the save guard at the end of this function)
             int idx = 0;
-            for (int i = 1; i < 7; i++) if (RES_LADDER[i][0] == settings.resw && RES_LADDER[i][1] == settings.resh) idx = i;
-            int ni = (idx + dir + 7) % 7;
+            for (int i = 1; i < RES_LADDER_COUNT; i++) if (RES_LADDER[i][0] == settings.resw && RES_LADDER[i][1] == settings.resh) idx = i;
+            int ni = (idx + dir + RES_LADDER_COUNT) % RES_LADDER_COUNT;
             ResApplyChoice(RES_LADDER[ni][0], RES_LADDER[ni][1]);
             break; }
         case 9: if (dir != 0) { settings.cine = !settings.cine; ApplyCinematic(); } break;
@@ -5900,7 +5900,7 @@ void OnKeyboard(unsigned char key, int, int) {
     if (k != 'x') resignArmed = false;
     if (reviewing) {
         if (k == 'u') Undo();
-        else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
+        else if (k == 't') { themeIndex = (themeIndex + 1) % THEME_COUNT; glutPostRedisplay(); }
     else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SceneOverrideClear(); SaveSettingsOrStatus(); glutPostRedisplay(); }
         else if (k == 'f') { camThetaT += 180.0f; glutPostRedisplay(); }
         else if (k == 'n' && gameOver) { Restart(); PawnNoteFreshGame(); } // the recorder's note rides every user-facing fresh-game action (Stage 3's caller audit) - the review branch's N included
@@ -5925,11 +5925,11 @@ void OnKeyboard(unsigned char key, int, int) {
         if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
         glutPostRedisplay();
     }
-    else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
+    else if (k == 't') { themeIndex = (themeIndex + 1) % THEME_COUNT; glutPostRedisplay(); }
     else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SceneOverrideClear(); SaveSettingsOrStatus(); PawnNoteSceneChanged(); glutPostRedisplay(); } // the Guider's scene beat counts the in-game room change itself (review-mode B above never reaches this line)
     else if (k == 'k') {
         if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
-        tcIndex = (tcIndex + 1) % 6;
+        tcIndex = (tcIndex + 1) % TC_COUNT;
         if (!started || gameOver) {
             Restart();
             PawnNoteFreshGame(); // only the restarting branch is a fresh game; the "next game" branch leaves the recorder on the current one

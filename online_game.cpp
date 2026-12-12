@@ -26,12 +26,21 @@
 #include <unistd.h>
 #endif
 
-const char* const kOnlineTcNames[4] = {"No clock", "10+0", "15+10", "30+0"};
-// Online TC index -> local TC_LIST index (engine.cpp). The 30+0
-// case reuses 10+0's row for its zero increment and overrides
-// the base clocks after Restart.
-static const int kOnlineToLocalTc[4] = {5, 0, 4, 0};
-static const float kOnlineBaseSec[4] = {0.0f, 600.0f, 900.0f, 1800.0f};
+const char* const kOnlineTcNames[] = {"No clock", "10+0", "15+10", "30+0"};
+static_assert((int)(sizeof(kOnlineTcNames) / sizeof(kOnlineTcNames[0])) == ONLINE_TC_COUNT,
+              "kOnlineTcNames must hold exactly ONLINE_TC_COUNT entries");
+// Online TC identity -> local TC identity (engine.cpp), with the
+// one base-clock override the local table cannot express: 30+0
+// reuses 10+0's row for its zero increment and overrides the
+// base clocks after Restart. Every other choice derives its
+// base from TC_LIST via this mapping (the old kOnlineBaseSec
+// mirror is deleted - one less table to drift).
+struct OnlineTcDef { TcId localTc; float baseOverrideSec; }; // baseOverrideSec 0 = derive from TC_LIST[localTc].base
+static const OnlineTcDef kOnlineTcDefs[] = {
+    {TC_NO_CLOCK, 0.0f}, {TC_10_0, 0.0f}, {TC_15_10, 0.0f}, {TC_10_0, 1800.0f}
+};
+static_assert((int)(sizeof(kOnlineTcDefs) / sizeof(kOnlineTcDefs[0])) == ONLINE_TC_COUNT,
+              "kOnlineTcDefs must hold exactly ONLINE_TC_COUNT entries");
 
 OnlineGameState gOnline;
 
@@ -1101,10 +1110,13 @@ static void SetupOnlineGame(int onlineTc) {
     OnlineInternalMutation internal;
     boardFromOnline = true;  // AI safeguard (1D): this board
                              // is the session's, not local
-    tcIndex = kOnlineToLocalTc[onlineTc];
+    tcIndex = kOnlineTcDefs[onlineTc].localTc;
     aiEnabled = false;
     Restart();
-    if (onlineTc == 3) { state.wc = 1800.0f; state.bc = 1800.0f; }
+    if (kOnlineTcDefs[onlineTc].baseOverrideSec > 0.0f) {
+        state.wc = kOnlineTcDefs[onlineTc].baseOverrideSec;
+        state.bc = kOnlineTcDefs[onlineTc].baseOverrideSec;
+    }
     gEndSent = false;
     gOnline.proposalPending = false;
 }
@@ -1246,7 +1258,7 @@ bool OnlineHostBegin(int colourChoice, int tcIndexOnline, int port,
     // manual address never silently becomes a different code.
     if (port < 1024 || port > 65535) return false;
     if (colourChoice < 0 || colourChoice > 2) return false;
-    if (tcIndexOnline < 0 || tcIndexOnline > 3) return false;
+    if (tcIndexOnline < 0 || tcIndexOnline >= ONLINE_TC_COUNT) return false; // same accept/reject set as the old > 3 bound
     if (!manualIp.empty() && !OnlineValidIpv4(manualIp)) return false;
     OnlineInit();
     if (!gNetReady) return false;

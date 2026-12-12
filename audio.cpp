@@ -12,30 +12,37 @@ bool musicOn = true;
 // The switcher's single source of truth: (file, display name).
 // Selection and persistence work on every platform; only audible
 // playback is Windows-only (the waveOut machinery below).
-static const char* const MUSIC_FILES[5] = {
+// Batch 4B (D8/D9): the count is the shared MUSIC_TRACK_COUNT
+// extent, checked against both tables below. Adding a track
+// also means revisiting the Guider's authored "five songs"
+// dialogue (pawn.cpp, menu_music_switch / menu_music_loop) -
+// that prose is content, deliberately not derived.
+static const char* const MUSIC_FILES[] = {
     "sounds/music.wav", "sounds/music2.wav", "sounds/music3.wav",
     "sounds/music4.wav", "sounds/music5.wav"
 };
-static const char* const MUSIC_NAMES[5] = {
+static const char* const MUSIC_NAMES[] = {
     "Staunton Theme", "SchoolDay", "Morning Sky", "ThroughSea", "A New Town"
 };
 static int g_MusicTrack = 0; // the active track index; on a failed switch it keeps the old value
 
-int MusicTrackCount() { return 5; }
+static_assert((int)(sizeof(MUSIC_FILES) / sizeof(MUSIC_FILES[0])) == MUSIC_TRACK_COUNT, "MUSIC_FILES must hold exactly MUSIC_TRACK_COUNT entries");
+static_assert((int)(sizeof(MUSIC_NAMES) / sizeof(MUSIC_NAMES[0])) == MUSIC_TRACK_COUNT, "MUSIC_NAMES must hold exactly MUSIC_TRACK_COUNT entries");
+int MusicTrackCount() { return MUSIC_TRACK_COUNT; }
 const char* MusicTrackName(int i) {
     if (i < 0) i = 0;
-    if (i > 4) i = 4;
+    if (i > MUSIC_TRACK_COUNT - 1) i = MUSIC_TRACK_COUNT - 1;
     return MUSIC_NAMES[i];
 }
 int MusicActiveTrack() { return g_MusicTrack; }
 static const char* MusicTrackFile(int i) {
     if (i < 0) i = 0;
-    if (i > 4) i = 4;
+    if (i > MUSIC_TRACK_COUNT - 1) i = MUSIC_TRACK_COUNT - 1;
     return MUSIC_FILES[i];
 }
 static int MusicClampTrack(int i) {
     if (i < 0) return 0;
-    if (i > 4) return 4;
+    if (i > MUSIC_TRACK_COUNT - 1) return MUSIC_TRACK_COUNT - 1;
     return i;
 }
 

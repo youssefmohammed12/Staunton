@@ -208,6 +208,13 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     settings.musicVol = 0; // the test machine stays silent even at amplitude 1
     settings.musicTrack = 0;
 
+    // ---------- Batch 4B: track-count identity ----------
+    Check(MusicTrackCount() == MUSIC_TRACK_COUNT && MUSIC_TRACK_COUNT == 5,
+          "4B: MusicTrackCount derives from the shared extent, value unchanged");
+    Check(string(MusicTrackName(-3)) == MusicTrackName(0) &&
+          string(MusicTrackName(99)) == MusicTrackName(MUSIC_TRACK_COUNT - 1),
+          "4B: track-name clamp lands on first/last exactly as before");
+
     // ---------- parser tests (every platform) ----------
     printf("== parser tests (every platform)\n");
     {

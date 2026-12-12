@@ -1568,8 +1568,8 @@ static string UiFormat1(UiStrId id, int lang, const string& a) {
 // The time-control name as displayed: the notations are names and
 // stay; "No clock" is a value and localizes (ui.cpp's row rule).
 static string TcNameIn(int idx, int lang) {
-    if (idx < 0 || idx >= 6) return "";
-    if (strcmp(TC_LIST[idx].name, "No clock") == 0) return UiStringIn(UIS_VAL_NO_CLOCK, lang);
+    if (idx < 0 || idx >= TC_COUNT) return "";
+    if (TC_LIST[idx].id == TC_NO_CLOCK) return UiStringIn(UIS_VAL_NO_CLOCK, lang);
     return TC_LIST[idx].name;
 }
 

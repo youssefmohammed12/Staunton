@@ -9,7 +9,13 @@
 
 // Online time controls (protocol START carries this index):
 //   0 = None, 1 = 10+0, 2 = 15+10, 3 = 30+0
-extern const char* const kOnlineTcNames[4];
+// Batch 4B (D6): identities are named; the numeric values are
+// wire-visible and must never reorder. ONLINE_TC_COUNT is the
+// shared compile-time extent the name/definition tables in
+// online_game.cpp are checked against.
+enum OnlineTcId { ONLINE_TC_NONE = 0, ONLINE_TC_10_0 = 1, ONLINE_TC_15_10 = 2, ONLINE_TC_30_0 = 3, ONLINE_TC_ID_COUNT = 4 };
+constexpr int ONLINE_TC_COUNT = ONLINE_TC_ID_COUNT;
+extern const char* const kOnlineTcNames[ONLINE_TC_COUNT];
 
 enum class OnlineRole { Off, Host, Joiner };
 enum class OnlinePhase {
@@ -58,7 +64,7 @@ struct OnlineGameState {
     std::string connectCode;   // host: the code to share
     std::string externalIp;    // host: as encoded in the code
     int port = 51820;
-    int tcIndex = 1;           // online TC table index 0..3
+    int tcIndex = ONLINE_TC_10_0; // online TC identity (OnlineTcId)
     int colourChoice = 0;      // host: 0 white, 1 black, 2 random
     bool proposalPending = false;  // joiner: a proposal awaits its commit
     bool sessionLive = false;  // host: the peer has confirmed the
