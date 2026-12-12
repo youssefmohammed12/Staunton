@@ -1523,6 +1523,13 @@ const UiStrPair kUiStrings[UIS_COUNT] = {
     { "PGN load failed - the file is too large - your game was kept", "فشل تحميل PGN - الملف كبير جدًا - احتُفظ بلعبتك" },
     { "PGN load failed - the file could not be read - your game was kept", "فشل تحميل PGN - تعذّرت قراءة الملف - احتُفظ بلعبتك" },
     { "PGN load failed - your game was kept", "فشل تحميل PGN - احتُفظ بلعبتك" },
+    // Batch 3B-interaction C8 edit-rejection flashes
+    { "Name not saved - use 1 to 24 characters", "لم يُحفظ الاسم - استخدم من 1 إلى 24 حرفًا" },
+    { "Port not saved - use 1024 to 65535", "لم يُحفظ المنفذ - استخدم من 1024 إلى 65535" },
+    { "Public IP not saved - check the address", "لم يُحفظ العنوان العام - تحقق من العنوان" },
+    { "Code not saved - paste the full connect code", "لم يُحفظ الرمز - الصق رمز الاتصال كاملًا" },
+    { "Input trimmed to the limit", "تم تقصير الإدخال إلى الحد المسموح" },
+    { "Those characters cannot be used here", "لا يمكن استخدام هذه الأحرف هنا" },
 };
 } // namespace
 

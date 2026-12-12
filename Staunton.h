@@ -1207,6 +1207,10 @@ enum UiStrId {
     UIS_PGN_REFUSED_SETUP, UIS_PGN_REFUSED_CONFLICT, UIS_PGN_REFUSED_MULTIPLE,
     UIS_PGN_REFUSED_VARIANT, UIS_PGN_REFUSED_TOO_LARGE, UIS_PGN_REFUSED_READ,
     UIS_POST_PGN_LOAD_FAILED,
+    // Batch 3B-interaction C8 edit-rejection flashes, appended last.
+    UIS_ON_EDIT_NAME_INVALID, UIS_ON_EDIT_PORT_INVALID,
+    UIS_ON_EDIT_IP_INVALID, UIS_ON_EDIT_CODE_INVALID,
+    UIS_ON_EDIT_TRIMMED, UIS_ON_EDIT_INVALID_CHARS,
     UIS_COUNT
 };
 int UiCommittedLang(); // the ONE committed language: 1 Arabic, 0 English (the Pawn's persisted selector, read through PawnStateRef - never a second state)

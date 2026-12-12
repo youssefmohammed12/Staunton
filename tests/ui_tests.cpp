@@ -639,9 +639,9 @@ int main(int argc, char** argv) {
         Check(PauseRowLabel(4) == UiStringIn(UIS_ON_RECONNECTING, 0),
               "1c-ui: attempt in progress label");
         paused = true; pauseSel = 4;
-        PauseActivate();
-        Check(paused && gOnline.reconnecting,
-              "1c-ui: duplicate Reconnect activation refused");
+        PauseSyncSelection(); // 3B-interaction: Reconnecting is information, selection falls back visibly
+        Check(pauseSel == 0 && paused && gOnline.reconnecting,
+              "1c-ui: duplicate Reconnect activation refused (row non-selectable, fallback Resume)");
         // Host PeerGone: no Reconnect row, Leave only.
         gOnline.role = OnlineRole::Host;
         gOnline.reconnecting = false;
@@ -751,10 +751,11 @@ int main(int argc, char** argv) {
                    OnlineStatus::PeerLeft, true);
         Check(PauseRowLabel(4) == UiStringIn(UIS_ON_GAME_FINISHED, 0),
               "1d-ui: host finished+gone row 4 info, never Reconnect");
-        // Row 4 info activation does nothing.
+        // Row 4 info is non-selectable (3B-interaction C5):
+        // selection reconciles to the first actionable row.
         paused = true; pauseSel = 4;
-        PauseActivate();
-        Check(paused && gOnline.phase == OnlinePhase::Finished,
+        PauseSyncSelection();
+        Check(paused && pauseSel == 0 && gOnline.phase == OnlinePhase::Finished,
               "1d-ui: Game finished row is non-interactive");
         // Leave from Finished is immediate (no confirmation).
         ui = UI_GAME; paused = true; pauseSel = 5;
@@ -919,8 +920,8 @@ int main(int argc, char** argv) {
         Check(PauseRowLabel(4) == UiStringIn(UIS_ON_LEGACY, 0) &&
               PauseRowLabel(5) == UiStringIn(UIS_ON_LEAVE, 0),
               "1d-fix-ui: PeerGone+Legacy pause rows, no Reconnect");
-        paused = true; pauseSel = 4; PauseActivate();
-        Check(paused && OnlineSessionActive(),
+        paused = true; pauseSel = 4; PauseSyncSelection();
+        Check(paused && pauseSel == 0 && OnlineSessionActive(),
               "1d-fix-ui: legacy pause row non-interactive");
         Check(onlineLabels().find(recon) == string::npos &&
               onlineLabels().find(UiStringIn(UIS_ON_LEGACY, 0)) != string::npos &&
@@ -967,8 +968,8 @@ int main(int argc, char** argv) {
                        : "1d-fix-ui: retired PeerLeft HUD/row (EN)");
         }
         PawnStateRef().lang = 0;
-        paused = true; pauseSel = 4; PauseActivate();
-        Check(paused && OnlineSessionActive() &&
+        paused = true; pauseSel = 4; PauseSyncSelection();
+        Check(paused && pauseSel == 0 && OnlineSessionActive() &&
               gOnline.phase == OnlinePhase::Failed,
               "1d-fix-ui: retired info row non-interactive");
         // Failed initial connection is NOT remote-retired:
@@ -1470,6 +1471,331 @@ int main(int argc, char** argv) {
                 for (int y=h-1;y>=0;y--) fwrite(&px[(size_t)y*w*3],1,(size_t)w*3,f); fclose(f); }
         }
         PawnStateRef().lang = 0; ui = UI_MENU; menuPage = MenuPage::Main; winW = 700; winH = 700;
+    }
+
+
+    // ---- Batch 3B-interaction: C5/C8/C9/C10, controls, C13 ----
+    {
+        winW = 700; winH = 700; settings.uianim = false;
+        PawnStateRef().lang = 0;
+        auto clickAt = [&](float gx, float gy) {
+            OnMouse(GLUT_LEFT_BUTTON, GLUT_DOWN, (int)gx, (int)(winH - gy));
+            OnMouse(GLUT_LEFT_BUTTON, GLUT_UP, (int)gx, (int)(winH - gy));
+        };
+        auto hoverAt = [&](float gx, float gy) { OnPassiveMotion((int)gx, (int)(winH - gy)); };
+        ShellLayout ML = ComputeShellLayout(700, 700, 1);
+        auto rowGy = [&](int stop) { return ML.rowBase[stop] + 6.0f * ML.s; };
+
+        // C5: hover/click share the hit clamp; info rows dead to both.
+        gOnline = OnlineGameState{}; onlineMode = 1; editField = -1;
+        ui = UI_MENU; menuPage = MenuPage::Online; OnlineSelectionReset(); OnlineSyncSelection();
+        Check(OnlineRows().size() == 6 && OnlineRowIdAt(4) == ON_STATUS,
+              "3B-inter C5: join setup rows include status info row");
+        onlineSel = 3; OnlineSyncSelection(); // Connect
+        hoverAt(350, rowGy(4)); // status tile
+        Check(onlineSel == 3, "3B-inter C5: hover on status row does not steal selection");
+        hoverAt(350, rowGy(7)); // tile past the row list
+        Check(onlineSel == 3, "3B-inter C5: hover on empty tile does not park selection past rows");
+        clickAt(350, rowGy(4));
+        Check(onlineSel == 3 && editField < 0, "3B-inter C5: click on status row activates nothing");
+        OnSpecial(GLUT_KEY_DOWN, 0, 0);
+        Check(OnlineRowIdAt(onlineSel) == ON_BACK, "3B-inter C5: keyboard down skips status to Back");
+        OnSpecial(GLUT_KEY_UP, 0, 0);
+        Check(OnlineRowIdAt(onlineSel) == ON_CONNECT, "3B-inter C5: keyboard up skips status to Connect");
+        // Hover-then-Enter acts on the hovered actionable row.
+        joinCodeText.clear(); joinName = "Player";
+        hoverAt(350, rowGy(3));
+        OnKeyboard(13, 0, 0);
+        Check(gOnline.status == OnlineStatus::BadCode && onlineMode == 1,
+              "3B-inter C5: hover-then-Enter activates Connect (bad code), nothing else");
+        gOnline = OnlineGameState{};
+
+        // C10: identity preserved where present, first-actionable
+        // fallback where the selected identity vanished.
+        auto selectOnlineId = [&](int id) {
+            auto rows = OnlineRows();
+            for (int i = 0; i < (int)rows.size(); i++) if ((int)rows[i] == id) onlineSel = i;
+            OnlineSyncSelection();
+        };
+        onlineMode = 1; gOnline = OnlineGameState{};
+        selectOnlineId(ON_CONNECT);
+        gOnline.role = OnlineRole::Joiner; gOnline.phase = OnlinePhase::Connecting;
+        OnlineSyncSelection();
+        Check(OnlineRowIdAt(onlineSel) == ON_MODE,
+              "3B-inter C10: Connect vanishing into Connecting falls back to Mode, never Leave");
+        // Late Enter after the flip activates the fallback, not Leave.
+        OnKeyboard(13, 0, 0);
+        Check(onlineMode == 0, "3B-inter C10: late Enter after phase flip activates fallback Mode");
+        gOnline = OnlineGameState{}; onlineMode = 0;
+        gOnline.role = OnlineRole::Host; gOnline.phase = OnlinePhase::Hosting;
+        OnlineSyncSelection();
+        selectOnlineId(ON_CANCEL);
+        gOnline.phase = OnlinePhase::PeerWaiting; OnlineSyncSelection();
+        Check(OnlineRowIdAt(onlineSel) == ON_CANCEL && onlineSel == 5,
+              "3B-inter C10: Cancel identity preserved Hosting -> PeerWaiting (index moves)");
+        selectOnlineId(ON_START_GAME);
+        gOnline.phase = OnlinePhase::InGame; OnlineSyncSelection();
+        Check(OnlineRowIdAt(onlineSel) == ON_MODE,
+              "3B-inter C10: Start game vanishing into InGame falls back to Mode");
+        selectOnlineId(ON_LEAVE);
+        gOnline.phase = OnlinePhase::Finished; OnlineSyncSelection();
+        Check(OnlineRowIdAt(onlineSel) == ON_LEAVE,
+              "3B-inter C10: Leave identity preserved InGame -> Finished");
+        gOnline = OnlineGameState{}; onlineMode = 1;
+        gOnline.role = OnlineRole::Joiner; gOnline.phase = OnlinePhase::PeerGone; gOnline.peerGone = true;
+        OnlineSyncSelection();
+        selectOnlineId(ON_RECONNECT);
+        gOnline.reconnecting = true; OnlineSyncSelection();
+        Check(OnlineRowIdAt(onlineSel) == ON_MODE,
+              "3B-inter C10: Reconnect becoming progress falls back to Mode");
+        gOnline.reconnecting = false; OnlineSyncSelection();
+        Check(OnlineRowIdAt(onlineSel) == ON_MODE,
+              "3B-inter C10: selection does not jump back when Reconnect returns");
+        // Pause identities.
+        gOnline = OnlineGameState{}; ui = UI_GAME; paused = true; pauseSel = 4; PauseSyncSelection();
+        Check(PauseRowIdentity(pauseSel) == PR_RESTART, "3B-inter C10: pause Restart selected");
+        gOnline.role = OnlineRole::Host; gOnline.phase = OnlinePhase::Finished; gameOver = true;
+        PauseSyncSelection();
+        Check(pauseSel == 0, "3B-inter C10: Restart becoming Finished info falls back to Resume");
+        gameOver = false; gOnline = OnlineGameState{};
+
+        // C9: centre click focus-then-adjust, incl. initially
+        // selected; resets on hover-away and keyboard.
+        ui = UI_MENU; menuPage = MenuPage::NewGame; newGameSel = 2; aiLevel = 0;
+        CentreArmReset();
+        clickAt(350, rowGy(2));
+        Check(aiLevel == 0 && newGameSel == 2, "3B-inter C9: first centre click on selected row only focuses");
+        clickAt(350, rowGy(2));
+        Check(aiLevel == 1, "3B-inter C9: second centre click adjusts +1");
+        clickAt(350, rowGy(2));
+        Check(aiLevel == 2, "3B-inter C9: repeated centre clicks keep adjusting");
+        hoverAt(350, rowGy(3)); hoverAt(350, rowGy(2));
+        clickAt(350, rowGy(2));
+        Check(aiLevel == 2, "3B-inter C9: hover to a different row resets the arm");
+        clickAt(350, rowGy(2));
+        Check(aiLevel == 0, "3B-inter C9: re-armed second click adjusts again (wraps)");
+        OnSpecial(GLUT_KEY_DOWN, 0, 0); OnSpecial(GLUT_KEY_UP, 0, 0);
+        clickAt(350, rowGy(2));
+        Check(aiLevel == 0, "3B-inter C9: keyboard navigation resets the arm");
+        { float lc, rc; MenuArrowCentres(350, MenuRowLabel(2), lc, rc);
+          clickAt(rc, rowGy(2));
+          Check(aiLevel == 1, "3B-inter C9: arrow-zone click adjusts immediately"); }
+        // Settings + Graphics centre rows.
+        ui = UI_SETTINGS; settingsSel = 0; settings.musicVol = 50; CentreArmReset();
+        { SettingsLayout SL = ComputeSettingsLayout(700, 700, 0);
+          float gy = SL.rowBase[0] + 6.0f * SL.s;
+          clickAt(350, gy);
+          Check(settings.musicVol == 50, "3B-inter C9: Settings first centre click focuses only");
+          clickAt(350, gy);
+          Check(settings.musicVol == 55, "3B-inter C9: Settings second centre click adjusts"); }
+        ui = UI_GRAPHICS; graphicsSel = 3; settings.quality = 0; CentreArmReset();
+        { SettingsLayout GL = ComputeSettingsLayout(700, 700, 1);
+          float gy = GL.rowBase[3] + 6.0f * GL.s;
+          clickAt(350, gy);
+          Check(settings.quality == 0, "3B-inter C9: Graphics first centre click focuses only");
+          clickAt(350, gy);
+          Check(settings.quality == 1, "3B-inter C9: Graphics second centre click adjusts"); }
+        // Online Mode + Name edit row.
+        gOnline = OnlineGameState{}; onlineMode = 0; ui = UI_MENU; menuPage = MenuPage::Online;
+        OnlineSelectionReset(); OnlineSyncSelection();
+        clickAt(350, rowGy(0));
+        Check(onlineMode == 0, "3B-inter C9: Online Mode first centre click focuses only");
+        clickAt(350, rowGy(0));
+        Check(onlineMode == 1, "3B-inter C9: Online Mode second centre click switches");
+        // Fix round: the mode switch is a row-set transition, so
+        // it disarms even though the gate click caused it - the
+        // next centre click only focuses, it does not switch back.
+        clickAt(350, rowGy(0));
+        Check(onlineMode == 1, "3B-inter fix C9: first centre click after mode transition only focuses");
+        clickAt(350, rowGy(0));
+        Check(onlineMode == 0, "3B-inter fix C9: re-armed second click switches back to Host");
+        clickAt(350, rowGy(0));
+        Check(onlineMode == 0, "3B-inter fix C9: transition disarms in both directions");
+        clickAt(350, rowGy(0));
+        Check(onlineMode == 1, "3B-inter fix C9: second click switches to Join again");
+        OnlineSyncSelection();
+        clickAt(350, rowGy(1)); // Name
+        Check(editField < 0, "3B-inter C9: Name first centre click focuses only");
+        clickAt(350, rowGy(1));
+        Check(editField == 0, "3B-inter C9: Name second centre click opens the edit");
+        OnKeyboard(27, 0, 0);
+        Check(editField < 0, "3B-inter C8: Esc cancels the edit");
+        // Fix round: Esc disarmed the centre gate, so one centre
+        // click only focuses instead of reopening on the stale arm.
+        clickAt(350, rowGy(1));
+        Check(editField < 0, "3B-inter fix C9: centre click after Esc only focuses");
+        clickAt(350, rowGy(1));
+        Check(editField == 0, "3B-inter fix C9: second click reopens the edit");
+        editBuf = "Zed";
+        OnKeyboard(13, 0, 0);
+        Check(editField < 0 && joinName == "Zed", "3B-inter fix C8: Enter commits the name");
+        clickAt(350, rowGy(1));
+        Check(editField < 0, "3B-inter fix C9: centre click after Enter only focuses");
+        clickAt(350, rowGy(1));
+        Check(editField == 0, "3B-inter fix C9: second click reopens after Enter");
+        // Fix round: mouse arrow adjustment commits the edit
+        // first. Rejected edit: stays open, flash, Mode unchanged.
+        editBuf.clear();
+        { float lc, rc; MenuArrowCentres(350, MenuRowLabel(0), lc, rc);
+          clickAt(rc, rowGy(0)); }
+        Check(editField == 0 && onlineMode == 1 && joinName == "Zed" &&
+              onlineFlash == UiString(UIS_ON_EDIT_NAME_INVALID),
+              "3B-inter fix C8: arrow click with rejected edit adjusts nothing, edit stays open");
+        // Valid edit: commits, then the arrow adjustment happens.
+        editBuf = "Zed2";
+        { float lc, rc; MenuArrowCentres(350, MenuRowLabel(0), lc, rc);
+          clickAt(rc, rowGy(0)); }
+        Check(editField < 0 && joinName == "Zed2" && onlineMode == 0,
+              "3B-inter fix C8: arrow click commits valid edit, then adjusts Mode");
+        // Back to Join for the editing fixtures below.
+        clickAt(350, rowGy(0)); clickAt(350, rowGy(0));
+        Check(onlineMode == 1, "3B-inter fix C9: centre clicks return to Join setup");
+        OnlineSyncSelection();
+
+        // C8: editing swallows arrows/F11; scalar typing/backspace.
+        joinName = "Player";
+        OnlineOpenEdit(0, joinName);
+        Check(editBuf.capacity() >= 97, "3B-inter C8: edit buffer capacity covers 24x4-byte scalars + terminator");
+        int selBefore = onlineSel; bool fsBefore = fullscreenOn;
+        OnSpecial(GLUT_KEY_DOWN, 0, 0); OnSpecial(GLUT_KEY_LEFT, 0, 0); OnSpecial(GLUT_KEY_F11, 0, 0);
+        Check(editField == 0 && onlineSel == selBefore && fullscreenOn == fsBefore && onlineMode == 1,
+              "3B-inter C8: arrows and F11 swallowed while editing");
+        editBuf.clear();
+        string sh = u8"ش";
+        for (int i = 0; i < 24; i++) for (unsigned char b : sh) OnlineEditKey(b);
+        bool valid = false;
+        Check(Utf8ScalarCount(editBuf, &valid) == 24 && valid && editBuf.size() == 48,
+              "3B-inter C8: 24 Arabic scalars typeable (48 bytes, not a 24-byte cap)");
+        for (unsigned char b : sh) OnlineEditKey(b);
+        Check(Utf8ScalarCount(editBuf) == 24 && onlineFlash == UiString(UIS_ON_EDIT_TRIMMED),
+              "3B-inter C8: 25th scalar rejected with trimmed flash");
+        OnlineEditKey(8);
+        Check(Utf8ScalarCount(editBuf, &valid) == 23 && valid && editBuf.size() == 46,
+              "3B-inter C8: backspace removes a whole scalar, UTF-8 intact");
+        OnKeyboard(13, 0, 0);
+        Check(editField < 0 && Utf8ScalarCount(joinName) == 23,
+              "3B-inter C8: Enter commits the Arabic name");
+        // Invalid commit: stays open, flash, old value stands.
+        OnlineOpenEdit(0, joinName); editBuf.clear();
+        OnKeyboard(13, 0, 0);
+        Check(editField == 0 && Utf8ScalarCount(joinName) == 23 &&
+              onlineFlash == UiString(UIS_ON_EDIT_NAME_INVALID),
+              "3B-inter C8: empty name rejected with flash, edit stays open");
+        OnKeyboard(27, 0, 0);
+        Check(editField < 0 && Utf8ScalarCount(joinName) == 23,
+              "3B-inter C8: Esc restores the committed name");
+        // Paste trimming/validation core (clipboard itself is
+        // Windows-only; the trim/validate path is shared).
+        { bool trimmed = false, v = true;
+          string cand = Utf8TrimToCaps(string(30, 'W'), 24, 96, trimmed, v);
+          Check(cand.size() == 24 && trimmed && v, "3B-inter C8: over-limit paste trims to 24 scalars");
+          string bad = "abc\xff\xfe";
+          Utf8TrimToCaps(bad, 24, 96, trimmed, v);
+          Check(!v, "3B-inter C8: invalid UTF-8 paste detected for whole rejection");
+          string em; for (int i = 0; i < 30; i++) em += u8"😀";
+          cand = Utf8TrimToCaps(em, 24, 96, trimmed, v);
+          Check(cand.size() == 96 && Utf8ScalarCount(cand) == 24 && trimmed,
+                "3B-inter C8: emoji paste trims at scalar+byte caps together"); }
+        // Port/IP/code rejection flashes.
+        onlineMode = 0; gOnline = OnlineGameState{}; OnlineSyncSelection();
+        OnlineOpenEdit(2, "51820"); editBuf.clear();
+        OnlineEditKey('x');
+        Check(editBuf.empty() && onlineFlash == UiString(UIS_ON_EDIT_INVALID_CHARS),
+              "3B-inter C8: letter rejected in port field with flash");
+        OnlineEditKey('8'); OnlineEditKey('0');
+        int portBefore = onlinePort;
+        OnKeyboard(13, 0, 0);
+        Check(editField == 2 && onlinePort == portBefore &&
+              onlineFlash == UiString(UIS_ON_EDIT_PORT_INVALID),
+              "3B-inter C8: out-of-range port rejected with flash, stays editing");
+        OnKeyboard(27, 0, 0);
+        OnlineOpenEdit(3, ""); editBuf = "999.1.1.1";
+        OnKeyboard(13, 0, 0);
+        Check(editField == 3 && onlineFlash == UiString(UIS_ON_EDIT_IP_INVALID),
+              "3B-inter C8: invalid public IP rejected with flash");
+        OnKeyboard(27, 0, 0);
+        OnlineOpenEdit(1, ""); editBuf.clear();
+        OnKeyboard(13, 0, 0);
+        Check(editField == 1 && onlineFlash == UiString(UIS_ON_EDIT_CODE_INVALID),
+              "3B-inter C8: empty code rejected with flash");
+        OnKeyboard(27, 0, 0);
+        joinName = "Player";
+
+        // Controls closes only on Esc/Enter/Space (keyboard).
+        ui = UI_CONTROLS; controlsReturn = 0;
+        OnKeyboard('x', 0, 0); OnKeyboard('m', 0, 0);
+        Check(ui == UI_CONTROLS, "3B-inter controls: stray keys do not close Controls");
+        OnKeyboard(27, 0, 0);
+        Check(ui == UI_MENU, "3B-inter controls: Esc closes Controls");
+        ui = UI_CONTROLS; OnKeyboard(13, 0, 0);
+        Check(ui == UI_MENU, "3B-inter controls: Enter closes Controls");
+        ui = UI_CONTROLS; OnKeyboard(' ', 0, 0);
+        Check(ui == UI_MENU, "3B-inter controls: Space closes Controls");
+
+        // C13 pixel: footer/version at 0.52 over the brightest
+        // scene (white clear under veil+panel), EN and AR.
+        for (int lg = 0; lg < 2; lg++) {
+            PawnStateRef().lang = lg;
+            ui = UI_MENU; menuPage = MenuPage::Main; mainMenuSel = 1;
+            PawnStatusDismiss();
+            winW = 700; winH = 700; glViewport(0, 0, 700, 700);
+            glClearColor(1, 1, 1, 1); glClear(GL_COLOR_BUFFER_BIT);
+            DrawMenu(); glFinish();
+            vector<unsigned char> px((size_t)700 * 700 * 3);
+            glReadBuffer(GL_BACK);
+            glReadPixels(0, 0, 700, 700, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+            ShellLayout L = ComputeShellLayout(700, 700, 0);
+            int y0 = (int)(L.verBase - 5), y1 = (int)(L.verBase + 15);
+            double inkLum = 0; long ink = 0; int bgR = 0, bgG = 0, bgB = 0; long bgN = 0;
+            for (int y = y0; y < y1; y++) for (int x = 200; x < 500; x++) {
+                size_t o = ((size_t)y * 700 + x) * 3;
+                double lum = (0.2126 * px[o] + 0.7152 * px[o+1] + 0.0722 * px[o+2]) / 255.0;
+                if (lum > 0.34) { inkLum += lum; ink++; }
+                else { bgR += px[o]; bgG += px[o+1]; bgB += px[o+2]; bgN++; }
+            }
+            double bgLum = bgN ? (0.2126 * bgR / bgN + 0.7152 * bgG / bgN + 0.0722 * bgB / bgN) / 255.0 : 0;
+            double meanInk = ink ? inkLum / ink : 0;
+            double ratio = (meanInk + 0.05) / (bgLum + 0.05);
+            printf("[batch3b-inter-pixel] footer lang=%d ink=%ld inkLum=%.3f bgLum=%.3f ratio=%.2f\n",
+                   lg, ink, meanInk, bgLum, ratio);
+            Check(ink > 40, "3B-inter C13 pixel: footer ink present over brightest scene");
+            Check(meanInk > 0.40 && ratio > 1.8,
+                  "3B-inter C13 pixel: 0.52 footer readable composited over brightest scene");
+            char fn[128]; snprintf(fn, sizeof(fn), "batch3b_inter_footer_lang%d.ppm", lg);
+            FILE* f = fopen(fn, "wb");
+            if (f) { fprintf(f, "P6\n700 700\n255\n");
+                for (int y = 699; y >= 0; y--) fwrite(&px[(size_t)y * 700 * 3], 1, 700 * 3, f);
+                fclose(f); }
+        }
+        // Settings footer (localized) at 0.52, same brightest scene.
+        for (int lg = 0; lg < 2; lg++) {
+            PawnStateRef().lang = lg;
+            ui = UI_SETTINGS; settingsSel = 0;
+            glClearColor(1, 1, 1, 1); glClear(GL_COLOR_BUFFER_BIT);
+            DrawSettings(); glFinish();
+            vector<unsigned char> px((size_t)700 * 700 * 3);
+            glReadBuffer(GL_BACK);
+            glReadPixels(0, 0, 700, 700, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+            SettingsLayout SL = ComputeSettingsLayout(700, 700, 0);
+            long ink = 0; double inkLum = 0, bgLumSum = 0; long bgN = 0;
+            for (int y = (int)(SL.foot2Base - 5); y < (int)(SL.foot2Base + 15); y++)
+                for (int x = 200; x < 500; x++) {
+                    size_t o = ((size_t)y * 700 + x) * 3;
+                    double lum = (0.2126 * px[o] + 0.7152 * px[o+1] + 0.0722 * px[o+2]) / 255.0;
+                    if (lum > 0.34) { ink++; inkLum += lum; }
+                    else { bgLumSum += lum; bgN++; }
+                }
+            double meanInk = ink ? inkLum / ink : 0;
+            double bgLum = bgN ? bgLumSum / bgN : 0;
+            double ratio = (meanInk + 0.05) / (bgLum + 0.05);
+            printf("[batch3b-inter-pixel] settings-footer lang=%d ink=%ld inkLum=%.3f bgLum=%.3f ratio=%.2f\n",
+                   lg, ink, meanInk, bgLum, ratio);
+            Check(ink > 40 && ratio > 1.8,
+                  "3B-inter C13 pixel: localized settings footer readable over brightest scene (plate-backed)");
+        }
+        PawnStateRef().lang = 0;
+        gOnline = OnlineGameState{}; onlineMode = 0; editField = -1;
+        ui = UI_MENU; menuPage = MenuPage::Main; paused = false;
     }
 
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)

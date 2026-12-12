@@ -910,7 +910,42 @@ const int MAIN_MUSIC_STOP = 8;
 static int musPopDir = 0, musPopStartMs = 0; // the switcher's arrow pop (the setting rows have their own)
 
 static int onlineSel = 0;
+// Batch 3B-interaction (C9): centre-click arming for setting /
+// edit rows. The FIRST centre click on a row only focuses it
+// (even when it was already selected - arming starts empty on
+// every page/state entry); the SECOND centre click on the same
+// row identity adjusts/activates. Arrow-zone clicks adjust at
+// once and disarm. Any keyboard navigation/activation, hover
+// onto a different row, page change or phase/row-set change
+// disarms, so a stale arm can never turn a later unrelated
+// click into an adjustment.
+static int gCentreArmSurface = -1; // 0 main 1 newgame 2 online 3 settings 4 graphics
+static int gCentreArmId = -1;      // stop / OnRow / row identity
+static bool gCentreGateApproved = false; // a gate-approved centre click is acting: repeated centre clicks keep adjusting
+static void CentreArmReset() {
+    if (gCentreGateApproved) return;
+    gCentreArmSurface = -1; gCentreArmId = -1;
+}
+// A page/phase/row-set transition disarms even when the
+// transition was caused by the gate-approved click itself
+// (centre-clicking Online Mode switches the row set): the
+// ordinary reset above is suppressed during the gate so
+// repeated adjustments on an unchanged row keep working, but
+// a transition must never inherit the old arm (C9 fix round).
+static void CentreArmResetForced() {
+    gCentreArmSurface = -1; gCentreArmId = -1;
+}
+static bool CentreClickGate(int surface, int id) {
+    if (gCentreArmSurface == surface && gCentreArmId == id) return true;
+    gCentreArmSurface = surface; gCentreArmId = id;
+    return false;
+}
 int OnlineStopCount();
+void OnlineSyncSelection();
+void PauseSyncSelection();
+static void OnlineSelectionReset();
+bool MenuStopActionable(int stop);
+bool PauseRowActionable(int i);
 string OnlineRowLabel(int i);
 bool OnlineRowIsSetting(int i);
 void OnlineAdjust(int dir);
@@ -1066,12 +1101,13 @@ void StartGame(bool vsAI) {
 }
 
 void MenuActivate() {
+    CentreArmReset();
     if (menuPage == MenuPage::Online) { OnlineActivate(); glutPostRedisplay(); return; }
     if (menuPage == MenuPage::Main) {
         switch (mainMenuSel) {
             case 0: MenuSetLook(!RichActive()); break; // Enter on the Look group toggles it (the setting rows' Enter = adjust precedent)
             case 1: menuPage = MenuPage::NewGame; break;
-            case 2: menuPage = MenuPage::Online; onlineSel = 0; break;
+            case 2: menuPage = MenuPage::Online; OnlineSelectionReset(); break;
             case 3: {
                 if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); break; } // session owns the game (1A/1B)
                 // Batch 2B (L3/D6): AI turns off only AFTER a
@@ -1233,6 +1269,59 @@ static bool JoinerReconnectOffered() {
             gOnline.phase == OnlinePhase::Finished);
 }
 
+// Batch 3B-interaction (C5/C10): pause selection is tracked by
+// row IDENTITY, not index. Row 4 changes identity between
+// Restart / Reconnect / Reconnecting / information variants and
+// row 5 between Main Menu / Leave; when the selected identity
+// disappears the selection falls back to the first actionable
+// row - it never silently becomes the new action in that slot,
+// and information rows are never selectable (no dead Enter).
+enum PauseRowId { PR_RESUME, PR_SETTINGS, PR_GRAPHICS, PR_CONTROLS,
+                  PR_RESTART, PR_RECONNECT, PR_RECONNECTING,
+                  PR_INFO_FINISHED, PR_INFO_LEGACY, PR_INFO_RETIRED,
+                  PR_MAIN_MENU, PR_LEAVE, PR_QUIT };
+static int PauseRowIdentity(int i) {
+    if (i == 4) {
+        if (JoinerReconnectOffered())
+            return gOnline.reconnecting ? PR_RECONNECTING : PR_RECONNECT;
+        if (OnlineActive() && gOnline.phase == OnlinePhase::Finished) return PR_INFO_FINISHED;
+        if (OnlineActive() && gOnline.status == OnlineStatus::LegacySession) return PR_INFO_LEGACY;
+        if (gOnline.remoteRetired && gOnline.phase == OnlinePhase::Failed) return PR_INFO_RETIRED;
+        return PR_RESTART;
+    }
+    if (i == 5) return OnlineSessionActive() ? PR_LEAVE : PR_MAIN_MENU;
+    return i == 0 ? PR_RESUME : i == 1 ? PR_SETTINGS : i == 2 ? PR_GRAPHICS
+         : i == 3 ? PR_CONTROLS : PR_QUIT;
+}
+bool PauseRowActionable(int i) {
+    if (i < 0 || i >= PAUSE_ROWS) return false;
+    int id = PauseRowIdentity(i);
+    return id != PR_INFO_FINISHED && id != PR_INFO_LEGACY &&
+           id != PR_INFO_RETIRED && id != PR_RECONNECTING;
+}
+static std::vector<int> gPauseLastIds;
+static int gPauseSelId = -1;
+void PauseSyncSelection() {
+    std::vector<int>& lastIds = gPauseLastIds;
+    int& selId = gPauseSelId;
+    std::vector<int> ids;
+    for (int i = 0; i < PAUSE_ROWS; i++) ids.push_back(PauseRowIdentity(i));
+    if (ids == lastIds) {
+        // No phase change: adopt the index (handlers/tests move
+        // it directly), unless it sits on an information row.
+        if (PauseRowActionable(pauseSel)) { selId = ids[pauseSel]; return; }
+    } else {
+        CentreArmResetForced(); // state change disarms centre-click (C9), even mid-gate
+        for (int i = 0; i < PAUSE_ROWS; i++)
+            if (ids[i] == selId && PauseRowActionable(i)) {
+                pauseSel = i; lastIds = ids; return;
+            }
+    }
+    for (int i = 0; i < PAUSE_ROWS; i++)
+        if (PauseRowActionable(i)) { pauseSel = i; selId = ids[i]; break; }
+    lastIds = ids;
+}
+
 string PauseRowLabel(int i) {
     const UiStrId L[PAUSE_ROWS] = {UIS_PAUSE_RESUME, UIS_MENU_SETTINGS, UIS_MENU_GRAPHICS, UIS_MENU_CONTROLS, UIS_PAUSE_RESTART, UIS_PAUSE_MAIN_MENU, UIS_MENU_QUIT};
     // The connected-game exit says what it does (Batch 1A
@@ -1268,6 +1357,9 @@ string PauseRowLabel(int i) {
 }
 
 void PauseActivate() {
+    PauseSyncSelection(); // late Enter reconciles identity first (C10)
+    CentreArmReset();
+    if (!PauseRowActionable(pauseSel)) return;
     if (pauseSel != 5) LeaveDisarm();  // acting elsewhere disarms
     switch (pauseSel) {
         case 0: paused = false; break;
@@ -1362,7 +1454,7 @@ static bool ModeSwitchActivate() {
     if (!unfinished) OnlineShutdown();
     OnlineUiWipeSecrets();
     onlineMode = onlineMode == 0 ? 1 : 0;
-    onlineSel = 0;
+    OnlineSelectionReset();
     return true;
 }
 
@@ -1418,11 +1510,75 @@ static std::vector<OnRow> OnlineRows() {
     return {ON_MODE, ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_STATUS, ON_BACK};
 }
 
+// Batch 3B-interaction (C5/C10): information rows (status,
+// peer) and an in-progress Reconnect are visible but never
+// selectable - hover, click and keyboard all skip them, so
+// Enter can never land on a dead row. Selection is tracked by
+// OnRow identity across phase changes: if the selected row
+// disappears (Connect -> Connecting rows, Start hosting ->
+// Hosting rows, PeerWaiting -> InGame, ...), the selection
+// falls back to the FIRST actionable row, never clamping onto
+// whatever action inherited the old index (Connect must never
+// silently become Leave).
+static bool OnlineRowActionable(OnRow r) {
+    if (r == ON_STATUS || r == ON_PEER) return false;
+    if (r == ON_RECONNECT && gOnline.reconnecting) return false;
+    return true;
+}
+static int OnlineEditRowId() {
+    return editField == 0 ? (int)ON_NAME : editField == 1 ? (int)ON_CODE_EDIT
+         : editField == 2 ? (int)ON_PORT : editField == 3 ? (int)ON_PUBIP : -1;
+}
+static std::vector<int> gOnlineLastRows;
+static int gOnlineSelId = -1;
+static void OnlineSelectionReset() {
+    onlineSel = 0; gOnlineSelId = -1; gOnlineLastRows.clear(); CentreArmResetForced();
+}
+void OnlineSyncSelection() {
+    std::vector<int>& lastRows = gOnlineLastRows;
+    int& selId = gOnlineSelId;
+    std::vector<OnRow> rows = OnlineRows();
+    std::vector<int> ids;
+    // Actionability rides in the signature: Reconnect turning
+    // into in-progress progress changes no row list, but the
+    // selected identity still vanishes (C10).
+    for (OnRow r : rows) ids.push_back((int)r * 2 + (OnlineRowActionable(r) ? 1 : 0));
+    if (ids == lastRows) {
+        if (onlineSel >= 0 && onlineSel < (int)rows.size() &&
+            OnlineRowActionable(rows[onlineSel])) { selId = (int)rows[onlineSel]; return; }
+    } else {
+        CentreArmResetForced(); // phase/row-set change disarms (C9), even when the gate click caused it
+        // An edit whose row vanished in the transition cancels
+        // without committing (the value it edited is gone).
+        int er = OnlineEditRowId();
+        if (er >= 0) {
+            bool present = false;
+            for (OnRow r : rows) if ((int)r == er) present = true;
+            if (!present) { BurnUiString(editBuf); editField = -1; }
+        }
+        for (int i = 0; i < (int)rows.size(); i++)
+            if ((int)rows[i] == selId && OnlineRowActionable(rows[i])) {
+                onlineSel = i; lastRows = ids; return;
+            }
+    }
+    for (int i = 0; i < (int)rows.size(); i++)
+        if (OnlineRowActionable(rows[i])) { onlineSel = i; selId = (int)rows[i]; break; }
+    lastRows = ids;
+}
+bool MenuStopActionable(int stop) {
+    if (menuPage == MenuPage::Main) return stop >= 0 && stop <= MAIN_MUSIC_STOP;
+    if (menuPage == MenuPage::NewGame) return stop >= 0 && stop < NEWGAME_STOPS;
+    std::vector<OnRow> rows = OnlineRows();
+    return stop >= 0 && stop < (int)rows.size() && OnlineRowActionable(rows[stop]);
+}
+static int OnlineRowIdAt(int stop) {
+    std::vector<OnRow> rows = OnlineRows();
+    return (stop >= 0 && stop < (int)rows.size()) ? (int)rows[stop] : -1;
+}
+
 int OnlineStopCount() {
-    int n = (int)OnlineRows().size();
-    if (onlineSel >= n) onlineSel = n - 1;
-    if (onlineSel < 0) onlineSel = 0;
-    return n;
+    OnlineSyncSelection();
+    return (int)OnlineRows().size();
 }
 
 static string OnlineStatusText() {
@@ -1491,9 +1647,20 @@ bool OnlineRowIsSetting(int i) {
     return r == ON_MODE || r == ON_COLOUR || r == ON_TC || r == ON_PORT || r == ON_CONN;
 }
 
+static bool OnlineCommitEdit(); // defined with the edit machinery below
 void OnlineAdjust(int dir) {
+    OnlineSyncSelection();
+    // Mouse arrow-zone adjustment while an edit is open follows
+    // the same commit-first policy as activating another row
+    // (C8 fix round): a valid edit commits, then the adjustment
+    // happens; a rejected edit stays open with its reason flash
+    // and the setting is unchanged. Keyboard arrows never reach
+    // here while editing (OnSpecial swallows them), and
+    // OnlineActivate has already committed before adjusting.
+    if (editField >= 0 && !OnlineCommitEdit()) return;
     std::vector<OnRow> rows = OnlineRows();
     if (onlineSel < 0 || onlineSel >= (int)rows.size()) return;
+    if (!OnlineRowActionable(rows[onlineSel])) return;
     arrowPopRow = onlineSel; arrowPopDir = dir; arrowPopStartMs = glutGet(GLUT_ELAPSED_TIME);
     switch (rows[onlineSel]) {
         case ON_MODE: ModeSwitchActivate(); break;
@@ -1506,37 +1673,159 @@ void OnlineAdjust(int dir) {
     glutPostRedisplay();
 }
 
+// Batch 3B-interaction (C8): text editing is scalar-aware.
+// Caps are Unicode scalar counts (name 24, the wire validator's
+// limit) with a byte ceiling beside them (name 96 = 24 four-byte
+// scalars, plus the terminator the std::string carries) - never
+// a byte cap masquerading as a character cap, which made a
+// legal 24-scalar Arabic name untypeable. Backspace removes a
+// whole scalar. Paste is validated and trimmed to the same
+// caps. A rejected commit keeps the edit open with the text
+// intact and flashes the reason; nothing silently reverts.
+static string gEditPending; // incomplete UTF-8 sequence from byte-wise key delivery
+static void OnlineFlash(UiStrId id) {
+    onlineFlash = UiString(id);
+    onlineFlashUntilMs = glutGet(GLUT_ELAPSED_TIME) + 2500;
+    glutPostRedisplay();
+}
+static bool Utf8DecodeAt(const string& s, size_t pos, uint32_t& cp, size_t& len) {
+    unsigned char c = (unsigned char)s[pos];
+    if (c < 0x80) { cp = c; len = 1; return true; }
+    int need; uint32_t minv;
+    if ((c & 0xE0) == 0xC0) { need = 2; cp = c & 0x1F; minv = 0x80; }
+    else if ((c & 0xF0) == 0xE0) { need = 3; cp = c & 0x0F; minv = 0x800; }
+    else if ((c & 0xF8) == 0xF0) { need = 4; cp = c & 0x07; minv = 0x10000; }
+    else return false;
+    if (pos + (size_t)need > s.size()) return false;
+    for (int i = 1; i < need; i++) {
+        unsigned char cc = (unsigned char)s[pos + i];
+        if ((cc & 0xC0) != 0x80) return false;
+        cp = (cp << 6) | (cc & 0x3F);
+    }
+    if (cp < minv || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
+    len = (size_t)need;
+    return true;
+}
+static int Utf8ScalarCount(const string& s, bool* validOut = nullptr) {
+    int n = 0; size_t pos = 0;
+    while (pos < s.size()) {
+        uint32_t cp; size_t len;
+        if (!Utf8DecodeAt(s, pos, cp, len)) { if (validOut) *validOut = false; return n; }
+        pos += len; n++;
+    }
+    if (validOut) *validOut = true;
+    return n;
+}
+// Longest valid prefix within both caps. valid=false when the
+// input itself is not strict UTF-8 (caller rejects it whole).
+static string Utf8TrimToCaps(const string& s, int maxScalars, size_t maxBytes,
+                             bool& trimmed, bool& valid) {
+    trimmed = false; valid = true;
+    size_t pos = 0; int n = 0;
+    while (pos < s.size()) {
+        uint32_t cp; size_t len;
+        if (!Utf8DecodeAt(s, pos, cp, len)) { valid = false; return s.substr(0, pos); }
+        if (n >= maxScalars || pos + len > maxBytes) { trimmed = true; break; }
+        pos += len; n++;
+    }
+    if (pos < s.size() && valid) trimmed = true;
+    return s.substr(0, pos);
+}
+static void Utf8PopScalar(string& s) {
+    if (s.empty()) return;
+    size_t pos = s.size() - 1;
+    while (pos > 0 && ((unsigned char)s[pos] & 0xC0) == 0x80) pos--;
+    uint32_t cp; size_t len;
+    if (Utf8DecodeAt(s, pos, cp, len) && pos + len == s.size()) s.erase(pos);
+    else s.pop_back(); // defensive: never leave a partial tail
+}
+static void EditCaps(int field, int& maxScalars, size_t& maxBytes) {
+    maxScalars = field == 0 ? 24 : field == 1 ? 90 : field == 3 ? 15 : 5;
+    maxBytes   = field == 0 ? 96 : field == 1 ? 90 : field == 3 ? 15 : 5;
+}
+static void OnlineOpenEdit(int field, const string& seed) {
+    editField = field;
+    editBuf = seed;
+    // Byte-audited capacity: the largest legal value (24
+    // four-byte scalars = 96 bytes) plus terminator headroom,
+    // reserved up front so editing never reallocates mid-type.
+    if (editBuf.capacity() < 97) editBuf.reserve(97);
+    gEditPending.clear();
+}
+static void OnlineCancelEdit() {
+    BurnUiString(editBuf); // the code field carries the secret
+    editField = -1;
+    gEditPending.clear();
+}
+
 // Commits the active text edit, exactly as Enter does. Shared
-// by Enter, by paste (a pasted code applies directly - the
-// owner's direction after his first live test), and by any
+// by Enter, by paste (a pasted name/code applies directly -
+// the owner's direction after his first live test), and by any
 // row activation, so Connect / Start hosting can never act on
-// a stale uncommitted value.
-static void OnlineCommitEdit() {
-    if (editField == 0) { if (OnlineValidateName(editBuf)) joinName = editBuf; }
-    else if (editField == 1) {
+// a stale uncommitted value. Returns false on rejection: the
+// edit stays open, the old value stands, and the flash names
+// the reason (C8 - no silent revert).
+static bool OnlineCommitEdit() {
+    if (editField < 0) return true;
+    bool ok = false;
+    UiStrId why = UIS_ON_EDIT_INVALID_CHARS;
+    if (editField == 0) {
+        ok = OnlineValidateName(editBuf);
+        why = UIS_ON_EDIT_NAME_INVALID;
+        if (ok) joinName = editBuf;
+    } else if (editField == 1) {
         string t;
         for (char c : editBuf) if (!isspace((unsigned char)c)) t += c;
-        joinCodeText = t;
+        ok = !t.empty() && t.size() <= 90;
+        for (char c : t) if ((unsigned char)c < 33 || (unsigned char)c > 126) ok = false;
+        why = UIS_ON_EDIT_CODE_INVALID;
+        if (ok) joinCodeText = t;
     } else if (editField == 2) {
-        int p = atoi(editBuf.c_str());
-        if (p >= 1024 && p <= 65535) onlinePort = p;
+        ok = !editBuf.empty();
+        long v = 0;
+        for (char c : editBuf) {
+            if (c < '0' || c > '9') { ok = false; break; }
+            v = v * 10 + (c - '0');
+            if (v > 65535) { ok = false; break; }
+        }
+        if (ok && v < 1024) ok = false;
+        why = UIS_ON_EDIT_PORT_INVALID;
+        if (ok) onlinePort = (int)v;
     } else if (editField == 3) {
-        if (editBuf.empty() || OnlineValidIpv4(editBuf)) onlineManualIp = editBuf;
+        ok = editBuf.empty() || OnlineValidIpv4(editBuf);
+        why = UIS_ON_EDIT_IP_INVALID;
+        if (ok) onlineManualIp = editBuf;
     }
-    editField = -1; editBuf.clear();
+    if (!ok) { OnlineFlash(why); return false; }
+    BurnUiString(editBuf);
+    editField = -1;
+    gEditPending.clear();
+    return true;
 }
 
 void OnlineActivate() {
+    OnlineSyncSelection(); // late Enter reconciles identity first (C10)
     std::vector<OnRow> rows = OnlineRows();
     if (onlineSel < 0 || onlineSel >= (int)rows.size()) return;
-    if (editField >= 0) OnlineCommitEdit();
+    if (!OnlineRowActionable(rows[onlineSel])) return;
+    CentreArmReset(); // activation is a state change for C9 arming
+    if (editField >= 0) {
+        // Activating the row being edited commits and closes;
+        // activating any other row commits first and aborts on
+        // rejection, so Connect/Start never use a stale value.
+        bool sameRow = OnlineEditRowId() == (int)rows[onlineSel];
+        if (!OnlineCommitEdit()) return;
+        if (sameRow) { glutPostRedisplay(); return; }
+        rows = OnlineRows();
+        if (onlineSel >= (int)rows.size() || !OnlineRowActionable(rows[onlineSel])) return;
+    }
     switch (rows[onlineSel]) {
         case ON_MODE: case ON_COLOUR: case ON_TC: case ON_CONN: OnlineAdjust(1); break;
-        case ON_PORT: editField = 2; editBuf = std::to_string(onlinePort); break;
-        case ON_PUBIP: editField = 3; editBuf = onlineManualIp; break;
-        case ON_NAME: editField = 0; editBuf = joinName; break;
-        case ON_CODE_EDIT: editField = 1; editBuf = joinCodeText; break;
-        case ON_START_HOSTING: OnlineHostBegin(onlineColour, onlineTcChoice, onlinePort, onlinePublic != 0, onlineManualIp); onlineSel = 0; break;
+        case ON_PORT: OnlineOpenEdit(2, std::to_string(onlinePort)); break;
+        case ON_PUBIP: OnlineOpenEdit(3, onlineManualIp); break;
+        case ON_NAME: OnlineOpenEdit(0, joinName); break;
+        case ON_CODE_EDIT: OnlineOpenEdit(1, joinCodeText); break;
+        case ON_START_HOSTING: OnlineHostBegin(onlineColour, onlineTcChoice, onlinePort, onlinePublic != 0, onlineManualIp); OnlineSelectionReset(); break;
         case ON_CODE:
             if (OnlineClipboardSet(gOnline.connectCode)) {
                 onlineFlash = UiString(UIS_ON_COPIED);
@@ -1568,29 +1857,89 @@ void OnlineActivate() {
         case ON_STATUS: case ON_PEER: break;
         case ON_BACK: menuPage = MenuPage::Main; break;
     }
+    OnlineSyncSelection(); // the activation may have changed the phase/rows
     glutPostRedisplay();
 }
 
-// Returns true when the key was consumed by text entry.
+// Returns true when the key was consumed by text entry. While
+// editing, EVERY keyboard key is consumed here (OnSpecial
+// swallows arrows/F11 separately): Enter commits, Esc cancels
+// back to the committed value, backspace removes one scalar,
+// Ctrl+V pastes within the caps, typing appends whole scalars
+// (byte-wise UTF-8 delivery is reassembled, never stored raw).
 static bool OnlineEditKey(unsigned char key) {
     if (editField < 0) return false;
-    if (key == 13) {
+    int maxScalars; size_t maxBytes;
+    EditCaps(editField, maxScalars, maxBytes);
+    if (key == 13 || key == '\r') {
+        // Keyboard commit/cancel ends the edit the mouse arm
+        // opened: disarm, or the next centre click would reopen
+        // the editor on the stale arm (C9 fix round). Disarm
+        // even on a rejected commit - the keyboard acted.
+        CentreArmResetForced();
         OnlineCommitEdit();
     } else if (key == 27) {
-        editField = -1; editBuf.clear();
+        CentreArmResetForced();
+        OnlineCancelEdit();
     } else if (key == 8 || key == 127) {
-        if (!editBuf.empty()) editBuf.pop_back();
+        if (!gEditPending.empty()) gEditPending.clear();
+        else Utf8PopScalar(editBuf);
     } else if (key == 22) {  // Ctrl+V
         string clip;
         if (OnlineClipboardGet(clip)) {
-            for (char c : clip) if (c != '\r' && c != '\n') editBuf += c;
-            // A pasted name/code applies directly - no Enter
-            // needed before Connect (the owner's direction).
-            if (editField == 0 || editField == 1) OnlineCommitEdit();
+            string add;
+            for (char c : clip) {
+                if (c == '\r' || c == '\n') continue;
+                if (editField == 1 && isspace((unsigned char)c)) continue; // codes carry no spaces
+                add += c;
+            }
+            bool trimmed = false, valid = true;
+            string cand = Utf8TrimToCaps(editBuf + add, maxScalars, maxBytes, trimmed, valid);
+            if (!valid) {
+                OnlineFlash(UIS_ON_EDIT_INVALID_CHARS); // rejected whole, buffer untouched
+            } else {
+                editBuf = cand;
+                if (editBuf.capacity() < 97) editBuf.reserve(97);
+                // A pasted name/code applies directly - no Enter
+                // needed before Connect (the owner's direction).
+                if (editField == 0 || editField == 1) {
+                    // A paste-commit closes the edit from the
+                    // keyboard, so it disarms like Enter does.
+                    if (OnlineCommitEdit()) {
+                        CentreArmResetForced();
+                        if (trimmed) OnlineFlash(UIS_ON_EDIT_TRIMMED);
+                    }
+                } else if (trimmed) OnlineFlash(UIS_ON_EDIT_TRIMMED);
+            }
         }
     } else if (key >= 32 && key < 127) {
-        size_t cap = editField == 0 ? 24 : editField == 1 ? 90 : editField == 3 ? 15 : 5;
-        if (editBuf.size() < cap) editBuf += char(key);
+        gEditPending.clear();
+        bool charsetOk = true;
+        if (editField == 2) charsetOk = key >= '0' && key <= '9';
+        else if (editField == 3) charsetOk = (key >= '0' && key <= '9') || key == '.';
+        else if (editField == 1) charsetOk = key > 32;
+        if (!charsetOk) OnlineFlash(UIS_ON_EDIT_INVALID_CHARS);
+        else if (Utf8ScalarCount(editBuf) >= maxScalars || editBuf.size() + 1 > maxBytes)
+            OnlineFlash(UIS_ON_EDIT_TRIMMED);
+        else editBuf += char(key);
+    } else if (key >= 128) {
+        // Reassemble a multi-byte scalar delivered byte by byte.
+        gEditPending += char(key);
+        uint32_t cp; size_t len;
+        if (Utf8DecodeAt(gEditPending, 0, cp, len)) {
+            if (editField != 0) OnlineFlash(UIS_ON_EDIT_INVALID_CHARS);
+            else if (Utf8ScalarCount(editBuf) >= maxScalars ||
+                     editBuf.size() + gEditPending.size() > maxBytes)
+                OnlineFlash(UIS_ON_EDIT_TRIMMED);
+            else editBuf += gEditPending;
+            gEditPending.clear();
+        } else if (gEditPending.size() >= 4 ||
+                   ((unsigned char)gEditPending[0] & 0xC0) == 0x80 ||
+                   (unsigned char)gEditPending[0] >= 0xF8) {
+            gEditPending.clear();
+            OnlineFlash(UIS_ON_EDIT_INVALID_CHARS);
+        }
+        // else: incomplete sequence - wait for its remaining bytes
     }
     glutPostRedisplay();
     return true;
@@ -1670,6 +2019,7 @@ void SettingsAdjust(int dir) {
 }
 
 void SettingsBack() {
+    CentreArmReset();
     if (PawnGuideLockedLeave(UI_SETTINGS)) return; // v1.98.5: the cut-off lock - leaving while he explains does not work; he finishes first
     ui = (settingsReturn == 1) ? UI_GAME : UI_MENU;
     glutPostRedisplay();
@@ -3213,6 +3563,7 @@ static void DrawMeter(const SettingsLayout& L, float cx, const string& labelIn, 
 }
 
 void GraphicsBack() {
+    CentreArmReset();
     if (PawnGuideLockedLeave(UI_GRAPHICS)) return; // v1.98.5: the cut-off lock - leaving while he explains does not work; he finishes first
     ui = (graphicsReturn == 1) ? UI_GAME : UI_MENU;
     glutPostRedisplay();
@@ -3370,12 +3721,14 @@ void GraphicsAdjust(int dir) {
 }
 
 void GraphicsActivate() {
+    CentreArmReset();
     if (graphicsSel == 18) { PawnGraphicsRowActivate(); glutPostRedisplay(); } // the guide row: Start / Resume / End guide / Replay (each state-gated inside pawn.cpp)
     else if (graphicsSel == GRAPHICS_ROWS - 1) GraphicsBack();
     else GraphicsAdjust(1);
 }
 
 void SettingsActivate() {
+    CentreArmReset();
     if (settingsSel == SETTINGS_ROWS - 1) SettingsBack();
     else if (settingsSel == 8) PawnSettingsRowActivate(8); // Reset: the momentary action (quick confirmation inside)
     else if (settingsSel == 7) { if (PawnSettingsRowAdjustable(7)) PawnSettingsRowAdjust(7, 1); glutPostRedisplay(); }
@@ -3623,6 +3976,24 @@ static int ShellStopAt(const ShellLayout& L, float mx, float gy) {
         if (gy >= c - 18 * L.s && gy < c + 18 * L.s) return stop;
     }
     return -1;
+}
+
+// Batch 3B-interaction (C5): ONE shared hit test for hover and
+// click. The shell layout always carries 8 tiles, but the
+// Online page may show as few as 3 rows - tiles past the row
+// list and information rows hit nothing, for hover exactly as
+// for click (hover previously clamped nothing and could park
+// the selection past the rows with Enter dead).
+static int MenuStopAt(const ShellLayout& L, float mx, float gy) {
+    int stop = ShellStopAt(L, mx, gy);
+    if (stop < 0) return -1;
+    if (menuPage == MenuPage::Online) OnlineSyncSelection();
+    return MenuStopActionable(stop) ? stop : -1;
+}
+static int PauseStopAt(const ShellLayout& L, float mx, float gy) {
+    PauseSyncSelection();
+    int stop = ShellStopAt(L, mx, gy);
+    return (stop >= 0 && PauseRowActionable(stop)) ? stop : -1;
 }
 
 // Main page only: 0/1 = a card, -2 = the gap between them
@@ -4096,6 +4467,7 @@ void DrawMenu() {
             }
         }
     } else if (menuPage == MenuPage::Online) {
+        OnlineSyncSelection(); // phase may have flipped since last frame (C10)
         UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_ON_TITLE)).c_str());
         const char* sub = (onlineFlashUntilMs > glutGet(GLUT_ELAPSED_TIME)) ? onlineFlash.c_str() : UiString(UIS_ON_SUBTITLE);
         UITextDrawCentered(cx, L.subBase, 13, 0, 0.78f, 0.80f, 0.74f, 1.0f, RowVisual(sub).c_str());
@@ -4162,7 +4534,7 @@ void DrawMenu() {
     else
         UITextDrawCentered(cx, L.hintBase, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(UiString(UIS_MENU_FOOTER_HINT)).c_str());
     if (!UiWindowBelowFloor(winW, winH) && !(PawnStatusView()[0] && UITextWidth(RowVisual(PawnStatusLogical()).c_str(), 11.0f, 0) > (L.px1 - L.px0) - 56 * L.s + 0.6f))
-        UITextDrawCentered(cx, L.verBase, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, "Staunton " STAUNTON_VERSION); // decorative: hidden below floor (3B-scale contract)
+        UITextDrawCentered(cx, L.verBase, 12, 0, 0.52f, 0.54f, 0.50f, 1.0f, "Staunton " STAUNTON_VERSION); // decorative: hidden below floor (3B-scale contract)
     if (menuPage == MenuPage::Main) DrawMusicControl(L); // Main page only
     EndOverlay();
 }
@@ -4229,6 +4601,27 @@ static void DrawPawnAnchorMarkers(const SettingsLayout& L, int page, int rows) {
     g_RingShown.x1 = L.rowHitX1[row]; g_RingShown.y1 = L.rowBandTop[row];
 }
 
+// Batch 3B-interaction (C13): the Settings/Graphics footer
+// lines sit OUTSIDE the page plate, over veil+scene. At 0.52
+// over the brightest scene (Classic white) that composites to
+// ~1.6:1 - raising brightness alone cannot fix it. A backing
+// plate behind both footer lines guarantees the contrast on
+// every scene while keeping the 0.55/0.52 hierarchy.
+static void DrawPageFooter(const SettingsLayout& L) {
+    string a = RowVisual(UiString(UIS_PAGE_FOOTER_CHANGE));
+    string b = RowVisual(UiString(UIS_PAGE_FOOTER_BACK));
+    float w = UITextWidth(a.c_str(), 12, 0);
+    float wb = UITextWidth(b.c_str(), 12, 0);
+    if (wb > w) w = wb;
+    w += 36.0f * L.s;
+    if (w > winW - 16.0f * L.s) w = winW - 16.0f * L.s;
+    UIRoundPlate(winW / 2.0f - w / 2, L.foot2Base - 6.0f * L.s,
+                 winW / 2.0f + w / 2, L.foot1Base + 16.0f * L.s,
+                 8.0f * L.s, 0.82f, 0.18f, L.s);
+    UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, a.c_str());
+    UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.52f, 0.54f, 0.50f, 1.0f, b.c_str());
+}
+
 void DrawSettings() {
     PawnRingRecordClear(); // §11: the frame's pawn draw composition starts here - last frame's ring record never survives into this one
     BeginOverlay();
@@ -4268,8 +4661,7 @@ void DrawSettings() {
     }
     if (PawnStatusView()[0]) // the page carries its own feedback (a refused music volume) - DrawMenu's status line is not on this screen
         DrawPawnStatusLine(winW / 2.0f, L.foot1Base + 26 * L.s, (L.rowHitX1[0] - L.rowHitX0[0]) + 16 * L.s);
-    UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(UiString(UIS_PAGE_FOOTER_CHANGE)).c_str());
-    UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, RowVisual(UiString(UIS_PAGE_FOOTER_BACK)).c_str());
+    DrawPageFooter(L); // C13: plate-backed footer, contrast on every scene
     EndOverlay();
 }
 
@@ -4463,8 +4855,7 @@ void DrawGraphics() {
     }
     if (PawnStatusView()[0]) // the shared status line shows on every menu page (the auto-play poll can set it while this page is open)
         DrawPawnStatusLine(winW / 2.0f, L.foot1Base + 26 * L.s, (L.rowHitX1[0] - L.rowHitX0[0]) + 16 * L.s);
-    UITextDrawCentered(winW / 2.0f, L.foot1Base, 12, 0, 0.55f, 0.57f, 0.53f, 1.0f, RowVisual(UiString(UIS_PAGE_FOOTER_CHANGE)).c_str());
-    UITextDrawCentered(winW / 2.0f, L.foot2Base, 12, 0, 0.40f, 0.42f, 0.38f, 1.0f, RowVisual(UiString(UIS_PAGE_FOOTER_BACK)).c_str());
+    DrawPageFooter(L); // C13: plate-backed footer, contrast on every scene
     EndOverlay();
 }
 
@@ -4843,6 +5234,7 @@ void DrawTests() {
 }
 
 void DrawPause() {
+    PauseSyncSelection(); // identity may have flipped since last frame (C10)
     FadeScope fade(FadeOpacityFor(3));
     // pause uses the shell - same panel, same layout discipline;
     // the veil keeps its own 0.45. Heading and rows use the text
@@ -4856,9 +5248,12 @@ void DrawPause() {
     UITextDrawCentered(cx, L.titleBase, 28, 1, 0.98f, 0.95f, 0.85f, 1.0f, RowVisual(UiString(UIS_PAUSE_TITLE)).c_str());
     for (int i = 0; i < PAUSE_ROWS; i++) {
         float y = L.rowBase[i];
-        if (i == pauseSel) {
+        if (i == pauseSel && PauseRowActionable(i)) {
             ShellWash(L, y);
             UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, RowVisual(PauseRowLabel(i)).c_str());
+        } else if (!PauseRowActionable(i)) {
+            // Information row: visibly not a button (C5).
+            UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.58f, 0.58f, 0.54f, 1.0f, RowVisual(PauseRowLabel(i)).c_str());
         } else {
             UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.80f, 0.80f, 0.74f, 1.0f, RowVisual(PauseRowLabel(i)).c_str());
         }
@@ -4977,6 +5372,7 @@ void OnMouse(int button, int state_, int x, int y) {
                     // the music control is hit-tested before the cards and rows
                     int mz = MusicControlAt(L, (float)x, gy);
                     if (mz >= 0) {
+                        CentreArmReset();
                         if (mainMenuSel != MAIN_MUSIC_STOP) { mainMenuSel = MAIN_MUSIC_STOP; PawnNoteMainSelectionChanged(); } // a click that moves the selection restarts the Quit dwell at the change (Stage 3 fix round)
                         if (mz == 3) MusicAutoToggle(); // the caption row toggles auto-play
                         else MusicStepTrack(mz == 0 ? -1 : 1);
@@ -4984,26 +5380,45 @@ void OnMouse(int button, int state_, int x, int y) {
                         return;
                     }
                     int card = ShellCardAt(L, (float)x, gy);
-                    if (card >= 0) { if (mainMenuSel != 0) PawnNoteMainSelectionChanged(); mainMenuSel = 0; MenuSetLook(card == 1); leftDown = false; dragging = false; return; }
-                    if (card == -2) { if (mainMenuSel != 0) PawnNoteMainSelectionChanged(); mainMenuSel = 0; leftDown = false; dragging = false; return; } // the gap: focus only
+                    if (card >= 0) { CentreArmReset(); if (mainMenuSel != 0) PawnNoteMainSelectionChanged(); mainMenuSel = 0; MenuSetLook(card == 1); leftDown = false; dragging = false; return; }
+                    if (card == -2) { CentreArmReset(); if (mainMenuSel != 0) PawnNoteMainSelectionChanged(); mainMenuSel = 0; leftDown = false; dragging = false; return; } // the gap: focus only
                 }
-                int stop = ShellStopAt(L, (float)x, gy);
-                if (menuPage == MenuPage::Online && stop >= MenuStopCount()) stop = -1;
+                int stop = MenuStopAt(L, (float)x, gy); // shared hover/click hit (C5)
                 if (stop >= 0) {
                     if (MenuSelRef() != stop) { LeaveDisarm(); PawnNoteMainSelectionChanged(); } // a click that moves the selection restarts the Quit dwell at the change (Stage 3 fix round)
                     MenuSelRef() = stop;
-                    if (MenuRowIsSetting(stop)) {
+                    if (menuPage == MenuPage::Online) OnlineSyncSelection();
+                    // Setting/edit rows: arrow zones adjust at
+                    // once; the centre needs the C9 two-step
+                    // (first click focuses - even if already
+                    // selected - second adjusts/opens).
+                    bool centreRow = MenuRowIsSetting(stop) ||
+                        (menuPage == MenuPage::Online &&
+                         (OnlineRowIdAt(stop) == ON_NAME || OnlineRowIdAt(stop) == ON_CODE_EDIT ||
+                          OnlineRowIdAt(stop) == ON_PUBIP));
+                    if (centreRow) {
                         float lc, rc;
                         MenuArrowCentres(winW / 2.0f, MenuRowLabel(stop), lc, rc); // the menu's arrows are hit-tested on the menu text metrics, matching DrawMenuSettingRow
                         float tol = 26.0f * (UiLayoutScale()); // the historical 52-ref-px-wide target, scaled with the layout
-                        if (fabsf((float)x - lc) <= tol) MenuAdjust(-1);
-                        else if (fabsf((float)x - rc) <= tol) MenuAdjust(1);
-                    } else MenuActivate();
-                }
+                        if (MenuRowIsSetting(stop) && fabsf((float)x - lc) <= tol) { CentreArmReset(); MenuAdjust(-1); }
+                        else if (MenuRowIsSetting(stop) && fabsf((float)x - rc) <= tol) { CentreArmReset(); MenuAdjust(1); }
+                        else {
+                            int surface = menuPage == MenuPage::Online ? 2 : 1;
+                            int id = menuPage == MenuPage::Online ? OnlineRowIdAt(stop) : stop;
+                            if (CentreClickGate(surface, id)) {
+                                gCentreGateApproved = true;
+                                if (menuPage == MenuPage::Online) OnlineActivate();
+                                else MenuAdjust(1);
+                                gCentreGateApproved = false;
+                            }
+                        }
+                    } else { CentreArmReset(); MenuActivate(); }
+                } else CentreArmReset();
                 leftDown = false; dragging = false;
                 return;
             }
             if (ui == UI_CONTROLS) {
+                CentreArmReset();
                 ui = (controlsReturn == 1) ? UI_GAME : UI_MENU;
                 glutPostRedisplay();
                 leftDown = false; dragging = false;
@@ -5016,24 +5431,30 @@ void OnMouse(int button, int state_, int x, int y) {
                 if (r >= 0) {
                     settingsSel = r;
                     PawnNoteSettingsFocus(UI_SETTINGS, r); // a click selects before it acts: the focus lands first
-                    if (r == SETTINGS_ROWS - 1) SettingsBack();
-                    else if (r == 8) PawnSettingsRowActivate(8); // the Reset row is a button: a click anywhere on it invokes the action
+                    if (r == SETTINGS_ROWS - 1) { CentreArmReset(); SettingsBack(); }
+                    else if (r == 8) { CentreArmReset(); PawnSettingsRowActivate(8); } // the Reset row is a button: a click anywhere on it invokes the action
                     else if (r == 9) {
                         // the tour row is a button too (Start / Resume / End tour / Replay), with one twist: while a tour is in progress its arrows flip the presented Resume/End choice instead of running it
+                        CentreArmReset(); // button row: immediate, never centre-armed
                         if (PawnSettingsRowAdjustable(9) && (float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
                         else if (PawnSettingsRowAdjustable(9) && (float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) SettingsAdjust(1);
                         else PawnSettingsRowActivate(9);
                     }
                     else if (r == 10) {
                         // the guide row is the same kind of button (Start / Resume / End guide / Replay), with the same arrow twist while a guide is in progress
+                        CentreArmReset();
                         if (PawnSettingsRowAdjustable(10) && (float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
                         else if (PawnSettingsRowAdjustable(10) && (float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) SettingsAdjust(1);
                         else PawnSettingsRowActivate(10);
                     }
                     else {
-                        // the layout's explicit arrow action rects
-                        if ((float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) SettingsAdjust(-1);
-                        else if ((float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) SettingsAdjust(1);
+                        // Arrow rects adjust at once; the centre
+                        // is the C9 two-step (focus, then adjust).
+                        if ((float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) { CentreArmReset(); SettingsAdjust(-1); }
+                        else if ((float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) { CentreArmReset(); SettingsAdjust(1); }
+                        else if (CentreClickGate(3, r)) {
+                            gCentreGateApproved = true; SettingsAdjust(1); gCentreGateApproved = false;
+                        }
                     }
                 }
                 leftDown = false; dragging = false;
@@ -5046,17 +5467,20 @@ void OnMouse(int button, int state_, int x, int y) {
                 if (r >= 0) {
                     graphicsSel = r;
                     PawnNoteSettingsFocus(UI_GRAPHICS, r); // a click selects before it acts: the focus lands first
-                    if (r == GRAPHICS_ROWS - 1) GraphicsBack();
+                    if (r == GRAPHICS_ROWS - 1) { CentreArmReset(); GraphicsBack(); }
                     else if (r == 18) {
                         // the guide row is a button (Start / Resume / End guide / Replay), with the Settings guide row's arrow twist while a guide is in progress
+                        CentreArmReset(); // button row: immediate
                         if (PawnGraphicsRowAdjustable() && (float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) GraphicsAdjust(-1);
                         else if (PawnGraphicsRowAdjustable() && (float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) GraphicsAdjust(1);
                         else PawnGraphicsRowActivate();
                     }
                     else {
-                        // the layout's explicit arrow action rects
-                        if ((float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) GraphicsAdjust(-1);
-                        else if ((float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) GraphicsAdjust(1);
+                        if ((float)x >= L.rowActL0[r] && (float)x <= L.rowActL1[r]) { CentreArmReset(); GraphicsAdjust(-1); }
+                        else if ((float)x >= L.rowActR0[r] && (float)x <= L.rowActR1[r]) { CentreArmReset(); GraphicsAdjust(1); }
+                        else if (CentreClickGate(4, r)) {
+                            gCentreGateApproved = true; GraphicsAdjust(1); gCentreGateApproved = false;
+                        }
                     }
                 }
                 leftDown = false; dragging = false;
@@ -5071,10 +5495,10 @@ void OnMouse(int button, int state_, int x, int y) {
             if (PawnClickAt((float)x, (float)(winH - y))) { leftDown = false; dragging = false; return; } // the Guider's own regions on the game page during the tour (his bubble, his corner): consumed ahead of the pause menu and the board; his gate inside pawn.cpp keeps every other game click untouched
             if (paused) {
                 ShellLayout L = ComputeShellLayout(winW, winH, 2);
-                int stop = ShellStopAt(L, (float)x, (float)(winH - y));
+                int stop = PauseStopAt(L, (float)x, (float)(winH - y)); // shared hover/click hit (C5)
                 if (stop >= 0) {
                     if (stop != pauseSel) LeaveDisarm();  // focus move
-                    pauseSel = stop; PauseActivate();
+                    pauseSel = stop; PauseSyncSelection(); PauseActivate();
                 }
                 leftDown = false; dragging = false;
                 return;
@@ -5128,19 +5552,22 @@ void OnPassiveMotion(int x, int y) {
         int target = -1;
         if (menuPage == MenuPage::Main && MusicControlAt(L, (float)x, gy) >= 0) target = MAIN_MUSIC_STOP; // hover focuses the switcher
         else if (menuPage == MenuPage::Main && ShellCardAt(L, (float)x, gy) != -1) target = 0;
-        else { int st = ShellStopAt(L, (float)x, gy); if (st >= 0) target = st; }
-        if (target >= 0 && target != MenuSelRef()) { MenuSelRef() = target; LeaveDisarm(); PawnNoteMainSelectionChanged(); glutPostRedisplay(); } // hover changed the selection: the Quit dwell restarts at the change (Stage 3 fix round)
+        else { int st = MenuStopAt(L, (float)x, gy); if (st >= 0) target = st; } // shared hover/click hit (C5): empty/info tiles focus nothing
+        if (target != MenuSelRef()) CentreArmReset(); // hover onto a different row (or off rows) disarms C9
+        if (target >= 0 && target != MenuSelRef()) { MenuSelRef() = target; if (menuPage == MenuPage::Online) OnlineSyncSelection(); LeaveDisarm(); PawnNoteMainSelectionChanged(); glutPostRedisplay(); } // hover changed the selection: the Quit dwell restarts at the change (Stage 3 fix round)
     } else if (ui == UI_GAME && paused) {
         ShellLayout L = ComputeShellLayout(winW, winH, 2);
-        int st = ShellStopAt(L, (float)x, (float)(winH - y));
-        if (st >= 0 && st != pauseSel) { pauseSel = st; LeaveDisarm(); glutPostRedisplay(); }
+        int st = PauseStopAt(L, (float)x, (float)(winH - y));
+        if (st >= 0 && st != pauseSel) { pauseSel = st; PauseSyncSelection(); LeaveDisarm(); glutPostRedisplay(); }
     } else if (ui == UI_SETTINGS) {
         SettingsLayout L = ComputeSettingsLayout(winW, winH, 0);
         int r = PageRowAt(L, (float)x, (float)(winH - y));
+        if (r != settingsSel) CentreArmReset();
         if (r >= 0 && r != settingsSel) { settingsSel = r; PawnNoteSettingsFocus(UI_SETTINGS, r); glutPostRedisplay(); } // hover is a focus path too
     } else if (ui == UI_GRAPHICS) {
         SettingsLayout L = ComputeSettingsLayout(winW, winH, 1);
         int r = PageRowAt(L, (float)x, (float)(winH - y));
+        if (r != graphicsSel) CentreArmReset();
         if (r >= 0 && r != graphicsSel) { graphicsSel = r; PawnNoteSettingsFocus(UI_GRAPHICS, r); glutPostRedisplay(); } // hover is a focus path too
     } else if (ui == UI_TESTS) {
         int r = TestsRowAt(x, y);
@@ -5188,8 +5615,14 @@ void OnKeyboard(unsigned char key, int, int) {
     KickTimer();
     PawnNoteInput(glutGet(GLUT_ELAPSED_TIME));
     if (ui == UI_CONTROLS) {
-        ui = (controlsReturn == 1) ? UI_GAME : UI_MENU;
-        glutPostRedisplay();
+        // 3B-interaction: only Esc/Enter/Space close Controls;
+        // any other key (a stray letter, M, an arrow's companion)
+        // is ignored instead of dismissing the page unread.
+        if (key == 27 || key == 13 || key == '\r' || key == ' ') {
+            CentreArmReset();
+            ui = (controlsReturn == 1) ? UI_GAME : UI_MENU;
+            glutPostRedisplay();
+        }
         return;
     }
     if (ui == UI_MENU) {
@@ -5199,7 +5632,7 @@ void OnKeyboard(unsigned char key, int, int) {
         // (Batch 1A, audit H4) - Cancel/Leave is the way out.
         if (key == 27 && menuPage == MenuPage::Online && LeaveConfirmArmed()) { LeaveDisarm(); glutPostRedisplay(); }
         else if (key == 27 && (menuPage == MenuPage::NewGame ||
-                          (menuPage == MenuPage::Online && !OnlineSessionActive()))) { menuPage = MenuPage::Main; glutPostRedisplay(); }
+                          (menuPage == MenuPage::Online && !OnlineSessionActive()))) { CentreArmReset(); menuPage = MenuPage::Main; glutPostRedisplay(); }
         else if (key == 13 || key == ' ') MenuActivate();
         else if (tolower(key) == 'm') { if (!MusicToggle()) PawnStatusPost(POST_MUSIC_NO_RESPONSE); else { PawnStatusDismissIfPost(POST_MUSIC_NO_RESPONSE); PawnNoteMusicToggled(PAWN_SRC_PLAYER); } } // the note is reported here too, for one uniform seam - pawn.cpp itself decides that a menu toggle never completes the tour's music beat (that one is the in-game toggle only)
         else if (tolower(key) == 'a' && menuPage == MenuPage::Main && mainMenuSel == MAIN_MUSIC_STOP) MusicAutoToggle(); // A toggles auto-play while the switcher is focused
@@ -5317,24 +5750,50 @@ void OnSpecial(int key, int, int) {
     if (ResConfirmActive() || ResNoticeActive()) return; // modal - no special key (F11 included) acts during a confirmation/notice
     KickTimer();
     PawnNoteInput(glutGet(GLUT_ELAPSED_TIME));
-    if (key == GLUT_KEY_F11) { ToggleFullscreen(); return; }
+    // C8: while a text edit is open, every special key is
+    // swallowed - arrows must not navigate/adjust under the
+    // edit and F11 must not toggle fullscreen mid-type.
+    if (ui == UI_MENU && menuPage == MenuPage::Online && editField >= 0) return;
+    if (key == GLUT_KEY_F11) { CentreArmReset(); ToggleFullscreen(); return; }
     if (ui == UI_MENU) {
+        if (menuPage == MenuPage::Online) OnlineSyncSelection();
         int stops = MenuStopCount();
         int& sel = MenuSelRef();
-        if (key == GLUT_KEY_UP) { sel = (sel + stops - 1) % stops; LeaveDisarm(); PawnNoteMainSelectionChanged(); } // the selection changed at the keypress itself: the Quit dwell restarts here, not at the next tick's sample (Stage 3 fix round)
-        else if (key == GLUT_KEY_DOWN) { sel = (sel + 1) % stops; LeaveDisarm(); PawnNoteMainSelectionChanged(); }
+        CentreArmReset(); // keyboard navigation/adjust disarms C9
+        if (key == GLUT_KEY_UP || key == GLUT_KEY_DOWN) {
+            int dir = key == GLUT_KEY_UP ? -1 : 1;
+            // Cycle visible actionable stops only (C5): status/
+            // peer rows and tiles past the Online row list are
+            // skipped, never landed on.
+            for (int step = 0; step < stops; step++) {
+                sel = (sel + dir + stops) % stops;
+                if (MenuStopActionable(sel)) break;
+            }
+            if (menuPage == MenuPage::Online) OnlineSyncSelection();
+            LeaveDisarm(); PawnNoteMainSelectionChanged(); // the selection changed at the keypress itself: the Quit dwell restarts here, not at the next tick's sample (Stage 3 fix round)
+        }
         else if (key == GLUT_KEY_LEFT) { if (menuPage == MenuPage::Main ? (sel == 0 || sel == MAIN_MUSIC_STOP) : MenuRowIsSetting(sel)) MenuAdjust(-1); }
         else if (key == GLUT_KEY_RIGHT) { if (menuPage == MenuPage::Main ? (sel == 0 || sel == MAIN_MUSIC_STOP) : MenuRowIsSetting(sel)) MenuAdjust(1); }
         glutPostRedisplay();
         return;
     }
     if (ui == UI_GAME && paused) {
-        if (key == GLUT_KEY_UP) { pauseSel = (pauseSel + PAUSE_ROWS - 1) % PAUSE_ROWS; LeaveDisarm(); }
-        else if (key == GLUT_KEY_DOWN) { pauseSel = (pauseSel + 1) % PAUSE_ROWS; LeaveDisarm(); }
+        PauseSyncSelection();
+        CentreArmReset();
+        if (key == GLUT_KEY_UP || key == GLUT_KEY_DOWN) {
+            int dir = key == GLUT_KEY_UP ? -1 : 1;
+            for (int step = 0; step < PAUSE_ROWS; step++) {
+                pauseSel = (pauseSel + dir + PAUSE_ROWS) % PAUSE_ROWS;
+                if (PauseRowActionable(pauseSel)) break;
+            }
+            PauseSyncSelection();
+            LeaveDisarm();
+        }
         glutPostRedisplay();
         return;
     }
     if (ui == UI_SETTINGS) {
+        CentreArmReset();
         if (key == GLUT_KEY_UP) { settingsSel = (settingsSel + SETTINGS_ROWS - 1) % SETTINGS_ROWS; PawnNoteSettingsFocus(UI_SETTINGS, settingsSel); }
         else if (key == GLUT_KEY_DOWN) { settingsSel = (settingsSel + 1) % SETTINGS_ROWS; PawnNoteSettingsFocus(UI_SETTINGS, settingsSel); }
         else if (key == GLUT_KEY_LEFT) SettingsAdjust(-1);
@@ -5344,6 +5803,7 @@ void OnSpecial(int key, int, int) {
     }
     if (ui == UI_GRAPHICS) {
         static const int gfxOrder[20] = {10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19};
+        CentreArmReset();
         int pos = 0;
         for (int k = 0; k < GRAPHICS_ROWS; k++) if (gfxOrder[k] == graphicsSel) { pos = k; break; }
         if (key == GLUT_KEY_UP) { graphicsSel = gfxOrder[(pos + GRAPHICS_ROWS - 1) % GRAPHICS_ROWS]; PawnNoteSettingsFocus(UI_GRAPHICS, graphicsSel); }
@@ -5424,6 +5884,7 @@ void OnTimer(int gen) {
     PawnNoteMusicPoll(poll); // the poll's completions reach the Pawn between the poll and the tick, so a deferred switch or rotation is processed the tick it lands (Stage 3)
     PawnTick(now); // the Pawn's frame tick: dialogue, duck envelope, idle life (menu-only inside; a near-no-op elsewhere)
     OnlinePoll((uint64_t)now); // the online manager's per-frame service (accepts, pumps, applies session events)
+    OnlineSyncSelection(); PauseSyncSelection(); // reconcile identity the tick a phase flips (C10), before any late Enter can land
 
     {   // camera easing: glide to the target
         float k = 1.0f - expf(-dt * 16.0f);
