@@ -5,6 +5,7 @@ obj/
 *.dll
 *.depend
 *.layout
+*.gch
 
 # OS noise
 .DS_Store
@@ -18,4 +19,11 @@ game.pgn
 perftiming.log
 test-results.txt
 test-results-integration.txt
-benchlog.csv 
+benchlog*.csv
+
+# Local test/build residue (regenerated on demand)
+*_scratch/
+*.log
+
+# Internal working notes (kept outside the repo)
+Arabic_Step4_*.md
