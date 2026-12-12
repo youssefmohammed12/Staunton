@@ -1497,7 +1497,8 @@ static bool ModeSwitchActivate() {
 enum OnRow { ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP,
              ON_START_HOSTING, ON_CODE,
              ON_STATUS, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL,
-             ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_RECONNECT, ON_LEAVE, ON_BACK };
+             ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_RECONNECT, ON_LEAVE, ON_BACK,
+             ON_COUNT }; // Batch 4C (L18): enumeration sentinel - not a row
 
 // Batch 4A (H7/D4): the row lists are named compile-time
 // tables and OnlineRows() returns copies of them, so the
@@ -1674,14 +1675,17 @@ static string OnlineStatusText() {
         case S::GameFinished: return UiString(UIS_ON_FINISHED_LEAVE);
         case S::Desync: return UiString(UIS_ON_DESYNC);
         case S::HostEnded: return UiString(UIS_ON_HOST_ENDED);
+        case S::Clear: return ""; // the one legitimately empty status
+        case S::Count: return ""; // sentinel, never a status
         default: return "";
     }
 }
 
-string OnlineRowLabel(int i) {
-    std::vector<OnRow> rows = OnlineRows();
-    if (i < 0 || i >= (int)rows.size()) return "";
-    switch (rows[i]) {
+// Batch 4C (L18): label by row IDENTITY, so the enumeration test
+// can sweep every OnRow value - including rows no current phase
+// shows - and a new row without a label fails the suite.
+static string OnlineRowLabelFor(OnRow row) {
+    switch (row) {
         case ON_MODE:
             if (gLeaveArmViaMode && LeaveConfirmArmed())
                 return string(UiString(UIS_ON_LEAVE_CONFIRM));
@@ -1706,8 +1710,15 @@ string OnlineRowLabel(int i) {
         case ON_RECONNECT: return UiString(gOnline.reconnecting ? UIS_ON_RECONNECTING : UIS_ON_RECONNECT);
         case ON_LEAVE: return OnlineLeaveLabel();
         case ON_BACK: return UiString(UIS_BACK);
+        case ON_COUNT: return ""; // sentinel, never a row
     }
     return "";
+}
+
+string OnlineRowLabel(int i) {
+    std::vector<OnRow> rows = OnlineRows();
+    if (i < 0 || i >= (int)rows.size()) return "";
+    return OnlineRowLabelFor(rows[i]);
 }
 
 bool OnlineRowIsSetting(int i) {
@@ -1925,6 +1936,7 @@ void OnlineActivate() {
             if (!OnlineLeaveActivate()) break;  // armed; stay
             OnlineUiWipeSecrets(); break;
         case ON_STATUS: case ON_PEER: break;
+        case ON_COUNT: break; // sentinel, never a row
         case ON_BACK: menuPage = MenuPage::Main; break;
     }
     OnlineSyncSelection(); // the activation may have changed the phase/rows

@@ -9,6 +9,12 @@
 #ifndef _WIN32
 #include <GL/glx.h> // glXGetProcAddress for the Rich renderer
 #endif
+// Batch 4C (A5): post-GL-1.1 tokens, each guarded INDIVIDUALLY
+// (the presence of one proves nothing about the rest on the
+// owner's 1.1-era headers). This header is the single guard site:
+// every TU that uses these tokens (rich/scenes/main/ui_text)
+// includes Staunton.h before any use, so the guards are in force
+// there - verified by include-order sweep in the 4C packet.
 #ifndef GL_MULTISAMPLE
 #define GL_MULTISAMPLE 0x809D // ARB multisample token; the 1.1-era headers omit it
 #endif
@@ -252,7 +258,8 @@ enum GameStatusId {
     GS_TC_SET, GS_TC_NEXT_GAME,
     GS_ONLINE_LOCKED, // Batch 1B: a local-only operation refused while a session owns the game
     GS_ONLINE_RECONNECT_FIRST, // Batch 1C: resign/draw refused while disconnected - reconnect first
-    GS_PGN_REFUSED // Batch 2B: a named PGN refusal; the reason rides the payload (PgnRefusalReason)
+    GS_PGN_REFUSED, // Batch 2B: a named PGN refusal; the reason rides the payload (PgnRefusalReason)
+    GS_COUNT // Batch 4C (L18): enumeration sentinel - not a status; the display test sweeps [0, GS_COUNT)
     // GS_PROMO_CHOICE / GS_HINT fit the census inventory (ST-39/40)
     // but never travel through this channel (spec F3): their
     // identities live at their own draw sites.
@@ -327,7 +334,8 @@ enum ResStatusId {
     RS_NONE = 0, RS_RESTORED, RS_RECOVERY, RS_NO_DISPLAY, RS_NO_CAPTURE,
     RS_SAVE_FAILED, RS_NO_ORIGINAL, RS_SAVE_REVERTED, RS_STILL_FULLSCREEN,
     RS_WINDOW_FIT, RS_NOT_APPLIED, RS_TOO_BIG, RS_NOT_OFFERED, RS_REFUSED,
-    RS_CONFIRM_SAVE_REVERTED // gap G5 (Step 2): the confirmation-save wording the census and the spec both missed - its own identity rather than a folded text change
+    RS_CONFIRM_SAVE_REVERTED, // gap G5 (Step 2): the confirmation-save wording the census and the spec both missed - its own identity rather than a folded text change
+    RS_COUNT // Batch 4C (L18): enumeration sentinel
 };
 struct ResStatus {
     ResStatusId code = RS_NONE;
@@ -338,7 +346,7 @@ string ResStatusDisplayIn(const ResStatus& rs, int lang); // ui_text.cpp
 string ResCountdownDisplayIn(int secs, int lang); // RES-05, count-formatted (addendum §2)
 // Pawn status posts (spec §6): a post is (id, payload); dismissal
 // and matching compare the identity only, never display text.
-enum PawnChoiceId { PCHOICE_AUTOPLAY = 0, PCHOICE_MUSIC, PCHOICE_GUIDER, PCHOICE_GUIDE, PCHOICE_TOUR, PCHOICE_LANGUAGE, PCHOICE_SETTINGS }; // Batch 2A: generic settings save-failure (dedicated persistence channel)
+enum PawnChoiceId { PCHOICE_AUTOPLAY = 0, PCHOICE_MUSIC, PCHOICE_GUIDER, PCHOICE_GUIDE, PCHOICE_TOUR, PCHOICE_LANGUAGE, PCHOICE_SETTINGS, PCHOICE_COUNT }; // PCHOICE_COUNT: Batch 4C (L18) enumeration sentinel // Batch 2A: generic settings save-failure (dedicated persistence channel)
 enum PawnPostId {
     POST_NONE = 0,
     POST_CHOICE_SAVE_FAILED, // payload: choice
@@ -352,7 +360,8 @@ enum PawnPostId {
     POST_GUIDE_BEGIN_HERE,  // payload: page (0 Settings, 1 Graphics), again
     POST_COND_RESET_ARM,    // DERIVED (spec §6.3): identity without storage
     POST_COND_TOUR_PAUSED,  // DERIVED: payload cell 0..8 selects the matrix text
-    POST_PGN_LOAD_FAILED    // Batch 2B (L3): generic PGN load failure - not "not found" unless the file is absent
+    POST_PGN_LOAD_FAILED,   // Batch 2B (L3): generic PGN load failure - not "not found" unless the file is absent
+    POST_COUNT // Batch 4C (L18): enumeration sentinel - not a post
 };
 struct PawnPostPayload {
     PawnChoiceId choice = PCHOICE_AUTOPLAY;

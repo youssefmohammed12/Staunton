@@ -166,6 +166,104 @@ int main(int argc, char** argv) {
         Check(emptyAr == 0, "uistr: every ID has a non-empty Arabic payload");
         Check(string(UiStringIn(UIS_COUNT, 0)) == "" && string(UiStringIn((UiStrId)-1, 1)) == "", "uistr: out-of-range IDs return empty");
 
+        // ---- Batch 4C (L18): display-enum enumeration ----
+        // Every enumerator of every display enum must produce
+        // text in BOTH languages, except the named NONE/Clear
+        // values whose empty output is the contract. The count
+        // sentinels make a future enumerator join the sweep
+        // automatically; one added without a display case
+        // returns "" here and fails the suite.
+        {
+            int bad = 0;
+            for (int id = 0; id < GS_COUNT; id++) {
+                GameStatus g; g.code = (GameStatusId)id;
+                g.payload.count = 3; g.payload.ply = 3; g.payload.total = 10;
+                g.payload.san = "e4"; g.payload.filename = "game.pgn";
+                for (int lang = 0; lang < 2; lang++) {
+                    bool empty = GameStatusDisplayIn(g, GameEndState(), lang).empty();
+                    if (empty != (id == GS_NONE)) bad++;
+                }
+            }
+            Check(bad == 0, "L18: every GameStatusId displays in EN+AR except GS_NONE");
+            bad = 0;
+            for (int id = 0; id < RS_COUNT; id++) {
+                ResStatus rs; rs.code = (ResStatusId)id;
+                rs.w = 1920; rs.h = 1080; rs.cw = 1366; rs.ch = 768;
+                for (int lang = 0; lang < 2; lang++) {
+                    bool empty = ResStatusDisplayIn(rs, lang).empty();
+                    if (empty != (id == RS_NONE)) bad++;
+                }
+            }
+            Check(bad == 0, "L18: every ResStatusId displays in EN+AR except RS_NONE");
+            bad = 0;
+            for (int id = 0; id < POST_COUNT; id++) {
+                PawnPostPayload pp; pp.page = 1; pp.cell = 4;
+                for (int lang = 0; lang < 2; lang++) {
+                    bool empty = PawnPostDisplayIn((PawnPostId)id, pp, lang).empty();
+                    if (empty != (id == POST_NONE)) bad++;
+                }
+            }
+            Check(bad == 0, "L18: every PawnPostId displays in EN+AR except POST_NONE");
+            bad = 0;
+            for (int c = 0; c < PCHOICE_COUNT; c++) {
+                PawnPostPayload pp; pp.choice = (PawnChoiceId)c;
+                for (int lang = 0; lang < 2; lang++)
+                    if (PawnPostDisplayIn(POST_CHOICE_SAVE_FAILED, pp, lang).empty()) bad++;
+            }
+            Check(bad == 0, "L18: every PawnChoiceId displays in EN+AR");
+            // OnlineStatus / OnRow read the committed language;
+            // sweep both by flipping the one selector, then restore.
+            int savedLang = PawnStateRef().lang;
+            OnlineStatus savedStatus = gOnline.status;
+            string savedPeer = gOnline.peerName, savedCode = gOnline.connectCode;
+            gOnline.peerName = "Peer"; gOnline.connectCode = "1.2.3.4:51820#x";
+            bad = 0;
+            for (int lang = 0; lang < 2; lang++) {
+                PawnStateRef().lang = lang;
+                for (int s = 0; s < (int)OnlineStatus::Count; s++) {
+                    gOnline.status = (OnlineStatus)s;
+                    bool empty = OnlineStatusText().empty();
+                    if (empty != ((OnlineStatus)s == OnlineStatus::Clear)) bad++;
+                }
+                gOnline.status = OnlineStatus::Connected; // ON_STATUS label source
+                for (int r = 0; r < ON_COUNT; r++)
+                    if (OnlineRowLabelFor((OnRow)r).empty()) bad++;
+            }
+            Check(bad == 0, "L18: every OnlineStatus (except Clear) and every OnRow labels in EN+AR");
+            // OnlinePhase is a state enum, not display: every
+            // phase x role x mode yields a non-empty row list
+            // within capacity with an actionable row.
+            {
+                OnlineRole savedRole = gOnline.role;
+                OnlinePhase savedPhase = gOnline.phase;
+                int savedMode = onlineMode;
+                bad = 0;
+                for (int mode = 0; mode < 2; mode++) {
+                    onlineMode = mode;
+                    for (int role = 0; role < 3; role++) {
+                        gOnline.role = (OnlineRole)role;
+                        for (int ph = 0; ph < (int)OnlinePhase::Count; ph++) {
+                            gOnline.phase = (OnlinePhase)ph;
+                            std::vector<OnRow> rows = OnlineRows();
+                            if (rows.empty() || (int)rows.size() > ONLINE_MAX_ROWS) bad++;
+                            bool anyActionable = false;
+                            for (OnRow r : rows) if (OnlineRowActionable(r)) anyActionable = true;
+                            if (!anyActionable) bad++;
+                        }
+                    }
+                }
+                Check(bad == 0, "L18: every OnlinePhase x role x mode row list is non-empty, in capacity, actionable");
+                gOnline.role = savedRole; gOnline.phase = savedPhase; onlineMode = savedMode;
+            }
+            gOnline.status = savedStatus; gOnline.peerName = savedPeer; gOnline.connectCode = savedCode;
+            PawnStateRef().lang = savedLang;
+            // hostile casts past the end stay safe and empty
+            Check(GameStatusDisplayIn(GameStatus{(GameStatusId)(GS_COUNT + 5), GameStatusPayload()}, GameEndState(), 0).empty()
+               && ResStatusDisplayIn(ResStatus{(ResStatusId)(RS_COUNT + 5), 0, 0, 0, 0}, 1).empty()
+               && PawnPostDisplayIn((PawnPostId)(POST_COUNT + 5), PawnPostPayload(), 0).empty(),
+               "L18: out-of-range display casts return empty, no crash");
+        }
+
         // every Arabic payload shapes through the one pipeline
         // without error, and differs from English except the
         // deliberate proper-name / notation keeps

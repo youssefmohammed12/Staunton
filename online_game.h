@@ -21,10 +21,11 @@ enum class OnlineRole { Off, Host, Joiner };
 enum class OnlinePhase {
     Idle, Hosting, PeerWaiting, Connecting, WaitingStart,
     InGame, PeerGone, Failed,
-    Finished  // Batch 1D: terminal game; connection state is
+    Finished, // Batch 1D: terminal game; connection state is
               // the orthogonal OnlinePeerState axis, so
               // Finished+Live / +Gone / +Syncing all exist
               // and a reconnect never revives the game
+    Count     // Batch 4C (L18): enumeration sentinel
 };
 // UI-facing status, mapped to bilingual strings by ui.cpp.
 enum class OnlineStatus {
@@ -35,7 +36,8 @@ enum class OnlineStatus {
     Syncing,        // reconnect authenticated, SYNC/ACK outstanding (1C)
     LegacySession,  // peer's SYNC terminal semantics predate 1C (1C)
     PeerLeft,       // joiner intentionally left: final (1D D4b)
-    GameFinished    // terminal, connected: Leave when ready (1D)
+    GameFinished,   // terminal, connected: Leave when ready (1D)
+    Count           // Batch 4C (L18): enumeration sentinel - not a status
 };
 
 // Explicit peer-connection states (Batch 1C, D4): replacement
