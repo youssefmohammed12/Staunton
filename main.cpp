@@ -5,6 +5,13 @@
 #include <chrono> //steady_clock for the confirmation countdown and the verification deadline (monotonic, never frame counts)
 #include <map> //the per-device session-original display modes
 #include <vector> //the retained DEVMODE buffers (public struct + driver-private bytes)
+#include <climits>
+#ifndef _WIN32
+#include <unistd.h>
+#include <dirent.h>
+#else
+#include <process.h>
+#endif
 
 // on hybrid-GPU laptops (integrated + discrete graphics), ask
 // the driver for the discrete card. These two exported symbols are the
@@ -61,111 +68,237 @@ float gAnimFreezeT = 0.0f;
 static bool RoughFlatMode() { static int c = -1; if (c < 0) { const char* e = getenv("STAUNTON_ROUGH_FLAT"); c = (e && e[0] == '1') ? 1 : 0; } return c == 1; }
 static bool GeomOnlyMode()  { static int c = -1; if (c < 0) { const char* e = getenv("STAUNTON_GEOM_ONLY");  c = (e && e[0] == '1') ? 1 : 0; } return c == 1; }
 
-static int  g_fileMapsize = -1;     //the mapsize that belongs in settings.txt, captured at load; the STAUNTON_MAPSIZE override never touches it
-static bool g_mapsizeOverride = false; // the session override is active - SaveSettings serializes g_fileMapsize, not the live value
-void MapSizeOverrideClear() { if (g_mapsizeOverride) { g_mapsizeOverride = false; g_fileMapsize = settings.mapsize; } } // an explicit choice (row/preset, ui.cpp) becomes the file value
-bool MapSizeOverrideActive() { return g_mapsizeOverride; } // Wave 2 (§9.4): snapshot/restore seam for the forestall's whole-settings rollback in ui.cpp's GraphicsAdjust
+static int  g_fileMapsize = -1;
+static bool g_mapsizeOverride = false;
+void MapSizeOverrideClear() { if (g_mapsizeOverride) { g_mapsizeOverride = false; g_fileMapsize = settings.mapsize; } }
+bool MapSizeOverrideActive() { return g_mapsizeOverride; }
 int MapSizeOverrideFileValue() { return g_fileMapsize; }
 void MapSizeOverrideRestore(bool active, int fileValue) { g_mapsizeOverride = active; g_fileMapsize = fileValue; }
-
-static bool gFirstRunApplied = false; //LoadSettings applied the Recommended preset on a genuine first run - InitGraphics re-applies aniso once the texture registry exists
-static bool gFirstRunPending = false; // phase 1 of the split loader saw ENOENT - phase 2 (CompleteSettingsLoad, context current) performs the first-run application
-
-const int RES_LADDER[7][2] = { {0, 0}, {1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160} }; // Native first, then ascending (the settled ladder)
+// Batch 2A M7: independent scene/rich diagnostic overrides.
+static int g_fileScene = 0; static bool g_sceneOverride = false;
+static bool g_fileRich = false; static bool g_richOverride = false;
+void DiagnosticSceneRichOverrideBegin(bool scene,bool rich){ if(scene&&!g_sceneOverride){g_fileScene=settings.scene;g_sceneOverride=true;} if(rich&&!g_richOverride){g_fileRich=settings.rich;g_richOverride=true;} }
+static void SceneOverrideBegin() { if (!g_sceneOverride) { g_fileScene = settings.scene; g_sceneOverride = true; } }
+static void RichOverrideBegin() { if (!g_richOverride) { g_fileRich = settings.rich; g_richOverride = true; } }
+void SceneOverrideClear() { if (g_sceneOverride) { g_sceneOverride = false; g_fileScene = settings.scene; } }
+void RichOverrideClear() { if (g_richOverride) { g_richOverride = false; g_fileRich = settings.rich; } }
+bool SceneOverrideActive() { return g_sceneOverride; }
+bool RichOverrideActive() { return g_richOverride; }
+int SceneOverrideFileValue() { return g_fileScene; }
+bool RichOverrideFileValue() { return g_fileRich; }
+void SceneRichOverrideRestore(bool sa,int sv,bool ra,bool rv) { g_sceneOverride=sa; g_fileScene=sv; g_richOverride=ra; g_fileRich=rv; }
+// Batch 2A D7 perftiming file-value override + L6 standing failure.
+static bool g_perftimingOverride = false; static int g_filePerftiming = 0;
+static bool g_persistenceSaveFailed = false;
+bool PersistenceSaveFailed() { return g_persistenceSaveFailed; }
+// Batch 2A D6: unknown/comment/blank lines from loaded snapshot, preserved verbatim.
+// External edits after load are NOT merged; loaded snapshot wins next save.
+static vector<string> g_preservedSettingsLines;
+static bool gFirstRunApplied = false;
+static bool gFirstRunPending = false;
+const int RES_LADDER[7][2] = { {0, 0}, {1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160} };
 static bool ResIsLadderPair(int w, int h) { for (int i = 1; i < 7; i++) if (RES_LADDER[i][0] == w && RES_LADDER[i][1] == h) return true; return false; }
-int gNativeDispW = 0, gNativeDispH = 0; //captured in InitGraphics before any mode application
-
-bool SaveSettings() {
-// write to a temporary file and rename over the real one, checking
-// the write and close results - writing straight to settings.txt
-// would leave a torn file behind for the next start to half-read if
-// a crash or power loss hit mid-write
-    FILE* f = fopen("settings.txt.tmp", "w");
-    if (!f) return false;
-    int rc = fprintf(f, "music=%d\nmusictrack=%d\nmusicauto=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\nuianim=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nautopreset=%d\nrectier=%d\nresw=%d\nresh=%d\nconfw=%d\nconfh=%d\nconfbpp=%d\nconfrate=%d\nconfmon=%s\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
-            settings.musicVol, settings.musicTrack, settings.musicAuto ? 1 : 0, settings.sfxVol, settings.shadows,
-            settings.anim ? 1 : 0, settings.camSpeed, settings.scene, settings.quality,
-            settings.perf ? 1 : 0, settings.fullscreen ? 1 : 0, settings.panel ? 1 : 0, settings.uianim ? 1 : 0,
-            settings.cine ? 1 : 0, settings.rich ? 1 : 0,
-            settings.sceneshadow ? 1 : 0, (g_mapsizeOverride && g_fileMapsize > 0) ? g_fileMapsize : settings.mapsize, settings.studymap ? 1 : 0, settings.snapmode, settings.perftiming, settings.culltight, settings.fpscap, settings.post, settings.hdrmsaa, settings.fxaa, settings.aniso, settings.boarddetail, settings.autopreset, settings.rectier, settings.resw, settings.resh, settings.confw, settings.confh, settings.confbpp, settings.confrate, settings.confmon.c_str(), settings.bench, settings.benchlabel, settings.benchmatrix);
-    if (rc >= 0) rc = PawnSettingsWrite(f); // the Pawn's keys, through his own narrow interface - a failed write fails the save like any other
-// the file is closed unconditionally (a failed fprintf must not
-// skip fclose and leak the handle), and the publish is a checked
-// replace that keeps the old settings until the new file is in place
-    bool wok = (rc >= 0);
-    bool cok = (fclose(f) == 0);
-    if (!wok || !cok) { remove("settings.txt.tmp"); return false; }
-    if (!FileReplace("settings.txt.tmp", "settings.txt")) { remove("settings.txt.tmp"); return false; }
-    return true; //the checked save reports its end-to-end result (the returns above were bare before)
+int gNativeDispW = 0, gNativeDispH = 0;
+string SettingsTmpPath() {
+#ifdef _WIN32
+    return "settings.txt." + to_string((long long)_getpid()) + ".tmp";
+#else
+    return "settings.txt." + to_string((long long)getpid()) + ".tmp";
+#endif
 }
-
+static const char* kKnownSettingsKeys[] = {
+ "music","musictrack","musicauto","sfx","shadows","anim","cam","scene","quality","perf","fullscreen","panel","uianim","cine","rich","sceneshadow","mapsize","studyshadows","snapmode","perftiming","culltight","fpscap","post","hdrmsaa","fxaa","aniso","boarddetail","autopreset","rectier","resw","resh","confw","confh","confbpp","confrate","confmon","bench","benchlabel","benchmatrix",
+ "pawnfmt","pawnconsent","pawnenabled","pawndefer","pawnlang","pawntour","pawnbeat","pawnreset","pawnguide","pawnstats","pawncovered","pawnguidegfx","pawncoveredgfx","pawnlanghome","pawnqualityowed","guideacc", nullptr};
+static bool IsKnownSettingsKey(const string& k) { for (int i=0;kKnownSettingsKeys[i];i++) if (k==kKnownSettingsKeys[i]) return true; return false; }
+bool SettingsLineKey(const char* line, string& key) {
+    if (!line) return false; const unsigned char* p=(const unsigned char*)line;
+    if (p[0]==0xEF && p[1]==0xBB && p[2]==0xBF) p+=3;
+    while (*p==' '||*p=='\t') p++;
+    if (!((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||*p=='_')) return false;
+    const unsigned char* s=p;
+    while ((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||*p=='_') p++;
+    key.assign((const char*)s,p-s);
+    while (*p==' '||*p=='\t') p++;
+    return *p=='=';
+}
+static const char* SettingsValuePtr(const char* line, const char* key) {
+    string k; if (!SettingsLineKey(line,k) || k!=key) return nullptr;
+    const char* eq=strchr(line,'='); return eq?eq+1:nullptr;
+}
+bool SettingsParseIntLine(const char* line, const char* key, int& out) {
+    const char* v=SettingsValuePtr(line,key); if(!v) return false;
+    while(*v==' '||*v=='\t') v++;
+    if(!*v) return false;
+    errno=0; char* end=nullptr; long x=strtol(v,&end,10);
+    if(end==v) return false;
+    while(*end==' '||*end=='\t'||*end=='\r'||*end=='\n') end++;
+    if(*end) return false; // whole logical line must be the value; no smuggled suffix
+    if(errno==ERANGE) x=(x<0?INT_MIN:INT_MAX);
+    if(x>INT_MAX)x=INT_MAX; if(x<INT_MIN)x=INT_MIN;
+    out=(int)x; return true;
+}
+static bool SettingsParseStringLine(const char* line,const char* key,string& out,size_t maxLen) {
+    const char* v=SettingsValuePtr(line,key); if(!v) return false;
+    while(*v==' '||*v=='\t') v++;
+    string s=v; while(!s.empty()&&(s.back()=='\n'||s.back()=='\r')) s.pop_back();
+    if(s.size()>maxLen) return false; // reject whole, never truncate identity/label
+    out=s; return true;
+}
+bool SaveSettings() {
+    string tmp=SettingsTmpPath();
+    FILE* f=fopen(tmp.c_str(),"w"); if(!f){g_persistenceSaveFailed=true;return false;}
+    int fileScene=g_sceneOverride?g_fileScene:settings.scene;
+    int fileRich=g_richOverride?(g_fileRich?1:0):(settings.rich?1:0);
+    int filePerf=g_perftimingOverride?g_filePerftiming:settings.perftiming;
+    int rc=fprintf(f,"music=%d\nmusictrack=%d\nmusicauto=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\nuianim=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nautopreset=%d\nrectier=%d\nresw=%d\nresh=%d\nconfw=%d\nconfh=%d\nconfbpp=%d\nconfrate=%d\nconfmon=%s\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
+      settings.musicVol,settings.musicTrack,settings.musicAuto?1:0,settings.sfxVol,settings.shadows,settings.anim?1:0,settings.camSpeed,fileScene,settings.quality,settings.perf?1:0,settings.fullscreen?1:0,settings.panel?1:0,settings.uianim?1:0,settings.cine?1:0,fileRich,settings.sceneshadow?1:0,(g_mapsizeOverride&&g_fileMapsize>0)?g_fileMapsize:settings.mapsize,settings.studymap?1:0,settings.snapmode,filePerf,settings.culltight,settings.fpscap,settings.post,settings.hdrmsaa,settings.fxaa,settings.aniso,settings.boarddetail,settings.autopreset,settings.rectier,settings.resw,settings.resh,settings.confw,settings.confh,settings.confbpp,settings.confrate,settings.confmon.c_str(),settings.bench,settings.benchlabel,settings.benchmatrix);
+    // Preserved lines BEFORE pawn block: guideacc stays last in file
+    // (truncation argument + recovery-candidate completeness).
+    for(size_t i=0;rc>=0&&i<g_preservedSettingsLines.size();i++){
+        const string& l=g_preservedSettingsLines[i];
+        if(fwrite(l.data(),1,l.size(),f)!=l.size()) rc=-1;
+        else if(l.empty()||l.back()!='\n'){ if(fputc('\n',f)==EOF) rc=-1; }
+    }
+    if(rc>=0) rc=PawnSettingsWrite(f);
+    bool wok=(rc>=0);
+    bool sok=wok&&FileSync(f); // fflush+fsync/_commit before close/replace
+    bool cok=(fclose(f)==0);
+    if(!wok||!sok||!cok){remove(tmp.c_str());g_persistenceSaveFailed=true;return false;}
+    FileReplaceResult rr=FileReplaceEx(tmp.c_str(),"settings.txt");
+    if(rr==FileReplaceResult::Failed){remove(tmp.c_str());g_persistenceSaveFailed=true;return false;}
+    if(rr==FileReplaceResult::PublishedUnconfirmed){
+        // Published: transaction stands, callers must not roll back.
+        // Durability unconfirmed is a standing persistence warning.
+        g_persistenceSaveFailed=true; return true;
+    }
+    g_persistenceSaveFailed=false;
+    { PawnPostPayload p; p.choice=PCHOICE_SETTINGS;
+      PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED,p); } // direct SaveSettings success also clears generic post (fix L6)
+    return true;
+}
+bool SaveSettingsOrStatus() {
+    bool ok=SaveSettings();
+    PawnPostPayload p; p.choice=PCHOICE_SETTINGS;
+    if(!ok||PersistenceSaveFailed()) PawnStatusPost(POST_CHOICE_SAVE_FAILED,p); // incl. published-unconfirmed
+    else PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED,p);
+    return ok;
+}
+static bool SettingsCandidateComplete(const string& path) {
+    ifstream in(path.c_str(),ios::binary); if(!in) return false;
+    string line,lastKey; bool hasFmt=false,hasMusic=false,hasScene=false,any=false,lastGuideValid=false;
+    while(std::getline(in,line)){
+        if(line.size()>8192) return false;
+        string k; if(SettingsLineKey(line.c_str(),k)){
+            lastKey=k; any=true; lastGuideValid=false;
+            int v;
+            if(k=="pawnfmt"&&SettingsParseIntLine(line.c_str(),"pawnfmt",v)) hasFmt=true;
+            if(k=="music"&&SettingsParseIntLine(line.c_str(),"music",v)) hasMusic=true;
+            if(k=="scene"&&SettingsParseIntLine(line.c_str(),"scene",v)) hasScene=true;
+            if(k=="guideacc"&&SettingsParseIntLine(line.c_str(),"guideacc",v)) lastGuideValid=true;
+        } else if(line.find_first_not_of(" \t\r")!=string::npos){ lastKey.clear(); lastGuideValid=false; }
+    }
+    // Required fields parse-valid, incl. actual guideacc integer tail:
+    // guideacc= / guideacc=not-a-number is incomplete, never recovery.
+    return any&&hasFmt&&hasMusic&&hasScene&&lastKey=="guideacc"&&lastGuideValid;
+}
+static string FindSettingsRecoveryCandidate() {
+    vector<string> names;
+#ifdef _WIN32
+    WIN32_FIND_DATAA fd; HANDLE h=FindFirstFileA("settings.txt*.tmp",&fd);
+    if(h!=INVALID_HANDLE_VALUE){do{names.push_back(fd.cFileName);}while(FindNextFileA(h,&fd));FindClose(h);}
+#else
+    DIR* d=opendir("."); if(d){struct dirent* e;while((e=readdir(d))!=nullptr)names.push_back(e->d_name);closedir(d);}
+#endif
+    string best; long long bestTime=-1;
+    for(size_t i=0;i<names.size();i++){
+        const string& n=names[i]; bool shape=(n=="settings.txt.tmp");
+        if(!shape&&n.rfind("settings.txt.",0)==0&&n.size()>17&&n.substr(n.size()-4)==".tmp"){
+            shape=true; for(size_t j=13;j<n.size()-4;j++) if(n[j]<'0'||n[j]>'9') shape=false;
+        }
+        if(!shape||!SettingsCandidateComplete(n)) continue; // incomplete never recovery/first-run replacement; foreign files never removed
+        struct stat st; long long mt=(stat(n.c_str(),&st)==0)?(long long)st.st_mtime:-1;
+        if(mt>bestTime||(mt==bestTime&&n>best)){best=n;bestTime=mt;} // newest; deterministic name tie-break
+    }
+    return best;
+}
+static void LoadSettingsFrom(const string& path) {
+    ifstream in(path.c_str(),ios::binary); if(!in) return;
+    g_preservedSettingsLines.clear();
+    string raw; bool first=true;
+    while(std::getline(in,raw)){
+        string line=raw; if(!line.empty()&&line.back()=='\r') line.pop_back();
+        string parseLine=line;
+        if(first&&parseLine.size()>=3&&(unsigned char)parseLine[0]==0xEF&&(unsigned char)parseLine[1]==0xBB&&(unsigned char)parseLine[2]==0xBF) parseLine.erase(0,3);
+        first=false;
+        if(line.size()>8192) continue; // overlong logical line rejected whole, never split/smuggled or written truncated
+        string key; bool hasKey=SettingsLineKey(parseLine.c_str(),key);
+        int v; string sv; bool handled=false;
+        if(hasKey&&IsKnownSettingsKey(key)){
+            if(key=="confmon"){ if(SettingsParseStringLine(parseLine.c_str(),"confmon",sv,511)){settings.confmon=sv;handled=true;} else continue; }
+            else if(key=="benchlabel"){ if(SettingsParseStringLine(parseLine.c_str(),"benchlabel",sv,63)){strncpy(settings.benchlabel,sv.c_str(),63);settings.benchlabel[63]=0;handled=true;} else continue; }
+            else if(SettingsParseIntLine(parseLine.c_str(),key.c_str(),v)){
+                handled=true;
+                if(key=="music")settings.musicVol=max(0,min(100,v));
+                else if(key=="musictrack")settings.musicTrack=max(0,min(MusicTrackCount()-1,v));
+                else if(key=="musicauto")settings.musicAuto=(v!=0);
+                else if(key=="sfx")settings.sfxVol=max(0,min(100,v));
+                else if(key=="shadows")settings.shadows=max(0,min(2,v));
+                else if(key=="anim")settings.anim=(v!=0);
+                else if(key=="cam")settings.camSpeed=max(0,min(2,v));
+                else if(key=="scene")settings.scene=max(0,min(3,v));
+                else if(key=="quality")settings.quality=max(0,min(2,v));
+                else if(key=="perf")settings.perf=(v!=0);
+                else if(key=="fullscreen")settings.fullscreen=(v!=0);
+                else if(key=="panel")settings.panel=(v!=0);
+                else if(key=="uianim")settings.uianim=(v!=0);
+                else if(key=="cine")settings.cine=(v!=0);
+                else if(key=="rich")settings.rich=(v!=0);
+                else if(key=="sceneshadow")settings.sceneshadow=(v!=0)?1:0;
+                else if(key=="mapsize")settings.mapsize=(v<=512)?512:(v<=1024)?1024:(v<=2048)?2048:4096;
+                else if(key=="studyshadows")settings.studymap=(v!=0)?1:0;
+                else if(key=="snapmode")settings.snapmode=max(-1,min(2,v));
+                else if(key=="perftiming")settings.perftiming=(v!=0)?1:0;
+                else if(key=="culltight")settings.culltight=(v!=0)?1:0;
+                else if(key=="fpscap")settings.fpscap=v<0?0:v>2?2:v;
+                else if(key=="post")settings.post=v?1:0;
+                else if(key=="hdrmsaa")settings.hdrmsaa=v>=4?4:v>=2?2:0;
+                else if(key=="fxaa")settings.fxaa=v?1:0;
+                else if(key=="aniso")settings.aniso=v>=8?8:v>=4?4:v>=2?2:1;
+                else if(key=="boarddetail")settings.boarddetail=v?1:0;
+                else if(key=="autopreset")settings.autopreset=v?1:0;
+                else if(key=="rectier")settings.rectier=v<0?0:v>3?3:v;
+                else if(key=="resw")settings.resw=v;
+                else if(key=="resh")settings.resh=v;
+                else if(key=="confw")settings.confw=v;
+                else if(key=="confh")settings.confh=v;
+                else if(key=="confbpp")settings.confbpp=v;
+                else if(key=="confrate")settings.confrate=v;
+                else if(key=="bench")settings.bench=(v!=0)?1:0;
+                else if(key=="benchmatrix")settings.benchmatrix=(v!=0)?1:0;
+                else handled=PawnSettingsParse(parseLine.c_str());
+            }
+        }
+        if(!handled) g_preservedSettingsLines.push_back(line); // unknown/comment/blank/malformed snapshot preserved verbatim
+    }
+    PawnSettingsLoaded();
+    if(!((settings.resw==0&&settings.resh==0)||ResIsLadderPair(settings.resw,settings.resh))){settings.resw=0;settings.resh=0;}
+    // L10 lone benchmatrix: clear now; next save writes cleared. bench+matrix untouched.
+    if(settings.benchmatrix&&settings.bench!=1){settings.benchmatrix=0;printf("[settings] lone benchmatrix=1 cleared (bench is not 1)\n");fflush(stdout);}
+    // D7 perftiming consume-before-run: persist cleared first; only then runtime stays on.
+    if(settings.perftiming){
+        g_perftimingOverride=true; g_filePerftiming=0;
+        if(SaveSettings()){ /* runtime settings.perftiming remains 1 this launch; serializer writes 0 */ }
+        else { settings.perftiming=0; g_filePerftiming=1; g_persistenceSaveFailed=true; printf("[settings] perftiming request could not be consumed (save failed); profiler not enabled, request left on disk\n"); fflush(stdout); }
+    }
+}
 void LoadSettings() {
-// PHASE 1 of the split loader - parse and validate only, NO GL
-// calls, so InitGraphics can run it before the window exists (the saved
-// windowed size and the bench latch must be known before creation).
-// The GL-dependent completion is CompleteSettingsLoad() below.
-    FILE* f = fopen("settings.txt", "r");
-    if (!f) {
-// first-run detection: a genuinely absent file (ENOENT - any other
-// failure is a permissions/IO problem, NOT a first run) marks a first
-// launch. Phase 1 only RECORDS it here; the application itself needs
-// the GL context and happens in phase 2, still before LoadModels.
-        if (errno == ENOENT) gFirstRunPending = true;
-        return;
+    FILE* f=fopen("settings.txt","r");
+    if(f){fclose(f);LoadSettingsFrom("settings.txt");return;}
+    if(errno==ENOENT){
+        string cand=FindSettingsRecoveryCandidate(); // primary absent: newest complete tmp wins; primary existing always wins above
+        if(!cand.empty()){printf("[settings] settings.txt missing; recovered complete candidate %s\n",cand.c_str());fflush(stdout);LoadSettingsFrom(cand);return;}
+        gFirstRunPending=true;
     }
-    char line[512]; // widened from 256 - the confmon identity is the DisplayConfig monitorDevicePath as UTF-8; compared complete and exact, so the buffer must never truncate it
-    char monbuf[512];
-    while (fgets(line, sizeof(line), f)) {
-        int v;
-        if (sscanf(line, "music=%d", &v) == 1) settings.musicVol = max(0, min(100, v));
-        else if (sscanf(line, "musictrack=%d", &v) == 1) settings.musicTrack = max(0, min(MusicTrackCount() - 1, v)); //absent in older files - the struct default (0) stands
-        else if (sscanf(line, "musicauto=%d", &v) == 1) settings.musicAuto = (v != 0); //absent in older files - the struct default (on) stands
-        else if (sscanf(line, "sfx=%d", &v) == 1) settings.sfxVol = max(0, min(100, v));
-        else if (sscanf(line, "shadows=%d", &v) == 1) settings.shadows = max(0, min(2, v));
-        else if (sscanf(line, "anim=%d", &v) == 1) settings.anim = (v != 0);
-        else if (sscanf(line, "cam=%d", &v) == 1) settings.camSpeed = max(0, min(2, v));
-        else if (sscanf(line, "scene=%d", &v) == 1) settings.scene = max(0, min(3, v));
-        else if (sscanf(line, "quality=%d", &v) == 1) settings.quality = max(0, min(2, v));
-        else if (sscanf(line, "perf=%d", &v) == 1) settings.perf = (v != 0);
-        else if (sscanf(line, "fullscreen=%d", &v) == 1) settings.fullscreen = (v != 0);
-        else if (sscanf(line, "panel=%d", &v) == 1) settings.panel = (v != 0);
-        else if (sscanf(line, "uianim=%d", &v) == 1) settings.uianim = (v != 0); //absent in older files - the struct default (On) stands
-        else if (sscanf(line, "cine=%d", &v) == 1) settings.cine = (v != 0);
-        else if (sscanf(line, "rich=%d", &v) == 1) settings.rich = (v != 0);
-        else if (sscanf(line, "sceneshadow=%d", &v) == 1) settings.sceneshadow = (v != 0) ? 1 : 0;
-        else if (sscanf(line, "mapsize=%d", &v) == 1) settings.mapsize = (v <= 512) ? 512 : (v <= 1024) ? 1024 : (v <= 2048) ? 2048 : 4096; // 4096 is a real Graphics-row value now - a live toggle for comparing shadow-map sizes
-        else if (sscanf(line, "studyshadows=%d", &v) == 1) settings.studymap = (v != 0) ? 1 : 0;
-        else if (sscanf(line, "snapmode=%d", &v) == 1) settings.snapmode = max(-1, min(2, v));
-        else if (sscanf(line, "perftiming=%d", &v) == 1) settings.perftiming = (v != 0) ? 1 : 0;
-        else if (sscanf(line, "culltight=%d", &v) == 1) settings.culltight = (v != 0) ? 1 : 0;
-        else if (sscanf(line, "fpscap=%d", &v) == 1) settings.fpscap = v < 0 ? 0 : v > 2 ? 2 : v; 
-        else if (sscanf(line, "post=%d", &v) == 1) settings.post = v ? 1 : 0; 
-        else if (sscanf(line, "hdrmsaa=%d", &v) == 1) settings.hdrmsaa = v >= 4 ? 4 : v >= 2 ? 2 : 0; //clamped DOWN to the nearest valid count (3 -> 2, 1 -> 0)
-        else if (sscanf(line, "fxaa=%d", &v) == 1) settings.fxaa = v ? 1 : 0; 
-        else if (sscanf(line, "aniso=%d", &v) == 1) settings.aniso = v >= 8 ? 8 : v >= 4 ? 4 : v >= 2 ? 2 : 1; //the REQUESTED value, snapped to a valid level; hardware limits never write back over it
-        else if (sscanf(line, "boarddetail=%d", &v) == 1) settings.boarddetail = v ? 1 : 0; 
-        else if (sscanf(line, "autopreset=%d", &v) == 1) settings.autopreset = v ? 1 : 0; 
-        else if (sscanf(line, "rectier=%d", &v) == 1) settings.rectier = v < 0 ? 0 : v > 3 ? 3 : v; 
-        else if (sscanf(line, "resw=%d", &v) == 1) settings.resw = v; //validated as a pair after the loop
-        else if (sscanf(line, "resh=%d", &v) == 1) settings.resh = v; 
-        else if (sscanf(line, "confw=%d", &v) == 1) settings.confw = v; //the confirmation record
-        else if (sscanf(line, "confh=%d", &v) == 1) settings.confh = v; 
-        else if (sscanf(line, "confbpp=%d", &v) == 1) settings.confbpp = v; 
-        else if (sscanf(line, "confrate=%d", &v) == 1) settings.confrate = v; 
-        else if (sscanf(line, "confmon=%511[^\n\r]", monbuf) == 1) settings.confmon = monbuf; //the complete interface name; a truncated line cannot match the pattern's full field and simply leaves the record empty (confirmation required)
-        else if (sscanf(line, "bench=%d", &v) == 1) settings.bench = (v != 0) ? 1 : 0; //one-shot benchmark request (consumed at startup)
-        else if (sscanf(line, "benchmatrix=%d", &v) == 1) settings.benchmatrix = (v != 0) ? 1 : 0; //one-shot audit-matrix request (consumed with bench)
-        else if (strncmp(line, "benchlabel=", 11) == 0) { strncpy(settings.benchlabel, line + 11, 63); settings.benchlabel[63] = 0; size_t bl = strlen(settings.benchlabel); while (bl && (settings.benchlabel[bl - 1] == '\n' || settings.benchlabel[bl - 1] == '\r')) settings.benchlabel[--bl] = 0; } //the benchmark's build label
-        else if (PawnSettingsParse(line)) {} //the Pawn's keys, through his own narrow interface; absent in older files - his defaults stand (a missing consent key is Unasked, never inferred from the first-run check)
-    }
-    PawnSettingsLoaded(); //the Pawn's post-parse normalization (Phase 3): the legacy tour migration runs only now, with the whole file read - pawnbeat's history bit may sit after pawntour in the file
-// resw/resh are a validated PAIR -
-// (0,0) Native or one exact ladder pair. A missing, mismatched or
-// arbitrary pair resolves to Native for the session rather than
-// producing an invented window size or mode request; the file itself
-// is not rewritten here.
-    if (!((settings.resw == 0 && settings.resh == 0) || ResIsLadderPair(settings.resw, settings.resh))) { settings.resw = 0; settings.resh = 0; }
-    fclose(f);
 }
 
 static void CompleteSettingsLoad() {
@@ -1251,7 +1384,7 @@ void ToggleFullscreen() {
     else LeaveFullscreen();
     if (fullscreenOn != was) {
         settings.fullscreen = fullscreenOn;
-        SaveSettings(); // persists the fullscreen flag - never a pending resolution (a transaction's values live outside settings until they commit)
+        SaveSettingsOrStatus(); // persists the fullscreen flag - never a pending resolution (a transaction's values live outside settings until they commit)
     }
     glutPostRedisplay();
 }
@@ -2350,7 +2483,7 @@ void InitGraphics(int argc, char** argv) {
     settingsReturn = 0;
 #endif
 #ifdef TESTV18
-    settings.scene = TESTV18;
+    DiagnosticSceneRichOverrideBegin(true,false); settings.scene = TESTV18;
     ui = UI_GAME;
 #endif
 #ifdef TESTV19
@@ -2367,7 +2500,7 @@ void InitGraphics(int argc, char** argv) {
     ui = UI_GAME;
 #endif
 #ifdef TESTV117
-    settings.scene = TESTV117;
+    DiagnosticSceneRichOverrideBegin(true,false); settings.scene = TESTV117;
     ui = UI_GAME;
     {
         const char* mv[6] = {"e2e4","e7e5","g1f3","b8c6","f1b5","a7a6"};
@@ -2391,7 +2524,7 @@ void InitGraphics(int argc, char** argv) {
     }
 #endif
 #ifdef TESTV120
-    settings.scene = TESTV120;
+    DiagnosticSceneRichOverrideBegin(true,false); settings.scene = TESTV120;
     ui = UI_GAME;
     {
 // check + selection + capture in one
@@ -2412,7 +2545,7 @@ void InitGraphics(int argc, char** argv) {
     }
 #endif
 #ifdef TESTV121
-    settings.scene = TESTV121;
+    DiagnosticSceneRichOverrideBegin(true,false); settings.scene = TESTV121;
     ui = UI_GAME;
     {
 // check isolated - the scholar's-mate line WITH Bc4, so
@@ -2430,7 +2563,7 @@ void InitGraphics(int argc, char** argv) {
     }
 #endif
 #ifdef TESTV122
-    settings.scene = TESTV122;
+    DiagnosticSceneRichOverrideBegin(true,false); settings.scene = TESTV122;
     ui = UI_GAME;
     {
 // capture isolated - the TESTV117 line with the b5 bishop
@@ -2450,7 +2583,7 @@ void InitGraphics(int argc, char** argv) {
     }
 #endif
 #ifdef TESTV123
-    settings.scene = TESTV123;
+    DiagnosticSceneRichOverrideBegin(true,false); settings.scene = TESTV123;
     ui = UI_GAME;
     {
 // own-piece hover, no selection - the TESTV117 line with
@@ -2470,7 +2603,7 @@ void InitGraphics(int argc, char** argv) {
     }
 #endif
 #ifdef TESTV123B
-    settings.scene = TESTV123B;
+    DiagnosticSceneRichOverrideBegin(true,false); settings.scene = TESTV123B;
     ui = UI_GAME;
     {
 // the composition fixture - the d2 pawn selected (as
@@ -2493,7 +2626,7 @@ void InitGraphics(int argc, char** argv) {
     }
 #endif
 #ifdef TESTV124
-    settings.scene = TESTV124;
+    DiagnosticSceneRichOverrideBegin(true,false); settings.scene = TESTV124;
     ui = UI_GAME;
     {
 // the hint pair - the TESTV117 position with an f3-to-d4
@@ -2512,7 +2645,7 @@ void InitGraphics(int argc, char** argv) {
     }
 #endif
 #ifdef TESTV118
-    settings.scene = TESTV118;
+    DiagnosticSceneRichOverrideBegin(true,false); settings.scene = TESTV118;
     ui = UI_GAME;
     {
         const char* mv[6] = {"e2e4","e7e5","g1f3","b8c6","f1b5","a7a6"};
@@ -2533,7 +2666,7 @@ void InitGraphics(int argc, char** argv) {
         const char* soloEnv = getenv("STAUNTON_SOLO");
         if (soloEnv) {
             soloIdx = atoi(soloEnv);
-            settings.scene = 1; settings.rich = true; ui = UI_GAME;
+            DiagnosticSceneRichOverrideBegin(true,true); settings.scene = 1; settings.rich = true; ui = UI_GAME;
             if (getenv("STAUNTON_CLASSIC")) settings.rich = false;
             camTheta = 38.0f; camPhi = 46.0f; camDist = 11.5f;
             if (soloIdx == 6 || soloIdx == 7 || soloIdx == 10) { camDist = 17.5f; camPhi = 48.0f; }
@@ -2547,18 +2680,18 @@ void InitGraphics(int argc, char** argv) {
         }
     }
 #ifdef TESTRICH
-    settings.scene = 1; // The Study under the Rich renderer
+    DiagnosticSceneRichOverrideBegin(true,true); settings.scene = 1; // The Study under the Rich renderer
     settings.rich = true;
     ui = UI_GAME;
     camTheta = -64.0f; camPhi = 35.0f; camDist = 15.0f; // just past the near armchair, looking in
 #endif
 #ifdef TESTCASES
-    settings.scene = 1; // the bookcase wall, face-on from the board
+    DiagnosticSceneRichOverrideBegin(true,false); settings.scene = 1; // the bookcase wall, face-on from the board
     ui = UI_GAME;
     camTheta = 0.0f; camPhi = 25.0f; camDist = 9.5f;
 #endif
 #ifdef TESTV119
-    settings.scene = 1; // The Study, rebuilt
+    DiagnosticSceneRichOverrideBegin(true,false); settings.scene = 1; // The Study, rebuilt
     ui = UI_GAME;
     {
         const char* mv[6] = {"e2e4","e7e5","g1f3","b8c6","f1b5","a7a6"};

@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <filesystem>
 
+#define STAUNTON_VALIDATE_PHASE4 1
 #include "ui.cpp" // the unit under test (statics included)
 
 static int g_checks = 0, g_failures = 0;
@@ -1033,6 +1034,35 @@ int main(int argc, char** argv) {
         gOnline = OnlineGameState{};
         onlineMode = 0; gameOver = false; paused = false;
         ui = UI_MENU; menuPage = MenuPage::Main;
+    }
+
+    // Batch 2A L6: every adjust family surfaces save failure, value stands.
+    {
+        namespace fs=std::filesystem; std::error_code ec;
+        auto squat=[&](){ fs::create_directory(SettingsTmpPath(),ec); };
+        auto unsquat=[&](){ fs::remove_all(SettingsTmpPath(),ec); };
+        squat(); ui=UI_MENU; menuPage=MenuPage::Main; settings.rich=true; MenuSetLook(false);
+        Check(!settings.rich && PersistenceSaveFailed(), "2A L6 Look family save failure surfaced value stands"); unsquat(); SaveSettingsOrStatus();
+        squat(); menuPage=MenuPage::NewGame; newGameSel=6; int sc=settings.scene; MenuAdjust(1);
+        Check(settings.scene!=sc && PersistenceSaveFailed(), "2A L6 NewGame scene family save failure"); unsquat(); SaveSettingsOrStatus();
+        squat(); ui=UI_SETTINGS; settingsSel=1; settings.sfxVol=50; int sfx=settings.sfxVol; SettingsAdjust(1);
+        Check(settings.sfxVol!=sfx && PersistenceSaveFailed(), "2A L6 Settings family save failure"); unsquat(); SaveSettingsOrStatus();
+        squat(); ui=UI_GRAPHICS; graphicsSel=1; int sh=settings.shadows; GraphicsAdjust(1);
+        Check(settings.shadows!=sh && PersistenceSaveFailed(), "2A L6 Graphics family save failure"); unsquat(); SaveSettingsOrStatus();
+        squat(); ui=UI_GAME; bool panel=settings.panel; OnKeyboard('\t',0,0);
+        Check(settings.panel!=panel && PersistenceSaveFailed(), "2A L6 in-game Tab family save failure"); unsquat(); SaveSettingsOrStatus();
+        Check(!PersistenceSaveFailed(), "2A L6 success clears standing failure");
+        // L11 compile-time gate: this TU defines the macro before
+        // including ui.cpp, so validator body exists HERE; release
+        // ui.cpp compile (no macro, verified separately) has empty
+        // bodies. No env var is involved.
+        auto cwdBefore=fs::current_path();
+#ifdef STAUNTON_VALIDATE_PHASE4
+        ValidatePhase4();
+        Check(fs::current_path()==cwdBefore, "2A-fix L11 macro build validator runs + restores cwd; release body compile-gated");
+#else
+        Check(false, "2A-fix L11 ui_tests must define STAUNTON_VALIDATE_PHASE4");
+#endif
     }
 
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)

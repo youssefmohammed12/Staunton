@@ -69,38 +69,39 @@ static int g_PawnFmtValue = 0;
 static int g_PawnLangStage = -2;
 
 bool PawnSettingsParse(const char* line) {
-    int v;
-    if (sscanf(line, "pawnfmt=%d", &v) == 1) { g_PawnSawFmt = true; g_PawnFmtValue = v; return true; }
-    if (sscanf(line, "pawnconsent=%d", &v) == 1) { g_Pawn.consent = v < 0 ? 0 : v > 2 ? 2 : v; return true; }
-    if (sscanf(line, "pawnenabled=%d", &v) == 1) { g_Pawn.enabled = v ? 1 : 0; return true; }
-    if (sscanf(line, "pawndefer=%d", &v) == 1) { g_Pawn.defer = v ? 1 : 0; return true; }
-    if (sscanf(line, "pawnlang=%d", &v) == 1) { g_Pawn.lang = v < -1 ? -1 : v > 1 ? 1 : v; return true; } // -1 unset, 0 English, 1 Arabic (Arabic chapter, Step 3: the clamp widened when the selector went live)
-    if (sscanf(line, "pawntour=%d", &v) == 1) { g_Pawn.tour = v < 0 ? 0 : v > 3 ? 3 : v; return true; } // four-valued since Phase 3 (3 = Ended)
-    if (sscanf(line, "pawnbeat=%d", &v) == 1) { g_Pawn.beat = v < 0 ? 0 : v; return true; }
-    if (sscanf(line, "pawnreset=%d", &v) == 1) { g_Pawn.resetArmed = v ? 1 : 0; return true; }
-    if (sscanf(line, "pawnguide=%d", &v) == 1) { g_Pawn.guide = v < 0 ? 0 : v; return true; }
-    if (sscanf(line, "pawnstats=%d", &v) == 1) { g_Pawn.stats = v < 0 ? 0 : v; return true; }
-    if (sscanf(line, "pawncovered=%d", &v) == 1) { g_Pawn.covered = v < 0 ? 0 : (v & 0x3FFF); g_PawnSawCovered = true; return true; } // Wave 2 (§7.1) held at FULL UNIFIED WIDTH (0x3FFF) through the load (Separation §6.1/§8.1): the separation migration must read bits 6-10 before any narrowing - the 0x1FF Settings mask applies only after it has consumed the record (PawnSettingsLoaded)
-    if (sscanf(line, "pawnguidegfx=%d", &v) == 1) { g_Pawn.guidegfx = v < 0 ? 0 : v; return true; } // v1.98.4: the Graphics guide's record (Separation §6.1); in a marker-less file this key is a stray and its field is re-defaulted by the legacy path (PawnSettingsLoaded)
-    if (sscanf(line, "pawncoveredgfx=%d", &v) == 1) { g_Pawn.coveredgfx = v < 0 ? 0 : (v & 0x1F); return true; } // v1.98.4: the Graphics guide's covered record, mask 0x1F at parse (§6.1); the same stray-key rule applies without the marker
-    if (sscanf(line, "guideacc=%d", &v) == 1) { g_Pawn.guideacc = v < 0 ? 0 : v; g_PawnSawGuideacc = true; return true; } // Wave 2 (§9.4): negative clamps to 0 at parse; a value above 2 is normalized to 0 in PawnSettingsLoaded, never clamped
+    int v; // Batch 2A L9: shared strtol parser, spacing/BOM tolerant, whole-line
+    if (SettingsParseIntLine(line,"pawnfmt",v)) { g_PawnSawFmt=true; g_PawnFmtValue=v; return true; }
+    if (SettingsParseIntLine(line,"pawnconsent",v)) { g_Pawn.consent=v<0?0:v>2?2:v; return true; }
+    if (SettingsParseIntLine(line,"pawnenabled",v)) { g_Pawn.enabled=v?1:0; return true; }
+    if (SettingsParseIntLine(line,"pawndefer",v)) { g_Pawn.defer=v?1:0; return true; }
+    if (SettingsParseIntLine(line,"pawnlang",v)) { g_Pawn.lang=v<-1?-1:v>1?1:v; return true; }
+    if (SettingsParseIntLine(line,"pawntour",v)) { g_Pawn.tour=v<0?0:v>3?3:v; return true; }
+    if (SettingsParseIntLine(line,"pawnbeat",v)) { g_Pawn.beat=v<0?0:v; return true; }
+    if (SettingsParseIntLine(line,"pawnreset",v)) { g_Pawn.resetArmed=v?1:0; return true; }
+    if (SettingsParseIntLine(line,"pawnguide",v)) { g_Pawn.guide=v<0?0:v; return true; }
+    if (SettingsParseIntLine(line,"pawnstats",v)) { g_Pawn.stats=v<0?0:v; return true; }
+    if (SettingsParseIntLine(line,"pawncovered",v)) { g_Pawn.covered=v<0?0:(v&0x3FFF); g_PawnSawCovered=true; return true; }
+    if (SettingsParseIntLine(line,"pawnguidegfx",v)) { g_Pawn.guidegfx=v<0?0:v; return true; }
+    if (SettingsParseIntLine(line,"pawncoveredgfx",v)) { g_Pawn.coveredgfx=v<0?0:(v&0x1F); return true; }
+    if (SettingsParseIntLine(line,"pawnlanghome",v)) { g_Pawn.langHome=v<-1?-1:v>1?1:v; return true; } // Batch 2A additive
+    if (SettingsParseIntLine(line,"pawnqualityowed",v)) { g_Pawn.qualityOwed=v<-1?-1:v>2?2:v; return true; }
+    if (SettingsParseIntLine(line,"guideacc",v)) { g_Pawn.guideacc=v<0?0:v; g_PawnSawGuideacc=true; return true; }
     return false;
 }
-
 int PawnSettingsWrite(FILE* f) {
-    // v1.98.4 (Separation §8.2): FOURTEEN pawn keys in fixed order.
-    // pawnfmt FIRST - the schema marker (§8.1): a tail truncation
-    // can never remove a key written first, so a marker-less file's
-    // pawnguide is unified-or-older by construction. guideacc stays
-    // LAST - Wave 2 §9.5's truncation argument (a truncated
-    // new-build file lacks guideacc, so the migration runs and the
-    // walk restarts rather than trusting a half-written
-    // disposition) depends on that order. The two new guide keys
-    // sit between pawncovered and guideacc.
-    return fprintf(f, "pawnfmt=%d\npawnconsent=%d\npawnenabled=%d\npawndefer=%d\npawnlang=%d\npawntour=%d\npawnbeat=%d\npawnreset=%d\npawnguide=%d\npawnstats=%d\npawncovered=%d\npawnguidegfx=%d\npawncoveredgfx=%d\nguideacc=%d\n",
-                   3, g_Pawn.consent, g_Pawn.enabled, g_Pawn.defer, (g_PawnLangStage >= 0 ? g_PawnLangStage : g_Pawn.lang), g_Pawn.tour, g_Pawn.beat, g_Pawn.resetArmed, g_Pawn.guide, g_Pawn.stats, g_Pawn.covered, g_Pawn.guidegfx, g_Pawn.coveredgfx, g_Pawn.guideacc);
+    // Batch 2A D2: SIXTEEN keys, pawnfmt first, guideacc LAST.
+    // Additive pawnlanghome/pawnqualityowed before guideacc; pawnfmt stays 3.
+    // Loading compat only: an older build may load/ignore them, but its save
+    // is NOT guaranteed to preserve transaction state. Worst-case serialized
+    // pawn block (max legal values incl. stats/beat/guide records) is <512
+    // bytes; 1024 buffer re-derived with both transaction records populated,
+    // so no partial transaction field can be produced by truncation.
+    char buf[1024];
+    int n=snprintf(buf,sizeof(buf),"pawnfmt=%d\npawnconsent=%d\npawnenabled=%d\npawndefer=%d\npawnlang=%d\npawntour=%d\npawnbeat=%d\npawnreset=%d\npawnguide=%d\npawnstats=%d\npawncovered=%d\npawnguidegfx=%d\npawncoveredgfx=%d\npawnlanghome=%d\npawnqualityowed=%d\nguideacc=%d\n",
+      3,g_Pawn.consent,g_Pawn.enabled,g_Pawn.defer,(g_PawnLangStage>=0?g_PawnLangStage:g_Pawn.lang),g_Pawn.tour,g_Pawn.beat,g_Pawn.resetArmed,g_Pawn.guide,g_Pawn.stats,g_Pawn.covered,g_Pawn.guidegfx,g_Pawn.coveredgfx,g_Pawn.langHome,g_Pawn.qualityOwed,g_Pawn.guideacc);
+    if(n<0||n>=(int)sizeof(buf)) return -1;
+    return fwrite(buf,1,(size_t)n,f)==(size_t)n?n:-1;
 }
-
 // Post-parse normalization (ChatGPT's Phase 3 implementation
 // caution): the serializer writes pawntour BEFORE pawnbeat, and
 // the loader reads the file sequentially, so the legacy
@@ -114,12 +115,27 @@ static void PawnGuideMigrateLoaded(); // Wave 2 (§9.5): defined with the guide 
 static void PawnGuideSeparateLoaded(); // v1.98.4 (Separation §8.3): the separation migration, defined with the guide record's helpers below; runs on the legacy path only, after the Wave-2 migration has normalized the record to the unified format
 static void PawnGuidePermuteLoaded(); // Full-game Arabic expansion, Step 3 (brief D8): the stop-order permutation - defined with the guide record's helpers below; PawnSettingsLoaded calls it on the pawnfmt=2 path and at the end of the legacy path, always before the new stop order is interpreted
 
+static void PawnGuideCursorRepairLoaded() {
+    // Batch 2A L14/D8, AFTER migrations/permutation: bounded canonical repair.
+    // Valid pastEnds fixed 10/5. cursor>pastEnd clamps to pastEnd; cursor>=pastEnd
+    // without DONE gains DONE (closing/completed canonical record), state preserved
+    // so closing sequence/exit remains reachable. Exact pastEnd+DONE unchanged.
+    int curS=(g_Pawn.guide>>2)&0xF, curG=(g_Pawn.guidegfx>>2)&0xF;
+    if ((g_Pawn.guide&3)==1 && curS>=10) { g_Pawn.guide=(g_Pawn.guide&~(0xF<<2))|(10<<2); g_Pawn.guide|=(1<<10); }
+    if ((g_Pawn.guidegfx&3)==1 && curG>=5) { g_Pawn.guidegfx=(g_Pawn.guidegfx&~(0xF<<2))|(5<<2); g_Pawn.guidegfx|=(1<<10); }
+    // Stale transaction records cannot fire later: langHome only at
+    // Settings S6 in progress; qualityOwed only at Graphics G1 with OWED.
+    if (!((g_Pawn.guide&3)==1 && ((g_Pawn.guide>>2)&0xF)==6)) g_Pawn.langHome=-1;
+    if (!((g_Pawn.guidegfx&3)==1 && ((g_Pawn.guidegfx>>2)&0xF)==1 && (g_Pawn.guidegfx&(1<<9)))) g_Pawn.qualityOwed=-1;
+}
 void PawnSettingsLoaded() {
     if (g_Pawn.tour == 2 && !(g_Pawn.beat & (1 << 15))) g_Pawn.tour = 3;
     // Wave 2 (§9.4): a guideacc value above 2 is not a
     // disposition - it normalizes to 0 (never clamped to 2, which
     // would invent an Already-Low reading the file never earned).
     if (g_Pawn.guideacc > 2) g_Pawn.guideacc = 0;
+    if (g_Pawn.langHome < -1) g_Pawn.langHome = -1; if (g_Pawn.langHome > 1) g_Pawn.langHome = 1;
+    if (g_Pawn.qualityOwed < -1) g_Pawn.qualityOwed = -1; if (g_Pawn.qualityOwed > 2) g_Pawn.qualityOwed = 2;
     // v1.98.4 (Separation §8.1): schema detection, in precedence
     // order. (1) The marker stands at >= 2: the file IS the
     // separated schema - NEITHER separation-era migration runs,
@@ -151,7 +167,8 @@ void PawnSettingsLoaded() {
         g_Pawn.covered &= 0x3FF; // ten stops (bits 0-9)
         g_Pawn.coveredgfx &= 0x1F;
         if (!(g_Pawn.beat & (1 << 3)) && ((g_Pawn.beat >> 4) & 0x3) != 0) g_Pawn.beat &= ~(0x3 << 4); // SUSPENDED is bit 3 (PAWN_BEAT_FLAG_SUSPENDED, defined below); the owner bits are 4-5 (§7.1)
-        g_PawnSawCovered = false; g_PawnSawGuideacc = false; g_PawnSawFmt = false; g_PawnFmtValue = 0; // consumed either way - the next load's parse starts clean
+        g_PawnSawCovered = false; g_PawnSawGuideacc = false; g_PawnSawFmt = false; g_PawnFmtValue = 0;
+        PawnGuideCursorRepairLoaded();
         return;
     }
     // (2) No marker: the file is legacy. Stray new keys in a
@@ -163,7 +180,8 @@ void PawnSettingsLoaded() {
     g_PawnSawFmt = false; g_PawnFmtValue = 0;
     PawnGuideMigrateLoaded(); // §9.5: runs when the loaded file lacked either new key; consumes the parse's seen-flags either way
     PawnGuideSeparateLoaded(); // §8.3: consumes the resulting UNIFIED record (the composition of §8.1 case (e) - idempotent, and neither migration writes anything itself)
-    PawnGuidePermuteLoaded(); // Step 3 (D8): the record the two migrations just reconstructed speaks the OLD stop order like every pre-Step-3 record - the permutation closes the legacy path too, so no route into the new build leaves a stop index un-translated
+    PawnGuidePermuteLoaded();
+    PawnGuideCursorRepairLoaded();
 }
 
 // ----------------------------- the line table -----------------------------
@@ -1489,9 +1507,16 @@ static void PawnLangFlip(int target, int nowMs) {
     target = target == 1 ? 1 : 0;
     if (target == g_Pawn.lang) return; // no work: the binary row cannot ask for this, and nothing is owed for it
     int prev = g_Pawn.lang;
+    int prevHome = g_Pawn.langHome;
+    // Batch 2A M9: sample flip records home in SAME checked save; flip home
+    // or any explicit flip outside the language stop clears/supersedes it.
+    bool atLangStop = (g_Pawn.consent==1 && g_Pawn.enabled && PawnGuideState()==1 && PawnGuideCursor()==6);
+    int home = prevHome>=0 ? prevHome : (prev<0?0:prev);
+    g_Pawn.langHome = (atLangStop && target!=home) ? home : -1;
     g_PawnLangStage = target;
     bool ok = SaveSettings();
     g_PawnLangStage = -2;
+    if (!ok) g_Pawn.langHome = prevHome;
     if (!ok) {
         PawnStatusPost(POST_CHOICE_SAVE_FAILED, ChoiceSaveFailedPayload(PCHOICE_LANGUAGE));
         if (PawnPresent()) g_LangNote.failOwed = true; // set at the failure, never displaced by an announcement - and only when he was there for it: a failure he could not speak of earns no explanation later (D4)
@@ -2363,7 +2388,7 @@ static int PawnGuideDefCursor(const PawnGuideDef& G) { return PawnGuideRecCursor
 
 static const char* PawnGuideStopLineId(const PawnGuideDef& G, int stop) {
     if (G.isSettings && stop == 3 && (g_Pawn.covered & (1 << 3))) return "walk_scene_again"; // the covered record chooses the scene stop's variant; the bit is stable while S3 pends (tour and guide never run at once)
-    if (G.isSettings && stop == 6) { int home = g_GuideRtS.langOrigSet ? g_GuideRtS.langOrig : (g_Pawn.lang < 0 ? 0 : g_Pawn.lang); return home == 1 ? "walk_language_ask_en" : "walk_language_ask_ar"; } // Step 3B: the language stop's ask names the language OTHER than the one the beat started under (its home) - keyed on the captured original, not the live value, so a flip that landed before the ask presented (or a reshow after one) cannot flip the variant mid-stop
+    if (G.isSettings && stop == 6) { int home = g_GuideRtS.langOrigSet ? g_GuideRtS.langOrig : (g_Pawn.langHome>=0 ? g_Pawn.langHome : (g_Pawn.lang < 0 ? 0 : g_Pawn.lang)); return home == 1 ? "walk_language_ask_en" : "walk_language_ask_ar"; } // Step 3B: the language stop's ask names the language OTHER than the one the beat started under (its home) - keyed on the captured original, not the live value, so a flip that landed before the ask presented (or a reshow after one) cannot flip the variant mid-stop
     return G.stops[stop].lineId;
 }
 
@@ -2430,7 +2455,7 @@ static bool PawnGuideReshowAs(PawnGuideRt& R, int kind, const char* id, int nowM
     return true;
 }
 static bool PawnGuideSpeakStop(const PawnGuideDef& G, PawnGuideRt& R, int stop, int nowMs) {
-    if (G.isSettings && stop == 6 && !R.langOrigSet) { R.langOrig = g_Pawn.lang < 0 ? 0 : g_Pawn.lang; R.langOrigSet = true; } // Step 3B: the language the beat must return to, captured BEFORE its ask resolves (the variant reads it); a flip that landed earlier captured it in the hook instead
+    if (G.isSettings && stop == 6 && !R.langOrigSet) { R.langOrig = g_Pawn.langHome>=0 ? g_Pawn.langHome : (g_Pawn.lang < 0 ? 0 : g_Pawn.lang); R.langOrigSet = true; if (g_Pawn.langHome>=0 && g_Pawn.lang!=R.langOrig) R.langFlipBanked=true; } // Step 3B: the language the beat must return to, captured BEFORE its ask resolves (the variant reads it); a flip that landed earlier captured it in the hook instead
     if (!PawnGuideSpeakAs(R, GSHOW_CHAPTER, PawnGuideStopLineId(G, stop), nowMs)) return false;
     R.showStop = stop;
     return true;
@@ -2656,15 +2681,18 @@ static bool PawnGuideAdvanceStop(const PawnGuideDef& G, PawnGuideRt& R) {
     int prevRec = *G.rec;
     int prevCovered = *G.covered;
     int prevAcc = g_Pawn.guideacc;
+    int prevQualityOwed = g_Pawn.qualityOwed; int prevQuality = settings.quality;
+    int prevLangHome = g_Pawn.langHome;
     int stop = PawnGuideDefCursor(G);
     PawnGuideRecWrite(*G.rec, 1, stop + 1, false);
     *G.covered |= (1 << stop);
     if (!G.isSettings) {
-        if (stop == 1) { g_Pawn.guideacc = 0; *G.rec &= ~PAWN_GUIDE_FLAG_OWED; } // G1 completes: its disposition clears inside its completion transactions - and OWED clears with it (the potato has been delivered and dismissed; nothing is owed any more). ACCIDENT itself stands: it is the history the closing lines read
+        if (stop == 1) { g_Pawn.guideacc = 0; *G.rec &= ~PAWN_GUIDE_FLAG_OWED; if (g_Pawn.qualityOwed>=0) { settings.quality=g_Pawn.qualityOwed; g_Pawn.qualityOwed=-1; } } // Batch 2A D3: restore owed quality + clear record in same checked save; failure below rolls both back for retry
         else if (stop + 1 == 1) g_Pawn.guideacc = PawnGuideStop7DispositionFor(settings.quality); // G1 becomes pending: its disposition is written in this same transaction, from the quality at this moment
     }
-    if (stop + 1 == G.pastEnd) *G.rec |= PAWN_GUIDE_FLAG_DONE; // the closing mark, folded into the last stop's advance (see the header comment)
-    if (!SaveSettings()) { *G.rec = prevRec; *G.covered = prevCovered; g_Pawn.guideacc = prevAcc; return false; }
+    if (G.isSettings && stop == 6) g_Pawn.langHome = -1; // language stop complete: sample transaction closed in same save
+    if (stop + 1 == G.pastEnd) *G.rec |= PAWN_GUIDE_FLAG_DONE;
+    if (!SaveSettings()) { *G.rec = prevRec; *G.covered = prevCovered; g_Pawn.guideacc = prevAcc; g_Pawn.qualityOwed=prevQualityOwed; settings.quality=prevQuality; g_Pawn.langHome=prevLangHome; return false; }
     if (!G.isSettings && stop == 0 && !(*G.rec & PAWN_GUIDE_FLAG_JOKE_BUDGET)) R.budgetJokeOwed = true; // the budget joke rides G0's completion (its flag unset) - the presentations serve it ahead of G1. Set only on the committed advance: a failed save completes nothing and owes nothing
     return true;
 }
@@ -2898,7 +2926,7 @@ static void PawnGuideFreshStartRuntime(const PawnGuideDef& G, PawnGuideRt& R) {
 static void PawnGuideLanguageFlipped(int prevLang, int newLang) {
     PawnGuideRt& R = g_GuideRtS;
     if (PawnGuideState() != 1 || g_Pawn.consent != 1 || !g_Pawn.enabled || PawnGuideCursor() != 6) return;
-    if (!R.langOrigSet) { R.langOrig = prevLang < 0 ? 0 : prevLang; R.langOrigSet = true; }
+    if (!R.langOrigSet) { R.langOrig = g_Pawn.langHome>=0 ? g_Pawn.langHome : (prevLang < 0 ? 0 : prevLang); R.langOrigSet = true; }
     if (R.langStage == 0) {
         R.langFlipBanked = (newLang != R.langOrig); // a flip back home before the sample un-asks the beat: the player stands where they started, and the ask means nothing until they leave it again
         R.langHome = !R.langFlipBanked;
@@ -3004,9 +3032,11 @@ static void PawnGuidePerformAccident() {
     if (settings.quality <= 0) return; // the snapshot said Eligible but the setting already sits at the bottom (a change since would have forestalled, so honest play cannot reach this): nothing to perform, nothing owed - the stop proceeds plain
     int prevGuide = g_Pawn.guidegfx;
     int prevQuality = settings.quality;
+    int prevOwed = g_Pawn.qualityOwed;
     g_Pawn.guidegfx |= PAWN_GUIDE_FLAG_ACCIDENT | PAWN_GUIDE_FLAG_OWED;
+    g_Pawn.qualityOwed = prevQuality; // Batch 2A M10: owed value persisted with accident; prior Low never reaches here (no-op)
     settings.quality = 0;
-    if (!SaveSettings()) { g_Pawn.guidegfx = prevGuide; settings.quality = prevQuality; return; }
+    if (!SaveSettings()) { g_Pawn.guidegfx = prevGuide; settings.quality = prevQuality; g_Pawn.qualityOwed=prevOwed; return; }
     g_LastEventSource = PAWN_SRC_TUTORIAL; // provenance: this change is his, not the player's - the notes below key off exactly that distinction
 }
 
@@ -3042,12 +3072,14 @@ bool PawnGuideForestallCommit() {
     PawnGuideGfxWrite(1, 2, false);
     g_Pawn.guidegfx |= PAWN_GUIDE_FLAG_ACCIDENT; // OWED stays clear - the distinguisher: the accident was handled without performing
     g_Pawn.coveredgfx |= (1 << 1);
-    g_Pawn.guideacc = 0; // the disposition clears inside G1's completion transactions - this is one
-    if (!SaveSettings()) { g_Pawn.guidegfx = prevGuide; g_Pawn.coveredgfx = prevCovered; g_Pawn.guideacc = prevAcc; return false; }
+    g_Pawn.guideacc = 0; int prevOwedF=g_Pawn.qualityOwed; g_Pawn.qualityOwed=-1; // explicit choice supersedes
+    if (!SaveSettings()) { g_Pawn.guidegfx = prevGuide; g_Pawn.coveredgfx = prevCovered; g_Pawn.guideacc = prevAcc; g_Pawn.qualityOwed=prevOwedF; return false; }
     g_GuideRtG.accidentTried = true; // the latch is set only once the transaction has COMMITTED (fix round, HOLD P1): set before the save, it survived a failed save as an uncommitted runtime outcome - the record rolled back but the latch did not, and the Eligible accident stayed suppressed for the rest of the process
     return true;
 }
 
+int PawnQualityOwedClearForExplicitChoice() { int prev=g_Pawn.qualityOwed; g_Pawn.qualityOwed=-1; return prev; } // Batch 2A D3
+void PawnQualityOwedRestore(int v) { g_Pawn.qualityOwed=v; }
 void PawnNoteSettingsFocus(int page, int row) {
     int prevPage = g_GuideFocusPage, prevRow = g_GuideFocusRow;
     g_GuideFocusPage = page;
@@ -3732,9 +3764,9 @@ static void PawnGuideServiceFor(const PawnGuideDef& G, PawnGuideRt& R, int nowMs
                     // advances on an unsaved language.
                     if (nowMs < R.langDwellUntilMs) { if (!PawnGuideReshowAsGated(G, R, GSHOW_LANG_SAMPLE, "walk_language_sample", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_LANG_SAMPLE, "walk_language_sample", 6); return; }
                     if (!R.langHome && g_Pawn.lang != R.langOrig) {
-                        int prevLang = g_Pawn.lang;
-                        g_Pawn.lang = R.langOrig;
-                        if (!SaveSettings()) { g_Pawn.lang = prevLang; if (!PawnGuideReshowAsGated(G, R, GSHOW_LANG_SAMPLE, "walk_language_sample", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_LANG_SAMPLE, "walk_language_sample", 6); return; }
+                        int prevLang = g_Pawn.lang; int prevHome2=g_Pawn.langHome;
+                        g_Pawn.lang = R.langOrig; g_Pawn.langHome=-1;
+                        if (!SaveSettings()) { g_Pawn.lang = prevLang; g_Pawn.langHome=prevHome2; if (!PawnGuideReshowAsGated(G, R, GSHOW_LANG_SAMPLE, "walk_language_sample", nowMs)) PawnGuideArmPendingRestore(R, GSHOW_LANG_SAMPLE, "walk_language_sample", 6); return; }
                     }
                     R.langStage = 2;
                     if (PawnFamilyPresentationFits(UI_SETTINGS, "walk_language_return", PCHIPS_NONE)
@@ -4911,20 +4943,20 @@ static void PawnRuntimeClear() {
 // pawn key present, at its initial value. A key that is missing
 // is a failed verification, never a pass.
 static bool PawnResetVerifySaved() {
-    static const struct { const char* key; int want; } kWant[14] = {
+    static const struct { const char* key; int want; } kWant[16] = {
         { "pawnconsent", 0 }, { "pawnenabled", 1 }, { "pawndefer", 0 }, { "pawnlang", -1 },
         { "pawntour", 0 }, { "pawnbeat", 0 }, { "pawnreset", 0 },
         { "pawnguide", 0 }, { "pawnstats", 0 }, // Phase 3: Reset covers the new records too - it cannot report success while guide or stats state survives
         { "pawncovered", 0 }, { "guideacc", 0 }, // Wave 2 (§7.1): the covered record and the disposition are Reset-covered too - a missing or nonzero value for either fails verification like any other key
         { "pawnguidegfx", 0 }, { "pawncoveredgfx", 0 }, // Separation (§8.2): the Graphics guide's two records are Reset-covered the same way
-        { "pawnfmt", 3 }, // ... and the schema marker must stand at the CURRENT version: a reset file is a current-schema file
+        { "pawnfmt", 3 }, { "pawnlanghome", -1 }, { "pawnqualityowed", -1 }, // Batch 2A transaction records reset too
     };
     FILE* f = fopen("settings.txt", "r");
     if (!f) return false;
-    bool found[14] = { false, false, false, false, false, false, false, false, false, false, false, false, false, false };
+    bool found[16] = {};
     char line[64];
     while (fgets(line, sizeof(line), f)) {
-        for (int i = 0; i < 14; i++) {
+        for (int i = 0; i < 16; i++) {
             char pat[24];
             snprintf(pat, sizeof(pat), "%s=%%d", kWant[i].key);
             int v;
@@ -4937,7 +4969,7 @@ static bool PawnResetVerifySaved() {
     bool readErr = ferror(f) != 0;
     bool closeErr = fclose(f) != 0;
     if (readErr || closeErr) return false;
-    for (int i = 0; i < 14; i++) if (!found[i]) return false;
+    for (int i = 0; i < 16; i++) if (!found[i]) return false;
     return true;
 }
 

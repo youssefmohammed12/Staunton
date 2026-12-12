@@ -476,11 +476,11 @@ int main(int argc, char** argv) {
         fs::remove("settings.txt", ec);
         Tick(1000);
         DismissAndAdvance(1100);
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         Check(ClickChip(1), "step3: the Arabic chip takes its click even when the save will fail");
         Check(g_Pawn.lang == -1 && PawnFlowStep() == FLOW_LANGUAGE && PawnChipsVisible(),
               "step3: a failed Arabic save records nothing and does not advance");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         Check(ClickChip(1) && g_Pawn.lang == 1 && PawnFlowStep() == FLOW_AFTER_PICK,
               "step3: once saves work again, the Arabic chip answers normally");
         ResetPawnWorld();
@@ -797,11 +797,11 @@ int main(int argc, char** argv) {
         Tick(1600); // the sample presents behind the banked flip
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_sample") == 0, "step3B return savefail: setup - the sample stands");
         PawnCompleteLine(1600); Tick(1800);
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         Tick(1800 + PAWN_LANG_DWELL_MS + 100);
         DismissAndAdvance(1800 + PAWN_LANG_DWELL_MS + 300);
         Check(g_Dlg.active && g_Dlg.complete && strcmp(DlgId(), "walk_language_sample") == 0 && g_Pawn.lang == 1, "step3B return savefail: a failed flip-back restores the sample finished - nothing advances on an unsaved language");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         DismissAndAdvance(1800 + PAWN_LANG_DWELL_MS + 500);
         Check(g_Dlg.active && strcmp(DlgId(), "walk_language_return") == 0 && g_Pawn.lang == 0, "step3B return savefail: the retry flips back and the return speaks");
         PawnDialogueStop();
@@ -884,12 +884,12 @@ int main(int argc, char** argv) {
         // once, and the spoken explanation waits for the exit
         Step4Fixture(0);
         ui = UI_SETTINGS; Tick(1000);
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         PawnSettingsRowAdjust(6, 1);
         Check(g_Pawn.lang == 0 && !FileContains("pawnlang=1"), "redesign savefail: the failed flip moves nothing - the old language stands in the value and in the file");
         Check(g_StatusPostId == POST_CHOICE_SAVE_FAILED, "redesign savefail: the section-10 status note posts at once - the failure is visible on the page immediately");
         Check(g_LangNote.failOwed && !g_Dlg.active, "redesign savefail: the spoken explanation is owed to the exit slot - nothing speaks on the page");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         ui = UI_MENU; Tick(1400);
         Check(g_Dlg.active && strcmp(DlgId(), "lang_savefail") == 0 && g_Dlg.lang == 0, "redesign savefail: after the exit he explains the failure, in the language that stands");
         DismissViaClicks(); Tick(1800);
@@ -898,9 +898,9 @@ int main(int argc, char** argv) {
         // a failure outranks a later success's announcement
         Step4Fixture(0);
         ui = UI_SETTINGS; Tick(1000);
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         PawnSettingsRowAdjust(6, 1); // fails
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         PawnSettingsRowAdjust(6, 1); // lands: Arabic
         Check(g_Pawn.lang == 1 && g_LangNote.failOwed, "redesign savefail: the success lands, and the failure is still owed its explanation");
         ui = UI_MENU; Tick(1400);
@@ -937,10 +937,10 @@ int main(int argc, char** argv) {
         Step4Fixture(0);
         g_Pawn.enabled = 0; SaveSettings();
         ui = UI_SETTINGS; Tick(1000);
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         PawnSettingsRowAdjust(6, 1);
         Check(g_Pawn.lang == 0 && !g_LangNote.failOwed, "redesign D4: a save failure while he is off owes no explanation - the debt is never booked");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         g_Pawn.enabled = 1; SaveSettings();
         ui = UI_MENU; Tick(1400);
         Check(!g_Dlg.active && !g_LangNote.failOwed && !g_LangNote.noteOwed, "redesign D4: his return before the exit does not revive the silent failure - no note speaks");
@@ -1219,18 +1219,18 @@ int main(int argc, char** argv) {
         settings.musicVol = 37; settings.sfxVol = 41; settings.musicTrack = 2;
         // (a) the arm save fails: a directory squats on the temp name
         std::error_code ec;
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         Check(PawnRequestReset() == PAWN_RESET_ARM_FAILED, "reset fail: a failed arm save reports the ARM outcome");
         Check(g_Pawn.consent == 1 && g_Pawn.resetArmed == 0, "reset fail: a failed arm begins no reset (state intact, flag disarmed)");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         // (b) armed and persisted, then the clear save fails: the flag stays recoverable
         g_Pawn.resetArmed = 1;
         Check(SaveSettings() && FileContains("pawnreset=1"), "reset fail: the armed flag persists");
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         Check(!PawnResetConsume(), "reset fail: a failed clear save reports failure");
         Check(g_Pawn.consent == 0 && g_Pawn.lang == -1, "reset fail: the in-memory reset still ran (idempotent)");
         Check(FileContains("pawnreset=1"), "reset fail: the file still holds the armed flag - startup can recover it");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         // the startup retry: a fresh load re-reads the file's
         // pre-reset state (the failed save never replaced it),
         // flag still armed - the startup consumer then lands it
@@ -1249,10 +1249,10 @@ int main(int argc, char** argv) {
         ResetPawnWorld();
         g_Pawn.consent = 1; g_Pawn.lang = 0; g_Pawn.resetArmed = 1;
         Check(SaveSettings() && FileContains("pawnreset=1"), "reset fail: (c) the armed fixture persists");
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         Check(!PawnResetConsume(), "reset fail: (c) the clear save fails under obstruction");
         Check(g_Pawn.resetArmed == 1, "reset fail: (c) the request stays armed in memory after the failed clear");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         Check(SaveSettings() && FileContains("pawnreset=1"), "reset fail: (c) a later ordinary save does not erase the pending reset");
         Check(PawnResetConsume() && FileContains("pawnreset=0"), "reset fail: (c) the pending reset still lands once saves work again");
         // (d) an arm save that fails while a request is already armed
@@ -1260,10 +1260,10 @@ int main(int argc, char** argv) {
         ResetPawnWorld();
         g_Pawn.consent = 1; g_Pawn.resetArmed = 1;
         Check(SaveSettings() && FileContains("pawnreset=1"), "reset fail: (d) the pre-armed fixture persists");
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         Check(PawnRequestReset() == PAWN_RESET_ARM_FAILED, "reset fail: (d) the failed arm reports the ARM outcome");
         Check(g_Pawn.resetArmed == 1 && g_Pawn.consent == 1, "reset fail: (d) the already-armed request survives the failed arm");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
     }
 
     // ---------- blips: synthesis + the submission contract ----------
@@ -1352,35 +1352,35 @@ int main(int argc, char** argv) {
         Tick(1000);
         DismissAndAdvance(1100);
         Check(PawnFlowStep() == FLOW_LANGUAGE && PawnChipsVisible(), "savefail: at the language step, chips up");
-        fs::create_directory("settings.txt.tmp", ec); // the suite's save-failure seam: the temp name is squatted
+        fs::create_directory(SettingsTmpPath(), ec); // the suite's save-failure seam: the temp name is squatted
         Check(ClickChip(0), "savefail: the English chip still takes its click");
         Check(g_Pawn.lang == -1 && PawnFlowStep() == FLOW_LANGUAGE && PawnChipsVisible(),
               "savefail: a failed language save records nothing and does not advance");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         Check(ClickChip(0) && g_Pawn.lang == 0 && PawnFlowStep() == FLOW_AFTER_PICK,
               "savefail: once saves work again, the same chip answers normally");
         Tick(1200); // greet_after_pick speaks
         DismissAndAdvance(1300);
         DismissAndAdvance(1400);
         Check(PawnFlowStep() == FLOW_OPTIN, "savefail: the flow reaches the opt-in");
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         Check(ClickChip(3), "savefail: the No chip still takes its click");
         Check(g_Pawn.consent == 0 && PawnFlowStep() == FLOW_OPTIN && PawnChipsVisible(),
               "savefail: a failed decline save records neither decline nor acceptance");
         Check(ClickChip(2), "savefail: the Yes chip still takes its click");
         Check(g_Pawn.consent == 0 && PawnFlowStep() == FLOW_OPTIN,
               "savefail: a failed accept save records nothing either");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         Check(ClickChip(3) && g_Pawn.consent == 2 && PawnFlowStep() == FLOW_NO,
               "savefail: with saves restored, No declines for real");
         // the toggle: a failed save reverts the value and says so
         ResetPawnWorld();
         g_Pawn.consent = 1; g_Pawn.enabled = 1;
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         PawnSettingsRowAdjust(7, 1);
         Check(g_Pawn.enabled == 1 && StatusIs("the Guider choice could not be saved"),
               "savefail: a failed toggle save reverts the value and reports it on the status line");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         PawnSettingsRowAdjust(7, 1);
         Check(g_Pawn.enabled == 0 && !StatusIs("the Guider choice could not be saved"),
               "savefail: the next good toggle lands and clears the row's own note");
@@ -1502,7 +1502,7 @@ int main(int argc, char** argv) {
         fclose(f);
         Check(!PawnResetVerifySaved(), "reset verify: a file MISSING pawnreset does not verify");
         f = fopen("settings.txt", "w");
-        fputs("pawnfmt=3\npawnconsent=0\npawnenabled=1\npawndefer=0\npawnlang=-1\npawntour=0\npawnbeat=0\npawnreset=0\npawnguide=0\npawnstats=0\npawncovered=0\npawnguidegfx=0\npawncoveredgfx=0\nguideacc=0\n", f);
+        fputs("pawnfmt=3\npawnconsent=0\npawnenabled=1\npawndefer=0\npawnlang=-1\npawntour=0\npawnbeat=0\npawnreset=0\npawnguide=0\npawnstats=0\npawncovered=0\npawnguidegfx=0\npawncoveredgfx=0\npawnlanghome=-1\npawnqualityowed=-1\nguideacc=0\n", f);
         fclose(f);
         Check(PawnResetVerifySaved(), "reset verify: the complete reset state verifies (all fourteen keys - separation section 8.2: pawnfmt first, the two Graphics keys, guideacc last; the marker stands at 3 since the expansion's Step 3)");
         f = fopen("settings.txt", "w");
@@ -1540,17 +1540,17 @@ int main(int argc, char** argv) {
         fs::remove("settings.txt", ec);
         // the distinct outcomes: arm failure vs clear-save failure
         g_Pawn.consent = 1; g_Pawn.lang = 0;
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         Check(PawnRequestReset() == PAWN_RESET_ARM_FAILED, "reset outcome: a failed arm reports the ARM outcome");
         Check(g_Pawn.consent == 1 && g_Pawn.resetArmed == 0, "reset outcome: after an arm failure, nothing changed");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         g_Pawn.resetArmed = 1;
         Check(SaveSettings(), "reset outcome: the armed flag saves");
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         Check(PawnResetConsumeRun() == 1, "reset outcome: a failed clear save is its own outcome (save failure)");
         Check(g_Pawn.consent == 0 && g_Pawn.lang == -1, "reset outcome: the in-memory reset still ran");
         Check(FileContains("pawnreset=1"), "reset outcome: the armed flag remains in the file for startup recovery");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         // follow-through (round-3 semantics): a later ordinary save
         // retains the still-armed request - it neither completes the
         // reset nor erases it; the reset lands through the consume
@@ -1579,10 +1579,10 @@ int main(int argc, char** argv) {
               "reset recovery: a verification failure re-arms the request and persists it");
         Check(FileContains("pawnreset=1"), "reset recovery: the re-armed flag is in the file - startup will retry");
         g_Pawn.resetArmed = 0;
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         Check(PawnResetVerifyFailureRecovery() == 4 && g_Pawn.resetArmed == 1,
               "reset recovery: a failed re-arm save reports the uncertain outcome (the flag stays armed in memory)");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
     }
 
     // ---------- GL state: selected invariants survive the pass ----------
@@ -1931,11 +1931,11 @@ int main(int argc, char** argv) {
         PawnFlowSetStep(FLOW_DEFER);
         Tick(1000);
         Check(strcmp(DlgId(), "defer_ask") == 0 && PawnChipsVisible(), "defer fail: the question is up");
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         Check(ClickChip(4), "defer fail: the Now chip still takes its click");
         Check(g_Pawn.defer == 0 && g_Pawn.tour == 0 && PawnBeatCursor() == 0 && PawnFlowStep() == FLOW_DEFER && PawnChipsVisible(),
               "defer fail: a failed Now save rolls back defer, tour AND beat - the question stays up");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         Check(ClickChip(5) && g_Pawn.defer == 1 && PawnFlowStep() == FLOW_DEFER_LATER,
               "defer fail: once saves work again, Later answers normally");
     }
@@ -2244,11 +2244,11 @@ int main(int argc, char** argv) {
         g_TourToggleHook = TestTourToggle; musicOn = true;
         Tick(1000);
         std::error_code ec;
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         PawnNoteMusicToggled(PAWN_SRC_PLAYER);
         Check(PawnBeatCursor() == 2 && g_AccidentOut && g_TourPayoffLine == nullptr,
               "payoff persist: a failed completion save rolls the whole record back - the accident stays outstanding");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         PawnNoteMusicToggled(PAWN_SRC_PLAYER);
         Check(PawnBeatCursor() == 3 && FileContains("pawnbeat=4099"),
               "payoff persist: the next in-game toggle retries and lands the transaction (cursor 3 + the owed flag, one save)");
@@ -2313,11 +2313,11 @@ int main(int argc, char** argv) {
         PawnNoteGameStarted();
         g_TourToggleHook = RefusingTourToggle; musicOn = true;
         std::error_code ec;
-        fs::create_directory("settings.txt.tmp", ec); // every save now fails
+        fs::create_directory(SettingsTmpPath(), ec); // every save now fails
         Tick(1000);
         Check(PawnBeatCursor() == 3 && !FileContains("pawnbeat=3"),
               "refusal+savefail: the skip advances in memory even though its save failed (no player event could retry the beat)");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         PawnNoteSceneChanged(); // the next state-changing note saves the record as it stands
         Check(FileContains("pawnbeat=4"), "refusal+savefail: the next successful save persists the record, skipped-to cursor included");
     }
@@ -2747,11 +2747,11 @@ int main(int argc, char** argv) {
         g_Pawn.tour = 1; g_Pawn.beat = 773; // core complete, floating retired, tut_done not yet presented
         SaveSettings();
         std::error_code ec0;
-        fs::create_directory("settings.txt.tmp", ec0); // every save now fails
+        fs::create_directory(SettingsTmpPath(), ec0); // every save now fails
         Tick(1000); Tick(1100);
         Check(!g_Dlg.active && !PawnBeatFlag(PAWN_BEAT_FLAG_DONE),
               "done checked: with the marker's save obstructed, tut_done is NOT delivered and the flag rolls back - the service retries instead");
-        fs::remove_all("settings.txt.tmp", ec0);
+        fs::remove_all(SettingsTmpPath(), ec0);
         Tick(1200);
         Check(strcmp(DlgId(), "tut_done") == 0 && !g_Dlg.complete,
               "done persist: the first presentation is a real delivery (the typewriter runs), not a restoration");
@@ -2768,11 +2768,11 @@ int main(int argc, char** argv) {
         Check(strcmp(DlgId(), "tut_done") == 0 && g_Dlg.complete && g_Dlg.revealed == g_Dlg.totalChars,
               "done restore: an interrupted tut_done returns as a finished bubble, never a second delivery");
         std::error_code ec;
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         DismissViaClicks(); Tick(1400);
         Check(g_Pawn.tour == 1 && strcmp(DlgId(), "tut_done") == 0,
               "done restore: a failed final save leaves the tour In progress and re-presents tut_done for its retry");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         DismissViaClicks(); Tick(1500);
         Check(g_Pawn.tour == 2 && FileContains("pawntour=2"), "done restore: the retried dismissal records Completed");
     }
@@ -2797,11 +2797,11 @@ int main(int argc, char** argv) {
         ResetPawnWorld();
         g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1; g_Pawn.tour = 0;
         std::error_code ec;
-        fs::create_directory("settings.txt.tmp", ec);
+        fs::create_directory(SettingsTmpPath(), ec);
         PawnSettingsRowActivate(9);
         Check(g_Pawn.tour == 0 && StatusIs("the tour choice could not be saved"),
               "row start fail: a failed Start save changes nothing and says so");
-        fs::remove_all("settings.txt.tmp", ec);
+        fs::remove_all(SettingsTmpPath(), ec);
         g_Pawn.enabled = 0;
         Check(SettingsRowLabel(9) == "Guider's tour: he is switched off", "row off: while he is off, the row says so");
         PawnSettingsRowActivate(9);
@@ -3171,10 +3171,10 @@ int main(int argc, char** argv) {
         g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1; g_Pawn.lang = 0;
         ui = UI_SETTINGS;
         Tick(1000);
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         DismissViaClicks(); Tick(1200); Tick(1240);
         Check(PawnGuideOffer() == 0 && strcmp(DlgId(), "guide_offer") == 0, "suppression fail: a failed save re-presents the question fresh - the answer is not guessed");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         DismissViaClicks(); Tick(1400); Tick(1440);
         Check(PawnGuideOffer() == 3, "suppression fail: the retry records it");
         // Now behind a failed save: the whole record rolls back, the question stays
@@ -3182,10 +3182,10 @@ int main(int argc, char** argv) {
         g_Pawn.consent = 1; g_Pawn.enabled = 1; g_Pawn.defer = 1; g_Pawn.lang = 0;
         ui = UI_SETTINGS;
         Tick(1000);
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         Check(ClickChip(6), "now fail: the Now chip is clickable");
         Check(PawnGuideState() == 0 && PawnGuideOffer() == 0 && strcmp(DlgId(), "guide_offer") == 0, "now fail: a failed start save rolls the record back and the question stays up");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         Check(ClickChip(6), "now fail: the retry is clickable");
         Check(PawnGuideState() == 1 && PawnGuideCursor() == 0, "now fail: the retry starts the guide");
         PawnGuideStopPresentation();
@@ -3204,12 +3204,12 @@ int main(int argc, char** argv) {
         Check(strcmp(DlgId(), "guide_offer") == 0, "shadow fail: setup - the question is up on Settings");
         DismissViaClicks(); // the dismissal is taken here, on Settings...
         ui = UI_GRAPHICS;   // ...but the player is gone before it is processed
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         Tick(1200); Tick(1240);
         Check(PawnGuideOffer() == 0, "shadow fail: the failed save records nothing - the answer is not guessed");
         Check(!g_Dlg.active && strcmp(DlgId(), "guide_offer") != 0, "shadow fail: no Settings offer is started on Graphics");
         Check(!g_GuideRtS.offerUp, "shadow fail: the question is down - it stands unanswered, not presented");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         ui = UI_SETTINGS;
         Tick(1400); Tick(1440);
         Check(strcmp(DlgId(), "guide_offer") == 0 && PawnFamilyPresent(), "shadow fail: back on Settings, the question presents fresh");
@@ -3522,13 +3522,13 @@ int main(int argc, char** argv) {
         for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
         Check(unfitW > 0, "W7(h): setup - a viable-but-unfit width exists for guide_quality");
         winW = unfitW; Tick(1000);
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); } // the suite's save-failure seam
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); } // the suite's save-failure seam
         graphicsSel = 3; GraphicsAdjust(-1); // the forestall's unified save fails
         Check(settings.quality == 2 && PawnGuideGfxCursor() == 1 && !(g_Pawn.guidegfx & PAWN_GUIDE_FLAG_ACCIDENT) && !(g_Pawn.coveredgfx & (1 << 1)) && g_Pawn.guideacc == 1, "W7(h): the failed save leaves memory exactly as it was - old quality, cursor 1 (Graphics), no ACCIDENT, no covered bit, disposition still Eligible");
         Check(FileContains("quality=2"), "W7(h): the file still holds the old quality - the change never landed anywhere");
         g_Pawn = PawnState(); PawnRuntimeClear(); LoadSettings(); // a restart inside the crash window
         Check(g_Pawn.guideacc == 1 && PawnGuideGfxCursor() == 1 && settings.quality == 2, "W7(h): after a reload the stop replays from the top - disposition Eligible, cursor 1 (Graphics), quality 2 (the accident simply happens later, or forestalls then)");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         ui = UI_GRAPHICS; Tick(1200);
         graphicsSel = 3; GraphicsAdjust(-1);
         Check(settings.quality == 1 && PawnGuideGfxCursor() == 2 && (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_ACCIDENT), "W7(h): with saves healed the same change forestalls cleanly");
@@ -3548,10 +3548,10 @@ int main(int argc, char** argv) {
         for (int w = 690; w >= 100 && !unfitW2; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW2 = w; }
         Check(unfitW2 > 0, "W7(h): setup - the unfit width exists for the no-reload half too");
         winW = unfitW2; Tick(1000);
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         graphicsSel = 3; GraphicsAdjust(-1); // the forestall's unified save fails again
         Check(!g_GuideRtG.accidentTried && settings.quality == 2 && PawnGuideGfxCursor() == 1 && g_Pawn.guideacc == 1, "W7(h): the failed forestall does NOT spend the accident latch - the runtime flag rolls back with the rest of the transaction");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         winW = 700; Tick(1200); // the visit that follows, no reload anywhere - at a fitting size the stop presents itself
         Check(settings.quality == 0 && (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_ACCIDENT) && (g_Pawn.guidegfx & PAWN_GUIDE_FLAG_OWED) && strcmp(DlgId(), "guide_quality") == 0, "W7(h): in the same process the Eligible accident still performs once the layout fits - the failed forestall suppressed nothing");
         PawnDialogueStop();
@@ -3573,9 +3573,9 @@ int main(int argc, char** argv) {
         for (int w = 690; w >= 100 && !unfitW; w -= 5) { winW = w; if (PawnFamilyLayoutViable(w, 700, 1) && !PawnFamilyPresentationFits(UI_GRAPHICS, "guide_quality", PCHIPS_NONE)) unfitW = w; }
         Check(unfitW > 0, "W7(l): setup - a viable-but-unfit width exists for guide_quality");
         winW = unfitW; Tick(1000);
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         graphicsSel = 0; GraphicsAdjust(1); // the preset change moves quality; the forestall's save fails; everything rolls back
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         Check(settings.shadows == snap[0] && settings.sceneshadow == snap[1] && settings.quality == snap[2] && settings.perf == snap[3] && settings.rich == snap[4] && settings.post == snap[5] && settings.hdrmsaa == snap[6] && settings.fxaa == snap[7] && settings.aniso == snap[8], "W7(l): all nine preset fields are restored to their pre-adjustment values");
         Check(settings.autopreset == snapAuto && settings.rectier == snapTier, "W7(l): the derived state (autopreset, rectier) is restored too");
         Check(MapSizeOverrideActive() && MapSizeOverrideFileValue() == 1024 && settings.mapsize == 2048, "W7(l): the map-size override state is restored - still active, file value 1024, live value 2048");
@@ -4276,10 +4276,10 @@ int main(int argc, char** argv) {
         Check(PawnFamilyPresentationFits(UI_SETTINGS, "walk_reset", PCHIPS_NONE), "TRYPRESS-INT(a): setup - walk_reset fits at the presentation size (700)");
         winW = 200; winH = 700;
         Check(!PawnFamilyPresentationFits(UI_SETTINGS, "walk_reset", PCHIPS_NONE), "TRYPRESS-INT(a): setup - at 200 wide walk_reset's reshow is refused (span below the floor)");
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         DismissViaClicks(); Tick(1200); Tick(1300);
         Check(g_GuideRtS.pendingRestore && g_GuideRtS.pendingStop == 8, "TRYPRESS-INT(a): setup - the dismissal's restoration pends for S8 (failed advance, refused reshow)");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         FlipOffDirect(); // off: the record adopts the restoration
         Check(g_GuideRtS.interrupt.hasRestore && g_GuideRtS.interrupt.restoreKind == GSHOW_CHAPTER && g_GuideRtS.interrupt.restoreStop == 8 && !g_GuideRtS.pendingRestore, "TRYPRESS-INT(a): the flip adopted S8's restoration into the record's restore component");
         PawnSettingsRowAdjust(7, 1); // back on - no tick: the component still stands in the record
@@ -4689,11 +4689,11 @@ int main(int argc, char** argv) {
         Check(strcmp(DlgId(), "walk_music") == 0, "advance fail: stop 0 is up");
         DismissViaClicks(); Tick(1200);
         Check(PawnGuideCursor() == 0 && !g_Dlg.active, "advance fail Wave 2: dismissal alone leaves the TRY stop pending, waiting for its change");
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         settingsSel = 0; SettingsAdjust(1); // the change lands; every save behind it fails
         Tick(1400); Tick(1440);
         Check(g_GuideRtS.stopLatched[0] && PawnGuideCursor() == 0 && !g_Dlg.active, "advance fail Wave 2: the latch stands behind the failed save, the cursor has not moved, and the fulfilled stop's line does NOT reappear");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         Tick(1600); Tick(1640);
         Check(PawnGuideCursor() == 1, "advance fail Wave 2: with saves healthy the retry advances the cursor - the player never repeats the change");
         // the mark behind a failed save: guide_done is never delivered unmarked
@@ -4702,12 +4702,12 @@ int main(int argc, char** argv) {
         ui = UI_SETTINGS;
         PawnNoteSettingsFocus(UI_SETTINGS, 7); Tick(1000);
         Check(strcmp(DlgId(), "guide_offswitch") == 0, "mark fail: S7 line is up");
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         DismissViaClicks(); Tick(1200); Tick(1240);
         Check(g_Dlg.active && strcmp(DlgId(), "walk_guider_ask") == 0 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_DONE), "mark fail: the ask still follows the offswitch line (speaking needs no save) - the mark itself is what waits");
         DismissViaClicks(); Tick(1400); Tick(1440);
         Check(g_Dlg.active && g_Dlg.complete && strcmp(DlgId(), "walk_guider_ask") == 0 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_DONE) && PawnGuideCursor() == 7, "mark fail Step 3B: a failed advance save restores the ASK finished instead of advancing unmarked (the mark itself moved to the last stop; the ask's own advance keeps the same discipline)");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         DismissAndAdvance(1600);
         Check(strcmp(DlgId(), "walk_reset") == 0 && PawnGuideCursor() == 8 && !(g_Pawn.guide & PAWN_GUIDE_FLAG_DONE), "mark fail Step 3B: the retry lands the advance - the Reset stop's line follows, the mark still ahead");
         DismissAndAdvance(1800); // the Reset line: S8 completes
@@ -4790,11 +4790,11 @@ int main(int argc, char** argv) {
         // the same gap is re-evaluated on the next arrival
         Stage3Fixture();
         g_PawnTodayOverride = 20261210; g_Pawn.stats = 20261207; SaveSettings();
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); } // the suite's save-failure seam
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); } // the suite's save-failure seam
         Tick(1000);
         Check(strcmp(DlgId(), "menu_return") == 0, "return: the latched line is processed for the current arrival despite the failed stamp write (read-before-write)");
         Check(g_Pawn.stats == 20261207, "return: the failed write rolls the runtime stamp back - the old stamp stands");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         PawnCompleteLine(1000); PawnDismissLine(1000);
         ui = UI_GAME; Tick(2000);
         ui = UI_MENU; menuPage = MenuPage::Main; Tick(47000); // the next arrival, past the ambient cooldown
@@ -5846,11 +5846,11 @@ int main(int argc, char** argv) {
         ui = UI_GRAPHICS; Tick(1000); // the family visit begins
         fullscreenOn = true; settings.fullscreen = 1; settings.resw = 1280; settings.resh = 720;
         int before = g_FiddleCount;
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); } // the suite's save-failure seam: the temp name is squatted
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); } // the suite's save-failure seam: the temp name is squatted
         ResApplyChoice(1366, 768); // the dimensions change, the save fails
         Check(g_FiddleCount == before, "res save: a changed resolution behind a FAILED save counts no family adjustment");
         Check(settings.resw == 1280 && settings.resh == 720, "res save: a FAILED save also rolls the preference back - the attempted values do not stay live in memory for a later, unrelated save to persist (rollback fix)");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         ResApplyChoice(1600, 900); // the dimensions change, the save lands
         Check(g_FiddleCount == before + 1, "res save: the same change behind a successful save counts exactly one");
         Check(settings.resw == 1600 && settings.resh == 900, "res save: a successful save leaves the new values standing");
@@ -6283,18 +6283,18 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         winW = 700; winH = 700;
         ui = UI_SETTINGS; Tick(1000);
         Check(strcmp(DlgId(), "crossroads_tour") == 0, "T6 savefail: the question is up");
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         Check(ClickChip(9), "T6 savefail: chip 9 is clicked");
         Check(!PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED) && PawnGuideState() == 0 && strcmp(DlgId(), "crossroads_tour") == 0,
               "T6 savefail: a failed save at the choice changes NEITHER record and the question stays up");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         // save failure at a resolution seam: the rollback is whole
         Check(ClickChip(9), "T6 savefail: with saves healthy the answer lands");
         Check(PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED) && PawnGuideState() == 1, "T6 savefail: setup - suspended, guide running");
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         Check(!PawnGuideComplete(kGuideS, g_GuideRtS), "T6 savefail: the completion transaction reports its failure");
         Check(PawnGuideState() == 1 && PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED), "T6 savefail: the resolution rollback is WHOLE - guide state and SUSPENDED both unchanged");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         Check(PawnGuideComplete(kGuideS, g_GuideRtS) && !PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED), "T6 savefail: with saves healthy the resolution lands and clears SUSPENDED");
         winW = 700; winH = 700;
     }
@@ -6337,11 +6337,11 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         g_WasInFamily = false;
         winW = 700; winH = 700;
         ui = UI_SETTINGS; Tick(1000);
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         Check(ClickChip(9), "T6 stale arm (unresolved, savefail): Guide me here is clicked");
         Check(g_TourRowEndArmed && !PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED) && PawnGuideState() == 0 && strcmp(DlgId(), "crossroads_tour") == 0,
               "T6 stale arm (unresolved, savefail): the arm STANDS and both records are unchanged");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         winW = 700; winH = 700;
     }
     {
@@ -6572,7 +6572,7 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         Check(!g_GuideRtG.stopLatched[3], "W3 row-exact: a change on row 2 does NOT latch G3 - the v1.97 group latch is gone (section 5.2.2)");
         PawnNoteGuideChanged(UI_GRAPHICS, 1); // a Piece shadows change (row 1) - G3's own row
         Check(g_GuideRtG.stopLatched[3], "T9 pending: the latch stands from a change on the stop's own row");
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); } // the advance's save will fail
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); } // the advance's save will fail
         int unfitWP = 0; // found mechanically, as in the restoration block - and react_rich must fit there (the v7 refusal pins below are driven at this width)
         for (int w = 300; w <= 700 && !unfitWP; w += 4) { winW = w; PawnLayout Lw = ComputePawnLayoutFamily(w, 700, 1); if ((Lw.bubX1 - Lw.bubX0) >= 140.0f && !PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE) && PawnFamilyPresentationFits(UI_GRAPHICS, "react_rich", PCHIPS_NONE)) unfitWP = w; }
         Check(unfitWP > 0, "T9 pending: setup - an unfit-but-viable Graphics width exists for G3's line where react_rich still fits");
@@ -6580,7 +6580,7 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         DismissViaClicks(); Tick(1200); Tick(1300);
         Check(g_GuideRtG.pendingRestore && !g_Dlg.active && PawnGuideGfxCursor() == 3,
               "T9 pending (6.4.8): the refused dismissal arms the pending restoration - no bubble stands, the cursor has NOT advanced, the show is not lost");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         Tick(1400); Tick(1500);
         Check(!g_Dlg.active && PawnGuideGfxCursor() == 3, "T9 pending (6.4.8): the stop is NOT re-presented fresh while the restoration pends (no typewriter re-delivery)");
         // the stage is reserved: a reaction whose own line WOULD
@@ -6619,12 +6619,12 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         Check(strcmp(DlgId(), "guide_offswitch") == 0, "T9 pending mark: setup - stop 13's line is up");
         DismissAndAdvance(1200);
         Check(strcmp(DlgId(), "walk_guider_ask") == 0, "T9 pending mark: setup - the ask is up (its advance is attempted at ITS dismissal)");
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         winW = 200; // Settings span 95s: below the floor for the finished bubble
         DismissViaClicks(); Tick(1400); Tick(1500);
         Check(g_GuideRtS.pendingRestore && !g_Dlg.active && !(g_Pawn.guide & PAWN_GUIDE_FLAG_DONE),
               "T9 pending mark (6.4.8): the refused advance reshow pends - no bubble, no advance, the show is not lost");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         winW = 700;
         Tick(1600);
         Check(g_Dlg.active && g_Dlg.complete && strcmp(DlgId(), "walk_guider_ask") == 0, "T9 pending mark (6.4.8): resized, the finished ASK bubble restores");
@@ -6674,12 +6674,12 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         Check(strcmp(DlgId(), "guide_offswitch") == 0, "T9 pending svc: setup - stop 13's line is up");
         DismissAndAdvance(1100);
         Check(strcmp(DlgId(), "walk_guider_ask") == 0, "T9 pending svc: setup - the ask is up");
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         winW = 200; // the finished bubble no longer fits
         DismissViaClicks(); Tick(1300); Tick(1400);
         Check(g_GuideRtS.pendingRestore && !g_Dlg.active && g_GuideRtS.show == GSHOW_NONE,
               "T9 pending svc: setup - the mark's dismissal restoration pends on Settings, and the guide's show is cleared (the stage reads free)");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         g_XRoadHome = UI_GRAPHICS; g_XRoadToGuideOwed = true; // an acknowledgement owed on the OTHER page
         winW = 700; // a layout where the acknowledgement itself fits
         ui = UI_GRAPHICS; Tick(1500); Tick(1600);
@@ -7028,10 +7028,10 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         TourFixture(3);
         g_Pawn.covered = 0; SaveSettings();
         ui = UI_GAME; gameOver = false; paused = false; reviewing = false;
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         PawnNoteSceneChanged();
         Check(PawnBeatCursor() == 3 && !(g_Pawn.covered & (1 << 3)), "W5: a failed save rolls BOTH back - the beat stays pending and the bit stays clear (they are one fact)");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         PawnNoteSceneChanged();
         Check(PawnBeatCursor() == 4 && (g_Pawn.covered & (1 << 3)), "W5: with saves healed the same change completes both");
         // a free, unguided scene change writes nothing
@@ -7274,10 +7274,10 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         for (int w = 300; w <= 700 && !unfitWO; w += 4) { winW = w; PawnLayout Lw = ComputePawnLayoutFamily(w, 700, 1); if ((Lw.bubX1 - Lw.bubX0) >= 140.0f && !PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE)) unfitWO = w; }
         Check(unfitWO > 0, "W6(o): setup - the unfit width exists");
         winW = unfitWO;
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         DismissViaClicks(); Tick(1200); Tick(1300);
         Check(g_GuideRtG.pendingRestore, "W6(o): setup - the dismissal's restoration pends (failed advance, refused reshow)");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         ui = UI_SETTINGS; // the flip lives on Settings
         FlipOffDirect();
         Check(g_GuideRtG.interrupt.hasRestore && g_GuideRtG.interrupt.restoreId && strcmp(g_GuideRtG.interrupt.restoreId, "walk_shadows_piece") == 0, "W6(o): the flip ADOPTED the pending restoration into the record's restore component");
@@ -7424,10 +7424,10 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
         for (int w = 300; w <= 700 && !unfitWS; w += 4) { winW = w; PawnLayout Lw = ComputePawnLayoutFamily(w, 700, 1); if ((Lw.bubX1 - Lw.bubX0) >= 140.0f && !PawnFamilyPresentationFits(UI_GRAPHICS, "walk_shadows_piece", PCHIPS_NONE)) unfitWS = w; }
         Check(unfitWS > 0, "W6(s): setup - the unfit width exists");
         winW = unfitWS;
-        { std::error_code ec; fs::create_directory("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(), ec); }
         DismissViaClicks(); Tick(1200); Tick(1300);
         Check(g_GuideRtG.pendingRestore, "W6(s): setup - the dismissal's restoration pends (failed advance, refused reshow)");
-        { std::error_code ec; fs::remove_all("settings.txt.tmp", ec); }
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(), ec); }
         ui = UI_SETTINGS; // the flip lives on Settings
         FlipOffDirect();
         Check(g_GuideRtG.interrupt.hasRestore && !g_GuideRtG.interrupt.hasShow, "W6(s): the flip adopted the pending restoration");
@@ -8921,6 +8921,36 @@ Check(SettingsRowLabel(11) == "Back", "T8: Back renders byte-identically");
     }
 
 
+
+    // ---------- Batch 2A M9/M10 transactions ----------
+    {
+        GuideFixture(14); // Settings language stop S6, home English
+        PawnLangFlip(1, 1000);
+        Check(g_Pawn.lang==1 && g_Pawn.langHome==0 && FileContains("pawnlanghome=0"), "2A M9 sample flip persists home in same save");
+        ResetPawnWorld(); LoadSettings(); // simulated quit/relaunch mid-sample
+        Check(g_Pawn.lang==1 && g_Pawn.langHome==0, "2A M9 quit mid-sample reload keeps home");
+        PawnLangFlip(0, 2000);
+        Check(g_Pawn.lang==0 && g_Pawn.langHome==-1, "2A M9 flip home clears transaction");
+        GuideFixtureGfx(1); settings.quality=2; g_Pawn.guideacc=1;
+        PawnGuidePerformAccident();
+        Check(settings.quality==0 && g_Pawn.qualityOwed==2 && FileContains("pawnqualityowed=2"), "2A M10 accident persists owed quality");
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(),ec); }
+        Check(!PawnGuideAdvanceStop(kGuideG,g_GuideRtG) && settings.quality==0 && g_Pawn.qualityOwed==2, "2A D3 restoration save failure rolls back owed+quality");
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(),ec); }
+        Check(PawnGuideAdvanceStop(kGuideG,g_GuideRtG) && settings.quality==2 && g_Pawn.qualityOwed==-1, "2A D3 dismissal/resume restores owed quality");
+        GuideFixtureGfx(1); settings.quality=0; g_Pawn.qualityOwed=2; g_Pawn.guidegfx|=PAWN_GUIDE_FLAG_ACCIDENT|PAWN_GUIDE_FLAG_OWED; g_Pawn.guideacc=0;
+        ui=UI_GRAPHICS; graphicsSel=3; GraphicsAdjust(1);
+        Check(settings.quality==1 && g_Pawn.qualityOwed==-1, "2A D3 explicit quality choice supersedes owed");
+        // Fix D3: explicit choice + plain save failure: live quality
+        // and cleared debt stand; G1 must not revive owed overwrite.
+        GuideFixtureGfx(1); settings.quality=0; g_Pawn.qualityOwed=2; g_Pawn.guidegfx|=PAWN_GUIDE_FLAG_ACCIDENT|PAWN_GUIDE_FLAG_OWED; g_Pawn.guideacc=0;
+        { std::error_code ec; fs::create_directory(SettingsTmpPath(),ec); }
+        ui=UI_GRAPHICS; graphicsSel=3; GraphicsAdjust(1); // explicit 0->1, save fails
+        Check(settings.quality==1 && g_Pawn.qualityOwed==-1, "2A-fix D3 failed explicit quality save keeps selection + cleared debt");
+        { std::error_code ec; fs::remove_all(SettingsTmpPath(),ec); }
+        PawnGuideAdvanceStop(kGuideG,g_GuideRtG);
+        Check(settings.quality==1, "2A-fix D3 G1 completion does not overwrite live explicit quality");
+    }
 
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures;

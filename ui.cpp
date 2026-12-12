@@ -466,6 +466,7 @@ void DrawHUD() {
             hc.status = UiString(UIS_ON_FINISHED_LEAVE);  // 1D
         else if (OnlineActive() && gOnline.fwdLost)
             hc.status = UiString(UIS_ON_FWD_LOST); // forwarding unverified mid-match: warn without interrupting play (1A round 3)
+        if (hc.status.empty() && PersistenceSaveFailed()) hc.status = UiString(UIS_POST_43); // fallback only: never displace stronger game/online status (fix L6)
         hc.status = RowVisual(hc.status);
         const int initCount[7] = {0, 8, 2, 2, 2, 1, 1};
         const int val[7] = {0, 100, 320, 330, 500, 900, 0};
@@ -829,8 +830,8 @@ string MenuRowLabel(int i) {
 void MenuSetLook(bool wantRich) {
     if (wantRich && !RichReady()) return;
     if (settings.rich == wantRich) return;
-    settings.rich = wantRich;
-    SaveSettings();
+    settings.rich = wantRich; RichOverrideClear(); // explicit Look choice clears only rich override
+    SaveSettingsOrStatus();
     glutPostRedisplay();
 }
 
@@ -898,7 +899,7 @@ void MenuAdjust(int dir) {
         case 3: playAsBlack = !playAsBlack; break;
         case 4: tcIndex = (tcIndex + dir + 6) % 6; break;
         case 5: themeIndex = (themeIndex + dir + 4) % 4; break;
-        case 6: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; SaveSettings(); break;
+        case 6: settings.scene = (settings.scene + dir + SCENE_COUNT) % SCENE_COUNT; SceneOverrideClear(); SaveSettingsOrStatus(); break;
     }
     glutPostRedisplay();
 }
@@ -1500,7 +1501,8 @@ void SettingsAdjust(int dir) {
         case 4: themeIndex = (themeIndex + dir + 4) % 4; break;
         case 5: if (dir != 0) settings.uianim = !settings.uianim; break; // the Graphics bool-row pattern
     }
-    SaveSettings();
+    if (settings.scene != fpScene) SceneOverrideClear();
+    SaveSettingsOrStatus();
     if (settings.musicVol != fpMusic || settings.sfxVol != fpSfx || settings.camSpeed != fpCam
         || settings.scene != fpScene || themeIndex != fpTheme || settings.uianim != fpAnim) {
         PawnNoteFamilyAdjusted();
@@ -2520,6 +2522,7 @@ static ControlsLayout ComputeControlsLayout(int w, int h) {
 // ordinary save. The snapshot below is the whole defence:
 // nothing this check loads or saves may outlive it.
 static void ValidateUianimPersistence() {
+#ifdef STAUNTON_VALIDATE_PHASE4 // L11: body exists only in opt-in test/diagnostic build
     static bool done = false;
     if (done) return;
     done = true;
@@ -2575,7 +2578,7 @@ static void ValidateUianimPersistence() {
     }
     // cleanup and the trip back are checked too: a failure
     // here is a test failure, not a silent side effect
-    if (entered) { remove("settings.txt"); remove("settings.txt.tmp"); }
+    if (entered) { remove("settings.txt"); remove(SettingsTmpPath().c_str()); }
     bool backOk = (P4_CHDIR(cwd) == 0);
     if (backOk) { char now[1024]; backOk = P4_GETCWD(now, sizeof(now)) && strcmp(now, cwd) == 0; }
     if (!backOk && !fail) fail = "the working directory was not restored";
@@ -2588,6 +2591,7 @@ static void ValidateUianimPersistence() {
     PawnStateRef() = savedPawn; // the check's loads ran the post-parse normalization against the live state - none of it stands
     printf("[phase4-persist] uianim persistence %s%s\n", fail ? "FAIL: " : "OK", fail ? fail : "");
     fflush(stdout);
+#endif // STAUNTON_VALIDATE_PHASE4
 }
 
 // Print-only: the three animated-surface layouts at the three
@@ -2596,6 +2600,8 @@ static void ValidateUianimPersistence() {
 // the promotion rect identity, and all 22 Controls pairs
 // measured for real.
 static void ValidatePhase4() {
+#ifdef STAUNTON_VALIDATE_PHASE4 // L11: body exists only in opt-in test/diagnostic build
+    // Batch 2A L11: whole validator body compile-gated below.
     static bool done = false;
     if (done) return;
     done = true;
@@ -2805,6 +2811,7 @@ static void ValidatePhase4() {
         printf("[phase4-layout] %dx%d %s%s\n", w, h, fail[0] ? "FAIL: " : "OK", fail);
         fflush(stdout);
     }
+#endif // STAUNTON_VALIDATE_PHASE4
 }
 
 // One impact meter - a label over five blocks, filled per
@@ -2882,6 +2889,9 @@ void GraphicsAdjust(int dir) {
     Settings settingsBeforeAll = settings;
     bool overrideBefore = MapSizeOverrideActive();
     int overrideFileBefore = MapSizeOverrideFileValue();
+    bool sceneOvBefore=SceneOverrideActive(); int sceneFileBefore=SceneOverrideFileValue();
+    bool richOvBefore=RichOverrideActive(); bool richFileBefore=RichOverrideFileValue();
+    int qualityOwedBefore=-2; // set only when explicit quality change supersedes owed
     // Stage 3's fiddle fingerprint: every bundled value field
     // EXCEPT the resolution pair - resolution counts only through
     // its confirmation transaction's commit note (main.cpp), so
@@ -2947,6 +2957,8 @@ void GraphicsAdjust(int dir) {
     // quality move is a fact) and before any save; it also
     // performs the legacy disposition initialization from
     // qualityBefore where the record lacks one.
+    if (settings.rich != richBefore) RichOverrideClear(); // explicit renderer choice only
+    if (settings.quality != qualityBefore) qualityOwedBefore=PawnQualityOwedClearForExplicitChoice(); // D3 supersede, same save below
     int anisoAfterMutation = settings.aniso;
     bool forestall = settings.quality != qualityBefore && PawnGuideStop7Case(qualityBefore) == 1;
     if (forestall) {
@@ -2961,6 +2973,9 @@ void GraphicsAdjust(int dir) {
             // land (§W7(h)/(l)).
             settings = settingsBeforeAll;
             MapSizeOverrideRestore(overrideBefore, overrideFileBefore);
+            SceneRichOverrideRestore(sceneOvBefore,sceneFileBefore,richOvBefore,richFileBefore);
+            if (qualityOwedBefore!=-2) PawnQualityOwedRestore(qualityOwedBefore);
+            { PawnPostPayload pp; pp.choice=PCHOICE_SETTINGS; PawnStatusPost(POST_CHOICE_SAVE_FAILED,pp); }
             if (anisoAfterMutation != settings.aniso) AnisoApplyAll();
             return;
         }
@@ -2968,7 +2983,13 @@ void GraphicsAdjust(int dir) {
         // the notes below proceed in their ordinary order (the
         // guide's own branches in them are inert - the stop has
         // already advanced)
-    } else if (!(graphicsSel == 8 && (ResConfirmActive() || settings.fullscreen == 0))) SaveSettings();
+    } else if (!(graphicsSel == 8 && (ResConfirmActive() || settings.fullscreen == 0))) {
+        // Fix D3/D4: plain save failure leaves explicit quality AND
+        // cleared debt live for session (value stands); disk retains
+        // old transaction, restart recovers it. Restoring owed here
+        // would let G1 overwrite the player's explicit selection.
+        SaveSettingsOrStatus();
+    }
     // (the guard on the plain save is the standing one: while a
     // fullscreen resolution confirmation is pending, this
     // function's unconditional save must not run for the
@@ -4079,7 +4100,7 @@ static void TestVerdictFlight(const string& name) {
 static void TestFinish() { // the single exit for every run - completion, timeout and abort all land here, so every restore lives here too
     settings.scene = g_savedScene; settings.shadows = g_savedShadows;
     settings.anim = g_savedAnim; settings.sceneshadow = g_savedSceneShadow;
-    SaveSettings();
+    SaveSettingsOrStatus();
     GameSnapshotRestore();
     aiEnabled = g_savedAi; paused = g_savedPaused;
     camTheta = g_savedCam[0]; camPhi = g_savedCam[1]; camDist = g_savedCam[2];
@@ -4772,8 +4793,8 @@ void OnKeyboard(unsigned char key, int, int) {
         return;
     }
     if (tolower(key) == 'm') { if (!MusicToggle()) SetGameStatus(GS_MUSIC_NO_RESPONSE); else PawnNoteMusicToggled(PAWN_SRC_PLAYER); return; } // the game status is the HUD's line - the menu status is never drawn in game; the Guider's note fires only on a toggle that actually happened
-    if (key == '\t') { settings.panel = !settings.panel; SaveSettings(); glutPostRedisplay(); return; }
-    if (tolower(key) == 'v') { settings.cine = !settings.cine; ApplyCinematic(); SaveSettings(); glutPostRedisplay(); return; }
+    if (key == '\t') { settings.panel = !settings.panel; SaveSettingsOrStatus(); glutPostRedisplay(); return; }
+    if (tolower(key) == 'v') { settings.cine = !settings.cine; ApplyCinematic(); SaveSettingsOrStatus(); glutPostRedisplay(); return; }
     if (promoPending) {
         int promo = PromoPieceForKey(tolower(key));
         if (promo != 0) {
@@ -4793,7 +4814,7 @@ void OnKeyboard(unsigned char key, int, int) {
     if (reviewing) {
         if (k == 'u') Undo();
         else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
-    else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); glutPostRedisplay(); }
+    else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SceneOverrideClear(); SaveSettingsOrStatus(); glutPostRedisplay(); }
         else if (k == 'f') { camThetaT += 180.0f; glutPostRedisplay(); }
         else if (k == 'n' && gameOver) { Restart(); PawnNoteFreshGame(); } // the recorder's note rides every user-facing fresh-game action (Stage 3's caller audit) - the review branch's N included
         return;
@@ -4818,7 +4839,7 @@ void OnKeyboard(unsigned char key, int, int) {
         glutPostRedisplay();
     }
     else if (k == 't') { themeIndex = (themeIndex + 1) % 4; glutPostRedisplay(); }
-    else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SaveSettings(); PawnNoteSceneChanged(); glutPostRedisplay(); } // the Guider's scene beat counts the in-game room change itself (review-mode B above never reaches this line)
+    else if (k == 'b') { settings.scene = (settings.scene + 1) % SCENE_COUNT; SceneOverrideClear(); SaveSettingsOrStatus(); PawnNoteSceneChanged(); glutPostRedisplay(); } // the Guider's scene beat counts the in-game room change itself (review-mode B above never reaches this line)
     else if (k == 'k') {
         if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
         tcIndex = (tcIndex + 1) % 6;

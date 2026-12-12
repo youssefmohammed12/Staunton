@@ -1385,6 +1385,7 @@ const UiStrPair kUiStrings[UIS_COUNT] = {
     { "the tour is paused - it waits on you to start a guide from its own row", "الجولة متوقفة - تنتظر أن تبدأ دليلًا من صفه الخاص" },
     { "the tour is paused - it resumes when no guide is in progress", "الجولة متوقفة - تُستأنف عندما لا يكون أي دليل جاريًا" },
     { "the tour is paused - it resumes once a guide has been started and finished", "الجولة متوقفة - تُستأنف بمجرد بدء دليل وإنهائه" },
+    { "settings could not be saved - they apply for this session only", "تعذّر حفظ الإعدادات - تُطبَّق في هذه الجلسة فقط" }, // POST-43 Batch 2A
     // game-over panel (§2.13)
     { "White wins", "فاز الأبيض" },
     { "Black wins", "فاز الأسود" },
@@ -1700,6 +1701,7 @@ string PawnPostDisplayIn(PawnPostId id, const PawnPostPayload& p, int lang) {
                 case PCHOICE_GUIDE: return UiStringIn(UIS_POST_21, lang);
                 case PCHOICE_TOUR: return UiStringIn(UIS_POST_25, lang);
                 case PCHOICE_LANGUAGE: return UiStringIn(UIS_POST_23, lang);
+                case PCHOICE_SETTINGS: return UiStringIn(UIS_POST_43, lang);
             }
             return "";
         case POST_PGN_NOT_FOUND: return UiStringIn(UIS_POST_02, lang);

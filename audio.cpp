@@ -650,7 +650,7 @@ bool MusicApplyVolume() {
 // unrelated one).
 static void MusSaveAfterSwitch() {
     PawnPostPayload choicePayload; choicePayload.choice = PCHOICE_MUSIC;
-    if (!SaveSettings()) {
+    if (!SaveSettings() || PersistenceSaveFailed()) { // incl. published-unconfirmed durability warning
         if (ui == UI_GAME) SetGameStatus(GS_MUSIC_SAVE_FAILED);
         else PawnStatusPost(POST_CHOICE_SAVE_FAILED, choicePayload); // the menu branch posts through the §10 seam - stamped at landing, on the page visit the player is actually on
     } else {

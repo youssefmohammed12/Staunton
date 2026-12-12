@@ -51,6 +51,7 @@ static void AdvanceClock(int ms) { g_fakeClockMs += ms; }
 static int g_saveCalls = 0;
 static bool g_saveOk = true;
 bool SaveSettings() { g_saveCalls++; return g_saveOk; } // v1.91: MusicAutoPoll persists a rotation through this
+bool PersistenceSaveFailed() { return !g_saveOk; } // 2A-fix: audio save path consults standing failure
 float PawnDuckGain() { return 1.0f; } // the Pawn's duck gain, doubled at unity: MusicVolPacked multiplies by it, and this suite tests the unducked funnel
 UiState ui = UI_MENU; // v1.91: the poll's failure feedback lands on the current screen's status line
 // v1.98.4: the section-10 status seam, doubled at its surface -

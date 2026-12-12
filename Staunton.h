@@ -295,7 +295,7 @@ string ResStatusDisplayIn(const ResStatus& rs, int lang); // ui_text.cpp
 string ResCountdownDisplayIn(int secs, int lang); // RES-05, count-formatted (addendum §2)
 // Pawn status posts (spec §6): a post is (id, payload); dismissal
 // and matching compare the identity only, never display text.
-enum PawnChoiceId { PCHOICE_AUTOPLAY = 0, PCHOICE_MUSIC, PCHOICE_GUIDER, PCHOICE_GUIDE, PCHOICE_TOUR, PCHOICE_LANGUAGE };
+enum PawnChoiceId { PCHOICE_AUTOPLAY = 0, PCHOICE_MUSIC, PCHOICE_GUIDER, PCHOICE_GUIDE, PCHOICE_TOUR, PCHOICE_LANGUAGE, PCHOICE_SETTINGS }; // Batch 2A: generic settings save-failure (dedicated persistence channel)
 enum PawnPostId {
     POST_NONE = 0,
     POST_CHOICE_SAVE_FAILED, // payload: choice
@@ -480,7 +480,16 @@ extern const int SETTINGS_ROWS;
 extern const int GRAPHICS_ROWS;
 
 // ------------------------------ functions ------------------------------
-bool SaveSettings(); // reports the checked save's end-to-end success (temp write + close + replace) - most callers ignore it; the first-run path checks it
+bool SaveSettings(); // Batch 2A: PID temp + write-through + preserved unknown lines; reports the checked save's end-to-end success (temp write + close + replace) - most callers ignore it; the first-run path checks it
+bool SaveSettingsOrStatus(); // Batch 2A L6: value stands for session; failure posts generic persistence status on any screen, success clears that note
+bool SettingsParseIntLine(const char* line, const char* key, int& out); // Batch 2A L9 shared robust key=value integer parse (BOM/space tolerant, strtol range-checked)
+bool SettingsLineKey(const char* line, string& key); // extract normalized key before '=' (false for comment/blank/malformed)
+string SettingsTmpPath(); // this process's settings temp path (PID-suffixed, L8)
+bool PersistenceSaveFailed(); // a save failure is standing (startup/perftiming included)
+void DiagnosticSceneRichOverrideBegin(bool scene,bool rich); void SceneOverrideClear(); void RichOverrideClear(); // explicit player choice ends only its own env override (M7)
+bool SceneOverrideActive(); bool RichOverrideActive();
+int SceneOverrideFileValue(); bool RichOverrideFileValue();
+void SceneRichOverrideRestore(bool sa,int sv,bool ra,bool rv);
 void ApplyPreset(int p); // the nine-option preset bundles (ui.cpp) - non-static so the first run in LoadSettings can apply Recommended before LoadModels
 int RecommendTier(); // the hardware guess for the Recommended preset (ui.cpp): renderer string + GLUT-reported display size
 
@@ -515,7 +524,12 @@ void MapSizeOverrideClear(); // an explicit mapsize change (Graphics row / prese
 bool MapSizeOverrideActive(); // Wave 2 (§9.4): the session override's state, for GraphicsAdjust's whole-settings snapshot around the forestall's unified commit
 int MapSizeOverrideFileValue(); // the file mapsize the override preserves
 void MapSizeOverrideRestore(bool active, int fileValue); // restore a snapshotted override state whole (the forestall commit's rollback)
-bool FileReplace(const char* tmpPath, const char* finalPath); // checked atomic replace (MoveFileEx on Windows, rename on POSIX); the old file survives a failed replace
+// Batch 2A fix L7: publication and durability are distinct outcomes.
+enum class FileReplaceResult { Failed, PublishedUnconfirmed, PublishedDurable };
+FileReplaceResult FileReplaceEx(const char* tmpPath, const char* finalPath); // Failed=before publication (old target survives); PublishedUnconfirmed=new target published but directory durability unconfirmed (callers must NOT roll back as if old survived); PublishedDurable=both
+bool FileReplace(const char* tmpPath, const char* finalPath); // published (durable or unconfirmed); cache callers only
+extern bool gFileReplaceFailDirSyncForTest; // test seam: force PublishedUnconfirmed after publication
+bool FileSync(FILE* f); // fflush then fsync/_commit; conservative false on any failure
 void LoadSettings();
 extern bool benchActive; // defined in main.cpp - latched at startup from the one-shot bench=1 (see BenchConsume there)
 extern bool gAnimFreeze; // diagnostic (STAUNTON_AB_DUMP): while set, the scene-animation clock holds at gAnimFreezeT so an A/B capture pair differs only by the marker pass
@@ -592,11 +606,14 @@ struct PawnState {
     int guideacc = 0;   // the accident disposition (guideacc, Wave 2): the Graphics guide's G1 eligibility snapshot, written in the same checked transaction that lands the Graphics cursor on G1 - 0 none recorded / 1 Eligible / 2 Already Low; cleared to 0 inside G1's completion transactions
     int guidegfx = 0;   // the packed Graphics-guide record (pawnguidegfx, v1.98.4): state, stop cursor, the accident's flags (ACCIDENT/OWED), the done marker, guide_natural_ever and the budget joke's flag - same packing style as pawnguide, no offer field - pawn.cpp's helpers are the only readers/writers
     int coveredgfx = 0; // the Graphics guide's covered record (pawncoveredgfx, v1.98.4): bit k stands when stop Gk has been covered; mask 0x1F
+    int langHome = -1; // Batch 2A M9 (pawnlanghome): -1 no sample outstanding; 0/1 home language recorded in same save as sample flip. Additive pawnfmt=3 key before guideacc. Older build save may drop it (loading compat only)
+    int qualityOwed = -1; // Batch 2A M10 (pawnqualityowed): -1 nothing owed; 0..2 prior quality guide accident must restore. Explicit player quality choice supersedes/clears it
 };
 PawnState& PawnStateRef(); // the one state object (pawn.cpp owns it)
 bool PawnSettingsParse(const char* line); // accept one settings.txt line; true when it was a pawn key
 int PawnSettingsWrite(FILE* f); // write the pawn keys; returns the fprintf result
 void PawnSettingsLoaded(); // post-parse normalization, called once after the whole settings file is read (the legacy tour migration needs pawnbeat's bit 15, which the file may carry after pawntour)
+int PawnQualityOwedClearForExplicitChoice(); void PawnQualityOwedRestore(int v); // Batch 2A D3
 void PawnTick(int nowMs); // the frame tick (OnTimer feeds it the elapsed clock): dialogue, duck envelope, idle life
 void PawnDrawPass(); // presence + bubble, drawn after the page; internally gated to the Main menu page, plus the game page under the tour's strict gate
 bool PawnClickAt(float mx, float gy); // the Pawn's own hit regions (bubble, pawn, onboarding chips); true when consumed - menu targets are never inside them
@@ -1087,7 +1104,7 @@ enum UiStrId {
     UIS_POST_19, UIS_POST_20, UIS_POST_21, UIS_POST_22, UIS_POST_23, UIS_POST_24,
     UIS_POST_25, UIS_POST_26, UIS_POST_27, UIS_POST_28, UIS_POST_29, UIS_POST_30,
     UIS_POST_31, UIS_POST_32, UIS_POST_33, UIS_POST_34, UIS_POST_35, UIS_POST_36,
-    UIS_POST_37, UIS_POST_38, UIS_POST_39, UIS_POST_40, UIS_POST_41, UIS_POST_42,
+    UIS_POST_37, UIS_POST_38, UIS_POST_39, UIS_POST_40, UIS_POST_41, UIS_POST_42, UIS_POST_43, // Batch 2A generic settings save-failed
     // game-over panel (§2.13; GO-S9 is the status fallback, no entry)
     UIS_GO_T1, UIS_GO_T2, UIS_GO_T3, UIS_GO_T4,
     UIS_GO_S1, UIS_GO_S2, UIS_GO_S3, UIS_GO_S4, UIS_GO_S5, UIS_GO_S6, UIS_GO_S7, UIS_GO_S8,

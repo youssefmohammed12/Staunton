@@ -7,6 +7,13 @@
 #include <condition_variable> // the test synchronization hooks
 #include <chrono>
 #include <random>
+#ifndef _WIN32
+#include <unistd.h>
+#include <fcntl.h>
+#else
+#include <io.h>
+#include <process.h>
+#endif
 
 // the search measures time on the monotonic clock, not GLUT's -
 // GLUT entry points belong to the main thread, and the AI search
@@ -666,26 +673,65 @@ string BuildPGN() {
     return out;
 }
 
-bool FileReplace(const char* tmpPath, const char* finalPath) {
+bool FileSync(FILE* f) { // Batch 2A L7: stdio flush BEFORE descriptor sync, conservative
+    if (!f || fflush(f) != 0) return false;
 #ifdef _WIN32
-    return MoveFileExA(tmpPath, finalPath, MOVEFILE_REPLACE_EXISTING) != 0;
+    return _commit(_fileno(f)) == 0;
 #else
-    return rename(tmpPath, finalPath) == 0; // POSIX rename replaces atomically
+    return fsync(fileno(f)) == 0;
+#endif
+}
+bool gFileReplaceFailDirSyncForTest = false;
+FileReplaceResult FileReplaceEx(const char* tmpPath, const char* finalPath) {
+#ifdef _WIN32
+    if (MoveFileExA(tmpPath, finalPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0)
+        return FileReplaceResult::Failed; // not published
+    return gFileReplaceFailDirSyncForTest ? FileReplaceResult::PublishedUnconfirmed
+                                           : FileReplaceResult::PublishedDurable;
+#else
+    if (rename(tmpPath, finalPath) != 0) return FileReplaceResult::Failed;
+    // Published. Directory sync only confirms durability of the
+    // directory entry; its failure does NOT unpublish the file.
+    if (gFileReplaceFailDirSyncForTest) return FileReplaceResult::PublishedUnconfirmed;
+    string dir = "."; const char* slash = strrchr(finalPath, '/');
+    if (slash && slash != finalPath) dir.assign(finalPath, slash - finalPath);
+    else if (slash == finalPath) dir = "/";
+    int fd = open(dir.c_str(), O_RDONLY);
+    if (fd < 0) return FileReplaceResult::PublishedUnconfirmed;
+    bool ok = fsync(fd) == 0; close(fd);
+    return ok ? FileReplaceResult::PublishedDurable : FileReplaceResult::PublishedUnconfirmed;
+#endif
+}
+bool FileReplace(const char* tmpPath, const char* finalPath) {
+    return FileReplaceEx(tmpPath, finalPath) != FileReplaceResult::Failed;
+}
+static string PgnTmpPath() {
+#ifdef _WIN32
+    return "game.pgn." + to_string((long long)_getpid()) + ".tmp";
+#else
+    return "game.pgn." + to_string((long long)getpid()) + ".tmp";
 #endif
 }
 
 void SavePGN() {
     string pgn = BuildPGN();
-    FILE* f = fopen("game.pgn.tmp", "wb");
+    string tmp = PgnTmpPath(); // Batch 2A L8: instance-safe temp, final target unchanged
+    FILE* f = fopen(tmp.c_str(), "wb");
     if (!f) { SetGameStatus(GS_PGN_WRITE_FAILED); gameStatus.payload.filename = "game.pgn"; glutPostRedisplay(); return; }
     bool wok = fwrite(pgn.data(), 1, pgn.size(), f) == pgn.size();
+    bool sok = wok && FileSync(f);
     bool cok = (fclose(f) == 0);
-    if (!wok || !cok || !FileReplace("game.pgn.tmp", "game.pgn")) {
-        remove("game.pgn.tmp");
+    FileReplaceResult rr = (wok && sok && cok) ? FileReplaceEx(tmp.c_str(), "game.pgn")
+                                               : FileReplaceResult::Failed;
+    if (rr == FileReplaceResult::Failed) {
+        remove(tmp.c_str());
         SetGameStatus(GS_PGN_WRITE_FAILED); gameStatus.payload.filename = "game.pgn";
         glutPostRedisplay();
         return;
     }
+    // PublishedUnconfirmed: game.pgn IS the new game; only power-loss
+    // durability of the directory entry is unconfirmed. Reporting
+    // write-failed would misstate the published state.
     SetGameStatus(GS_PGN_SAVED); gameStatus.payload.filename = "game.pgn";
     glutPostRedisplay();
 }
