@@ -2778,3 +2778,154 @@ The v1.89.1 review's one remaining item: the persistence validator's cleanup now
 ## v1.89.3 - hit-test round-trip assertions (30 Nov)
 
 Validator-only, from the v1.89.2 push review: ValidateSettingsLayout now asserts that the centre of every row's hit band maps back to that row through PageRowAt (the function the mouse handlers actually call) - Settings rows 0-6 and Graphics rows 0-18 including Back, across sizes producing both Graphics modes, plus the two-column 8 -> 9 column seam explicitly. No production code changed.
+
+## v1.90 - UI remake Phase 5: selection and highlights
+
+The selection system moves to a display-space overlay built on
+recorded piece silhouettes: the visible piece draw records each
+instance's full modelview at the emission point (shadow casters
+call the same code unarmed), and the marker hulls are proven
+against the framebuffer's own pixels rather than sampled points.
+Correction rounds through v1.90.4 (the v1.90.2 push review's
+four findings, all re-verified against source before editing)
+closed the phase; the furniture-clipping fix landed as v1.90.3.
+
+## v1.91 - music switcher (1 Dec 2026)
+
+Five quiet looping tracks with an in-game switcher. Tracks 2-5
+are CC0 recordings (KiluaBoy, Centurion_of_war, The Cynic
+Project) prepared as seamless loops - loop points found with
+PyMusicLooper's chroma-based detection for two of them and
+approved by the owner's ear; loudness matched to track 1 by
+RMS. The classical set shipped briefly before them was replaced
+at the owner's direction. Credits and conversion figures:
+`sounds/CREDITS.txt`.
+
+## v1.92-v1.98 - the Guider
+
+The pawn becomes the Guider: a commentator with memory, a
+guided tour of the game, and per-page guides for Settings and
+Graphics. v1.98.4 (4 Dec 2026) separated the two page guides
+into independent machines with their own records, offer and
+parking ownership - a guide never expects the player to predict
+a page change; each starts, runs and completes on its own page.
+v1.98.5 (5 Dec 2026) fixed the owner's re-play findings,
+including the cut-off lock: a guide line cut off mid-speech no
+longer counts as heard.
+
+## v1.99.0-v1.99.1 - contrast phase (5 Dec 2026)
+
+Piece legibility becomes a measured contract: floors defined
+by an empty-board reference ruler, captures frozen against
+scene-animation phase so Midnight readings repeat, and peak
+claims checked against isolated-surface diagnostics (the
+peak-rectangle metric includes neighbours). v1.99.1 is the C8
+fix round from the owner's playthrough - white pieces blowing
+out under bloom at close camera - pushed 5 Dec 2026 as commit
+`4dbc3837`. The Classic board's identity (pure black and white
+squares) was restored after v1.99.0 pulled the pair together
+chasing ratios; the rim and the warm black finish carry
+black-on-dark instead.
+
+## Arabic expansion (8 Dec 2026)
+
+The whole interface gains Arabic: a keyed English/Arabic
+string table, Cairo fonts, and a shaping pipeline (logical
+UTF-8 in, visual-order glyphs out) built on vendored SheenBidi
+for the bidirectional algorithm. Layout is width-aware
+throughout, so Arabic text fits by measurement, not by hope.
+Step 5 verification (8 Dec): clean harness, MinGW, and a fit
+re-audit on the final strings.
+
+## Marker rework (9 Dec 2026)
+
+The marker pass moves into the world: drawn after the pieces
+and coordinates, before post-composition, with the depth test
+on (GL_LEQUAL) and depth write off, emitting the same geometry
+in world coordinates on the board plane. Lane system,
+predicates, suppression rules, profiles and colours are
+unchanged; the depth-writing guarantee and per-path calibration
+from the amended brief are what the verification matrix pins.
+
+## Online play (10 Dec 2026)
+
+Host-and-join multiplayer, no server or accounts. Phase A:
+transport, wire protocol, SHA-256/HMAC/HKDF handshake (a
+reference backend verified against published test vectors, and
+a Windows CNG backend shipping in the game), host-side legality
+validation, and an adversarial test suite. Phase B: the online
+manager and UI - join codes (`public-IP:port#secret`, fresh
+256-bit secret per session, authenticated but not encrypted),
+UPnP mapping with manual-forwarding fallback, host-authoritative
+clocks and move commits, and resynchronisation after a dropped
+connection. Pushed 10 Dec 2026.
+
+## Pre-release audit (10-12 Dec 2026)
+
+A full audit of the shipped game produced 69 findings
+(ownership and lifecycle seams, persistence, UI fitting,
+hardening, repository/docs, correctness lows); the engine and
+the online cryptography came through clean. Fixes landed in
+reviewed batches, each pushed on the owner's word after
+ChatGPT's diff review:
+
+- **1A-1D, online lifecycle** (`ee305494`, `8f39ad44`,
+  `5f228260`, `b9d017a3`): idempotent teardown and UPnP lease
+  ownership; a mutation firewall so no local operation can
+  touch an online-owned board; reconnect with peer generations
+  and the invariant that no gameplay resumes before fresh
+  authentication plus acknowledged resynchronisation; explicit
+  Leave as final in both directions, with local preferences
+  snapshot and restored.
+- **2A-2B, persistence** (`7713ed14`, `8e78ced7`): settings
+  writes became transactional (PID temp files, parse-valid
+  recovery, unknown keys and comments preserved, visible save
+  failure); PGN/FEN handling became strict (typed load results,
+  multi-game and variant files refused, backup copy-publish to
+  `game.pgn.bak`, malformed files reported truthfully).
+- **3A-3B, UI fitting** (`7b4df201`, `186f6c7f`, `40b39f25`):
+  shared wrap/fit/draw helpers with real-surface pixel
+  containment in English and Arabic; width-aware UI scale
+  (`s = min(h/700, (w-4)/696)`, supported floor 640x480);
+  shared hover/click hit testing, centre-click focus-then-adjust
+  rows, and a safe text-editing contract (arrows/F11 swallowed
+  while editing, UTF-8-validated paste, rejected commits stay
+  open with a reason).
+- **4A-4C, hardening** (`c51c6722`, `c0d09e93`, `9b12e021`):
+  layout capacities, preset schema, domain counts and
+  identities derived from single sources with compile-time
+  assertions; the string table keyed by `UiStrId` with
+  positional assertions and byte-identical EN/AR payloads; GL
+  token guards centralised for the owner's GL 1.1 headers.
+- **5A, code lows** (`7de550dd`): dead code deleted with
+  warning-identity evidence; diagnostic writes (GGX generation,
+  PPM dumps, marker plans) became explicit-path, checked and
+  atomically published with exclusive temp creation -
+  `STAUNTON_GGXGEN` now takes the output path as its value.
+  The Guider's music-accident behaviour was verified as
+  deliberate and pinned by fixtures.
+- **5B, repository hygiene** (`724e0cd3`, `18f07b8c`):
+  `.gitignore` reconciled to one source (proven with
+  `git check-ignore --no-index` over all tracked paths); three
+  unreferenced textures removed after a full-tree reference
+  sweep and pixel-identical before/after captures (the
+  repository-side deletion was `textures/env_irr.bmp`; its blob
+  remains in Git history); the Polyy.AI licence file synced
+  byte-identically into staging. The batch also recorded that
+  59 Study room textures exist in staging but not in the
+  repository - carried into the release step, and stated in
+  README/ASSETS rather than papered over.
+- **5C, docs truth** (this change): README rewritten from
+  `Staunton.cbp` and the tree (build units, libraries and
+  options mechanically extracted; controls cross-checked
+  against the in-game Controls data; runtime file lookup
+  verified as working-directory-relative), ASSETS.md added as
+  the single provenance record, this DEVLOG brought current,
+  and ROADMAP refreshed.
+
+Clean harness at 5B: pawn 1932, ui 476, settings 50, engine
+220, audio 13 - 0 failed. Still open after the audit batches,
+by design: the owner's Windows build and rendered English/
+Arabic screen review, two-machine online verification, and the
+release decisions (own-code licence, Track 1/SFX provenance,
+asset payload publication, the v3.0 version bump).

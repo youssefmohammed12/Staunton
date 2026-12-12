@@ -4,7 +4,56 @@ Youssef's own game project (NOT the course project). Started 24 Nov 2026 from
 helpy's one-file full chess game, after Youssef said he always wanted to
 develop games and wants to build this into a real game together.
 
-## Current state (v1.61, 27 Nov 2026)
+## Current state (v1.99.1 + pre-release audit batches, 12 Dec 2026)
+
+The game is modular: fourteen C++ sources plus the vendored SheenBidi C
+unit around `Staunton.h`, developed in a staging tree and pushed to this
+repository per reviewed batch; `DEVLOG.md` is the authoritative history.
+Four scenes (Classic, The Study, The Garden, Midnight), two renderers
+(Classic fixed-function and the Rich GLSL pipeline with cascaded PCSS
+shadow maps and GGX environment lighting), a full rules engine with a
+three-level AI, PGN/FEN save/load, clocks, a complete settings and
+Graphics system, an English/Arabic interface, the Guider pawn with
+per-page guided tours, and host-and-join online play.
+
+Since the v1.61 state archived below: the UI remake finished (shell,
+HUD, Settings/Graphics pages, game-over and promotion surfaces, Phase 5
+selection/highlight markers proven against framebuffer pixels); the
+music switcher shipped five CC0 tracks; the Guider gained separated
+Settings and Graphics guides; the full Arabic expansion landed
+(SheenBidi shaping, Cairo fonts, width-aware fitting); the contrast
+phase made piece legibility a measured contract (v1.99.1); markers
+moved into the world pass with correct depth; and online play shipped
+(host-authoritative, authenticated join codes, UPnP with manual
+fallback, reconnect with resynchronisation).
+
+A pre-release audit (10–12 Dec 2026, 69 findings) has since landed in
+reviewed batches: online lifecycle and ownership, transactional
+settings and strict PGN/FEN persistence, UI text fitting with
+width-aware scaling (supported floor 640×480), hardening derivations
+with compile-time assertions, code lows with atomic diagnostic writes,
+repository hygiene, and this documentation pass. The clean harness at
+that point: pawn 1932, ui 476, settings 50, engine 220, audio 13 checks,
+0 failed.
+
+Next, in order:
+
+1. **Owner acceptance** — the owner's Windows build of the audited tree,
+   a rendered English/Arabic screen review, and two-machine online
+   verification over the real internet. These gates are open; nothing in
+   this file should be read as claiming they have passed.
+2. **Release decisions (owner's)** — licence for the game's own code,
+   provenance for music track 1 and the sound effects, how the
+   330.66 MiB (346.72 MB) asset payload is published (59 Study room
+   textures are not in the
+   repository yet), and the v3.0 version bump. A full-history secret
+   scan, a release-contents inspection and a clean-machine build
+   following the README literally belong to the same step.
+3. **The Guider rework** — the owner judges the pawn an incomplete
+   feature; after acceptance, his vision is cleared decision by
+   decision and he is rebuilt as a character rather than patched.
+
+### Archived: current state as of v1.61 (27 Nov 2026)
 
 The game is modular: eight sources around `Staunton.h`, developed in a
 staging tree and pushed to this repository per version; `DEVLOG.md` is the
@@ -41,9 +90,9 @@ synchronisation, no server, accounts or matchmaking.
 - helpy is the builder; Youssef directs features, tests on his laptop, judges.
 - One master tree, versioned per release (v1, v1.1, ... v1.41) and pushed
   to GitHub; Youssef pulls with GitHub Desktop and builds with F9.
-- Loop: he picks a milestone -> helpy builds + verifies (compile + engine
-  tests + rendered checks) -> pushes -> he runs it and reports what he
-  sees -> repeat.
+- Loop: he picks a milestone -> helpy builds + verifies (compile + test
+  suites + rendered checks) -> ChatGPT reviews the diff -> pushes only on
+  Youssef's word -> he runs it and reports what he sees -> repeat.
 - The visuals/camera come from his course-project code grown up, so he can
   tweak profiles, colours and camera values himself; helpy explains any part
   of the engine part-by-part when he asks, same as the course build.
@@ -125,16 +174,22 @@ synchronisation, no server, accounts or matchmaking.
   auto-flip, clock tenths) slots in after the presentation track.
 - **v2.0 — the .exe release** — Release build, custom icon and name,
   freeglut.dll bundled beside the exe, zipped so it runs on any Windows PC
-  with no Code::Blocks installed.
+  with no Code::Blocks installed. (Still ahead: the version string is
+  v1.99.1 and the release decisions above come first. Online play, once
+  listed here as post-v2.0, has already shipped.)
 
 ## The .exe facts
 - Every F9 already produces an .exe in the project's bin\Debug.
-- Standalone = Release-build .exe + freeglut.dll in the same folder.
-  Nothing else needed; small (a few hundred KB total).
+- Standalone = Release-build .exe + freeglut.dll + the asset folders
+  (`models/`, `models-hi/`, `models-lo/`, `models-room/`, `textures/`,
+  `sounds/`, `fonts/`). The game resolves assets, `settings.txt` and
+  `game.pgn` relative to its working directory, so the folders sit
+  beside the exe and the game is launched from that folder. The asset
+  payload is 330.66 MiB (346.72 MB), not a few hundred KB.
 - Unsigned indie .exe: Windows SmartScreen may warn on first run — normal.
 
 ## Parking lot (far future, hard)
-- Online multiplayer, real sound files instead of beeps, 3D piece themes.
+- Rematch in online play (past the first release), 3D piece themes.
 
 ## Guardrail
 Side project for joy. Studies, the EPFL deadline (29 Nov 2026) and
