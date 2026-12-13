@@ -4,7 +4,7 @@ A complete 3D chess game in C++ with OpenGL/GLUT — full rules, a built-in
 engine opponent, two-player local play, host-and-join online play, an
 English/Arabic interface, and real Staunton piece models in four lit scenes.
 
-Personal project by Youssef Mohamed. The game's own code (the
+Personal project by Youssef Mohammed. The game's own code (the
 owner-authored C/C++ sources and test suites) is licensed under the
 MIT License — see [LICENSE](LICENSE) for the exact scope, which
 excludes third-party and vendored components, fonts, assets and
@@ -12,8 +12,9 @@ documentation. Third-party material keeps its own terms — see
 [ASSETS.md](ASSETS.md) and
 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
-Current version string: `v1.99.1` (a pre-release audit has since landed in
-batches; the version bump is the owner's release act and has not happened).
+Current version: `v3.0` (13 Dec 2026). The 69 tracked pre-release
+audit findings are closed; Windows acceptance and release packaging
+remain open. See [DEVLOG.md](DEVLOG.md) for the batch history.
 
 ## Features
 

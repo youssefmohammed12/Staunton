@@ -4,7 +4,7 @@ Youssef's own game project (NOT the course project). Started 24 Nov 2026 from
 helpy's one-file full chess game, after Youssef said he always wanted to
 develop games and wants to build this into a real game together.
 
-## Current state (v1.99.1 + pre-release audit batches, 12 Dec 2026)
+## Current state (v3.0, 13 Dec 2026)
 
 The game is modular: fourteen C++ sources plus the vendored SheenBidi C
 unit around `Staunton.h`, developed in a staging tree and pushed to this
@@ -27,28 +27,44 @@ moved into the world pass with correct depth; and online play shipped
 (host-authoritative, authenticated join codes, UPnP with manual
 fallback, reconnect with resynchronisation).
 
-A pre-release audit (10–12 Dec 2026, 69 findings) has since landed in
-reviewed batches: online lifecycle and ownership, transactional
-settings and strict PGN/FEN persistence, UI text fitting with
-width-aware scaling (supported floor 640×480), hardening derivations
-with compile-time assertions, code lows with atomic diagnostic writes,
-repository hygiene, and this documentation pass. The clean harness at
-that point: pawn 1932, ui 476, settings 50, engine 220, audio 13 checks,
+A pre-release audit (10–12 Dec 2026, 69 findings) landed in reviewed
+batches: online lifecycle and ownership, transactional settings and
+strict PGN/FEN persistence, UI text fitting with width-aware scaling
+(supported floor 640×480), hardening derivations with compile-time
+assertions, code lows with atomic diagnostic writes, repository
+hygiene, and a documentation pass. The release step closed the rest:
+the game's own code is MIT-licensed (third-party material keeps its
+own terms), music track 1 and the sound effects are recorded as
+project-generated (synthesised for Staunton, 25 Nov 2026), a
+full-history secret scan found no secrets in file contents or commit
+messages (commit identity metadata still carries a personal email
+address — an owner privacy decision before any public flip), and the
+repository is complete — the 59 Study room textures and the 14 Study
+room models (28 OBJ/MTL files) that existed only in staging are now
+committed and blob-verified, so the repository contains the complete
+Study room asset set. A clean-machine build and run remains an owner
+gate (below). A marker visibility fix followed (Rich HDR
+colour-space correction and a
+deepened quiet dot, plus a dark-square glow correction), verified
+against framebuffer pixels with Classic captures unchanged. With
+the v3.0 version bump, all 69 audit findings are closed. The clean
+harness: pawn 1932, ui 476, settings 50, engine 220, audio 13 checks,
 0 failed.
 
 Next, in order:
 
-1. **Owner acceptance** — the owner's Windows build of the audited tree,
-   a rendered English/Arabic screen review, and two-machine online
-   verification over the real internet. These gates are open; nothing in
+1. **Owner acceptance** — the owner's Windows build of the v3.0 tree,
+   a rendered English/Arabic screen review, two-machine online
+   verification over the real internet, a clean-machine build
+   following the README literally, and inspection of the Release
+   executable's DLL dependencies. These gates are open; nothing in
    this file should be read as claiming they have passed.
-2. **Release decisions (owner's)** — licence for the game's own code,
-   provenance for music track 1 and the sound effects, how the
-   330.66 MiB (346.72 MB) asset payload is published (59 Study room
-   textures are not in the
-   repository yet), and the v3.0 version bump. A full-history secret
-   scan, a release-contents inspection and a clean-machine build
-   following the README literally belong to the same step.
+2. **Release packaging** — the standalone .exe archive (Release build,
+   runtime DLLs and licence notices, asset folders) published as a
+   GitHub Release. The `v3.0` tag is created together with that
+   packaged release, so players get one owner-verified release point.
+   Before any public flip of the repository, the owner decides how
+   the commit author identity is handled.
 3. **The Guider rework** — the owner judges the pawn an incomplete
    feature; after acceptance, his vision is cleared decision by
    decision and he is rebuilt as a character rather than patched.
@@ -174,9 +190,10 @@ synchronisation, no server, accounts or matchmaking.
   auto-flip, clock tenths) slots in after the presentation track.
 - **v2.0 — the .exe release** — Release build, custom icon and name,
   freeglut.dll bundled beside the exe, zipped so it runs on any Windows PC
-  with no Code::Blocks installed. (Still ahead: the version string is
-  v1.99.1 and the release decisions above come first. Online play, once
-  listed here as post-v2.0, has already shipped.)
+  with no Code::Blocks installed. (The version string reached v3.0 on
+  13 Dec 2026 with the audit complete; the packaged .exe archive is
+  still ahead. Online play, once listed here as post-v2.0, has already
+  shipped.)
 
 ## The .exe facts
 - Every F9 already produces an .exe in the project's bin\Debug.

@@ -2929,3 +2929,61 @@ by design: the owner's Windows build and rendered English/
 Arabic screen review, two-machine online verification, and the
 release decisions (own-code licence, Track 1/SFX provenance,
 asset payload publication, the v3.0 version bump).
+
+## v3.0 - audit complete (13 Dec 2026)
+
+The release step (Batch 5D) closed the audit's remaining
+findings, and this version bump is the last of the 69:
+
+- **Licence and notices** (`9f047df6`): the game's own code
+  (owner-authored sources and test suites) is MIT-licensed;
+  third-party and vendored components, fonts, assets and
+  documentation are expressly outside that grant.
+  `THIRD-PARTY-NOTICES.txt` carries the SheenBidi (Apache-2.0),
+  stb_truetype, freeglut, font (OFL) and MinGW runtime notices.
+- **Audio provenance**: music track 1 and the four sound
+  effects are recorded as project-generated - synthesised
+  programmatically for Staunton on 25 Nov 2026, with no
+  third-party samples, loops, recordings or sound libraries.
+  Tracks 2-5 remain CC0 with sources in `sounds/CREDITS.txt`.
+- **History scan**: all 247 commit messages and 1,192 unique
+  file-content blobs (text and binary) were scanned. No
+  secrets or personal data were found in those contents; the
+  only pattern hits were UPnP parser test fixtures and
+  pixel-gradient byte sequences. Separately, commit
+  author/committer metadata contains a personal email address
+  in 489 identity fields; its treatment remains an owner
+  privacy decision before any public visibility change.
+- **Repository completeness**: the 59 Study room textures
+  (103,025,778 bytes; `c3d7b084`, `a0372542`, `4120075f`) and
+  the 14 Study room models (28 OBJ/MTL files; `68be0de8`,
+  `ababfa72`, `4e3918b5`, `ca5889c7`, `d7a0b884`, `9b2fe824`,
+  `cb2e8fff`, `d4acb177`, `80747f18`, `302289f5`, `f7a416ef`,
+  `02c4112a`, `0abce088`, `f7e94959`) that existed only in
+  staging are now committed; every blob was verified against
+  a recorded manifest, so the repository contains the
+  complete Study room asset set. The README/ASSETS wording
+  was aligned in `ca0bb0cb0e24f376d4f24fe077362b6d6f8d52ee`.
+- **Marker visibility** (`fa7cee42`, `382c4897`): in Rich
+  with post-processing on, marker colours are now linearized
+  before entering the HDR target (they were being washed out
+  by ACES+gamma - the quiet move dot measured near-zero
+  warmth on Study light squares), and the Rich quiet dot's
+  core and glow were deepened so the disc has a visible body.
+  A follow-up gave the dark-square dot a paler,
+  outward-desaturating glow after the owner's playthrough
+  showed a rim. Classic captures are pixel-identical
+  throughout; the change is colour and alpha only.
+
+The version bump touches display and benchmark metadata only
+(window title, menu footer, benchmark CSV fields). The online
+wire protocol keeps its own version (`kProtocolVersion = 1`),
+so v3.0 remains wire-compatible with v1.99.1 builds.
+
+Clean harness: pawn 1932, ui 476, settings 50, engine 220,
+audio 13 - 0 failed. Still open, as owner gates rather than
+audit findings: the Windows build and rendered English/Arabic
+screen review of the v3.0 tree, two-machine online
+verification, a clean-machine build following the README
+literally, Release executable DLL inspection, and the packaged
+.exe release archive.
