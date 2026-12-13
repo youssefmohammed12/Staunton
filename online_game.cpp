@@ -1791,7 +1791,16 @@ static void HandlePeerEvent(OnlineSession* sess, uint64_t gen,
         } else {
             if (gOnline.phase == OnlinePhase::Connecting) {
                 gOnline.peerState = OnlinePeerState::Syncing;
-                gSyncDeadlineMs = nowMs + kSyncTimeoutMs;  // START bound
+                // No START deadline (owner directive, 13 Dec
+                // 2026): waiting for the host to press Start is
+                // guarded by the heartbeat, not a clock. The
+                // joiner stays connected while PONGs flow and
+                // may Leave at any time; only a provably stale
+                // peer (host vanished) ends the wait. Bounded
+                // deadlines remain where a real cycle must
+                // complete: handshake, reconnect SYNC, and the
+                // host's START->ACK window.
+                gSyncDeadlineMs = 0;
                 SetPhase(OnlinePhase::WaitingStart, OnlineStatus::WaitingStart);
             } else if (gOnline.phase == OnlinePhase::PeerGone ||
                        gOnline.phase == OnlinePhase::Finished) {
@@ -1903,7 +1912,13 @@ static void HandlePeerEvent(OnlineSession* sess, uint64_t gen,
         glutPostRedisplay();
         break;
     case OnlineEventKind::ClockSnapshot:
-        if (gOnline.role == OnlineRole::Joiner && !gOnline.peerGone) {
+        // Pre-game PONGs carry no meaningful clock snapshot
+        // (the host only sets one in game); applying it in
+        // WaitingStart would zero the display clocks until
+        // START overwrites them. In-game only.
+        if (gOnline.role == OnlineRole::Joiner && !gOnline.peerGone &&
+            (gOnline.phase == OnlinePhase::InGame ||
+             gOnline.phase == OnlinePhase::Finished)) {
             state.wc = e.whiteClockMs / 1000.0f;
             state.bc = e.blackClockMs / 1000.0f;
         }
@@ -2208,8 +2223,15 @@ static void ServicePeerChannel(uint64_t nowMs) {
             }
         } else if ((gOnline.phase == OnlinePhase::InGame ||
                     gOnline.phase == OnlinePhase::Finished ||
+                    gOnline.phase == OnlinePhase::PeerWaiting ||
+                    gOnline.phase == OnlinePhase::WaitingStart ||
                     gOnline.peerState == OnlinePeerState::Syncing) &&
                    nowMs - gLastPingMs >= kPingCadenceMs) {
+            // PINGs also flow while waiting for Start (13 Dec
+            // 2026): the pre-game wait is heartbeat-guarded on
+            // both sides, so the host must ping too - its
+            // peerState is Live in PeerWaiting, which the old
+            // condition never pinged from.
             gLastPingMs = nowMs;
             gPeer->SendPing(++gPingCorr);
         }
@@ -2243,6 +2265,21 @@ void OnlinePoll(uint64_t nowMs) {
     // ACK is evidence in every decision below - replacement
     // eligibility, handshake/SYNC deadlines, heartbeat stale.
     ServicePeerChannel(nowMs);
+    // Host pre-game stale retirement (13 Dec 2026 fix round):
+    // a PeerWaiting peer whose heartbeat is provably stale is
+    // retired BEFORE pending candidates are processed, so a
+    // fresh joiner completing authentication on this same poll
+    // sees the freed slot instead of an OB_REJECTED against a
+    // peer that is already gone. ServicePeerChannel above has
+    // already read any buffered PONG, so liveness evidence is
+    // current. In-game replacement rules below are unchanged.
+    if (gPeer && gOnline.role == OnlineRole::Host &&
+        gOnline.phase == OnlinePhase::PeerWaiting &&
+        PeerStale(nowMs)) {
+        DestroyPeer();
+        gOnline.peerState = OnlinePeerState::NoPeer;
+        SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
+    }
     // Terminal routes that settle outside the manager (flag
     // fall in the UI tick, engine draw-acceptance) enter
     // Finished here, next poll - unless this generation failed
@@ -2366,6 +2403,22 @@ void OnlinePoll(uint64_t nowMs) {
          gOnline.phase == OnlinePhase::Finished) && PeerStale(nowMs)) {
         DestroyPeer();
         EnterPeerGone(OnlineStatus::PeerGone, nowMs);
+    }
+    // Pre-game heartbeat guard, joiner side (13 Dec 2026):
+    // the wait for Start has no deadline, so staleness is
+    // the only exit besides Start, Leave or a transport
+    // drop. A joiner whose host vanished ends
+    // Failed/HostEnded (the same landing as a pre-game
+    // transport drop). The host-side PeerWaiting retirement
+    // runs earlier in this poll, before pending candidates
+    // are processed (see above).
+    if (gPeer && gOnline.role == OnlineRole::Joiner &&
+        gOnline.phase == OnlinePhase::WaitingStart &&
+        PeerStale(nowMs)) {
+        DestroyPeer();
+        SetPhase(OnlinePhase::Failed,
+                 gOnline.desynced ? OnlineStatus::Desync
+                                  : OnlineStatus::HostEnded);
     }
     SendTerminalSyncIfNeeded(nowMs);
 }

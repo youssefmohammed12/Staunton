@@ -2906,6 +2906,249 @@ int main(int, char**) {
             OnlineShutdown();
         }
 
+        // Waiting-for-Start heartbeat guard (13 Dec 2026,
+        // owner directive): no 10s auto-disconnect while the
+        // host decides. The wait ends on Start, Leave/Reject,
+        // transport drop, or a provably stale heartbeat.
+        {
+            // Joiner survives 30s of waiting with PONGs
+            // flowing; host starts at 30s; game begins.
+            RawHost rh;
+            OnlineShutdown(); Restart(); tick(1000);
+            uint8_t sec[32];
+            for (int i = 0; i < 32; i++) sec[i] = uint8_t(0x40 + i);
+            CheckTrue("waitstart: raw host listens",
+                      rh.Listen(joinPort++, sec));
+            std::string code = "127.0.0.1:" + std::to_string(rh.port) +
+                               "#" + b64enc(sec, 32);
+            CheckTrue("waitstart: joiner begins",
+                      OnlineJoinBegin(code, "Youssef"));
+            rh.Accept();
+            drive(&rh.peer);
+            CheckTrue("waitstart: joiner waiting for start",
+                      gOnline.phase == OnlinePhase::WaitingStart);
+            // ClockSnapshot sentinel (fix round): pre-game
+            // PONGs carry no meaningful clock snapshot; the
+            // joiner's display clocks must survive 30s of
+            // them untouched, then START installs the real
+            // game clocks.
+            state.wc = 123.0f; state.bc = 456.0f;
+            for (int i = 0; i < 15; i++) { tick(2000); drive(&rh.peer, 10); }
+            CheckTrue("waitstart: still waiting at 30s, no 10s disconnect",
+                      gOnline.phase == OnlinePhase::WaitingStart &&
+                      gOnline.status == OnlineStatus::WaitingStart);
+            CheckTrue("waitstart: pre-game PONGs leave display clocks untouched",
+                      state.wc == 123.0f && state.bc == 456.0f);
+            uint8_t id0[32], h0[32];
+            std::vector<uint8_t> none;
+            computeId(none, id0, h0);
+            rh.peer.sess->SetAuthoritativeState(0, id0);
+            rh.peer.sess->SendStart(true, 1, id0, 600000, 600000);
+            drive(&rh.peer);
+            CheckTrue("waitstart: late START begins the game",
+                      gOnline.phase == OnlinePhase::InGame &&
+                      gOnline.peerState == OnlinePeerState::Live);
+            CheckTrue("waitstart: START installs the real game clocks",
+                      state.wc == 600.0f && state.bc == 600.0f);
+            rh.CloseAll();
+            OnlineShutdown();
+        }
+        {
+            // Joiner: host vanishes silently pre-game (socket
+            // open, no PONGs) -> stale heartbeat ends the wait.
+            RawHost rh;
+            OnlineShutdown(); Restart(); tick(1000);
+            uint8_t sec[32];
+            for (int i = 0; i < 32; i++) sec[i] = uint8_t(0x40 + i);
+            rh.Listen(joinPort++, sec);
+            std::string code = "127.0.0.1:" + std::to_string(rh.port) +
+                               "#" + b64enc(sec, 32);
+            OnlineJoinBegin(code, "Youssef");
+            rh.Accept();
+            drive(&rh.peer);
+            CheckTrue("waitstart-stale: waiting before silence",
+                      gOnline.phase == OnlinePhase::WaitingStart);
+            tick(3000); drive(&rh.peer, 10);  // PONG baseline
+            tick(11000); drive(nullptr);      // host silent >10s
+            CheckTrue("waitstart-stale: stale heartbeat -> Failed HostEnded",
+                      gOnline.phase == OnlinePhase::Failed &&
+                      gOnline.status == OnlineStatus::HostEnded);
+            rh.CloseAll();
+            OnlineShutdown();
+        }
+        {
+            // Out-of-order: START lands in the joiner's
+            // receive buffer after the stale threshold but
+            // before its next poll - the buffered START is
+            // read first (ServicePeerChannel precedes every
+            // stale decision), so the game begins.
+            RawHost rh;
+            OnlineShutdown(); Restart(); tick(1000);
+            uint8_t sec[32];
+            for (int i = 0; i < 32; i++) sec[i] = uint8_t(0x40 + i);
+            rh.Listen(joinPort++, sec);
+            std::string code = "127.0.0.1:" + std::to_string(rh.port) +
+                               "#" + b64enc(sec, 32);
+            OnlineJoinBegin(code, "Youssef");
+            rh.Accept();
+            drive(&rh.peer);
+            tick(3000); drive(&rh.peer, 10);  // PONG baseline ~now
+            uint8_t id0[32], h0[32];
+            std::vector<uint8_t> none;
+            computeId(none, id0, h0);
+            rh.peer.sess->SetAuthoritativeState(0, id0);
+            tick(9000); drive(nullptr);  // joiner pings; host silent
+            // host answers: PONG enters the joiner's receive
+            // buffer at ~9s, before the threshold - but the
+            // joiner does not poll again until after it. The
+            // host also presses Start in that window.
+            rh.peer.PumpRaw(tNow);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            rh.peer.PumpRaw(tNow);  // flush the queued PONG
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            tick(2000);  // first poll is now past the threshold
+            rh.peer.sess->SendStart(true, 1, id0, 600000, 600000);
+            rh.peer.chan->Flush(tNow, 100);
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            OnlinePoll(tNow);  // buffered PONG + START read first
+            // The stale decision must not fire on this poll:
+            // either the START already landed (InGame) or the
+            // buffered PONG refreshed liveness (still waiting).
+            CheckTrue("waitstart-ooo: no stale drop on first poll",
+                      gOnline.phase == OnlinePhase::InGame ||
+                      gOnline.phase == OnlinePhase::WaitingStart);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            OnlinePoll(tNow);
+            drive(&rh.peer, 20);  // frame loop drains the rest
+            CheckTrue("waitstart-ooo: buffered START beats stale decision",
+                      gOnline.phase == OnlinePhase::InGame &&
+                      gOnline.peerState == OnlinePeerState::Live);
+            rh.CloseAll();
+            OnlineShutdown();
+        }
+        {
+            // Host side: PeerWaiting survives 30s with the
+            // joiner answering PINGs; late Start works. Then
+            // a second wait where the joiner goes silent:
+            // stale heartbeat returns the host to Hosting.
+            RawPeer raw; uint8_t secret[32];
+            OnlineShutdown(); Restart(); tick(1000);
+            static int waitPort = 28000 + int(getpid() % 15000);
+            CheckTrue("waitstart-host: host begins",
+                      OnlineHostBegin(0, 1, waitPort++, false, ""));
+            std::string code = gOnline.connectCode;
+            b64dec(code.substr(code.rfind('#') + 1), secret);
+            raw.sock = OnlineConnect("127.0.0.1",
+                                     uint16_t(gOnline.port), 3000);
+            uint8_t zeroSid[16] = {};
+            raw.sess = new OnlineSession(false, secret, zeroSid,
+                                         TestRng, "Raw");
+            raw.chan = new OnlineChannel{raw.sock, raw.sess};
+            raw.sess->BeginJoin();
+            drive(&raw);
+            CheckTrue("waitstart-host: PeerWaiting after auth",
+                      gOnline.phase == OnlinePhase::PeerWaiting);
+            for (int i = 0; i < 15; i++) { tick(2000); drive(&raw, 10); }
+            CheckTrue("waitstart-host: still PeerWaiting at 30s",
+                      gOnline.phase == OnlinePhase::PeerWaiting);
+            OnlineHostStartGame();
+            drive(&raw);
+            const OnlineEvent* st = raw.Find(OnlineEventKind::StartReceived);
+            CheckTrue("waitstart-host: raw got late START", st != nullptr);
+            if (st) raw.sess->SendStartAck(0, st->positionId);
+            drive(&raw);
+            CheckTrue("waitstart-host: live after late START_ACK",
+                      gOnline.sessionLive &&
+                      gOnline.peerState == OnlinePeerState::Live);
+            raw.Drop();
+            OnlineShutdown();
+
+            // silent joiner variant
+            OnlineShutdown(); Restart(); tick(1000);
+            CheckTrue("waitstart-host-stale: host begins",
+                      OnlineHostBegin(0, 1, waitPort++, false, ""));
+            code = gOnline.connectCode;
+            b64dec(code.substr(code.rfind('#') + 1), secret);
+            raw.sock = OnlineConnect("127.0.0.1",
+                                     uint16_t(gOnline.port), 3000);
+            raw.sess = new OnlineSession(false, secret, zeroSid,
+                                         TestRng, "Raw");
+            raw.chan = new OnlineChannel{raw.sock, raw.sess};
+            raw.sess->BeginJoin();
+            drive(&raw);
+            tick(3000); drive(&raw, 10);  // PONG baseline
+            tick(11000); drive(nullptr);  // joiner silent >10s
+            CheckTrue("waitstart-host-stale: back to Hosting",
+                      gOnline.phase == OnlinePhase::Hosting &&
+                      gOnline.status == OnlineStatus::HostingWait &&
+                      gOnline.peerState == OnlinePeerState::NoPeer);
+            raw.Drop();
+            OnlineShutdown();
+        }
+        {
+            // Ordering race (fix round): a fresh joiner
+            // completes authentication on the very poll that
+            // retires the stale PeerWaiting peer. The stale
+            // retirement runs before pending processing, so
+            // the candidate sees the freed slot and is
+            // accepted - not OB_REJECTED against a peer that
+            // is already gone.
+            RawPeer raw, raw2; uint8_t secret[32];
+            OnlineShutdown(); Restart(); tick(1000);
+            static int racePort = 30000 + int(getpid() % 15000);
+            CheckTrue("waitstart-race: host begins",
+                      OnlineHostBegin(0, 1, racePort++, false, ""));
+            std::string code = gOnline.connectCode;
+            b64dec(code.substr(code.rfind('#') + 1), secret);
+            uint8_t zeroSid[16] = {};
+            raw.sock = OnlineConnect("127.0.0.1",
+                                     uint16_t(gOnline.port), 3000);
+            raw.sess = new OnlineSession(false, secret, zeroSid,
+                                         TestRng, "Raw");
+            raw.chan = new OnlineChannel{raw.sock, raw.sess};
+            raw.sess->BeginJoin();
+            drive(&raw);
+            CheckTrue("waitstart-race: PeerWaiting after auth",
+                      gOnline.phase == OnlinePhase::PeerWaiting);
+            tick(3000); drive(&raw, 10);  // PONG baseline
+            tick(8000);                   // 8s silent, not stale yet
+            // raw2 handshakes to its final step: host accepts
+            // and challenges on one poll; raw2's proof lands
+            // in the host's receive buffer, unprocessed.
+            raw2.sock = OnlineConnect("127.0.0.1",
+                                      uint16_t(gOnline.port), 3000);
+            raw2.sess = new OnlineSession(false, secret, zeroSid,
+                                          TestRng, "Raw2");
+            raw2.chan = new OnlineChannel{raw2.sock, raw2.sess};
+            raw2.sess->BeginJoin();
+            raw2.PumpRaw(tNow);
+            OnlinePoll(tNow);  // accept + challenge; old peer not stale yet
+            raw2.PumpRaw(tNow);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            raw2.PumpRaw(tNow);  // proof flushed to the host
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            tick(3000);  // old peer now >10s silent: stale
+            OnlinePoll(tNow);  // retire stale peer, then auth completes
+            CheckTrue("waitstart-race: fresh joiner accepted on retirement poll",
+                      gOnline.phase == OnlinePhase::PeerWaiting &&
+                      gOnline.peerState == OnlinePeerState::Live &&
+                      !raw2.Has(OnlineEventKind::Closed));
+            drive(&raw2);
+            CheckTrue("waitstart-race: new peer holds the slot",
+                      gOnline.phase == OnlinePhase::PeerWaiting);
+            OnlineHostStartGame();
+            drive(&raw2);
+            const OnlineEvent* st = raw2.Find(OnlineEventKind::StartReceived);
+            CheckTrue("waitstart-race: new peer got START", st != nullptr);
+            if (st) raw2.sess->SendStartAck(0, st->positionId);
+            drive(&raw2);
+            CheckTrue("waitstart-race: live with the replacement joiner",
+                      gOnline.sessionLive &&
+                      gOnline.peerState == OnlinePeerState::Live);
+            raw.Drop(); raw2.Drop();
+            OnlineShutdown();
+        }
+
         // 1D fix: actual mutation boundaries after remote
         // retirement (Failed, board still locally owned).
         // StartGame lives in ui.cpp; its boundary is asserted
