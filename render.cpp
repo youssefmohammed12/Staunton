@@ -1537,6 +1537,7 @@ void DrawMarkersPass() {
 
     const float DISC_PROF[4] = {1.0f, 0.88f, 0.5f, 0.12f};
     const float RICH_DISC_PROF[4] = {1.0f, 0.94f, 0.66f, 0.24f}; // Rich quiet-dot glow (12 Dec 2026): the shared pale glow measured Δwarmth -13.6..+13.3 on Rich light squares - no visible body; the Rich profile holds warmth through the mid ring and feather
+    const float RICH_DISC_PROF_DARK[4] = {1.0f, 0.90f, 0.34f, 0.02f}; // dark-square variant (13 Dec 2026): on a near-black square the light-square glow's saturated feather (measured warmth 123 at the rim band) read as a dark rim around the core; the dark glow is paler (1.0, 0.80, 0.42) and its feather fades to near-zero at the edge (edge step 99 -> ~60 luminance, feather warmth 123 -> 44), so the dot melts into the square in the same core-plus-halo language as the light-square dot. Same linearization, no raw bypass.
     const float CORE_PROF[4] = {1.0f, 1.0f, 1.0f, 1.0f}; // D5 clarity core: flat alpha across its small radius - a definite centre inside the feathered glow (\"light with a heart\", Marker_Rework_Brief.md)
     const float GLOW_PROF[4] = {1.0f, 0.95f, 0.6f, 0.15f};
     // last-move corner accents (inset 0.06, arms 0.16, every point >= 0.52 from the centre)
@@ -1575,7 +1576,7 @@ void DrawMarkersPass() {
         float cx = sq % 8 - 4 + 0.5f, cz = sq / 8 - 4 + 0.5f;
         if (underGlow[sq]) DrawDiscM(cx, cz, my, 0.34f, 0.93f, 0.96f, 1.00f, 0.10f, GLOW_PROF); //same near-neutral white as the hover ring (one ivory family)
         if (sq == checkSq) DrawDiscM(cx, cz, my, 0.42f, chkR, chkG, chkB, 0.50f, CORE_PROF); // D5's check core: a solid red pool at the king's base - the centre lies under the king (base ~0.345), the rim reads as a solid ring of red hugging the base inside the Lane O annulus
-        if (quietDisc[sq]) { if (richGold) DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.66f, 0.10f, 0.72f, RICH_DISC_PROF); else DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.82f, 0.45f, 0.60f, DISC_PROF); DrawDiscM(cx, cz, my, goldRad, 1.0f, goldG, goldB, goldA, CORE_PROF); } // the core: saturated gold at high alpha, small enough that the feather still reads as light, not paint; the Rich glow joins the gold family at higher alpha so the disc has a visible body on warm light squares (12 Dec 2026)
+        if (quietDisc[sq]) { if (richGold) { bool darkSq = ((sq % 8 + sq / 8) % 2 == 1); if (darkSq) DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.80f, 0.42f, 0.72f, RICH_DISC_PROF_DARK); else DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.66f, 0.10f, 0.72f, RICH_DISC_PROF); } else DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.82f, 0.45f, 0.60f, DISC_PROF); DrawDiscM(cx, cz, my, goldRad, 1.0f, goldG, goldB, goldA, CORE_PROF); } // the core: saturated gold at high alpha, small enough that the feather still reads as light, not paint; the Rich glow joins the gold family at higher alpha so the disc has a visible body on warm light squares (12 Dec 2026); dark squares (odd parity per DrawBoard) take the paler edge-faded glow so the feather reads as light, not a rim (13 Dec 2026)
     }
     // Lane I annuli (0.40-0.45), then Lane O annuli (0.45-0.50)
     for (int sq = 0; sq < 64; sq++) {
