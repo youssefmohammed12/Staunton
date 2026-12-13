@@ -1201,6 +1201,34 @@ struct MVert { float x, y, z, a; };
 // frame), while the SAT work itself is tens of microseconds.
 vector<float> gBatchPos, gBatchCol; // x,y,z per vertex (world space); r,g,b,a per vertex
 void EmitPrim(const MVert* v, int nv, float r, float g, float b) {
+    // Marker visibility (12 Dec 2026, O1): marker colours are authored
+    // display values, but in Rich with post on they land in the HDR
+    // target and pass through ACES+gamma, which brightens and
+    // desaturates them (the Rich move dot measured near-zero warmth
+    // on Study light squares). Linearize here - the single sink every
+    // marker colour passes through - exactly as DrawCoordinates
+    // already does for its colours. The converted triple is cached
+    // (4 exact-match entries): a disc emits ~144 prims of one colour,
+    // and the uncached powf triple measured +85 us/frame of
+    // generation time on the 27-disc fixture (8544 prims); the cache
+    // returns bit-identical powf results and removes most of that
+    // uncached conversion overhead (cached generation median 631
+    // us/frame vs 612 baseline and 696 uncached: +19 us, ~3.1%).
+    if (PostTargetActive()) {
+        static float cR[4] = {-1.0f, -1.0f, -1.0f, -1.0f}, cG[4] = {0, 0, 0, 0}, cB[4] = {0, 0, 0, 0};
+        static float oR[4] = {0, 0, 0, 0}, oG[4] = {0, 0, 0, 0}, oB[4] = {0, 0, 0, 0};
+        static int cNext = 0;
+        int hit = -1;
+        for (int i = 0; i < 4; i++) if (cR[i] == r && cG[i] == g && cB[i] == b) { hit = i; break; }
+        if (hit >= 0) { r = oR[hit]; g = oG[hit]; b = oB[hit]; }
+        else {
+            float lr = powf(r, 2.2f), lg = powf(g, 2.2f), lb = powf(b, 2.2f);
+            cR[cNext] = r; cG[cNext] = g; cB[cNext] = b;
+            oR[cNext] = lr; oG[cNext] = lg; oB[cNext] = lb;
+            cNext = (cNext + 1) & 3;
+            r = lr; g = lg; b = lb;
+        }
+    }
     gPrimsTested++;
     gPrimsEmitted++;
     static const int TRI[6] = {0, 1, 2, 0, 2, 3}; // a quad becomes two triangles; a fan triangle uses the first three
@@ -1417,7 +1445,7 @@ void DrawMarkersPass() {
     // selection ring. Classic keeps the base gold; dark squares are
     // luminance-carried with large margins in both paths.
     bool richGold = RichActive();
-    float goldG = richGold ? 0.66f : 0.80f, goldB = richGold ? 0.10f : 0.38f;
+    float goldG = richGold ? 0.54f : 0.80f, goldB = richGold ? 0.04f : 0.38f; // Rich core deepened again (12 Dec 2026 visibility audit: with the HDR wash corrected in EmitPrim, this core measures Δwarmth +165.8 worst-case on Rich light squares)
     float goldA = richGold ? 1.00f : 0.85f, goldRad = richGold ? 0.15f : 0.13f;
     float selG = richGold ? 0.62f : 0.78f, selB = richGold ? 0.08f : 0.36f;
     float selA = richGold ? 1.00f : 0.90f;
@@ -1508,6 +1536,7 @@ void DrawMarkersPass() {
     glDepthMask(GL_FALSE);
 
     const float DISC_PROF[4] = {1.0f, 0.88f, 0.5f, 0.12f};
+    const float RICH_DISC_PROF[4] = {1.0f, 0.94f, 0.66f, 0.24f}; // Rich quiet-dot glow (12 Dec 2026): the shared pale glow measured Δwarmth -13.6..+13.3 on Rich light squares - no visible body; the Rich profile holds warmth through the mid ring and feather
     const float CORE_PROF[4] = {1.0f, 1.0f, 1.0f, 1.0f}; // D5 clarity core: flat alpha across its small radius - a definite centre inside the feathered glow (\"light with a heart\", Marker_Rework_Brief.md)
     const float GLOW_PROF[4] = {1.0f, 0.95f, 0.6f, 0.15f};
     // last-move corner accents (inset 0.06, arms 0.16, every point >= 0.52 from the centre)
@@ -1546,7 +1575,7 @@ void DrawMarkersPass() {
         float cx = sq % 8 - 4 + 0.5f, cz = sq / 8 - 4 + 0.5f;
         if (underGlow[sq]) DrawDiscM(cx, cz, my, 0.34f, 0.93f, 0.96f, 1.00f, 0.10f, GLOW_PROF); //same near-neutral white as the hover ring (one ivory family)
         if (sq == checkSq) DrawDiscM(cx, cz, my, 0.42f, chkR, chkG, chkB, 0.50f, CORE_PROF); // D5's check core: a solid red pool at the king's base - the centre lies under the king (base ~0.345), the rim reads as a solid ring of red hugging the base inside the Lane O annulus
-        if (quietDisc[sq]) { DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.82f, 0.45f, 0.60f, DISC_PROF); DrawDiscM(cx, cz, my, goldRad, 1.0f, goldG, goldB, goldA, CORE_PROF); } // the core: saturated gold at high alpha, small enough that the feather still reads as light, not paint
+        if (quietDisc[sq]) { if (richGold) DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.66f, 0.10f, 0.72f, RICH_DISC_PROF); else DrawDiscM(cx, cz, my, 0.30f, 1.0f, 0.82f, 0.45f, 0.60f, DISC_PROF); DrawDiscM(cx, cz, my, goldRad, 1.0f, goldG, goldB, goldA, CORE_PROF); } // the core: saturated gold at high alpha, small enough that the feather still reads as light, not paint; the Rich glow joins the gold family at higher alpha so the disc has a visible body on warm light squares (12 Dec 2026)
     }
     // Lane I annuli (0.40-0.45), then Lane O annuli (0.45-0.50)
     for (int sq = 0; sq < 64; sq++) {
