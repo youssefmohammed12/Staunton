@@ -67,6 +67,7 @@ bool promoPending = false;
 int promoFrom = -1, promoTo = -1;
 bool aiEnabled = false;
 bool aiPlaysWhite = false;
+bool humanPlaysWhite = true;  // Bug A: the sides' source of truth (see Staunton.h)
 int aiLevel = 1;               // 0 Easy, 1 Medium, 2 Hard
 bool aiPending = false;
 bool aiAfterAnim = false;
@@ -128,7 +129,7 @@ int lastDrawDeclinePly = -1;
 UiState ui = UI_MENU;
 bool paused = false;
 MenuPage menuPage = MenuPage::Main;
-int mainMenuSel = 1; // initial focus is the New Game row
+int mainMenuSel = MAIN_NEW_GAME_STOP; // initial focus is the New Game row
 int newGameSel = 0;
 int pauseSel = 0;
 int controlsReturn = 0; // 0 = main menu, 1 = pause
@@ -1679,6 +1680,13 @@ PgnLoadResult ParsePGN(const string& text) {
     // commit: a successful local import owns the board again
     boardFromOnline = false;
     started = applied > 0;
+    // Bug A fix: the import preserves the AI setting (Batch
+    // 2B D6 - aiEnabled and the AI's colour survive a keyboard
+    // load); the human's colour re-derives from it so the
+    // sides invariant (aiPlaysWhite == !humanPlaysWhite)
+    // holds in the loaded game too, and a later A press can
+    // never hand the human the AI's side.
+    humanPlaysWhite = !aiPlaysWhite;
     aiPending = aiEnabled && !gameOver && state.wt == aiPlaysWhite;
     aiAfterAnim = false;
     aiWait = 0.0f;

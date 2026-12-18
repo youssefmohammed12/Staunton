@@ -6,6 +6,8 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 // Online time controls (protocol START carries this index):
 //   0 = None, 1 = 10+0, 2 = 15+10, 3 = 30+0
@@ -37,6 +39,8 @@ enum class OnlineStatus {
     LegacySession,  // peer's SYNC terminal semantics predate 1C (1C)
     PeerLeft,       // joiner intentionally left: final (1D D4b)
     GameFinished,   // terminal, connected: Leave when ready (1D)
+    HostGate,       // public hosting attempted, no usable code yet: the
+                    // host screen explains and offers manual/LAN (fix round)
     Count           // Batch 4C (L18): enumeration sentinel - not a status
 };
 
@@ -52,6 +56,29 @@ enum class OnlinePeerState {
     Failed          // desync/legacy/timeout poisoned this generation
 };
 
+namespace upnp {
+// Why an automatic mapping attempt failed, in terms the
+// host screen can explain plainly (fix round, 17 Dec 2026:
+// the old surface could only say "the router did not open
+// the port", whatever had actually happened). The distinct
+// reason rides in OnlineGameState for the gate message and
+// the stderr diagnostic; the player wording stays plain.
+enum class UpnpFailReason {
+    NoFailure,                   // no failure (or not attempted); not named None - X11 defines that macro
+    NoGateway,                   // no device answered SSDP discovery
+    NoService,                   // a gateway answered but offers no WAN connection service
+    ServiceUnusable,             // the service answered but could not be used (description/probe failures)
+    ExternalIpUnavailable,       // the router shared no usable public address
+    SharedAddress,               // mapped, but the external address is private/shared (CGNAT, double NAT)
+    PortOccupied,                // the port is already forwarded to another device
+    PortStateUnknown,            // the router's answers could not establish the port's state
+    MappingRefused,              // AddPortMapping refused (see fault code)
+    MappingRefusedPermanentOnly, // fault 725: permanent leases only - refused by owner policy
+    MappingConflict,             // fault 718 with no entry to adopt or use
+    RecordUnresolved             // an earlier session's ownership record could not be resolved
+};
+} // namespace upnp
+
 struct OnlineGameState {
     OnlineRole role = OnlineRole::Off;
     OnlinePhase phase = OnlinePhase::Idle;
@@ -63,8 +90,17 @@ struct OnlineGameState {
     bool publicMode = true;    // host: the code targets internet
                                // play (false = same-network only)
     std::string peerName;
-    std::string connectCode;   // host: the code to share
-    std::string externalIp;    // host: as encoded in the code
+    std::string connectCode;   // host: the code to share (empty while gated)
+    std::string externalIp;    // host: as encoded in the code (the router's
+                               // address while gated, for the manual-entry judge)
+    // Host gate (fix round): a connect code that cannot work
+    // is never presented as ready. codeReady is false from a
+    // failed public attempt until the player chooses the
+    // manual-IP or same-network path; connectCode stays
+    // empty and the host screen explains instead (HostGate).
+    bool codeReady = false;
+    upnp::UpnpFailReason upnpReason = upnp::UpnpFailReason::NoFailure;
+    int upnpFaultCode = 0;     // the SOAP fault behind upnpReason, when one exists
     int port = 51820;
     int tcIndex = ONLINE_TC_10_0; // online TC identity (OnlineTcId)
     int colourChoice = 0;      // host: 0 white, 1 black, 2 random
@@ -168,12 +204,121 @@ MappingQuery ClassifySpecificEntry(bool answered, bool ok, int faultCode,
                                    std::string& descOut,
                                    bool* enabledOut = nullptr);
 
+// One discovered WAN connection service.
+// connectionDeviceId is the mapping-table identity. It
+// is non-empty ONLY when the service sits in the
+// serviceList of a device whose deviceType is the
+// canonical urn:schemas-upnp-org:device:
+// WANConnectionDevice:<n> (numeric version, delta-4)
+// and that device has a determinable UDN - then it is
+// that UDN. A port mapping configures forwarding on the
+// external interface of its particular
+// WANConnectionDevice (WANIPConnection spec), so two
+// candidates share a mapping table ONLY when their
+// non-empty connectionDeviceIds are equal. The root
+// gateway UDN (rootDeviceId, diagnostics only) proves
+// nothing: one root can host several WANConnectionDevice
+// instances (two ISPs, two DSL PVCs), each with its own
+// table. The distinction is load-bearing for
+// ownership-record resolution (ChatGPT delta-2/delta-3
+// rounds): a NotFound from another connection device's
+// endpoint proves nothing about a mapping this device
+// may have created. An empty connectionDeviceId -
+// service under the root or a WANDevice, outside any
+// serviceList, deviceType missing or different, UDN
+// undeterminable - never proves a shared table.
+// Entity references (delta-5 round): captured text is
+// decoded only where no DTD is needed - the five
+// predefined entities and numeric character references.
+// A DTD-declared named entity, a bare '&', or an invalid
+// numeric reference leaves its field unresolved: an
+// unresolved UDN or deviceType yields an empty identity
+// (two descriptions could spell the same "&connection;"
+// for different UUIDs), an unresolved serviceType is
+// not a recognised WAN service, and an unresolved
+// controlURL (controlUrlUnresolved) keeps an empty
+// identity and never reaches the mapping/claim path.
+// CDATA is literal character data and is never
+// reference-decoded.
+struct UpnpCandidate {
+    std::string controlUrl;
+    std::string serviceType;
+    std::string connectionDeviceId;
+    std::string rootDeviceId; // diagnostics only; never a table proof
+    bool controlUrlUnresolved = false; // controlURL (or its
+                                       // URLBase) carried an
+                                       // unresolved reference:
+                                       // probe-only, never claimed
+};
+
 // The mapping-creation core against a discovered control URL,
 // and whether an ownership record (confirmed or provisional)
 // is currently held. Exposed for the suite's fake-router
 // regression test of the lost-creation-response path.
 bool AddMappingAt(const std::string& controlUrl, const std::string& serviceType,
                   int port, bool& ownedOut, const std::string& marker);
+// The same core with the failure reason and SOAP fault code
+// reported (fix round): the host gate explains from these.
+// connectionDeviceId is the mapping-table identity of
+// the WANConnectionDevice this endpoint belongs to; an
+// outstanding ownership record is resolved against its
+// RECORDED endpoint first, and against this endpoint only
+// when it is that endpoint or shares the record's
+// connectionDeviceId (same mapping table).
+bool AddMappingAtEx(const std::string& controlUrl, const std::string& serviceType,
+                    const std::string& connectionDeviceId,
+                    int port, bool& ownedOut, const std::string& marker,
+                    UpnpFailReason& reasonOut, int& faultOut);
+// Candidate iteration over an already-discovered candidate
+// list (AddMappingEx is discovery + this). Exposed so the
+// suite can drive two fake gateways through the real loop.
+// If a candidate attempt fails while an ownership record
+// remains active (an ambiguous creation the router may have
+// applied), iteration STOPS: the record is preserved for
+// verified cleanup against its own endpoint, and no
+// replacement Add is attempted on another candidate.
+bool AddMappingCandidatesEx(const std::vector<UpnpCandidate>& candidates,
+                            int port, std::string& externalIp,
+                            bool& ownedOut, const std::string& marker,
+                            UpnpFailReason& reasonOut, int& faultOut);
+// Discovery + candidate iteration + mapping, with the
+// failure reason reported. AddMapping is the reason-free
+// wrapper kept for older callers.
+bool AddMappingEx(int port, std::string& externalIp, bool& ownedOut,
+                  const std::string& marker,
+                  UpnpFailReason& reasonOut, int& faultOut);
+bool AddMapping(int port, std::string& externalIp, bool& ownedOut,
+                const std::string& marker);
+// A stable diagnostic name for a failure reason (stderr logs).
+const char* UpnpReasonName(UpnpFailReason r);
+// Description-parsing seams, exposed for the suite: extract
+// every WAN connection service a gateway description
+// offers, resolving relative control URLs against the
+// description's URLBase or its own URL. The description
+// is read by a bounded XML tokenizer (comments, CDATA,
+// processing instructions and DOCTYPEs are lexed as
+// what they are, never as markup), nesting is strict
+// (a close must match the innermost open element; a
+// mismatch or malformed close stops the walk, delta-4
+// round), and a service earns
+// a non-empty mapping-table identity only inside the
+// serviceList of a verified WANConnectionDevice with a
+// determinable UDN (delta-3 round). Captured text
+// decodes only DTD-free references (the five predefined
+// entities and numeric character references); any other
+// reference leaves its field unresolved and fails
+// closed (delta-5 round). CDATA stays literal. And
+// pull the LOCATION out of one SSDP response.
+bool ParseDescriptionServices(const std::string& desc, const std::string& location,
+                              std::vector<UpnpCandidate>& out);
+// The ROOT gateway device's UDN from its description:
+// the UDN of the first <device> element, read through
+// the same tokenizer (a commented-out UDN names
+// nothing). Diagnostics only: a root UDN never proves
+// two endpoints share a mapping table. Empty when the
+// root device carries none.
+std::string ParseDescriptionDeviceId(const std::string& desc);
+bool ExtractSsdpLocation(const std::string& resp, std::string& locationOut);
 bool RemoveMapping();
 bool MappingRecordActive();
 void MarkPendingCleanup();
@@ -196,16 +341,32 @@ void RetryPendingRemoval(uint64_t nowMs);
 // encoded in the connect code follows Brief v3: LAN mode uses
 // the local address and skips UPnP entirely; public mode uses a
 // manually entered public IP when one is given, else the UPnP
-// external address, else the LAN address with the failure
-// reported. Address choice is independent of forwarding method:
-// the forward-it-yourself status is shown only when a manual
-// address is used AND no UPnP mapping was created. Invalid
-// arguments (port outside 1024-65535, bad colour/time-control
-// index, an invalid nonempty manual address) are rejected.
-// Returns false on invalid arguments or when the listener
-// itself cannot be opened.
+// external address. Fix round (17 Dec 2026): when public mode
+// has neither a manual address nor a confirmed mapping with a
+// globally routable external address, NO code is presented -
+// the session sits in the host gate (codeReady false, status
+// HostGate, upnpReason saying why) until the player picks
+// OnlineHostSetManualIp or OnlineHostChooseLan. The listener
+// stays open while gated; the code (and its secret) is simply
+// never shown, so no peer can authenticate against a code
+// that was never shared. Address choice is independent of
+// forwarding method: the forward-it-yourself status is shown
+// only when a manual address is used AND no UPnP mapping was
+// created. Invalid arguments (port outside 1024-65535, bad
+// colour/time-control index, an invalid nonempty manual
+// address) are rejected. Returns false on invalid arguments
+// or when the listener itself cannot be opened.
 bool OnlineHostBegin(int colourChoice, int tcIndex, int port,
                      bool publicMode, const std::string& manualIp);
+// The gate's two exits (fix round). Both require a hosting
+// session still gated (role Host, phase Hosting, !codeReady)
+// and return false otherwise. ChooseLan builds the
+// same-network code (publicMode false; the UI labels it
+// same-network only). SetManualIp validates the address and
+// builds the code from it, judged by OnlineManualAddrStatus
+// exactly as a manual address at Begin is.
+bool OnlineHostChooseLan();
+bool OnlineHostSetManualIp(const std::string& ip);
 void OnlineHostCancel();              // stop hosting / end the session
 void OnlineHostStartGame();           // the Start button (PeerWaiting)
 void OnlineHostRejectPeer();          // the Reject button (PeerWaiting)
@@ -263,6 +424,14 @@ bool OnlineClipboardGet(std::string& out);
 
 // Test hook: skip UPnP (headless match driver).
 void OnlineTestDisableUpnp();
+
+// Test hook (fix round): force the UPnP attempt's outcome
+// at OnlineHostBegin - mapped with the given external
+// address, or failed with the given reason/fault - so the
+// host gate's branches are testable without a router.
+// Pass mapped=false with reason None to clear the force.
+void OnlineTestForceUpnp(bool mapped, const std::string& externalIp,
+                         upnp::UpnpFailReason reason, int faultCode);
 
 // Test hook: drop the peer connection abruptly (no BYE), as a
 // crash or a pulled cable would. The local phase becomes

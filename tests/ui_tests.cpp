@@ -154,6 +154,327 @@ int main(int argc, char** argv) {
         menuPage = MenuPage::Main;
     }
 
+    // ---- Bug A fix round (17 Dec 2026): A/C preserve the
+    // human's colour. The reported repro: pressing A handed
+    // White to the AI and left the human moving only Black,
+    // because aiPlaysWhite was stale state no transition
+    // owned. humanPlaysWhite is now the source of truth and
+    // aiPlaysWhite derives from it at every transition.
+    {
+        ui = UI_GAME; paused = false; reviewing = false;
+        playAsBlack = false;
+        StartGame(true);
+        Check(humanPlaysWhite && !aiPlaysWhite && aiEnabled,
+              "buga: vs-AI start as White - human White, AI Black");
+        OnKeyboard('c', 0, 0);
+        Check(!humanPlaysWhite && aiPlaysWhite,
+              "buga: C swaps the human to Black");
+        StartGame(false); // Two Players, page choice still White
+        Check(humanPlaysWhite && !aiPlaysWhite && !aiEnabled,
+              "buga: Two Players start re-derives sides from the page choice");
+        OnKeyboard('a', 0, 0); // the reported bug: A stole White here
+        Check(aiEnabled && humanPlaysWhite && !aiPlaysWhite,
+              "buga: A after a stale colour keeps the human White");
+        Check(state.wt && !aiPending,
+              "buga: White to move is the human - no AI move owed");
+        OnKeyboard('a', 0, 0);
+        Check(!aiEnabled && humanPlaysWhite && !aiPlaysWhite && !aiPending && !aiAfterAnim,
+              "buga: A off returns control, sides unchanged");
+        playAsBlack = true;
+        StartGame(true);
+        Check(!humanPlaysWhite && aiPlaysWhite && aiPending,
+              "buga: play-as-Black start - AI White owes the first move");
+        OnKeyboard('c', 0, 0);
+        Check(humanPlaysWhite && !aiPlaysWhite && !aiPending,
+              "buga: C swaps back and cancels the owed AI move");
+        // Mid-game: A-on with Black to move owes the AI a move.
+        playAsBlack = false;
+        StartGame(false);
+        {
+            Move m; m.from = 52; m.to = 36; m.promo = 0;
+            m.isEP = false; m.isCastleK = m.isCastleQ = false;
+            DoMove(m, true, PAWN_SRC_PLAYER); // e2e4
+        }
+        OnKeyboard('a', 0, 0);
+        Check(aiEnabled && !aiPlaysWhite && aiPending,
+              "buga: A-on mid-game with Black to move arms the AI");
+        OnKeyboard('a', 0, 0);
+        Check(!aiEnabled && !aiPending && !aiAfterAnim,
+              "buga: A-off mid-game disarms the AI at once");
+        // Leave the shared state tidy for the blocks below.
+        StartGame(false);
+        ui = UI_MENU; menuPage = MenuPage::Main;
+    }
+
+    // ---- Bug C fix (17 Dec 2026, ChatGPT delta round):
+    // event-driven scan-code input. Letter shortcuts must
+    // fire from key POSITION, not the layout's character
+    // (an Arabic layout killed M/A/C/...). Round 1 polled
+    // VK state on the timer tick; ChatGPT's HOLD rejected
+    // it - VK codes are not a physical-position guarantee,
+    // and a press+release between samples was lost. The
+    // tracker now consumes fabricated key EVENTS (scan
+    // code, extended, down/up, repeat, modifiers); the
+    // Windows WndProc shim feeds it real lParams. The
+    // Arabic-layout simulation is structural: the event
+    // carries no character at all, so the layout's WM_CHAR
+    // output cannot influence dispatch. Real Arabic-layout
+    // proof needs the ZBook (Win+Space, press M/A) - named
+    // manual.
+    {
+        // The fixed physical-position table.
+        Check(ScanCodeToShortcutChar(0x1E, false) == 'a' &&
+              ScanCodeToShortcutChar(0x32, false) == 'm' &&
+              ScanCodeToShortcutChar(0x2E, false) == 'c' &&
+              ScanCodeToShortcutChar(0x10, false) == 'q' &&
+              ScanCodeToShortcutChar(0x13, false) == 'r' &&
+              ScanCodeToShortcutChar(0x30, false) == 'b' &&
+              ScanCodeToShortcutChar(0x31, false) == 'n' &&
+              ScanCodeToShortcutChar(0x2C, false) == 'z',
+              "bugc: letter positions map to their shortcuts (A/M/C/Q/R/B/N/Z)");
+        Check(ScanCodeToShortcutChar(0x02, false) == '1' &&
+              ScanCodeToShortcutChar(0x04, false) == '3' &&
+              ScanCodeToShortcutChar(0x4F, false) == '1' &&
+              ScanCodeToShortcutChar(0x51, false) == '3',
+              "bugc: top-row and numpad digits 1-3 map");
+        Check(ScanCodeToShortcutChar(0x50, true) == 0 &&
+              ScanCodeToShortcutChar(0x50, false) == '2',
+              "bugc: extended bit separates Down-arrow from numpad 2");
+        Check(ScanCodeToShortcutChar(0x1E, true) == 0 &&
+              ScanCodeToShortcutChar(0x3B, false) == 0 &&
+              ScanCodeToShortcutChar(0x05, false) == 0 &&
+              ScanCodeToShortcutChar(0x00, false) == 0,
+              "bugc: extended letters, F1, digit 4 and scan 0 are unmapped");
+
+        auto ev = [](unsigned scan, bool down, bool repeat = false,
+                     bool ctrl = false, bool alt = false,
+                     bool shift = false) {
+            ScanKeyEvent e;
+            e.scan = scan; e.down = down; e.repeat = repeat;
+            e.ctrl = ctrl; e.alt = alt; e.shift = shift;
+            return e;
+        };
+        const unsigned SC_M = 0x32, SC_A = 0x1E, SC_C = 0x2E;
+        const unsigned SC_1 = 0x02, SC_2 = 0x03, SC_NUM1 = 0x4F;
+        ScanKeyTracker tr;
+        Check(tr.Feed(ev(SC_M, true), true) == 'm',
+              "bugc: a fresh key-down edge fires");
+        Check(tr.Feed(ev(SC_M, true, true), true) == 0 &&
+              tr.Feed(ev(SC_M, true, true), true) == 0,
+              "bugc: auto-repeat events never re-fire");
+        Check(tr.Feed(ev(SC_M, false), true) == 0,
+              "bugc: key-up fires nothing");
+        // The round-1 loss case: press and release with no
+        // sample in between. Events cannot fall between
+        // samples - both edges are delivered.
+        Check(tr.Feed(ev(SC_M, true), true) == 'm' &&
+              tr.Feed(ev(SC_M, false), true) == 0,
+              "bugc: a tap shorter than the old poll interval still fires");
+        // A second key fires while the first is held.
+        tr.Feed(ev(SC_M, true), true);
+        Check(tr.Feed(ev(SC_A, true), true) == 'a',
+              "bugc: a second key fires while the first is held");
+        tr.Feed(ev(SC_A, false), true);
+        tr.Feed(ev(SC_M, false), true);
+        // NIT 2: Ctrl/Alt suppress dispatch, never state.
+        Check(tr.Feed(ev(SC_A, true, false, true), true) == 0,
+              "bugc: Ctrl+A does not fire the A shortcut");
+        Check(tr.Feed(ev(SC_A, true, true), true) == 0,
+              "bugc: releasing Ctrl mid-hold does not burst");
+        tr.Feed(ev(SC_A, false), true);
+        Check(tr.Feed(ev(SC_A, true, false, false, true), true) == 0,
+              "bugc: Alt+A does not fire the A shortcut");
+        tr.Feed(ev(SC_A, false), true);
+        Check(tr.Feed(ev(SC_A, true), true) == 'a',
+              "bugc: a clean press after modifiers fires");
+        tr.Feed(ev(SC_A, false), true);
+        // Delta-2 detail: Shift+digit must not fire the
+        // digit shortcut (the char path saw '!'/ '@' /
+        // '#'); shifted letters still dispatch; numpad
+        // digits follow the digit rule.
+        Check(tr.Feed(ev(SC_1, true), true) == '1',
+              "bugc: plain top-row 1 fires");
+        tr.Feed(ev(SC_1, false), true);
+        Check(tr.Feed(ev(SC_1, true, false, false, false, true), true) == 0,
+              "bugc: Shift+1 does not fire the digit shortcut");
+        Check(tr.Feed(ev(SC_1, true, true), true) == 0,
+              "bugc: releasing Shift mid-hold does not burst");
+        tr.Feed(ev(SC_1, false), true);
+        Check(tr.Feed(ev(SC_2, true, false, false, false, true), true) == 0,
+              "bugc: Shift+2 does not fire the digit shortcut");
+        tr.Feed(ev(SC_2, false), true);
+        Check(tr.Feed(ev(SC_NUM1, true, false, false, false, true), true) == 0,
+              "bugc: Shift+numpad 1 does not fire the digit shortcut");
+        tr.Feed(ev(SC_NUM1, false), true);
+        Check(tr.Feed(ev(SC_NUM1, true), true) == '1',
+              "bugc: plain numpad 1 fires");
+        tr.Feed(ev(SC_NUM1, false), true);
+        Check(tr.Feed(ev(SC_M, true, false, false, false, true), true) == 'm',
+              "bugc: Shift+M still fires the letter shortcut");
+        tr.Feed(ev(SC_M, false), true);
+        // Dispatch-disallowed spans (text edit / modal):
+        // state tracks silently, no burst when allowed again.
+        Check(tr.Feed(ev(SC_C, true), false) == 0,
+              "bugc: a press during text entry does not dispatch");
+        Check(tr.Feed(ev(SC_C, true, true), true) == 0,
+              "bugc: a key held across the edit boundary does not burst");
+        tr.Feed(ev(SC_C, false), true);
+        Check(tr.Feed(ev(SC_C, true), true) == 'c',
+              "bugc: a real press after the boundary fires");
+        tr.Feed(ev(SC_C, false), true);
+        // Focus loss: held state clears; the repeats a held
+        // key generates on refocus stay suppressed, a fresh
+        // press fires.
+        tr.Feed(ev(SC_M, true), true);
+        tr.ClearAll();
+        Check(tr.Feed(ev(SC_M, true, true), true) == 0,
+              "bugc: refocus repeat of a held key does not fire");
+        tr.Feed(ev(SC_M, false), true);
+        Check(tr.Feed(ev(SC_M, true), true) == 'm',
+              "bugc: a fresh press after focus loss fires");
+        tr.Feed(ev(SC_M, false), true);
+        // The scan path and the char path share one dispatch:
+        // a physical A event is exactly the A toggle, and
+        // Bug A's colour preservation composes with it.
+        ui = UI_GAME; paused = false; reviewing = false;
+        playAsBlack = false;
+        StartGame(false);
+        ScanKeyTracker tr2;
+        char fired = tr2.Feed(ev(SC_A, true), true);
+        Check(fired == 'a', "bugc: physical A event yields the A shortcut");
+        HandleKeyChar((unsigned char)fired);
+        Check(aiEnabled && humanPlaysWhite && !aiPlaysWhite,
+              "bugc: scan-path dispatch toggles AI, human keeps White");
+        HandleKeyChar('m');
+        HandleKeyChar('m'); // toggle back; state not asserted (music doubles vary)
+        StartGame(false);
+        ui = UI_MENU; menuPage = MenuPage::Main;
+    }
+
+    // ---- Bug B fix round (17 Dec 2026): a settings trip
+    // mid-game reset the game to zero. Root cause: the
+    // settings paths never reset anything - Pause -> Main
+    // Menu stranded the in-progress game (no way back), and
+    // re-entry through New Game restarted it. Continue is
+    // the way back; this block pins game-state preservation
+    // across the menu trip, the language flip, and every
+    // settings/graphics value row (the stranger-pass
+    // fixture for the whole class).
+    {
+        auto gameSig = []() {
+            return PositionKey(state) + "|" + std::to_string(moveLog.size()) + "|" +
+                   std::to_string(coordHistory.size()) + "|" + (state.wt ? "w" : "b") + "|" +
+                   std::to_string((int)(state.wc * 1000.0f)) + "|" +
+                   std::to_string((int)(state.bc * 1000.0f)) + "|" +
+                   (started ? "1" : "0") + (gameOver ? "1" : "0");
+        };
+        // The settings/graphics sweeps below mutate shared
+        // state; snapshot and restore it whole (the same
+        // idiom GraphicsAdjust's forestall uses) so later
+        // blocks see the world they expect.
+        Settings keepSettings = settings;
+        int keepTheme = themeIndex;
+        int keepLang = PawnStateRef().lang;
+        bool keepMapOv = MapSizeOverrideActive();
+        int keepMapFile = MapSizeOverrideFileValue();
+        bool keepSceneOv = SceneOverrideActive();
+        int keepSceneFile = SceneOverrideFileValue();
+        bool keepRichOv = RichOverrideActive();
+        bool keepRichFile = RichOverrideFileValue();
+        // Drive the pause menu the way a player does: settle
+        // the selection identity, arrow down to the row,
+        // Enter. (Setting pauseSel bare would be reconciled
+        // away by PauseSyncSelection - C10 by design.)
+        auto pauseTo = [](int row) {
+            paused = true; pauseSel = 0;
+            PauseSyncSelection(); PauseSyncSelection();
+            for (int i = 0; i < row; i++) OnSpecial(GLUT_KEY_DOWN, 0, 0);
+            OnKeyboard(13, 0, 0);
+        };
+        StartGame(false); // fresh board, no moves yet
+        ui = UI_MENU; menuPage = MenuPage::Main; // StartGame entered the game page; step back to the menu
+        Check(!GameContinuable() && !MenuStopActionable(MAIN_CONTINUE_STOP),
+              "bugb: no game in progress - Continue is inert");
+        mainMenuSel = MAIN_CONTINUE_STOP;
+        MenuActivate();
+        Check(ui == UI_MENU, "bugb: activating the inert Continue does nothing");
+        ui = UI_GAME;
+        {
+            Move m; m.from = 52; m.to = 36; m.promo = 0;
+            m.isEP = false; m.isCastleK = m.isCastleQ = false;
+            DoMove(m, true, PAWN_SRC_PLAYER); // e2e4
+            m.from = 12; m.to = 28;
+            DoMove(m, true, PAWN_SRC_PLAYER); // e7e5
+        }
+        state.wc = 321.0f; state.bc = 234.0f; // clocks mid-game
+        const string sig = gameSig();
+        Check(GameContinuable() && MenuStopActionable(MAIN_CONTINUE_STOP),
+              "bugb: a game in progress is continuable");
+        // The reported path: pause -> main menu -> (settings)
+        // -> back. The menu trip itself must preserve all.
+        pauseTo(PAUSE_MAIN_MENU_ROW);
+        Check(ui == UI_MENU && menuPage == MenuPage::Main &&
+              mainMenuSel == MAIN_CONTINUE_STOP,
+              "bugb: Pause -> Main Menu lands on Continue");
+        Check(gameSig() == sig, "bugb: the menu trip preserves the game");
+        MenuActivate(); // Continue
+        Check(ui == UI_GAME && !paused && gameSig() == sig,
+              "bugb: Continue restores the exact game");
+        // Settings trip from the pause menu: language flip
+        // (row 6) there and back.
+        pauseTo(PAUSE_SETTINGS_ROW);
+        Check(ui == UI_SETTINGS, "bugb: pause Settings opens the page");
+        settingsSel = 6; SettingsAdjust(1); // language flip
+        Check(gameSig() == sig, "bugb: language flip mid-game preserves the game");
+        SettingsAdjust(1); // flip back
+        // Every settings value row, both directions.
+        bool settingsOk = true;
+        for (int r = 0; r <= 5; r++) {
+            settingsSel = r;
+            SettingsAdjust(1);
+            if (gameSig() != sig) settingsOk = false;
+            SettingsAdjust(-1);
+            if (gameSig() != sig) settingsOk = false;
+        }
+        Check(settingsOk, "bugb: every settings value row preserves the game");
+        SettingsBack();
+        Check(ui == UI_GAME && gameSig() == sig,
+              "bugb: Settings back returns to the paused game intact");
+        // Graphics trip: every value row (the guide row 18
+        // is presentation-only; a resolution adjust opens
+        // its confirmation, cancelled here).
+        pauseTo(PAUSE_GRAPHICS_ROW);
+        Check(ui == UI_GRAPHICS, "bugb: pause Graphics opens the page");
+        bool graphicsOk = true;
+        for (int r = 0; r < GRAPHICS_ROWS; r++) {
+            if (r == 18) continue;
+            graphicsSel = r;
+            GraphicsAdjust(1);
+            if (ResConfirmActive()) ResConfirmAnswer(false);
+            if (gameSig() != sig) graphicsOk = false;
+            GraphicsAdjust(-1);
+            if (ResConfirmActive()) ResConfirmAnswer(false);
+            if (gameSig() != sig) graphicsOk = false;
+        }
+        Check(graphicsOk, "bugb: every graphics value row preserves the game");
+        GraphicsBack();
+        pauseTo(PAUSE_RESUME_ROW);
+        Check(ui == UI_GAME && !paused && gameSig() == sig,
+              "bugb: settings+graphics trip returns to the exact game");
+        // A finished game is continuable too (view the end).
+        OnKeyboard('x', 0, 0); // arm resign
+        OnKeyboard('x', 0, 0); // confirm
+        Check(gameOver && GameContinuable(),
+              "bugb: a finished game stays continuable");
+        StartGame(false);
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        settings = keepSettings; themeIndex = keepTheme;
+        PawnStateRef().lang = keepLang;
+        MapSizeOverrideRestore(keepMapOv, keepMapFile);
+        SceneRichOverrideRestore(keepSceneOv, keepSceneFile, keepRichOv, keepRichFile);
+        AnisoApplyAll(); // the effective aniso derives from settings.aniso - recompute it for the restored value (GraphicsAdjust's forestall does the same)
+    }
+
     // ---- full-game Arabic, Step 1: the UI string table ----
     {
         // every ID returns a non-empty payload in both languages
@@ -299,7 +620,7 @@ int main(int argc, char** argv) {
         Check(SettingsRowLabel(5) == "UI animations: On", "uistr: Settings row 5 composes in English");
         Check(SettingsRowLabel(11) == "Back", "uistr: Settings Back in English");
         menuPage = MenuPage::Main;
-        Check(MenuRowLabel(1) == "New Game" && MenuRowLabel(2) == "Online" && MenuRowLabel(MAIN_QUIT_STOP) == "Quit", "uistr: Main rows in English");
+        Check(MenuRowLabel(MAIN_CONTINUE_STOP) == "Continue" && MenuRowLabel(MAIN_NEW_GAME_STOP) == "New Game" && MenuRowLabel(MAIN_ONLINE_STOP) == "Online" && MenuRowLabel(MAIN_QUIT_STOP) == "Quit", "uistr: Main rows in English");
         menuPage = MenuPage::NewGame;
         aiLevel = 2; playAsBlack = true;
         Check(MenuRowLabel(2) == "Difficulty: Hard", "uistr: New Game difficulty in English");
@@ -309,7 +630,7 @@ int main(int argc, char** argv) {
         PawnStateRef().lang = 1;
         Check(SettingsRowLabel(5) == "حركات الواجهة: مفعّلة", "uistr: Settings row 5 composes in Arabic");
         menuPage = MenuPage::Main;
-        Check(MenuRowLabel(1) == "لعبة جديدة", "uistr: Main rows in Arabic");
+        Check(MenuRowLabel(MAIN_CONTINUE_STOP) == "متابعة" && MenuRowLabel(MAIN_NEW_GAME_STOP) == "لعبة جديدة", "uistr: Main rows in Arabic");
         menuPage = MenuPage::NewGame;
         Check(MenuRowLabel(2) == "الصعوبة: صعب", "uistr: New Game difficulty in Arabic");
         Check(MenuRowLabel(3) == "اللعب بـ: الأسود", "uistr: New Game colour in Arabic");
@@ -421,7 +742,14 @@ int main(int argc, char** argv) {
             Check(anisoRowAr == "التصفية متباينة الخواص: 16x (غير متاحة)", "uifix: aniso unsupported row in Arabic, untruncated");
         } else if (AnisoEffective() < 16) {
             Check(anisoRowEn == string("Aniso filtering: 16x ") + UiFormatInt(UIS_FMT_ANISO_MAX, AnisoEffective()), "uifix: aniso reduced-max row in English");
+            // the Arabic expectation is built under Arabic:
+            // UiFormatInt reads the committed language, so
+            // evaluating it at lang 0 would expect the English
+            // qualifier inside the Arabic row (latent until a
+            // run actually reached this branch - Bug B round)
+            PawnStateRef().lang = 1;
             Check(anisoRowAr == string("التصفية متباينة الخواص: 16x ") + UiFormatInt(UIS_FMT_ANISO_MAX, AnisoEffective()), "uifix: aniso reduced-max row in Arabic, untruncated");
+            PawnStateRef().lang = 0;
         } else {
             Check(anisoRowEn == "Aniso filtering: 16x", "uifix: aniso full row in English");
             Check(anisoRowAr == "التصفية متباينة الخواص: 16x", "uifix: aniso full row in Arabic");
@@ -1217,7 +1545,7 @@ int main(int argc, char** argv) {
         Check(ParsePGN("1. e4") == PgnLoadResult::Loaded, "2B L3: setup AI-to-move game");
         aiEnabled = true; aiPlaysWhite = false; aiPending = true; aiWait = 0.3f;
         writePgn("1. d4 Blah\n");
-        ui = UI_MENU; menuPage = MenuPage::Main; mainMenuSel = 3;
+        ui = UI_MENU; menuPage = MenuPage::Main; mainMenuSel = MAIN_LOAD_PGN_STOP;
         PawnStatusDismiss();
         MenuActivate();
         Check(aiEnabled && aiPending && aiWait == 0.3f && moveLog.size() == 1,
@@ -1372,6 +1700,7 @@ int main(int argc, char** argv) {
             // (a) online wrapped status plate vs neighbouring rows
             ui = UI_MENU; menuPage = MenuPage::Online; onlineSel = 0;
             gOnline = OnlineGameState(); gOnline.role = OnlineRole::Host; gOnline.phase = OnlinePhase::Hosting;
+            gOnline.publicMode = true; gOnline.codeReady = true; // a code exists: ready Hosting rows, not the fix-round gate
             gOnline.connectCode = "203.0.113.7:51820#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
             gOnline.status = lg == 1 ? OnlineStatus::AddrMismatch : OnlineStatus::ManualForward;
             auto onWith = capture(w,h,[]{ DrawMenu(); });
@@ -1626,6 +1955,7 @@ int main(int argc, char** argv) {
         Check(onlineMode == 0, "3B-inter C10: late Enter after phase flip activates fallback Mode");
         gOnline = OnlineGameState{}; onlineMode = 0;
         gOnline.role = OnlineRole::Host; gOnline.phase = OnlinePhase::Hosting;
+        gOnline.codeReady = true; // ready Hosting rows (fix-round gate rows carry Cancel too, but this case pins the code rows)
         OnlineSyncSelection();
         selectOnlineId(ON_CANCEL);
         gOnline.phase = OnlinePhase::PeerWaiting; OnlineSyncSelection();
@@ -1656,6 +1986,147 @@ int main(int argc, char** argv) {
         PauseSyncSelection();
         Check(pauseSel == 0, "3B-inter C10: Restart becoming Finished info falls back to Resume");
         gameOver = false; gOnline = OnlineGameState{};
+
+        // Fix round host gate: while no working code exists the
+        // Hosting screen shows the explanation and the two
+        // honest exits - never a code row. The fault detail
+        // row appears only when the router named a fault.
+        {
+            int savedLang = PawnStateRef().lang;
+            auto rowIndex = [&](OnRow id) {
+                auto rows = OnlineRows();
+                for (int i = 0; i < (int)rows.size(); i++)
+                    if (rows[i] == id) return i;
+                return -1;
+            };
+            auto selectRow = [&](OnRow id) {
+                int i = rowIndex(id);
+                if (i >= 0) onlineSel = i;
+                OnlineSyncSelection();
+            };
+            auto resetGate = [&]() {
+                ui = UI_MENU; menuPage = MenuPage::Online; onlineMode = 0;
+                onlineManualIp.clear(); editField = -1;
+                gOnline = OnlineGameState{};
+                gOnline.role = OnlineRole::Host;
+                gOnline.phase = OnlinePhase::Hosting;
+                gOnline.status = OnlineStatus::HostGate;
+                gOnline.publicMode = true;
+                gOnline.codeReady = false;
+                gOnline.upnpReason = upnp::UpnpFailReason::MappingRefused;
+                gOnline.upnpFaultCode = 718;
+                gOnline.port = 51820;
+                OnlineSelectionReset();
+                OnlineSyncSelection();
+            };
+            resetGate();
+            {
+                auto rows = OnlineRows();
+                Check(rows.size() == 6 && rows[0] == ON_MODE &&
+                      rows[1] == ON_GATE_MSG && rows[2] == ON_GATE_MANUAL &&
+                      rows[3] == ON_GATE_LAN && rows[4] == ON_GATE_DETAIL &&
+                      rows[5] == ON_CANCEL && rowIndex(ON_CODE) < 0,
+                      "fix gate: gated Hosting shows explanation + exits, no code row");
+                Check(!OnlineRowActionable(ON_GATE_MSG) &&
+                      !OnlineRowActionable(ON_GATE_DETAIL) &&
+                      OnlineRowActionable(ON_GATE_MANUAL) &&
+                      OnlineRowActionable(ON_GATE_LAN),
+                      "fix gate: message/detail rows are inert, exits actionable");
+            }
+            bool labelsOk = true;
+            for (int lg = 0; lg < 2; lg++) {
+                PawnStateRef().lang = lg;
+                string msg = OnlineRowLabelFor(ON_GATE_MSG);
+                string det = OnlineRowLabelFor(ON_GATE_DETAIL);
+                if (msg.empty() || msg.find("51820") == string::npos) labelsOk = false;
+                if (det.find("718") == string::npos) labelsOk = false;
+                if (OnlineRowLabelFor(ON_GATE_MANUAL).empty() ||
+                    OnlineRowLabelFor(ON_GATE_LAN).empty()) labelsOk = false;
+                if (OnlineStatusText().empty()) labelsOk = false; // HostGate status carries the message
+            }
+            Check(labelsOk, "fix gate: gate labels carry port + fault in EN+AR");
+            PawnStateRef().lang = savedLang;
+            gOnline.upnpFaultCode = 0;
+            OnlineSyncSelection();
+            Check(OnlineRows().size() == 5 && rowIndex(ON_GATE_DETAIL) < 0,
+                  "fix gate: no fault named, no detail row");
+            selectRow(ON_GATE_LAN);
+            OnlineActivate();
+            Check(gOnline.codeReady && !gOnline.publicMode &&
+                  gOnline.status == OnlineStatus::HostingWait &&
+                  gOnline.connectCode.rfind(gOnline.externalIp + ":", 0) == 0 &&
+                  rowIndex(ON_CODE) >= 0,
+                  "fix gate: same-network exit builds the LAN code and shows it");
+            Check(OnlineStatusText() == UiString(UIS_ON_HOSTING_LAN),
+                  "fix gate: LAN hosting status says same-network");
+            resetGate();
+            selectRow(ON_GATE_MANUAL);
+            OnlineActivate();
+            Check(editField == 3, "fix gate: manual exit opens the IP edit");
+            editBuf = "8.8.8.8";
+            Check(OnlineCommitEdit() && gOnline.codeReady &&
+                  gOnline.status == OnlineStatus::ManualForward &&
+                  gOnline.connectCode.rfind("8.8.8.8:", 0) == 0,
+                  "fix gate: committing the IP builds the manual code");
+            resetGate();
+            selectRow(ON_GATE_MANUAL);
+            OnlineActivate();
+            editBuf = "999.1.1.1";
+            Check(!OnlineCommitEdit() && editField == 3 && !gOnline.codeReady,
+                  "fix gate: invalid IP rejected, gate stays up, edit stays open");
+            OnlineCancelEdit();
+            Check(editField == -1 && !gOnline.codeReady,
+                  "fix gate: cancelling the edit leaves the gate up");
+            // Commit-then-activate-other-row must re-find its
+            // target by identity: the gate's LAN index is the
+            // ready Hosting rows' Cancel index, and a manual
+            // commit that exits the gate must never alias the
+            // pending LAN activation onto Cancel.
+            resetGate();
+            selectRow(ON_GATE_MANUAL);
+            OnlineActivate();
+            editBuf = "8.8.4.4";
+            selectRow(ON_GATE_LAN);
+            OnlineActivate();
+            Check(gOnline.codeReady && gOnline.role == OnlineRole::Host &&
+                  gOnline.phase == OnlinePhase::Hosting &&
+                  gOnline.status == OnlineStatus::ManualForward &&
+                  gOnline.connectCode.rfind("8.8.4.4:", 0) == 0,
+                  "fix gate: manual commit wins, LAN activation never aliases to Cancel");
+            gOnline = OnlineGameState{};
+            onlineManualIp.clear(); editField = -1;
+            PawnStateRef().lang = savedLang;
+        }
+
+        // Stranger pass (fix round): the promotion picker
+        // owns the pointer whole (no wheel zoom, no
+        // drag-orbit under it), and a pointer leaving the
+        // window mid-press cancels the drag instead of
+        // leaving a stuck button orbiting on re-entry.
+        {
+            ui = UI_GAME; paused = false;
+            promoPending = true; promoFrom = 8; promoTo = 0;
+            camDistT = 15.0f;
+            OnMouse(3, GLUT_DOWN, 100, 100);
+            Check(camDistT == 15.0f, "stranger: wheel zoom ignored while the promo picker is open");
+            promoPending = false;
+            OnMouse(3, GLUT_DOWN, 100, 100);
+            Check(camDistT < 15.0f, "stranger: wheel zoom works once the picker closes");
+            promoPending = true;
+            float th0 = camThetaT;
+            OnMouse(GLUT_LEFT_BUTTON, GLUT_DOWN, 100, 100);
+            OnMotion(220, 220);
+            Check(!dragging && camThetaT == th0, "stranger: no drag-orbit under the promo picker");
+            OnMouse(GLUT_LEFT_BUTTON, GLUT_UP, 220, 220);
+            Check(!leftDown, "stranger: release under the picker still ends the press");
+            promoPending = false;
+            leftDown = true; dragging = true;
+            OnEntry(GLUT_LEFT);
+            Check(!leftDown && !dragging, "stranger: pointer leaving mid-press cancels the drag");
+            leftDown = true; dragging = true;
+            OnWindowStatus(GLUT_HIDDEN);
+            Check(!leftDown && !dragging, "stranger: hidden window cancels the drag");
+        }
 
         // C9: centre click focus-then-adjust, incl. initially
         // selected; resets on hover-away and keyboard.
@@ -1901,7 +2372,10 @@ int main(int argc, char** argv) {
     {
         winW = 700; winH = 700; PawnStateRef().lang = 0;
         // Named stops keep their values; counts derive from them.
-        Check(MAIN_LOOK_STOP == 0 && MAIN_QUIT_STOP == 7 && MAIN_STOPS == 8 &&
+        // (Continue joined at stop 1 in the Bug B fix round,
+        // 17 Dec 2026 - the pin moved with it, deliberately.)
+        Check(MAIN_LOOK_STOP == 0 && MAIN_CONTINUE_STOP == 1 && MAIN_NEW_GAME_STOP == 2 &&
+              MAIN_QUIT_STOP == 8 && MAIN_STOPS == 9 &&
               MAIN_MUSIC_STOP == MAIN_STOPS && NEWGAME_STOPS == 8 &&
               PAUSE_QUIT_ROW + 1 == PAUSE_ROWS && PAUSE_ROWS == 7,
               "4A M11: named Main/NewGame/Pause stops keep values, music stop derived");

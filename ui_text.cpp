@@ -1534,6 +1534,27 @@ constexpr UiStrPair kUiStrings[] = {
     { UIS_ON_EDIT_CODE_INVALID, "Code not saved - paste the full connect code", "لم يُحفظ الرمز - الصق رمز الاتصال كاملًا" },
     { UIS_ON_EDIT_TRIMMED, "Input trimmed to the limit", "تم تقصير الإدخال إلى الحد المسموح" },
     { UIS_ON_EDIT_INVALID_CHARS, "Those characters cannot be used here", "لا يمكن استخدام هذه الأحرف هنا" },
+    // Fix round 17 Dec 2026: the host gate explains, in plain
+    // words, why no code is shown yet and what the player can
+    // do instead; the %d entries carry the port or fault code.
+    { UIS_MENU_CONTINUE, "Continue", "متابعة" },
+    { UIS_ON_HOSTING_LAN, "Waiting for a player on your network...", "في انتظار لاعب على شبكتك..." },
+    { UIS_ON_GATE_WHY_NOGW, "No router answered, so the port stayed closed.", "لم يستجب أي راوتر، فبقي المنفذ مغلقًا." },
+    { UIS_ON_GATE_WHY_NOSVC, "Your router doesn't offer automatic port opening.", "لا يوفّر الراوتر فتح المنفذ تلقائيًا." },
+    { UIS_ON_GATE_WHY_UNUSABLE, "Your router didn't open the port automatically.", "لم يفتح الراوتر المنفذ تلقائيًا." },
+    { UIS_ON_GATE_WHY_REFUSED, "Your router refused to open the port.", "رفض الراوتر فتح المنفذ." },
+    { UIS_ON_GATE_WHY_PERMANENT, "Your router only allows permanent port forwards.", "لا يسمح الراوتر إلا بتحويلات منافذ دائمة." },
+    { UIS_ON_GATE_WHY_CONFLICT, "Your router reported a conflicting port entry.", "أبلغ الراوتر عن تعارض في إدخالات المنفذ." },
+    { UIS_ON_GATE_WHY_OCCUPIED, "Port %d is already forwarded to another device.", "المنفذ %d مُحوَّل بالفعل إلى جهاز آخر." },
+    { UIS_ON_GATE_WHY_EXTIP, "Your router didn't share a public address.", "لم يشارك الراوتر عنوانًا عامًا." },
+    { UIS_ON_GATE_WHY_SHARED, "Your connection shares its address with other homes.", "عنوان اتصالك مشترك مع منازل أخرى." },
+    { UIS_ON_GATE_WHY_UNKNOWN, "The router's answer couldn't be confirmed.", "تعذّر تأكيد ردّ الراوتر." },
+    { UIS_ON_GATE_WHY_RECORD, "An earlier port entry couldn't be resolved.", "تعذّر حلّ إدخال منفذ سابق." },
+    { UIS_ON_GATE_NOTE, "Friends outside your home can't reach this game yet.", "لا يستطيع الأصدقاء خارج منزلك الوصول إلى هذه اللعبة بعد." },
+    { UIS_ON_GATE_FWD, "You'll also need to forward port %d in your router.", "ستحتاج أيضًا إلى تحويل المنفذ %d في الراوتر." },
+    { UIS_ON_GATE_MANUAL, "Enter your public IP yourself", "أدخل عنوانك العام بنفسك" },
+    { UIS_ON_GATE_LAN, "Play on the same network instead", "العب على الشبكة المحلية بدلًا من ذلك" },
+    { UIS_ON_GATE_DETAIL, "Details: UPnP fault %d", "التفاصيل: خطأ UPnP رقم %d" },
 };
 constexpr bool UiStringsKeyed() {
     if ((int)(sizeof(kUiStrings) / sizeof(kUiStrings[0])) != (int)UIS_COUNT) return false;

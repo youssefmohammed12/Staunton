@@ -2745,6 +2745,9 @@ void InitGraphics(int argc, char** argv) {
         glutMotionFunc(OnMotion);
         glutPassiveMotionFunc(OnPassiveMotion);
         glutKeyboardFunc(OnKeyboard);
+#ifdef _WIN32
+        InstallScanKeyInput(GameHwnd()); // Bug C delta: physical-position letter input
+#endif
         glutSpecialFunc(OnSpecial);
         glutWindowStatusFunc(OnWindowStatus);
         glutEntryFunc(OnEntry);

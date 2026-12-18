@@ -1722,6 +1722,36 @@ int main(int, char**) {
             "<NewPortMappingDescription>%DESC%</NewPortMappingDescription>"
             "<NewEnabled>1</NewEnabled>"
             "</u:GetSpecificPortMappingEntryResponse>";
+        // Fix round helpers: an entry body with a hardcoded
+        // description (the router echoes the captured marker
+        // otherwise, and an Add overwrites that capture), an
+        // entry forwarding to another device, and the generic
+        // (table-scan) form of the latter.
+        auto entryWithDesc = [&entryBody](const std::string& d) {
+            std::string b = entryBody;
+            b.replace(b.find("%DESC%"), 6, d);
+            return b;
+        };
+        const std::string entryElsewhereBody =
+            "<u:GetSpecificPortMappingEntryResponse "
+            "xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
+            "<NewInternalPort>51820</NewInternalPort>"
+            "<NewInternalClient>192.0.2.50</NewInternalClient>"
+            "<NewPortMappingDescription>OtherApplication</NewPortMappingDescription>"
+            "<NewEnabled>1</NewEnabled>"
+            "</u:GetSpecificPortMappingEntryResponse>";
+        const std::string genericElsewhereBody =
+            "<u:GetGenericPortMappingEntryResponse "
+            "xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
+            "<NewRemoteHost></NewRemoteHost>"
+            "<NewExternalPort>51820</NewExternalPort>"
+            "<NewProtocol>TCP</NewProtocol>"
+            "<NewInternalPort>51820</NewInternalPort>"
+            "<NewInternalClient>192.0.2.50</NewInternalClient>"
+            "<NewEnabled>1</NewEnabled>"
+            "<NewPortMappingDescription>OtherApplication</NewPortMappingDescription>"
+            "<NewLeaseDuration>0</NewLeaseDuration>"
+            "</u:GetGenericPortMappingEntryResponse>";
 
         FakeRouter fr;
         fr.listener = OnlineListen(0, &fr.port);
@@ -1775,15 +1805,22 @@ int main(int, char**) {
                   !fr.requests.empty() &&
                   fr.requests.back().find("DeletePortMapping") !=
                       std::string::npos);
-        // An explicit fault creates nothing and clears at once.
-        fr.Start({httpFault(714), httpFault(718)});
-        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned,
-                                "Staunton-testmarker");
-        fr.Join();
-        CheckTrue("r9: explicit creation fault reports failure",
-                  !ok && !owned);
-        CheckTrue("r9: explicit fault clears the provisional record",
-                  !upnp::MappingRecordActive());
+        // Fix round: a creation 718 is not the end of the
+        // story - the entry is re-queried and judged. Here the
+        // re-query finds a foreign entry forwarding to us:
+        // usable while enabled, never claimed.
+        fr.Start({httpFault(714), httpFault(718),
+                  httpOk(entryWithDesc("OtherApplication"))});
+        {
+            upnp::UpnpFailReason reason;
+            int fault = 0;
+            ok = upnp::AddMappingAtEx(ctrl, svc, "", 51820, owned,
+                                      "Staunton-testmarker", reason, fault);
+            fr.Join();
+            CheckTrue("fix: 718 re-query finds foreign entry to us - usable unclaimed",
+                      ok && !owned && !upnp::MappingRecordActive() &&
+                      fault == 718);
+        }
         // Clean creation and removal, end to end.
         fr.Start({httpFault(714), httpOk("<u:AddPortMappingResponse/>")});
         ok = upnp::AddMappingAt(ctrl, svc, 51820, owned,
@@ -1907,15 +1944,35 @@ int main(int, char**) {
             CheckTrue("1a: disabled foreign entry is not usable",
                       !ok && !owned && !upnp::MappingRecordActive());
         }
-        // Re-adoption failure is reported as failure even when
-        // the stale entry is enabled (1A review round 2).
+        // Fix round: re-adoption refused with 718 (firmware
+        // that will not treat Add as overwrite-renew) adopts
+        // the still-enabled stale entry under its existing
+        // marker, and renewal - due at once - moves it to the
+        // session marker with a fresh lease.
         fr.capDesc = staleMarker;
         fr.capPort = 51820;
-        fr.Start({httpOk(entryBody), httpFault(718)});
-        ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+        fr.Start({httpOk(entryBody), httpFault(718),
+                  httpOk(entryWithDesc(staleMarker))});
+        {
+            upnp::UpnpFailReason reason;
+            int fault = 0;
+            ok = upnp::AddMappingAtEx(ctrl, svc, "", 51820, owned, newMarker,
+                                      reason, fault);
+            fr.Join();
+            CheckTrue("fix: 718 re-adoption adopts under the stale marker",
+                      ok && owned && upnp::MappingRecordActive() &&
+                      fault == 718);
+        }
+        fr.Start({httpOk(entryWithDesc(staleMarker)),
+                  httpOk("<u:AddPortMappingResponse/>")});
+        upnp::RenewMappingIfDue(2000, true);  // due immediately
         fr.Join();
-        CheckTrue("1a: failed re-adoption reports failure",
-                  !ok && !owned && upnp::MappingRecordActive());
+        CheckTrue("fix: renewal after 718-adoption re-adopts under new marker",
+                  fr.requests.back().find("AddPortMapping") !=
+                      std::string::npos &&
+                  fr.requests.back().find(newMarker) !=
+                      std::string::npos &&
+                  upnp::MappingRecordActive());
         fr.Start({httpOk(entryBody),
                   httpOk("<u:DeletePortMappingResponse/>")});
         CheckTrue("1a: claimed stale entry still deletes",
@@ -2033,7 +2090,9 @@ int main(int, char**) {
         ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
         fr.Join();
         upnp::RenewMappingIfDue(6000, true);  // first tick schedules
-        fr.Start({httpFault(714), httpFault(718)});
+        // Fix round: the recreation Add faults 718, so renewal
+        // re-queries; the entry is still absent (714) - lost.
+        fr.Start({httpFault(714), httpFault(718), httpFault(714)});
         upnp::RenewMappingIfDue(6000 + 1800000, true);  // due: gone, recreation fails
         fr.Join();
         CheckTrue("1b: recreation failure reports mapping lost",
@@ -2052,6 +2111,148 @@ int main(int, char**) {
         CheckTrue("1b: restored entry deletes cleanly",
                   upnp::RemoveMapping());
         fr.Join();
+        // ---- Fix round (17 Dec 2026): the DG8045 failure
+        // classes. The pre-check no longer vetoes hosting on
+        // an inconclusive answer: 501s fall back to the
+        // generic table scan, and an unestablished slot is
+        // settled by Add + verify. 718 is judged by re-query,
+        // never taken as a bare refusal.
+        {
+            upnp::UpnpFailReason reason;
+            int fault = 0;
+            // (a) specific query faults 501 twice; the scan
+            // finds the table empty (713); creation proceeds.
+            fr.Start({httpFault(501), httpFault(501), httpFault(713),
+                      httpOk("<u:AddPortMappingResponse/>")});
+            ok = upnp::AddMappingAtEx(ctrl, svc, "", 51820, owned, newMarker,
+                                      reason, fault);
+            fr.Join();
+            CheckTrue("fix: 501 pre-check + empty scan creates the mapping",
+                      ok && owned && upnp::MappingRecordActive() &&
+                      reason == upnp::UpnpFailReason::NoFailure);
+            fr.Start({httpOk(entryBody),
+                      httpOk("<u:DeletePortMappingResponse/>")});
+            CheckTrue("fix: scan-created entry deletes cleanly",
+                      upnp::RemoveMapping());
+            fr.Join();
+            // (b) the scan finds the port forwarded elsewhere:
+            // occupied, and no Add is ever sent.
+            size_t before = fr.requests.size();
+            fr.Start({httpFault(501), httpFault(501),
+                      httpOk(genericElsewhereBody)});
+            ok = upnp::AddMappingAtEx(ctrl, svc, "", 51820, owned, newMarker,
+                                      reason, fault);
+            fr.Join();
+            CheckTrue("fix: scan finds the port elsewhere - occupied, no Add",
+                      !ok && !owned && !upnp::MappingRecordActive() &&
+                      reason == upnp::UpnpFailReason::PortOccupied &&
+                      fr.requests.size() == before + 3);
+            // (c) scan inconclusive (501): Add succeeds but
+            // verification finds the port elsewhere - the Add
+            // did not establish our forwarding.
+            fr.Start({httpFault(501), httpFault(501), httpFault(501),
+                      httpOk("<u:AddPortMappingResponse/>"),
+                      httpOk(entryElsewhereBody)});
+            ok = upnp::AddMappingAtEx(ctrl, svc, "", 51820, owned, newMarker,
+                                      reason, fault);
+            fr.Join();
+            CheckTrue("fix: unverified Add landing elsewhere is occupied",
+                      !ok && !owned && !upnp::MappingRecordActive() &&
+                      reason == upnp::UpnpFailReason::PortOccupied);
+            // (d) scan inconclusive, Add succeeds, verification
+            // confirms our entry: owned.
+            fr.Start({httpFault(501), httpFault(501), httpFault(501),
+                      httpOk("<u:AddPortMappingResponse/>"),
+                      httpOk(entryBody)});
+            ok = upnp::AddMappingAtEx(ctrl, svc, "", 51820, owned, newMarker,
+                                      reason, fault);
+            fr.Join();
+            CheckTrue("fix: unverified Add verified as ours is owned",
+                      ok && owned && upnp::MappingRecordActive());
+            fr.Start({httpOk(entryBody),
+                      httpOk("<u:DeletePortMappingResponse/>")});
+            CheckTrue("fix: verified entry deletes cleanly",
+                      upnp::RemoveMapping());
+            fr.Join();
+            // (f) fresh 718, re-query finds nothing: conflict.
+            fr.Start({httpFault(714), httpFault(718), httpFault(714)});
+            ok = upnp::AddMappingAtEx(ctrl, svc, "", 51820, owned, newMarker,
+                                      reason, fault);
+            fr.Join();
+            CheckTrue("fix: fresh 718 with no entry is a conflict",
+                      !ok && !owned && !upnp::MappingRecordActive() &&
+                      reason == upnp::UpnpFailReason::MappingConflict &&
+                      fault == 718);
+            // (g) fresh 718, re-query finds the port elsewhere.
+            fr.Start({httpFault(714), httpFault(718),
+                      httpOk(entryElsewhereBody)});
+            ok = upnp::AddMappingAtEx(ctrl, svc, "", 51820, owned, newMarker,
+                                      reason, fault);
+            fr.Join();
+            CheckTrue("fix: fresh 718 with the port elsewhere is occupied",
+                      !ok && !owned && !upnp::MappingRecordActive() &&
+                      reason == upnp::UpnpFailReason::PortOccupied &&
+                      fault == 718);
+            // (h) renewal 718 with our entry still standing:
+            // not a loss; re-verification on a 10-minute
+            // cadence instead of the half-life.
+            fr.Start({httpFault(714),
+                      httpOk("<u:AddPortMappingResponse/>")});
+            ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+            fr.Join();
+            upnp::RenewMappingIfDue(7000, true);  // seeds schedule
+            fr.Start({httpOk(entryBody), httpFault(718),
+                      httpOk(entryBody)});
+            upnp::RenewMappingIfDue(7000 + 1800000, true);
+            fr.Join();
+            CheckTrue("fix: renewal 718 with entry standing is not a loss",
+                      upnp::MappingRecordActive() &&
+                      !upnp::ConsumeMappingLost());
+            before = fr.requests.size();
+            fr.Start({httpOk(entryBody),
+                      httpOk("<u:AddPortMappingResponse/>")});
+            upnp::RenewMappingIfDue(7000 + 1800000 + 599999, true);
+            CheckTrue("fix: 718 re-verification is not due before 10 minutes",
+                      fr.requests.size() == before);
+            upnp::RenewMappingIfDue(7000 + 1800000 + 600000, true);
+            fr.Join();
+            CheckTrue("fix: 718 re-verification renews at 10 minutes",
+                      fr.requests.size() == before + 2 &&
+                      fr.requests.back().find("AddPortMapping") !=
+                          std::string::npos &&
+                      upnp::MappingRecordActive());
+            fr.Start({httpOk(entryBody),
+                      httpOk("<u:DeletePortMappingResponse/>")});
+            CheckTrue("fix: 718-watched entry deletes cleanly",
+                      upnp::RemoveMapping());
+            fr.Join();
+            // (i) an outstanding record is resolved against
+            // the candidate (verified delete) before the new
+            // mapping is recorded - never overwritten.
+            fr.Start({httpFault(714),
+                      httpOk("<u:AddPortMappingResponse/>")});
+            ok = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+            fr.Join();
+            before = fr.requests.size();
+            fr.Start({httpOk(entryBody),
+                      httpOk("<u:DeletePortMappingResponse/>"),
+                      httpFault(714),
+                      httpOk("<u:AddPortMappingResponse/>")});
+            ok = upnp::AddMappingAtEx(ctrl, svc, "", 51820, owned, newMarker,
+                                      reason, fault);
+            fr.Join();
+            CheckTrue("fix: outstanding record resolved, then recreated",
+                      ok && owned && upnp::MappingRecordActive() &&
+                      fr.requests[before + 1].find("DeletePortMapping") !=
+                          std::string::npos &&
+                      fr.requests.back().find("AddPortMapping") !=
+                          std::string::npos);
+            fr.Start({httpOk(entryBody),
+                      httpOk("<u:DeletePortMappingResponse/>")});
+            CheckTrue("fix: recreated entry deletes cleanly",
+                      upnp::RemoveMapping());
+            fr.Join();
+        }
         // Second-bind exclusivity: the stale-adoption argument
         // rests on a successful bind excluding another owner.
         {
@@ -2083,9 +2284,1341 @@ int main(int, char**) {
 #endif
             OnlineCloseSock(first);
         }
+        // ---- ChatGPT delta round (BLOCKER 2): candidate
+        // iteration must not discard an unresolved record.
+        // Candidate A applies the mapping but its answer is
+        // lost; candidate B (a DIFFERENT connection device)
+        // would report NotFound. B's NotFound must never
+        // clear A's record, and no replacement Add may
+        // proceed: iteration stops with the record preserved
+        // for verified cleanup against A's own endpoint. A
+        // same-table sibling endpoint (same
+        // WANConnectionDevice), by contrast, may decide
+        // once A's endpoint is transport-dead.
+        {
+            using R = upnp::UpnpFailReason;
+            const std::string extBody =
+                "<u:GetExternalIPAddressResponse "
+                "xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
+                "<NewExternalIPAddress>8.8.8.8</NewExternalIPAddress>"
+                "</u:GetExternalIPAddressResponse>";
+            FakeRouter frB;
+            frB.listener = OnlineListen(0, &frB.port);
+            CheckTrue("delta: second fake router listening",
+                      frB.listener != OnlineInvalidSock() && frB.port != 0);
+            const std::string ctrlB =
+                "http://127.0.0.1:" + std::to_string(frB.port) + "/ctl";
+            std::string extIp;
+            R reason = R::NoFailure;
+            int fault = 0;
+            // A applies the mapping; the answer is lost.
+            fr.Start({httpOk(extBody), httpFault(714), ""});
+            bool okc = upnp::AddMappingCandidatesEx(
+                {{ctrl, svc, "uuid-conn-a"}, {ctrlB, svc, "uuid-conn-b"}},
+                51820, extIp, owned, newMarker, reason, fault);
+            fr.Join();
+            CheckTrue("delta: ambiguous creation stops iteration, record preserved",
+                      !okc && reason == R::RecordUnresolved &&
+                      upnp::MappingRecordActive());
+            CheckTrue("delta: candidate B never probed, no replacement Add",
+                      frB.requests.empty());
+            // Verified cleanup against A's recorded endpoint
+            // settles the record.
+            fr.Start({httpOk(entryBody),
+                      httpOk("<u:DeletePortMappingResponse/>")});
+            CheckTrue("delta: cleanup at recorded endpoint clears the record",
+                      upnp::RemoveMapping() && !upnp::MappingRecordActive());
+            fr.Join();
+            // Same-table sibling: A ambiguous again, then
+            // A's endpoint goes transport-dead (script
+            // exhausted); B shares A's connectionDeviceId,
+            // so B may decide: resolution finds our entry,
+            // deletes it, and B's own creation proceeds.
+            fr.Start({httpOk(extBody), httpFault(714), ""});
+            okc = upnp::AddMappingCandidatesEx(
+                {{ctrl, svc, "uuid-conn-a"}},
+                51820, extIp, owned, newMarker, reason, fault);
+            fr.Join();
+            CheckTrue("delta: ambiguous creation again leaves the record",
+                      !okc && upnp::MappingRecordActive());
+            const std::string oursAtB =
+                "<u:GetSpecificPortMappingEntryResponse "
+                "xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
+                "<NewInternalPort>51820</NewInternalPort>"
+                "<NewInternalClient>" + fr.capClient + "</NewInternalClient>"
+                "<NewPortMappingDescription>" + newMarker +
+                "</NewPortMappingDescription>"
+                "<NewEnabled>1</NewEnabled>"
+                "</u:GetSpecificPortMappingEntryResponse>";
+            frB.Start({httpOk(extBody), httpOk(oursAtB),
+                       httpOk("<u:DeletePortMappingResponse/>"),
+                       httpFault(714),
+                       httpOk("<u:AddPortMappingResponse/>")});
+            okc = upnp::AddMappingCandidatesEx(
+                {{ctrlB, svc, "uuid-conn-a"}},
+                51820, extIp, owned, newMarker, reason, fault);
+            frB.Join();
+            CheckTrue("delta: same-table sibling resolves, then recreates",
+                      okc && owned && upnp::MappingRecordActive() &&
+                      frB.requests.size() == 5 &&
+                      frB.requests[2].find("DeletePortMapping") !=
+                          std::string::npos &&
+                      frB.requests.back().find("AddPortMapping") !=
+                          std::string::npos);
+            frB.Start({httpOk(entryBody),
+                       httpOk("<u:DeletePortMappingResponse/>")});
+            CheckTrue("delta: sibling-created entry deletes cleanly",
+                      upnp::RemoveMapping() && !upnp::MappingRecordActive());
+            frB.Join();
+            OnlineCloseSock(frB.listener);
+        }
+        // ---- ChatGPT delta-2 round: the mapping-table
+        // identity is the WANConnectionDevice, not the
+        // root. One root gateway hosts TWO connection
+        // devices (two PVCs) with different tables.
+        // Candidate A (conn-1) applies the mapping, answer
+        // lost; A's endpoint then goes transport-dead.
+        // Candidate B (conn-2, SAME root) would report
+        // NotFound - under the old root-UDN identity that
+        // NotFound cleared A's record while A's mapping
+        // might still exist. Now: B is foreign evidence,
+        // the record survives, iteration stops, and no
+        // replacement Add proceeds. A same-connection-
+        // device sibling (conn-1 at another endpoint) may
+        // still decide and recreate.
+        {
+            using R = upnp::UpnpFailReason;
+            const std::string extBody =
+                "<u:GetExternalIPAddressResponse "
+                "xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
+                "<NewExternalIPAddress>8.8.8.8</NewExternalIPAddress>"
+                "</u:GetExternalIPAddressResponse>";
+            FakeRouter frB;
+            frB.listener = OnlineListen(0, &frB.port);
+            CheckTrue("delta2: second fake router listening",
+                      frB.listener != OnlineInvalidSock() && frB.port != 0);
+            const std::string ctrlB =
+                "http://127.0.0.1:" + std::to_string(frB.port) + "/ctl";
+            std::string extIp;
+            R reason = R::NoFailure;
+            int fault = 0;
+            // Resolution queries to a transport-dead A sit
+            // in its accept backlog; drain before scripted
+            // starts so a stale connection cannot consume a
+            // script step (the NIT 1 block's drainA pattern).
+            auto drainA2 = [&fr]() {
+                for (;;) {
+                    OnlineSock stale = OnlineAccept(fr.listener, 50);
+                    if (stale == OnlineInvalidSock()) break;
+                    OnlineCloseSock(stale);
+                }
+            };
+            // A (conn-1) applies the mapping; answer lost.
+            drainA2(); // delta-1's dead-endpoint queries may linger
+            fr.Start({httpOk(extBody), httpFault(714), ""});
+            bool okc = upnp::AddMappingCandidatesEx(
+                {{ctrl, svc, "uuid:conn-1", "uuid:root-1"}},
+                51820, extIp, owned, newMarker, reason, fault);
+            fr.Join();
+            CheckTrue("delta2: ambiguous creation leaves the record",
+                      !okc && reason == R::RecordUnresolved &&
+                      upnp::MappingRecordActive());
+            // B (conn-2, same root) attempts: A's endpoint
+            // is transport-dead (script exhausted), B would
+            // answer NotFound. B must not decide: the only
+            // request B may receive is the external-IP
+            // probe - no resolution query, no Add.
+            frB.Start({httpOk(extBody), httpFault(714),
+                       httpOk("<u:AddPortMappingResponse/>")});
+            okc = upnp::AddMappingCandidatesEx(
+                {{ctrlB, svc, "uuid:conn-2", "uuid:root-1"}},
+                51820, extIp, owned, newMarker, reason, fault);
+            frB.Join();
+            CheckTrue("delta2: same-root foreign table cannot clear the record",
+                      !okc && reason == R::RecordUnresolved &&
+                      upnp::MappingRecordActive());
+            CheckTrue("delta2: foreign endpoint got no resolution query or Add",
+                      frB.requests.size() == 1 &&
+                      frB.requests[0].find("GetExternalIPAddress") !=
+                          std::string::npos);
+            // Verified cleanup against A's recorded endpoint
+            // settles the record.
+            drainA2();
+            fr.Start({httpOk(entryBody),
+                      httpOk("<u:DeletePortMappingResponse/>")});
+            CheckTrue("delta2: cleanup at recorded endpoint clears the record",
+                      upnp::RemoveMapping() && !upnp::MappingRecordActive());
+            fr.Join();
+            // Same connection device, other endpoint: A
+            // ambiguous again, A transport-dead; B carries
+            // conn-1, so B may decide and recreate.
+            drainA2();
+            fr.Start({httpOk(extBody), httpFault(714), ""});
+            okc = upnp::AddMappingCandidatesEx(
+                {{ctrl, svc, "uuid:conn-1", "uuid:root-1"}},
+                51820, extIp, owned, newMarker, reason, fault);
+            fr.Join();
+            CheckTrue("delta2: ambiguous creation again leaves the record",
+                      !okc && upnp::MappingRecordActive());
+            const std::string oursAtB =
+                "<u:GetSpecificPortMappingEntryResponse "
+                "xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
+                "<NewInternalPort>51820</NewInternalPort>"
+                "<NewInternalClient>" + fr.capClient + "</NewInternalClient>"
+                "<NewPortMappingDescription>" + newMarker +
+                "</NewPortMappingDescription>"
+                "<NewEnabled>1</NewEnabled>"
+                "</u:GetSpecificPortMappingEntryResponse>";
+            frB.Start({httpOk(extBody), httpOk(oursAtB),
+                       httpOk("<u:DeletePortMappingResponse/>"),
+                       httpFault(714),
+                       httpOk("<u:AddPortMappingResponse/>")});
+            okc = upnp::AddMappingCandidatesEx(
+                {{ctrlB, svc, "uuid:conn-1", "uuid:root-1"}},
+                51820, extIp, owned, newMarker, reason, fault);
+            frB.Join();
+            CheckTrue("delta2: same-connection-device sibling resolves, recreates",
+                      okc && owned && upnp::MappingRecordActive() &&
+                      frB.requests.size() == 6 &&
+                      frB.requests[3].find("DeletePortMapping") !=
+                          std::string::npos &&
+                      frB.requests.back().find("AddPortMapping") !=
+                          std::string::npos);
+            frB.Start({httpOk(entryBody),
+                       httpOk("<u:DeletePortMappingResponse/>")});
+            CheckTrue("delta2: sibling-created entry deletes cleanly",
+                      upnp::RemoveMapping() && !upnp::MappingRecordActive());
+            frB.Join();
+            OnlineCloseSock(frB.listener);
+        }
+        // ---- ChatGPT delta round (NIT 1): the gate's LAN
+        // exit retires a mapping the shared-address path
+        // already created; unconfirmed removal keeps the
+        // record as pending cleanup.
+        {
+            using R = upnp::UpnpFailReason;
+            // Dead-endpoint probes (the sibling test's, and
+            // each HostBegin teardown's removal attempt
+            // against an unscripted router) leave half-closed
+            // connections in router A's accept backlog; drain
+            // before every scripted start so a stale
+            // connection cannot consume a script step.
+            auto drainA = [&fr]() {
+                for (;;) {
+                    OnlineSock stale = OnlineAccept(fr.listener, 50);
+                    if (stale == OnlineInvalidSock()) break;
+                    OnlineCloseSock(stale);
+                }
+            };
+            drainA();
+            fr.Start({httpFault(714),
+                      httpOk("<u:AddPortMappingResponse/>")});
+            bool okm = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+            fr.Join();
+            CheckTrue("delta: mapping created before the LAN choice",
+                      okm && owned && upnp::MappingRecordActive());
+            OnlineTestForceUpnp(true, "100.64.1.2", R::NoFailure, 0);
+            CheckTrue("delta: shared-address host sits in the gate",
+                      OnlineHostBegin(0, 0, 52110, true, "") &&
+                      gOnline.status == OnlineStatus::HostGate &&
+                      !gOnline.codeReady);
+            drainA();
+            fr.Start({httpOk(entryBody),
+                      httpOk("<u:DeletePortMappingResponse/>")});
+            CheckTrue("delta: LAN choice retires the mapping, builds LAN code",
+                      OnlineHostChooseLan() && gOnline.codeReady &&
+                      !gOnline.upnpOk && !upnp::MappingRecordActive());
+            fr.Join();
+            OnlineShutdown();
+            // Unconfirmed removal: the record is retained and
+            // the background retry settles it later.
+            drainA();
+            fr.Start({httpFault(714),
+                      httpOk("<u:AddPortMappingResponse/>")});
+            okm = upnp::AddMappingAt(ctrl, svc, 51820, owned, newMarker);
+            fr.Join();
+            CheckTrue("delta: mapping recreated for the retry case",
+                      okm && upnp::MappingRecordActive());
+            OnlineTestForceUpnp(true, "100.64.1.2", R::NoFailure, 0);
+            CheckTrue("delta: shared-address host gated again",
+                      OnlineHostBegin(0, 0, 52111, true, "") &&
+                      gOnline.status == OnlineStatus::HostGate);
+            drainA();
+            fr.Start({""}); // verification query dropped: unproven
+            CheckTrue("delta: LAN choice keeps an unconfirmed record",
+                      OnlineHostChooseLan() && gOnline.codeReady &&
+                      upnp::MappingRecordActive());
+            fr.Join();
+            drainA();
+            fr.Start({httpOk(entryBody),
+                      httpOk("<u:DeletePortMappingResponse/>")});
+            upnp::RetryPendingRemoval(1000); // first tick schedules the retry
+            upnp::RetryPendingRemoval(1000 + 30000); // due: settles it
+            CheckTrue("delta: pending-cleanup retry settles the record",
+                      !upnp::MappingRecordActive());
+            fr.Join();
+            OnlineShutdown();
+            OnlineTestForceUpnp(false, "", R::NoFailure, 0); // clear the force
+        }
+        // ---- ChatGPT delta-5 round: unexpanded entities
+        // must not forge mapping-table identity. Two
+        // descriptions declare the same DTD entity name
+        // for DIFFERENT connection-device UUIDs; both
+        // spell their UDN "&connection;". The parser
+        // skips DOCTYPEs, so the value is unknowable:
+        // both identities must be empty, and candidate B
+        // must not clear candidate A's unresolved record.
+        // An unresolved controlURL, separately, may be
+        // probed but must never reach the claim path.
+        {
+            using R = upnp::UpnpFailReason;
+            const std::string extBody =
+                "<u:GetExternalIPAddressResponse "
+                "xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
+                "<NewExternalIPAddress>8.8.8.8</NewExternalIPAddress>"
+                "</u:GetExternalIPAddressResponse>";
+            FakeRouter frB;
+            frB.listener = OnlineListen(0, &frB.port);
+            CheckTrue("delta5: second fake router listening",
+                      frB.listener != OnlineInvalidSock() && frB.port != 0);
+            const std::string ctrlB =
+                "http://127.0.0.1:" + std::to_string(frB.port) + "/ctl";
+            auto drainA5 = [&fr]() {
+                for (;;) {
+                    OnlineSock stale = OnlineAccept(fr.listener, 50);
+                    if (stale == OnlineInvalidSock()) break;
+                    OnlineCloseSock(stale);
+                }
+            };
+            auto entityDesc = [](const std::string& uuid) {
+                return "<!DOCTYPE root [<!ENTITY connection \"" + uuid +
+                       "\">]><root><device><UDN>uuid:root-1</UDN>"
+                       "<deviceList><device><deviceType>"
+                       "urn:schemas-upnp-org:device:WANConnectionDevice:1"
+                       "</deviceType><UDN>&connection;</UDN>"
+                       "<serviceList><service><serviceType>"
+                       "urn:schemas-upnp-org:service:WANIPConnection:1"
+                       "</serviceType><controlURL>/ctl</controlURL>"
+                       "</service></serviceList></device>"
+                       "</deviceList></device></root>";
+            };
+            std::vector<upnp::UpnpCandidate> candA, candB;
+            CheckTrue("delta5: same entity name, different UUIDs, both unproven",
+                      upnp::ParseDescriptionServices(
+                          entityDesc("uuid:connection-A"),
+                          "http://127.0.0.1:" + std::to_string(fr.port) +
+                              "/desc.xml",
+                          candA) &&
+                      upnp::ParseDescriptionServices(
+                          entityDesc("uuid:connection-B"),
+                          "http://127.0.0.1:" + std::to_string(frB.port) +
+                              "/desc.xml",
+                          candB) &&
+                      candA.size() == 1 && candB.size() == 1 &&
+                      candA[0].controlUrl == ctrl &&
+                      candB[0].controlUrl == ctrlB &&
+                      candA[0].connectionDeviceId.empty() &&
+                      candB[0].connectionDeviceId.empty());
+            std::string extIp;
+            R reason = R::NoFailure;
+            int fault = 0;
+            drainA5();
+            fr.Start({httpOk(extBody), httpFault(714), ""});
+            bool okc = upnp::AddMappingCandidatesEx(
+                candA, 51820, extIp, owned, newMarker, reason, fault);
+            fr.Join();
+            CheckTrue("delta5: ambiguous creation leaves the record",
+                      !okc && reason == R::RecordUnresolved &&
+                      upnp::MappingRecordActive());
+            frB.Start({httpOk(extBody), httpFault(714),
+                       httpOk("<u:AddPortMappingResponse/>")});
+            okc = upnp::AddMappingCandidatesEx(
+                candB, 51820, extIp, owned, newMarker, reason, fault);
+            frB.Join();
+            CheckTrue("delta5: entity-spelled twin cannot clear the record",
+                      !okc && reason == R::RecordUnresolved &&
+                      upnp::MappingRecordActive());
+            CheckTrue("delta5: twin endpoint got no resolution query or Add",
+                      frB.requests.size() == 1 &&
+                      frB.requests[0].find("GetExternalIPAddress") !=
+                          std::string::npos &&
+                      frB.requests[0].find("AddPortMapping") ==
+                          std::string::npos);
+            drainA5();
+            fr.Start({httpOk(entryBody),
+                      httpOk("<u:DeletePortMappingResponse/>")});
+            CheckTrue("delta5: cleanup at recorded endpoint clears the record",
+                      upnp::RemoveMapping() && !upnp::MappingRecordActive());
+            fr.Join();
+            // A predefined entity in the controlURL decodes:
+            // the probe goes to the decoded path, and the
+            // ordinary claim path proceeds.
+            auto plainDesc = [](const std::string& ctrlText) {
+                return "<root><device><UDN>uuid:root-1</UDN>"
+                       "<deviceList><device><deviceType>"
+                       "urn:schemas-upnp-org:device:WANConnectionDevice:1"
+                       "</deviceType><UDN>uuid:conn-1</UDN>"
+                       "<serviceList><service><serviceType>"
+                       "urn:schemas-upnp-org:service:WANIPConnection:1"
+                       "</serviceType><controlURL>" + ctrlText +
+                       "</controlURL></service></serviceList></device>"
+                       "</deviceList></device></root>";
+            };
+            std::vector<upnp::UpnpCandidate> candAmp;
+            CheckTrue("delta5: &amp; in controlURL decodes",
+                      upnp::ParseDescriptionServices(
+                          plainDesc("/ctl?a=1&amp;b=2"),
+                          "http://127.0.0.1:" + std::to_string(fr.port) +
+                              "/desc.xml",
+                          candAmp) &&
+                      candAmp.size() == 1 &&
+                      candAmp[0].controlUrl == ctrl + "?a=1&b=2" &&
+                      candAmp[0].connectionDeviceId == "uuid:conn-1" &&
+                      !candAmp[0].controlUrlUnresolved);
+            drainA5();
+            const size_t ampBefore = fr.requests.size();
+            fr.Start({httpOk(extBody), httpFault(714),
+                      httpOk("<u:AddPortMappingResponse/>")});
+            okc = upnp::AddMappingCandidatesEx(
+                candAmp, 51820, extIp, owned, newMarker, reason, fault);
+            fr.Join();
+            CheckTrue("delta5: decoded URL is probed and claimed normally",
+                      okc && owned && upnp::MappingRecordActive() &&
+                      fr.requests[ampBefore].find(
+                          "POST /ctl?a=1&b=2 ") != std::string::npos);
+            fr.Start({httpOk(entryBody),
+                      httpOk("<u:DeletePortMappingResponse/>")});
+            CheckTrue("delta5: decoded-URL entry deletes cleanly",
+                      upnp::RemoveMapping() && !upnp::MappingRecordActive());
+            fr.Join();
+            // An unresolved controlURL: the candidate is
+            // flagged and identity-less; even a probe that
+            // answers (this fake router answers any path)
+            // must not reach the mapping/claim path.
+            std::vector<upnp::UpnpCandidate> candRaw;
+            CheckTrue("delta5: named entity in controlURL is unresolved",
+                      upnp::ParseDescriptionServices(
+                          plainDesc("/ctl&connection;"),
+                          "http://127.0.0.1:" + std::to_string(fr.port) +
+                              "/desc.xml",
+                          candRaw) &&
+                      candRaw.size() == 1 &&
+                      candRaw[0].controlUrl == ctrl + "&connection;" &&
+                      candRaw[0].connectionDeviceId.empty() &&
+                      candRaw[0].controlUrlUnresolved);
+            drainA5();
+            const size_t rawBefore = fr.requests.size();
+            fr.Start({httpOk(extBody), httpFault(714),
+                      httpOk("<u:AddPortMappingResponse/>")});
+            okc = upnp::AddMappingCandidatesEx(
+                candRaw, 51820, extIp, owned, newMarker, reason, fault);
+            fr.Join();
+            CheckTrue("delta5: unresolved-URL probe never claims ownership",
+                      !okc && reason == R::ServiceUnusable &&
+                      !upnp::MappingRecordActive() &&
+                      fr.requests.size() == rawBefore + 1 &&
+                      fr.requests[rawBefore].find(
+                          "POST /ctl&connection; ") != std::string::npos &&
+                      fr.requests[rawBefore].find("AddPortMapping") ==
+                          std::string::npos);
+            OnlineCloseSock(frB.listener);
+        }
         OnlineCloseSock(fr.listener);
     }
 
+    // ---- Fix round: discovery description parsing ----
+    {
+        auto svcBlock = [](const std::string& type, const std::string& ctrl) {
+            return "<service><serviceType>" + type + "</serviceType>"
+                   "<controlURL>" + ctrl + "</controlURL></service>";
+        };
+        const std::string ip1 = "urn:schemas-upnp-org:service:WANIPConnection:1";
+        const std::string ip2 = "urn:schemas-upnp-org:service:WANIPConnection:2";
+        const std::string ppp1 = "urn:schemas-upnp-org:service:WANPPPConnection:1";
+        const std::string loc = "http://192.168.1.1:1900/root/desc.xml";
+        std::vector<upnp::UpnpCandidate> out;
+        // PPP-only gateway (the DG8045 class): found, rooted
+        // control URL resolved against the origin.
+        CheckTrue("fix: PPP-only description yields its service",
+                  upnp::ParseDescriptionServices(
+                      "<root>" + svcBlock(ppp1, "/pppctl") + "</root>", loc, out) &&
+                  out.size() == 1 &&
+                  out[0].controlUrl == "http://192.168.1.1:1900/pppctl" &&
+                  out[0].serviceType == ppp1);
+        // Both services: WANIP candidates come first whatever
+        // the document order (the caller probes in turn).
+        CheckTrue("fix: IP candidates precede PPP candidates",
+                  upnp::ParseDescriptionServices(
+                      "<root>" + svcBlock(ppp1, "/pppctl") +
+                      svcBlock(ip1, "/ipctl") + "</root>", loc, out) &&
+                  out.size() == 2 && out[0].serviceType == ip1 &&
+                  out[1].serviceType == ppp1);
+        // A :2 service is a service (the old search saw :1 only).
+        CheckTrue("fix: WANIPConnection:2 is recognised",
+                  upnp::ParseDescriptionServices(
+                      "<root>" + svcBlock(ip2, "/ipctl") + "</root>", loc, out) &&
+                  out.size() == 1 && out[0].serviceType == ip2);
+        // URLBase is honoured for a bare relative control URL.
+        CheckTrue("fix: URLBase resolves a relative control URL",
+                  upnp::ParseDescriptionServices(
+                      "<root><URLBase>http://192.168.1.1:1900/upnp/</URLBase>" +
+                      svcBlock(ip1, "ctl") + "</root>", loc, out) &&
+                  out.size() == 1 &&
+                  out[0].controlUrl == "http://192.168.1.1:1900/upnp/ctl");
+        // Without URLBase, a bare relative URL takes the
+        // description's own directory.
+        CheckTrue("fix: relative control URL takes the description directory",
+                  upnp::ParseDescriptionServices(
+                      "<root>" + svcBlock(ip1, "ctl") + "</root>", loc, out) &&
+                  out.size() == 1 &&
+                  out[0].controlUrl == "http://192.168.1.1:1900/root/ctl");
+        // An absolute control URL stands as written; a
+        // non-WAN service is not a candidate.
+        CheckTrue("fix: absolute control URL stands, non-WAN ignored",
+                  upnp::ParseDescriptionServices(
+                      "<root>" +
+                      svcBlock("urn:schemas-upnp-org:service:Layer3Forwarding:1", "/l3") +
+                      svcBlock(ip1, "http://192.168.1.1:5000/ctl") + "</root>",
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].controlUrl == "http://192.168.1.1:5000/ctl");
+        CheckTrue("fix: no WAN service yields no candidates",
+                  !upnp::ParseDescriptionServices(
+                      "<root>" +
+                      svcBlock("urn:schemas-upnp-org:service:Layer3Forwarding:1", "/l3") +
+                      "</root>", loc, out) && out.empty());
+        // Root identity (diagnostics only since delta-2):
+        // the first UDN names the root gateway; embedded
+        // devices later in the document do not shadow it,
+        // and a description without one yields no identity.
+        // A root UDN is never a mapping-table proof.
+        CheckTrue("delta: root UDN extracted (diagnostics only)",
+                  upnp::ParseDescriptionDeviceId(
+                      "<root><device><UDN>uuid:root-1</UDN>"
+                      "<deviceList><device><UDN>uuid:child-9</UDN>"
+                      "</device></deviceList></device></root>") ==
+                      "uuid:root-1");
+        CheckTrue("delta: missing UDN is no identity",
+                  upnp::ParseDescriptionDeviceId("<root></root>").empty());
+        // Mapping-table identity (delta-2 round): each
+        // service is attributed to the device element that
+        // directly contains it. One root hosting TWO
+        // WANConnectionDevices (two PVCs) yields two
+        // distinct connection identities under one root.
+        auto connDevice = [](const std::string& udn, const std::string& svc) {
+            return "<device><deviceType>urn:schemas-upnp-org:device:"
+                   "WANConnectionDevice:1</deviceType><UDN>" + udn +
+                   "</UDN><serviceList>" + svc +
+                   "</serviceList></device>";
+        };
+        const std::string twoConn =
+            "<root><device><UDN>uuid:root-1</UDN><deviceList>"
+            "<device><deviceType>urn:schemas-upnp-org:device:WANDevice:1"
+            "</deviceType><UDN>uuid:wan-1</UDN><deviceList>" +
+            connDevice("uuid:conn-1", svcBlock(ip1, "/ctl1")) +
+            connDevice("uuid:conn-2", svcBlock(ppp1, "/ctl2")) +
+            "</deviceList></device></deviceList></device></root>";
+        CheckTrue("delta2: services take their containing device's UDN",
+                  upnp::ParseDescriptionServices(twoConn, loc, out) &&
+                  out.size() == 2 &&
+                  out[0].connectionDeviceId == "uuid:conn-1" &&
+                  out[1].connectionDeviceId == "uuid:conn-2" &&
+                  out[0].rootDeviceId == "uuid:root-1" &&
+                  out[1].rootDeviceId == "uuid:root-1");
+        // Delta-3 round: structural containment alone is
+        // not a mapping-table identity. The service must
+        // sit in the serviceList of a device whose
+        // deviceType identifies it as a
+        // WANConnectionDevice. A service under the root
+        // InternetGatewayDevice, under a WANDevice,
+        // outside any serviceList, or under a device with
+        // no determinable deviceType is unproven - empty
+        // identity, never a shared-table proof.
+        CheckTrue("delta3: root-contained service is unproven",
+                  upnp::ParseDescriptionServices(
+                      "<root><device><deviceType>urn:schemas-upnp-org:"
+                      "device:InternetGatewayDevice:1</deviceType>"
+                      "<UDN>uuid:root-9</UDN><serviceList>" +
+                      svcBlock(ip1, "/ctl") +
+                      "</serviceList></device></root>", loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty());
+        CheckTrue("delta3: service under a WANDevice is unproven",
+                  upnp::ParseDescriptionServices(
+                      "<root><device><UDN>uuid:root-1</UDN><deviceList>"
+                      "<device><deviceType>urn:schemas-upnp-org:device:"
+                      "WANDevice:1</deviceType><UDN>uuid:wan-1</UDN>"
+                      "<serviceList>" +
+                      svcBlock(ip1, "/ctl") +
+                      "</serviceList></device>"
+                      "</deviceList></device></root>", loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty());
+        CheckTrue("delta3: service outside serviceList is unproven",
+                  upnp::ParseDescriptionServices(
+                      "<root><device><UDN>uuid:root-1</UDN><deviceList>"
+                      "<device><deviceType>urn:schemas-upnp-org:device:"
+                      "WANConnectionDevice:1</deviceType>"
+                      "<UDN>uuid:conn-1</UDN>" +
+                      svcBlock(ip1, "/ctl") +
+                      "</device></deviceList></device></root>",
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty());
+        CheckTrue("delta3: typeless containing device is unproven",
+                  upnp::ParseDescriptionServices(
+                      "<root><device><UDN>uuid:root-1</UDN><deviceList>"
+                      "<device><UDN>uuid:conn-1</UDN><serviceList>" +
+                      svcBlock(ip1, "/ctl") +
+                      "</serviceList></device>"
+                      "</deviceList></device></root>", loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty());
+        // A later canonical WANConnectionDevice version
+        // counts (numeric version; tightened delta-4).
+        CheckTrue("delta3: WANConnectionDevice:2 identity accepted",
+                  upnp::ParseDescriptionServices(
+                      "<root><device><UDN>uuid:root-1</UDN><deviceList>"
+                      "<device><deviceType>urn:schemas-upnp-org:device:"
+                      "WANConnectionDevice:2</deviceType>"
+                      "<UDN>uuid:conn-2</UDN><serviceList>" +
+                      svcBlock(ip2, "/ctl") +
+                      "</serviceList></device>"
+                      "</deviceList></device></root>", loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:conn-2");
+        // Lexical regressions (delta-3 round): comments,
+        // CDATA and processing instructions are not
+        // markup. Markup-looking text inside them must
+        // not name devices, move boundaries, or invent
+        // services.
+        auto connDoc = [&](const std::string& connInner) {
+            return "<root><device><UDN>uuid:root-1</UDN><deviceList>"
+                   "<device><deviceType>urn:schemas-upnp-org:device:"
+                   "WANDevice:1</deviceType><UDN>uuid:wan-1</UDN>"
+                   "<deviceList><device><deviceType>urn:schemas-upnp-org:"
+                   "device:WANConnectionDevice:1</deviceType>" +
+                   connInner +
+                   "</device></deviceList></device>"
+                   "</deviceList></device></root>";
+        };
+        CheckTrue("delta3: commented fake UDN does not name the device",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<!-- <UDN>uuid:fake-connection</UDN> -->"
+                              "<UDN>uuid:real-connection</UDN>"
+                              "<serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:real-connection");
+        CheckTrue("delta3: commented device boundaries do not move attribution",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN>"
+                              "<!-- </device><device><deviceType>"
+                              "urn:schemas-upnp-org:device:"
+                              "WANConnectionDevice:1</deviceType>"
+                              "<UDN>uuid:fake</UDN> -->"
+                              "<serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        CheckTrue("delta3: service inside CDATA is not discovered",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN><serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>") +
+                          "<![CDATA[" + svcBlock(ip1, "/fake") + "]]>",
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].controlUrl == "http://192.168.1.1:1900/ctl");
+        CheckTrue("delta3: CDATA-only service yields no candidates",
+                  !upnp::ParseDescriptionServices(
+                      "<root><![CDATA[" + svcBlock(ip1, "/fake") +
+                          "]]></root>",
+                      loc, out) && out.empty());
+        CheckTrue("delta3: commented fake service is not discovered",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN>"
+                              "<!-- " + svcBlock(ip1, "/fake") + " -->"
+                              "<serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].controlUrl == "http://192.168.1.1:1900/ctl");
+        CheckTrue("delta3: processing instruction markup is ignored",
+                  upnp::ParseDescriptionServices(
+                      "<?pi <UDN>uuid:fake</UDN> " +
+                          svcBlock(ip1, "/fake") + " ?>" +
+                          connDoc("<UDN>uuid:conn-1</UDN><serviceList>" +
+                                  svcBlock(ip1, "/ctl") +
+                                  "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        CheckTrue("delta3: commented UDN does not shadow the root identity",
+                  upnp::ParseDescriptionDeviceId(
+                      "<root><device><!-- <UDN>uuid:fake</UDN> -->"
+                      "<UDN>uuid:root-1</UDN></device></root>") ==
+                      "uuid:root-1");
+        // Fail safe: an unterminated comment ends the
+        // parse; a service before it stands, markup
+        // after it is never interpreted.
+        CheckTrue("delta3: unterminated comment stops the parse safely",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN><serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>") +
+                          "<!-- never closed " + svcBlock(ip1, "/fake"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        // Strict nesting (delta-4 round): a closing tag
+        // must match the innermost open element. A
+        // mismatch stops the walk - intervening frames
+        // are never implicitly closed, so a service
+        // without its own </service> is never recorded,
+        // however complete its fields look. A close with
+        // non-whitespace trailing content is a lexical
+        // error with the same stop. Elements fully
+        // closed before the malformed region stand.
+        const std::string unclosedSvc =
+            "<service><serviceType>" + ip1 + "</serviceType>"
+            "<controlURL>/control</controlURL>";
+        CheckTrue("delta4: unclosed service before </serviceList> is not recorded",
+                  !upnp::ParseDescriptionServices(
+                      "<root><device><deviceType>urn:schemas-upnp-org:"
+                      "device:WANConnectionDevice:1</deviceType>"
+                      "<UDN>uuid:connection-1</UDN><serviceList>" +
+                      unclosedSvc +
+                      "</serviceList></device></root>",
+                      loc, out) && out.empty());
+        CheckTrue("delta4: unclosed service before </device> is not recorded",
+                  !upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN><serviceList>" +
+                              unclosedSvc + "</device>"),
+                      loc, out) && out.empty());
+        CheckTrue("delta4: invalid closing-tag content stops interpretation",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN><serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList></device garbage>" +
+                              svcBlock(ip1, "/fake")),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].controlUrl == "http://192.168.1.1:1900/ctl" &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        CheckTrue("delta4: garbage in </service> leaves the service unrecorded",
+                  !upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN><serviceList>"
+                              "<service><serviceType>" + ip1 +
+                              "</serviceType><controlURL>/ctl</controlURL>"
+                              "</service garbage></serviceList>"),
+                      loc, out) && out.empty());
+        CheckTrue("delta4: mismatch after a valid service keeps it, drops later ones",
+                  upnp::ParseDescriptionServices(
+                      "<root><device><UDN>uuid:root-1</UDN><deviceList>"
+                      "<device><deviceType>urn:schemas-upnp-org:device:"
+                      "WANDevice:1</deviceType><UDN>uuid:wan-1</UDN>"
+                      "<deviceList><device><deviceType>urn:schemas-upnp-org:"
+                      "device:WANConnectionDevice:1</deviceType>"
+                      "<UDN>uuid:conn-1</UDN><serviceList>" +
+                      svcBlock(ip1, "/ctl1") + unclosedSvc +
+                      "</serviceList></device>" +
+                      connDevice("uuid:conn-2", svcBlock(ip1, "/ctl2")) +
+                      "</deviceList></device></deviceList></device></root>",
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].controlUrl == "http://192.168.1.1:1900/ctl1" &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        CheckTrue("delta4: stray close after a valid description keeps the service",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN><serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>") +
+                          "</bogus>" + svcBlock(ip1, "/fake"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        // Guard against over-strictness: a properly
+        // nested description - generic elements nested
+        // inside the service, XML whitespace allowed
+        // before a close's '>' - parses as before.
+        CheckTrue("delta4: well-formed nesting still parses identically",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN><serviceList>"
+                              "<service><serviceType>" + ip1 +
+                              "</serviceType><controlURL>/ctl</controlURL>"
+                              "<extra><nested>x</nested></extra>"
+                              "</service ></serviceList\t>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].controlUrl == "http://192.168.1.1:1900/ctl" &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        // Canonical deviceType only (delta-4 round): the
+        // identity requires
+        // urn:schemas-upnp-org:device:WANConnectionDevice:<n>
+        // with a numeric version. The candidate is still
+        // discovered; its identity stays empty.
+        auto connWithType = [&](const std::string& type) {
+            return std::string(
+                       "<root><device><UDN>uuid:root-1</UDN><deviceList>"
+                       "<device><deviceType>") +
+                   type +
+                   "</deviceType><UDN>uuid:conn-1</UDN><serviceList>" +
+                   svcBlock(ip1, "/ctl") +
+                   "</serviceList></device></deviceList></device></root>";
+        };
+        CheckTrue("delta4: canonical WANConnectionDevice:1 identity accepted",
+                  upnp::ParseDescriptionServices(
+                      connWithType("urn:schemas-upnp-org:device:"
+                                   "WANConnectionDevice:1"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        CheckTrue("delta4: multi-digit numeric version accepted",
+                  upnp::ParseDescriptionServices(
+                      connWithType("urn:schemas-upnp-org:device:"
+                                   "WANConnectionDevice:10"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        CheckTrue("delta4: whitespace-padded canonical type accepted",
+                  upnp::ParseDescriptionServices(
+                      connWithType("  urn:schemas-upnp-org:device:"
+                                   "WANConnectionDevice:2\n"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        CheckTrue("delta4: unrelated URN prefix is unproven",
+                  upnp::ParseDescriptionServices(
+                      connWithType("urn:unrelated:device:"
+                                   "WANConnectionDevice:1"),
+                      loc, out) &&
+                  out.size() == 1 && out[0].connectionDeviceId.empty());
+        CheckTrue("delta4: missing version is unproven",
+                  upnp::ParseDescriptionServices(
+                      connWithType("urn:schemas-upnp-org:device:"
+                                   "WANConnectionDevice:"),
+                      loc, out) &&
+                  out.size() == 1 && out[0].connectionDeviceId.empty());
+        CheckTrue("delta4: versionless type is unproven",
+                  upnp::ParseDescriptionServices(
+                      connWithType("urn:schemas-upnp-org:device:"
+                                   "WANConnectionDevice"),
+                      loc, out) &&
+                  out.size() == 1 && out[0].connectionDeviceId.empty());
+        CheckTrue("delta4: dotted version is unproven",
+                  upnp::ParseDescriptionServices(
+                      connWithType("urn:schemas-upnp-org:device:"
+                                   "WANConnectionDevice:1.0"),
+                      loc, out) &&
+                  out.size() == 1 && out[0].connectionDeviceId.empty());
+        CheckTrue("delta4: alphanumeric version is unproven",
+                  upnp::ParseDescriptionServices(
+                      connWithType("urn:schemas-upnp-org:device:"
+                                   "WANConnectionDevice:1a"),
+                      loc, out) &&
+                  out.size() == 1 && out[0].connectionDeviceId.empty());
+        CheckTrue("delta4: lookalike device name is unproven",
+                  upnp::ParseDescriptionServices(
+                      connWithType("urn:schemas-upnp-org:device:"
+                                   "WANConnectionDeviceExtra:1"),
+                      loc, out) &&
+                  out.size() == 1 && out[0].connectionDeviceId.empty());
+        // Entity references (delta-5 round): only DTD-free
+        // references decode. A DTD-declared named entity
+        // leaves its field unresolved and fails closed -
+        // its spelling is not its value.
+        CheckTrue("delta5: DTD entity UDNs are unproven on both sides",
+                  upnp::ParseDescriptionServices(
+                      "<!DOCTYPE root [<!ENTITY connection "
+                      "\"uuid:connection-A\">]>" +
+                          connDoc("<UDN>&connection;</UDN><serviceList>" +
+                                  svcBlock(ip1, "/ctl") +
+                                  "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty() &&
+                  upnp::ParseDescriptionServices(
+                      "<!DOCTYPE root [<!ENTITY connection "
+                      "\"uuid:connection-B\">]>" +
+                          connDoc("<UDN>&connection;</UDN><serviceList>" +
+                                  svcBlock(ip1, "/ctl") +
+                                  "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty());
+        CheckTrue("delta5: first UDN wins even when unresolved",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>&connection;</UDN>"
+                              "<UDN>uuid:conn-1</UDN><serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty());
+        // Numeric character references decode to the real
+        // value, so a referenced spelling matches its
+        // plain-text sibling (sameTable by value).
+        {
+            std::vector<upnp::UpnpCandidate> plain;
+            CheckTrue("delta5: decimal reference UDN matches plain sibling",
+                      upnp::ParseDescriptionServices(
+                          connDoc("<UDN>uuid:conn&#45;1</UDN>"
+                                  "<serviceList>" +
+                                  svcBlock(ip1, "/ctl") +
+                                  "</serviceList>"),
+                          loc, out) &&
+                      upnp::ParseDescriptionServices(
+                          connDoc("<UDN>uuid:conn-1</UDN>"
+                                  "<serviceList>" +
+                                  svcBlock(ip1, "/ctl") +
+                                  "</serviceList>"),
+                          loc, plain) &&
+                      out.size() == 1 && plain.size() == 1 &&
+                      out[0].connectionDeviceId == "uuid:conn-1" &&
+                      out[0].connectionDeviceId ==
+                          plain[0].connectionDeviceId);
+        }
+        CheckTrue("delta5: hex reference UDN decodes",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn&#x2D;1</UDN>"
+                              "<serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        CheckTrue("delta5: predefined entity UDN decodes",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:a&amp;b</UDN>"
+                              "<serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:a&b");
+        CheckTrue("delta5: surrogate reference is unproven",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn&#xD800;1</UDN>"
+                              "<serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty());
+        CheckTrue("delta5: zero reference is unproven",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn&#0;1</UDN>"
+                              "<serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty());
+        CheckTrue("delta5: malformed numeric reference is unproven",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn&#xZZ;1</UDN>"
+                              "<serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty());
+        CheckTrue("delta5: bare ampersand is unproven",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:a & b</UDN>"
+                              "<serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty());
+        // CDATA is literal: no reference processing, so a
+        // CDATA UDN keeps its exact spelling and cannot
+        // match a DTD-entity description (whose identity
+        // is empty).
+        CheckTrue("delta5: CDATA UDN is literal, never expanded",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN><![CDATA[&connection;]]></UDN>"
+                              "<serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "&connection;");
+        CheckTrue("delta5: CDATA numeric spelling stays literal",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN><![CDATA[uuid:conn&#45;1]]>"
+                              "</UDN><serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:conn&#45;1");
+        CheckTrue("delta5: mixed CDATA and text keep CDATA literal",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:<![CDATA[&x;]]>-1</UDN>"
+                              "<serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:&x;-1");
+        // The same rule on the other captured fields.
+        CheckTrue("delta5: entity deviceType is unproven",
+                  upnp::ParseDescriptionServices(
+                      connWithType("&wcd;"), loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty());
+        CheckTrue("delta5: referenced colon in deviceType decodes",
+                  upnp::ParseDescriptionServices(
+                      connWithType("urn:schemas-upnp-org:device:"
+                                   "WANConnectionDevice&#58;1"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        CheckTrue("delta5: entity serviceType is not discovered",
+                  !upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN><serviceList>" +
+                              svcBlock("&svc;", "/ctl") +
+                              "</serviceList>"),
+                      loc, out) && out.empty());
+        CheckTrue("delta5: unresolved tail voids a WAN-looking serviceType",
+                  !upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN><serviceList>" +
+                              svcBlock(ip1 + "&x;", "/ctl") +
+                              "</serviceList>"),
+                      loc, out) && out.empty());
+        CheckTrue("delta5: referenced colon in serviceType decodes",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN><serviceList>" +
+                              svcBlock("urn:schemas-upnp-org:service:"
+                                       "WANIPConnection&#58;1",
+                                       "/ctl") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 && out[0].serviceType == ip1 &&
+                  out[0].connectionDeviceId == "uuid:conn-1");
+        CheckTrue("delta5: &amp; in controlURL decodes for probing",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN><serviceList>" +
+                              svcBlock(ip1, "/ctl?a=1&amp;b=2") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].controlUrl ==
+                      "http://192.168.1.1:1900/ctl?a=1&b=2" &&
+                  out[0].connectionDeviceId == "uuid:conn-1" &&
+                  !out[0].controlUrlUnresolved);
+        CheckTrue("delta5: entity controlURL is flagged, identity empty",
+                  upnp::ParseDescriptionServices(
+                      connDoc("<UDN>uuid:conn-1</UDN><serviceList>" +
+                              svcBlock(ip1, "/ctl&connection;") +
+                              "</serviceList>"),
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].controlUrl ==
+                      "http://192.168.1.1:1900/ctl&connection;" &&
+                  out[0].connectionDeviceId.empty() &&
+                  out[0].controlUrlUnresolved);
+        // URLBase is a captured field too: unresolved, it
+        // leaves relative controlURLs unresolved; decoded,
+        // it resolves as written.
+        CheckTrue("delta5: entity URLBase leaves relative URL unresolved",
+                  upnp::ParseDescriptionServices(
+                      "<root><URLBase>http://192.168.1.1:1900/"
+                      "upnp&x;/</URLBase><device>"
+                      "<UDN>uuid:root-1</UDN><deviceList><device>"
+                      "<deviceType>urn:schemas-upnp-org:device:"
+                      "WANConnectionDevice:1</deviceType>"
+                      "<UDN>uuid:conn-1</UDN><serviceList>" +
+                      svcBlock(ip1, "ctl") +
+                      "</serviceList></device></deviceList>"
+                      "</device></root>",
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].connectionDeviceId.empty() &&
+                  out[0].controlUrlUnresolved);
+        CheckTrue("delta5: &amp; in URLBase decodes",
+                  upnp::ParseDescriptionServices(
+                      "<root><URLBase>http://192.168.1.1:1900/"
+                      "a&amp;b/</URLBase><device>"
+                      "<UDN>uuid:root-1</UDN><deviceList><device>"
+                      "<deviceType>urn:schemas-upnp-org:device:"
+                      "WANConnectionDevice:1</deviceType>"
+                      "<UDN>uuid:conn-1</UDN><serviceList>" +
+                      svcBlock(ip1, "ctl") +
+                      "</serviceList></device></deviceList>"
+                      "</device></root>",
+                      loc, out) &&
+                  out.size() == 1 &&
+                  out[0].controlUrl ==
+                      "http://192.168.1.1:1900/a&b/ctl" &&
+                  out[0].connectionDeviceId == "uuid:conn-1" &&
+                  !out[0].controlUrlUnresolved);
+        // Root identity (diagnostics) follows the same
+        // rule: an entity-spelled root UDN names nothing,
+        // a referenced one decodes.
+        CheckTrue("delta5: entity root UDN is no identity",
+                  upnp::ParseDescriptionDeviceId(
+                      "<!DOCTYPE root [<!ENTITY r \"uuid:root-1\">]>"
+                      "<root><device><UDN>&r;</UDN></device></root>")
+                      .empty());
+        CheckTrue("delta5: referenced root UDN decodes",
+                  upnp::ParseDescriptionDeviceId(
+                      "<root><device><UDN>uuid:root&#45;1</UDN>"
+                      "</device></root>") == "uuid:root-1");
+        // DOCTYPE-internal comments and PIs (delta-6
+        // round): both are legal inside a DTD internal
+        // subset and their contents are not markup
+        // declarations. A ']' or '>' inside one must not
+        // move the bracket depth or end the DOCTYPE
+        // early - resuming tokenization inside a comment
+        // would let a commented-out fake device earn a
+        // real identity.
+        {
+            const std::string fakeConn =
+                "<device><deviceType>urn:schemas-upnp-org:"
+                "device:WANConnectionDevice:1</deviceType>"
+                "<UDN>uuid:fake-connection</UDN>"
+                "<serviceList>" +
+                svcBlock(ip1, "/ctl") +
+                "</serviceList></device>";
+            const std::string genuine =
+                connDoc("<UDN>uuid:conn-1</UDN><serviceList>" +
+                        svcBlock(ip1, "/ctl") +
+                        "</serviceList>");
+            // ChatGPT's structure: ']' inside the comment
+            // must not close the subset, and the genuine
+            // device after the real terminator is found.
+            CheckTrue("delta6: DTD comment cannot smuggle a fake device",
+                      upnp::ParseDescriptionServices(
+                          "<!DOCTYPE root [<!-- ]>" + fakeConn +
+                              " -->]>" + genuine,
+                          loc, out) &&
+                      out.size() == 1 &&
+                      out[0].connectionDeviceId == "uuid:conn-1");
+            CheckTrue("delta6: DTD comment alone yields no candidate",
+                      !upnp::ParseDescriptionServices(
+                          "<!DOCTYPE root [<!-- ]>" + fakeConn +
+                              " -->]>"
+                              "<root><device><UDN>uuid:root-1</UDN>"
+                              "</device></root>",
+                          loc, out) &&
+                      out.empty());
+            CheckTrue("delta6: DTD processing instruction cannot smuggle a fake device",
+                      upnp::ParseDescriptionServices(
+                          "<!DOCTYPE root [<?pi ]>" + fakeConn +
+                              "?>]>" + genuine,
+                          loc, out) &&
+                      out.size() == 1 &&
+                      out[0].connectionDeviceId == "uuid:conn-1");
+            // The fabricated identity cannot reach
+            // sameTable: a description whose comment
+            // claims the recorded identity parses to its
+            // genuine, different identity.
+            CheckTrue("delta6: comment-claimed identity never reaches sameTable",
+                      upnp::ParseDescriptionServices(
+                          "<!DOCTYPE root [<!-- ]>"
+                          "<device><deviceType>urn:schemas-upnp-org:"
+                          "device:WANConnectionDevice:1</deviceType>"
+                          "<UDN>uuid:conn-1</UDN><serviceList>" +
+                              svcBlock(ip1, "/ctl") +
+                              "</serviceList></device> -->]>" +
+                              connDoc("<UDN>uuid:conn-2</UDN>"
+                                      "<serviceList>" +
+                                      svcBlock(ip1, "/ctl") +
+                                      "</serviceList>"),
+                          loc, out) &&
+                      out.size() == 1 &&
+                      out[0].connectionDeviceId == "uuid:conn-2");
+            // Comments and PIs are skipped uniformly,
+            // including before the subset opens.
+            CheckTrue("delta6: comment before the subset is opaque",
+                      upnp::ParseDescriptionServices(
+                          "<!DOCTYPE root <!-- ]>" + fakeConn +
+                              " --> [<!ENTITY x \"y\">]>" + genuine,
+                          loc, out) &&
+                      out.size() == 1 &&
+                      out[0].connectionDeviceId == "uuid:conn-1");
+            CheckTrue("delta6: PI before the subset is opaque",
+                      upnp::ParseDescriptionServices(
+                          "<!DOCTYPE root <?pi ]>" + fakeConn +
+                              "?> [<!ENTITY x \"y\">]>" + genuine,
+                          loc, out) &&
+                      out.size() == 1 &&
+                      out[0].connectionDeviceId == "uuid:conn-1");
+            // Unterminated comment or PI inside the DTD:
+            // tokenization stops, nothing is discovered.
+            CheckTrue("delta6: unterminated DTD comment fails closed",
+                      !upnp::ParseDescriptionServices(
+                          "<!DOCTYPE root [<!-- ]>" + fakeConn +
+                              genuine,
+                          loc, out) &&
+                      out.empty());
+            CheckTrue("delta6: unterminated DTD PI fails closed",
+                      !upnp::ParseDescriptionServices(
+                          "<!DOCTYPE root [<?pi ]>" + fakeConn +
+                              genuine,
+                          loc, out) &&
+                      out.empty());
+            // Balanced brackets and a quoted ']' inside
+            // the subset leave depth and quote handling
+            // unaffected.
+            CheckTrue("delta6: brackets and quoted ']' inside DTD are inert",
+                      upnp::ParseDescriptionServices(
+                          "<!DOCTYPE root [<!-- [a] ]> b -->"
+                          "<!ENTITY x \"]>\">"
+                          "<?pi [ ] ]> ?>]>" +
+                              genuine,
+                          loc, out) &&
+                      out.size() == 1 &&
+                      out[0].connectionDeviceId == "uuid:conn-1");
+            // Plain DOCTYPEs still parse: no subset, and
+            // a SYSTEM literal holding a quoted '>'.
+            CheckTrue("delta6: plain DOCTYPE without subset parses",
+                      upnp::ParseDescriptionServices(
+                          "<!DOCTYPE root>" + genuine, loc, out) &&
+                      out.size() == 1 &&
+                      out[0].connectionDeviceId == "uuid:conn-1");
+            CheckTrue("delta6: quoted '>' in SYSTEM literal is inert",
+                      upnp::ParseDescriptionServices(
+                          "<!DOCTYPE root SYSTEM \"a>b\">" + genuine,
+                          loc, out) &&
+                      out.size() == 1 &&
+                      out[0].connectionDeviceId == "uuid:conn-1");
+        }
+        // Unproven identity: a containing device without a
+        // UDN, and a service outside any device, both yield
+        // an empty connection identity - never a proof.
+        CheckTrue("delta2: UDN-less containing device is unproven",
+                  upnp::ParseDescriptionServices(
+                      "<root><device><deviceList>" +
+                      connDevice("", svcBlock(ip1, "/ctl")) +
+                      "</deviceList></device></root>", loc, out) &&
+                  out.size() == 1 && out[0].connectionDeviceId.empty());
+        CheckTrue("delta2: service outside any device is unproven",
+                  upnp::ParseDescriptionServices(
+                      "<root>" + svcBlock(ip1, "/ctl") + "</root>",
+                      loc, out) &&
+                  out.size() == 1 && out[0].connectionDeviceId.empty());
+        // SSDP LOCATION extraction: case-insensitive header,
+        // value to end of line; absent header is no location.
+        std::string got;
+        CheckTrue("fix: SSDP LOCATION extracted",
+                  upnp::ExtractSsdpLocation(
+                      "HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.1:1900/d.xml\r\nST: x\r\n\r\n",
+                      got) && got == "http://192.168.1.1:1900/d.xml");
+        CheckTrue("fix: lowercase location header extracted",
+                  upnp::ExtractSsdpLocation(
+                      "HTTP/1.1 200 OK\r\nlocation:\thttp://192.168.1.1/d.xml\r\n\r\n",
+                      got) && got == "http://192.168.1.1/d.xml");
+        CheckTrue("fix: missing LOCATION is not a location",
+                  !upnp::ExtractSsdpLocation(
+                      "HTTP/1.1 200 OK\r\nST: x\r\n\r\n", got));
+    }
+
+    // ---- Fix round: the host gate ----
+    {
+        using R = upnp::UpnpFailReason;
+        auto codeStartsWith = [](const std::string& ip) {
+            return gOnline.connectCode.rfind(ip + ":", 0) == 0;
+        };
+        // UPnP failure: no code is presented as ready.
+        OnlineTestForceUpnp(false, "", R::NoGateway, 0);
+        CheckTrue("fix: failed public host begins gated, no code",
+                  OnlineHostBegin(0, 0, 52101, true, "") &&
+                  gOnline.phase == OnlinePhase::Hosting &&
+                  gOnline.status == OnlineStatus::HostGate &&
+                  !gOnline.codeReady && gOnline.connectCode.empty() &&
+                  gOnline.upnpReason == R::NoGateway);
+        CheckTrue("fix: same-network exit builds the LAN code",
+                  OnlineHostChooseLan() && gOnline.codeReady &&
+                  !gOnline.publicMode &&
+                  gOnline.status == OnlineStatus::HostingWait &&
+                  codeStartsWith(gOnline.externalIp));
+        OnlineShutdown();
+        // The manual exit: an invalid address changes nothing,
+        // a valid one builds the code and is judged as manual.
+        OnlineTestForceUpnp(false, "", R::MappingRefused, 718);
+        CheckTrue("fix: refused mapping gates with reason and fault",
+                  OnlineHostBegin(0, 0, 52102, true, "") &&
+                  gOnline.status == OnlineStatus::HostGate &&
+                  gOnline.upnpReason == R::MappingRefused &&
+                  gOnline.upnpFaultCode == 718 && !gOnline.codeReady);
+        CheckTrue("fix: invalid manual IP leaves the gate up",
+                  !OnlineHostSetManualIp("999.1.1.1") && !gOnline.codeReady);
+        CheckTrue("fix: manual IP exit builds the code, judged manual",
+                  OnlineHostSetManualIp("8.8.8.8") && gOnline.codeReady &&
+                  gOnline.status == OnlineStatus::ManualForward &&
+                  codeStartsWith("8.8.8.8"));
+        OnlineShutdown();
+        // A manual address at Begin is the player's informed
+        // choice: ready at once, gate never engaged.
+        OnlineTestForceUpnp(false, "", R::NoGateway, 0);
+        CheckTrue("fix: manual address at Begin is ready (preserved)",
+                  OnlineHostBegin(0, 0, 52103, true, "8.8.4.4") &&
+                  gOnline.codeReady &&
+                  gOnline.status == OnlineStatus::ManualForward &&
+                  codeStartsWith("8.8.4.4"));
+        OnlineShutdown();
+        // Mapped, but the external address is shared space:
+        // the code could not work from outside - gated.
+        OnlineTestForceUpnp(true, "100.64.1.2", R::NoFailure, 0);
+        CheckTrue("fix: mapped shared address gates as SharedAddress",
+                  OnlineHostBegin(0, 0, 52104, true, "") &&
+                  !gOnline.codeReady &&
+                  gOnline.status == OnlineStatus::HostGate &&
+                  gOnline.upnpReason == R::SharedAddress && gOnline.cgnat &&
+                  gOnline.connectCode.empty());
+        OnlineShutdown();
+        // Mapped with a public address: ready, as before.
+        OnlineTestForceUpnp(true, "8.8.8.8", R::NoFailure, 0);
+        CheckTrue("fix: mapped public address is ready",
+                  OnlineHostBegin(0, 0, 52105, true, "") &&
+                  gOnline.codeReady && gOnline.upnpOk &&
+                  gOnline.status == OnlineStatus::HostingWait &&
+                  codeStartsWith("8.8.8.8"));
+        OnlineShutdown();
+        OnlineTestForceUpnp(false, "", R::NoFailure, 0); // clear the force
+        // Stranger pass: a pasted code carrying whitespace
+        // and line breaks parses like the clean code (the
+        // connect then fails honestly against the closed
+        // loopback port - ConnectFailed, never BadCode);
+        // junk in the port or address is BadCode at once.
+        {
+            std::string sec(43, 'A'); // 43 base64url chars = 32 zero bytes
+            std::string spaced = " 127.0.0.1 : 52199 # " + sec + "\n";
+            CheckTrue("stranger: whitespace-laden code parses, connect fails honestly",
+                      !OnlineJoinBegin(spaced, "Youssef") &&
+                      gOnline.status == OnlineStatus::ConnectFailed &&
+                      gOnline.phase == OnlinePhase::Failed);
+            OnlineShutdown();
+            CheckTrue("stranger: junk port is BadCode",
+                      !OnlineJoinBegin("127.0.0.1:52199x#" + sec, "Youssef") &&
+                      gOnline.status == OnlineStatus::BadCode);
+            CheckTrue("stranger: out-of-range octet is BadCode",
+                      !OnlineJoinBegin("999.1.1.1:52199#" + sec, "Youssef") &&
+                      gOnline.status == OnlineStatus::BadCode);
+            OnlineShutdown();
+        }
+        // UPnP disabled outright (the headless hook): the
+        // public attempt gates as no-gateway. Last, because
+        // the disable hook has no re-enable; every later host
+        // in this suite is LAN-mode and never consults UPnP.
+        OnlineTestDisableUpnp();
+        CheckTrue("fix: UPnP disabled public host gates as NoGateway",
+                  OnlineHostBegin(0, 0, 52106, true, "") &&
+                  !gOnline.codeReady &&
+                  gOnline.status == OnlineStatus::HostGate &&
+                  gOnline.upnpReason == R::NoGateway);
+        OnlineShutdown();
+    }
 
     // ---- Batch 1B: mutation firewall + mapping restoration ----
     {

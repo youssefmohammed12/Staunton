@@ -896,20 +896,24 @@ void DrawPromoPicker() {
 // so inserting a row without naming it - or naming it without
 // the dispatch following - cannot silently renumber the rest.
 // Main page stops: the Look group (the Classic/Rich cards),
-// New Game, Online, Load PGN, Settings, Graphics, Controls,
-// Quit (MAIN_QUIT_STOP, Staunton.h - the Pawn's quit dwell
-// keys on it). New Game page stops: Play vs AI, Two Players,
-// the five setting rows, Back. Everything dispatches on
-// (page, stop) through these helpers.
+// Continue, New Game, Online, Load PGN, Settings, Graphics,
+// Controls, Quit (MAIN_QUIT_STOP, Staunton.h - the Pawn's
+// quit dwell keys on it). New Game page stops: Play vs AI,
+// Two Players, the five setting rows, Back. Everything
+// dispatches on (page, stop) through these helpers.
 constexpr int MAIN_LOOK_STOP = 0;
-constexpr int MAIN_NEW_GAME_STOP = 1;
-constexpr int MAIN_ONLINE_STOP = 2;
-constexpr int MAIN_LOAD_PGN_STOP = 3;
-constexpr int MAIN_SETTINGS_STOP = 4;
-constexpr int MAIN_GRAPHICS_STOP = 5;
-constexpr int MAIN_CONTROLS_STOP = 6;
+constexpr int MAIN_CONTINUE_STOP = 1;
+// MAIN_NEW_GAME_STOP lives in Staunton.h (the boot selection keys on it)
+constexpr int MAIN_ONLINE_STOP = 3;
+constexpr int MAIN_LOAD_PGN_STOP = 4;
+constexpr int MAIN_SETTINGS_STOP = 5;
+constexpr int MAIN_GRAPHICS_STOP = 6;
+constexpr int MAIN_CONTROLS_STOP = 7;
 static_assert(MAIN_QUIT_STOP == MAIN_CONTROLS_STOP + 1,
               "Main stops must stay consecutive through Quit");
+static_assert(MAIN_NEW_GAME_STOP == MAIN_CONTINUE_STOP + 1 &&
+              MAIN_ONLINE_STOP == MAIN_NEW_GAME_STOP + 1,
+              "Main stops must stay consecutive through Continue/New Game (Bug B fix round)");
 constexpr int MAIN_STOPS = MAIN_QUIT_STOP + 1;
 // The Main page's music switcher is a focus stop of its own,
 // below the rows - MAIN_STOPS stays the row count, and the
@@ -973,6 +977,7 @@ void OnlineSyncSelection();
 void PauseSyncSelection();
 static void OnlineSelectionReset();
 bool MenuStopActionable(int stop);
+static bool GameContinuable(); // Bug B fix round: defined with MenuStopActionable below
 bool PauseRowActionable(int i);
 string OnlineRowLabel(int i);
 bool OnlineRowIsSetting(int i);
@@ -1006,6 +1011,7 @@ string MenuRowLabel(int i) {
     if (menuPage == MenuPage::Online) return OnlineRowLabel(i);
     if (menuPage == MenuPage::Main) {
         switch (i) {
+            case MAIN_CONTINUE_STOP: return UiString(UIS_MENU_CONTINUE);
             case MAIN_NEW_GAME_STOP: return UiString(UIS_MENU_NEW_GAME);
             case MAIN_ONLINE_STOP: return UiString(UIS_MENU_ONLINE);
             case MAIN_LOAD_PGN_STOP: return UiString(UIS_MENU_LOAD_PGN);
@@ -1117,7 +1123,14 @@ void StartGame(bool vsAI) {
     // the boundary guard behind that structure.
     if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
     aiEnabled = vsAI;
-    if (vsAI) aiPlaysWhite = playAsBlack;
+    // Bug A fix: fold the page's colour choice into the
+    // sides' source of truth in BOTH modes. The old code set
+    // aiPlaysWhite only for vs-AI games, so a stale AI colour
+    // (an earlier C press or Play-as-Black game) survived a
+    // Two Players start and a later A press handed White to
+    // the AI, leaving the human able to move only Black.
+    humanPlaysWhite = !playAsBlack;
+    aiPlaysWhite = !humanPlaysWhite;
     boardFromOnline = false;  // 1D: a genuine local game owns
                               // the board again; AI may play
     paused = false;
@@ -1134,6 +1147,21 @@ void MenuActivate() {
     if (menuPage == MenuPage::Main) {
         switch (mainMenuSel) {
             case MAIN_LOOK_STOP: MenuSetLook(!RichActive()); break; // Enter on the Look group toggles it (the setting rows' Enter = adjust precedent)
+            case MAIN_CONTINUE_STOP: {
+                // Bug B fix: return to the in-progress game
+                // exactly as it was left - board, history,
+                // clocks and side to move all live in state
+                // the menu trip never touched. An owed AI
+                // move is re-armed; the Guider's tour context
+                // re-enters through its resume seam.
+                if (!GameContinuable()) break;
+                paused = false;
+                PawnStatusDismiss();
+                ui = UI_GAME;
+                if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
+                PawnNoteGameResumed();
+                break;
+            }
             case MAIN_NEW_GAME_STOP: menuPage = MenuPage::NewGame; break;
             case MAIN_ONLINE_STOP: menuPage = MenuPage::Online; OnlineSelectionReset(); break;
             case MAIN_LOAD_PGN_STOP: {
@@ -1422,6 +1450,11 @@ void PauseActivate() {
                 if (!OnlineLeaveActivate()) break;  // armed; stay
             }
             paused = false; menuPage = MenuPage::Main; ui = UI_MENU;
+            // Bug B fix: land on Continue when a game is in
+            // progress, so the way back is the first thing
+            // the player sees - leaving for the menu (a
+            // settings trip included) can never strand it.
+            if (GameContinuable()) mainMenuSel = MAIN_CONTINUE_STOP;
             break; // the main menu always reopens on its Main page; any live session (not only InGame) ends explicitly here
         case PAUSE_QUIT_ROW: OnlineShutdown(); ShutdownGame(); exit(0); break; // the central shutdown (display restoration + AI) runs on every quit path
     }
@@ -1497,6 +1530,7 @@ enum OnRow { ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP,
              ON_START_HOSTING, ON_CODE,
              ON_STATUS, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL,
              ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_RECONNECT, ON_LEAVE, ON_BACK,
+             ON_GATE_MSG, ON_GATE_MANUAL, ON_GATE_LAN, ON_GATE_DETAIL,
              ON_COUNT }; // Batch 4C (L18): enumeration sentinel - not a row
 
 // Batch 4A (H7/D4): the row lists are named compile-time
@@ -1507,6 +1541,8 @@ enum OnRow { ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP,
 // capacity) with it; the phase x role test enumerates every
 // combination against the capacity.
 static constexpr OnRow kOnlineHostHostingRows[] = {ON_MODE, ON_CODE, ON_STATUS, ON_CANCEL};
+static constexpr OnRow kOnlineHostGateRows[] = {ON_MODE, ON_GATE_MSG, ON_GATE_MANUAL, ON_GATE_LAN, ON_CANCEL};
+static constexpr OnRow kOnlineHostGateDetailRows[] = {ON_MODE, ON_GATE_MSG, ON_GATE_MANUAL, ON_GATE_LAN, ON_GATE_DETAIL, ON_CANCEL};
 static constexpr OnRow kOnlineHostPeerWaitingRows[] = {ON_MODE, ON_CODE, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL};
 static constexpr OnRow kOnlineModeStatusCancelRows[] = {ON_MODE, ON_STATUS, ON_CANCEL};
 static constexpr OnRow kOnlineModeStatusLeaveRows[] = {ON_MODE, ON_STATUS, ON_LEAVE};
@@ -1530,8 +1566,11 @@ constexpr int ONLINE_MAX_ROWS = OnlineMaxOf(
         OnlineMaxOf(
             OnlineMaxOf((int)(sizeof(kOnlineModeStatusReconnectLeaveRows) / sizeof(OnRow)),
                         (int)(sizeof(kOnlineHostSetupPublicRows) / sizeof(OnRow))),
-            OnlineMaxOf((int)(sizeof(kOnlineHostSetupLanRows) / sizeof(OnRow)),
-                        (int)(sizeof(kOnlineJoinSetupRows) / sizeof(OnRow))))));
+            OnlineMaxOf(
+                OnlineMaxOf((int)(sizeof(kOnlineHostSetupLanRows) / sizeof(OnRow)),
+                            (int)(sizeof(kOnlineJoinSetupRows) / sizeof(OnRow))),
+                OnlineMaxOf((int)(sizeof(kOnlineHostGateRows) / sizeof(OnRow)),
+                            (int)(sizeof(kOnlineHostGateDetailRows) / sizeof(OnRow)))))));
 
 static std::vector<OnRow> OnlineRows() {
     // Session ownership (Batch 1A contract): while a session
@@ -1543,7 +1582,19 @@ static std::vector<OnRow> OnlineRows() {
     if (onlineMode == 0) {
         if (gOnline.role == OnlineRole::Host) {
             switch (gOnline.phase) {
-                case P::Hosting: return OnlineRowList(kOnlineHostHostingRows);
+                case P::Hosting:
+                    // Fix round host gate: until a code that
+                    // can work exists, the Hosting screen
+                    // explains why and offers the two honest
+                    // exits - never a LAN code dressed as an
+                    // internet code. The fault detail row
+                    // appears only when the router named one.
+                    if (!gOnline.codeReady) {
+                        if (gOnline.upnpFaultCode != 0)
+                            return OnlineRowList(kOnlineHostGateDetailRows);
+                        return OnlineRowList(kOnlineHostGateRows);
+                    }
+                    return OnlineRowList(kOnlineHostHostingRows);
                 case P::PeerWaiting: return OnlineRowList(kOnlineHostPeerWaitingRows);
                 case P::PeerGone: return OnlineRowList(kOnlineModeStatusCancelRows);
                 case P::InGame: return OnlineRowList(kOnlineModeStatusLeaveRows);
@@ -1591,11 +1642,20 @@ static std::vector<OnRow> OnlineRows() {
 // whatever action inherited the old index (Connect must never
 // silently become Leave).
 static bool OnlineRowActionable(OnRow r) {
-    if (r == ON_STATUS || r == ON_PEER) return false;
+    if (r == ON_STATUS || r == ON_PEER || r == ON_GATE_MSG ||
+        r == ON_GATE_DETAIL) return false;
     if (r == ON_RECONNECT && gOnline.reconnecting) return false;
     return true;
 }
 static int OnlineEditRowId() {
+    // Field 3 edits the public IP on two rows: the setup
+    // row (ON_PUBIP) and, since the fix round, the host
+    // gate's manual exit (ON_GATE_MANUAL). The edit's row
+    // identity must name the row actually on screen, or
+    // selection sync would cancel the gate edit as vanished.
+    if (editField == 3 && gOnline.role == OnlineRole::Host &&
+        gOnline.phase == OnlinePhase::Hosting && !gOnline.codeReady)
+        return (int)ON_GATE_MANUAL;
     return editField == 0 ? (int)ON_NAME : editField == 1 ? (int)ON_CODE_EDIT
          : editField == 2 ? (int)ON_PORT : editField == 3 ? (int)ON_PUBIP : -1;
 }
@@ -1635,8 +1695,24 @@ void OnlineSyncSelection() {
         if (OnlineRowActionable(rows[i])) { onlineSel = i; selId = (int)rows[i]; break; }
     lastRows = ids;
 }
+// Bug B fix round (17 Dec 2026): a local game the player
+// can return to. The settings/graphics/language paths never
+// reset the game - the reset came from navigation: Pause ->
+// Main Menu stranded the in-progress game (the main menu
+// had no way back), and re-entry through New Game called
+// StartGame -> Restart. Continue is that way back. An
+// online session's board is excluded: its own Finished /
+// Leave flow owns that board's ending.
+static bool GameContinuable() {
+    return (started || gameOver) && !boardFromOnline &&
+           !OnlineSessionActive();
+}
+
 bool MenuStopActionable(int stop) {
-    if (menuPage == MenuPage::Main) return stop >= 0 && stop <= MAIN_MUSIC_STOP;
+    if (menuPage == MenuPage::Main) {
+        if (stop == MAIN_CONTINUE_STOP) return GameContinuable();
+        return stop >= 0 && stop <= MAIN_MUSIC_STOP;
+    }
     if (menuPage == MenuPage::NewGame) return stop >= 0 && stop < NEWGAME_STOPS;
     std::vector<OnRow> rows = OnlineRows();
     return stop >= 0 && stop < (int)rows.size() && OnlineRowActionable(rows[stop]);
@@ -1651,10 +1727,53 @@ int OnlineStopCount() {
     return (int)OnlineRows().size();
 }
 
+// Fix round host gate: the player-facing explanation is
+// composed from the UPnP failure reason - one plain "why"
+// sentence, the shared consequence, and (except for a
+// shared-address connection, where forwarding cannot help)
+// the forwarding instruction with the actual port. %d
+// substitution is string surgery, never a fixed buffer:
+// localized payloads are byte-sized, not width-sized.
+static string FormatIntString(UiStrId id, int value) {
+    string s = UiString(id);
+    size_t p = s.find("%d");
+    if (p != string::npos) s.replace(p, 2, std::to_string(value));
+    return s;
+}
+static UiStrId GateWhyId(upnp::UpnpFailReason r) {
+    using R = upnp::UpnpFailReason;
+    switch (r) {
+        case R::NoGateway: return UIS_ON_GATE_WHY_NOGW;
+        case R::NoService: return UIS_ON_GATE_WHY_NOSVC;
+        case R::ServiceUnusable: return UIS_ON_GATE_WHY_UNUSABLE;
+        case R::ExternalIpUnavailable: return UIS_ON_GATE_WHY_EXTIP;
+        case R::SharedAddress: return UIS_ON_GATE_WHY_SHARED;
+        case R::PortOccupied: return UIS_ON_GATE_WHY_OCCUPIED;
+        case R::PortStateUnknown: return UIS_ON_GATE_WHY_UNKNOWN;
+        case R::MappingRefused: return UIS_ON_GATE_WHY_REFUSED;
+        case R::MappingRefusedPermanentOnly: return UIS_ON_GATE_WHY_PERMANENT;
+        case R::MappingConflict: return UIS_ON_GATE_WHY_CONFLICT;
+        case R::RecordUnresolved: return UIS_ON_GATE_WHY_RECORD;
+        case R::NoFailure: break;
+    }
+    return UIS_ON_GATE_WHY_UNUSABLE; // defensive: the gate always carries a reason
+}
+static string GateMessageText() {
+    string msg = FormatIntString(GateWhyId(gOnline.upnpReason), gOnline.port);
+    msg += " ";
+    msg += UiString(UIS_ON_GATE_NOTE);
+    if (gOnline.upnpReason != upnp::UpnpFailReason::SharedAddress) {
+        msg += " ";
+        msg += FormatIntString(UIS_ON_GATE_FWD, gOnline.port);
+    }
+    return msg;
+}
+
 static string OnlineStatusText() {
     using S = OnlineStatus;
     switch (gOnline.status) {
-        case S::HostingWait: return UiString(UIS_ON_WAITING_PEER);
+        case S::HostingWait: return UiString(gOnline.publicMode ? UIS_ON_WAITING_PEER : UIS_ON_HOSTING_LAN);
+        case S::HostGate: return GateMessageText();
         case S::UpnpFailed: return UiString(UIS_ON_UPNP_FAIL);
         case S::ManualForward: return UiString(UIS_ON_MANUAL_FWD);
         case S::AddrMismatch: return UiString(UIS_ON_ADDR_MISMATCH);
@@ -1709,6 +1828,12 @@ static string OnlineRowLabelFor(OnRow row) {
         case ON_RECONNECT: return UiString(gOnline.reconnecting ? UIS_ON_RECONNECTING : UIS_ON_RECONNECT);
         case ON_LEAVE: return OnlineLeaveLabel();
         case ON_BACK: return UiString(UIS_BACK);
+        case ON_GATE_MSG: return GateMessageText();
+        case ON_GATE_MANUAL: return editField == 3
+            ? string(UiString(UIS_ON_PUBLIC_IP)) + ": " + editBuf + "_"
+            : string(UiString(UIS_ON_GATE_MANUAL));
+        case ON_GATE_LAN: return UiString(UIS_ON_GATE_LAN);
+        case ON_GATE_DETAIL: return FormatIntString(UIS_ON_GATE_DETAIL, gOnline.upnpFaultCode);
         case ON_COUNT: return ""; // sentinel, never a row
     }
     return "";
@@ -1847,6 +1972,7 @@ static void OnlineCancelEdit() {
 // the reason (C8 - no silent revert).
 static bool OnlineCommitEdit() {
     if (editField < 0) return true;
+    int committedField = editField;
     bool ok = false;
     UiStrId why = UIS_ON_EDIT_INVALID_CHARS;
     if (editField == 0) {
@@ -1880,6 +2006,15 @@ static bool OnlineCommitEdit() {
     BurnUiString(editBuf);
     editField = -1;
     gEditPending.clear();
+    // Fix round host gate: committing a public IP at the
+    // gate is the manual exit - the code is built from the
+    // entered address at once (judged by the same manual
+    // status rules as a setup-time address). An empty commit
+    // (clearing the field) leaves the gate up.
+    if (committedField == 3 && gOnline.role == OnlineRole::Host &&
+        gOnline.phase == OnlinePhase::Hosting && !gOnline.codeReady &&
+        !onlineManualIp.empty())
+        OnlineHostSetManualIp(onlineManualIp);
     return true;
 }
 
@@ -1893,11 +2028,21 @@ void OnlineActivate() {
         // Activating the row being edited commits and closes;
         // activating any other row commits first and aborts on
         // rejection, so Connect/Start never use a stale value.
-        bool sameRow = OnlineEditRowId() == (int)rows[onlineSel];
+        // The target is re-found by IDENTITY after the commit:
+        // a commit can change the row set (the fix-round host
+        // gate exits on a manual-IP commit), and the old index
+        // must never alias onto whatever row inherited it
+        // (the gate's LAN index is Hosting's Cancel index).
+        OnRow targetRow = rows[onlineSel];
+        bool sameRow = OnlineEditRowId() == (int)targetRow;
         if (!OnlineCommitEdit()) return;
-        if (sameRow) { glutPostRedisplay(); return; }
+        if (sameRow) { OnlineSyncSelection(); glutPostRedisplay(); return; }
         rows = OnlineRows();
-        if (onlineSel >= (int)rows.size() || !OnlineRowActionable(rows[onlineSel])) return;
+        int found = -1;
+        for (int i = 0; i < (int)rows.size(); i++)
+            if (rows[i] == targetRow && OnlineRowActionable(rows[i])) { found = i; break; }
+        if (found < 0) { OnlineSyncSelection(); glutPostRedisplay(); return; }
+        onlineSel = found;
     }
     switch (rows[onlineSel]) {
         case ON_MODE: case ON_COLOUR: case ON_TC: case ON_CONN: OnlineAdjust(1); break;
@@ -1934,7 +2079,9 @@ void OnlineActivate() {
         case ON_LEAVE:
             if (!OnlineLeaveActivate()) break;  // armed; stay
             OnlineUiWipeSecrets(); break;
-        case ON_STATUS: case ON_PEER: break;
+        case ON_GATE_MANUAL: OnlineOpenEdit(3, onlineManualIp); break;
+        case ON_GATE_LAN: OnlineHostChooseLan(); break;
+        case ON_STATUS: case ON_PEER: case ON_GATE_MSG: case ON_GATE_DETAIL: break;
         case ON_COUNT: break; // sentinel, never a row
         case ON_BACK: menuPage = MenuPage::Main; break;
     }
@@ -4085,7 +4232,12 @@ static ShellLayout ComputeShellLayout(int w, int h, int kind) {
     L.s = UiLayoutScaleFor(w, h);
     float cx = w / 2.0f, cy = h / 2.0f, s = L.s;
     L.px0 = cx - 230 * s; L.px1 = cx + 230 * s;
-    L.py0 = cy - 250 * s; L.py1 = cy + 250 * s;
+    // Bug B fix round: the panel grew 30s upward for the
+    // Continue row (eight rows now tile below the cards).
+    // Upward only: the footer's hint/version lines and the
+    // music control keep their measured clearances against
+    // the Pawn's bubble at the panel's foot.
+    L.py0 = cy - 250 * s; L.py1 = cy + 280 * s;
     L.top = L.py1;
     L.titleBase = L.top - 62 * s;
     L.subBase = L.top - 88 * s;
@@ -4097,12 +4249,13 @@ static ShellLayout ComputeShellLayout(int w, int h, int kind) {
     L.verBase = L.py0 + 18 * s;
     if (kind == 0) {
         L.stops = MAIN_STOPS;
-        // Rows start at 224 (was 240): the Online row pushed
-        // Quit onto the footer hint's baseline - the owner's
-        // screenshot. With the footer 6s lower, Quit clears
-        // the hint by 22s and the first row tile still clears
-        // the cards by 10.5s (the validator holds both).
-        for (int stop = 1; stop < MAIN_STOPS; stop++) L.rowBase[stop] = L.top - (224 + (stop - 1) * 36) * s;
+        // Rows start at 218 (was 224 before the Continue row
+        // joined in the Bug B fix round): eight rows tile at
+        // the fixed 36s pitch, so the start moved up 6s and
+        // the panel grew 30s upward - the first tile still
+        // clears the cards and Quit clears the footer hint
+        // (the validator holds both at every size).
+        for (int stop = 1; stop < MAIN_STOPS; stop++) L.rowBase[stop] = L.top - (218 + (stop - 1) * 36) * s;
         // the music control lives at the screen's bottom-left,
         // BELOW the panel - the panel's own footer band is fully
         // occupied (Quit tile, hint/status at py0 + 38s, version
@@ -4247,7 +4400,14 @@ static void ValidateOnlineContent() {
     const UiStrId statuses[] = { UIS_ON_UPNP_FAIL, UIS_ON_ADDR_MISMATCH, UIS_ON_LEGACY,
         UIS_ON_MANUAL_FWD, UIS_ON_CGNAT, UIS_ON_CONNECT_FAILED, UIS_ON_AUTH_FAILED,
         UIS_ON_DESYNC, UIS_ON_PEER_GONE, UIS_ON_RECONNECT_FIRST, UIS_ON_BAD_CODE,
-        UIS_ON_HOST_ENDED, UIS_ON_FWD_LOST, UIS_ON_LOCKED, UIS_ON_REJECTED };
+        UIS_ON_HOST_ENDED, UIS_ON_FWD_LOST, UIS_ON_LOCKED, UIS_ON_REJECTED,
+        UIS_ON_HOSTING_LAN,
+        UIS_ON_GATE_WHY_NOGW, UIS_ON_GATE_WHY_NOSVC, UIS_ON_GATE_WHY_UNUSABLE,
+        UIS_ON_GATE_WHY_REFUSED, UIS_ON_GATE_WHY_PERMANENT, UIS_ON_GATE_WHY_CONFLICT,
+        UIS_ON_GATE_WHY_OCCUPIED, UIS_ON_GATE_WHY_EXTIP, UIS_ON_GATE_WHY_SHARED,
+        UIS_ON_GATE_WHY_UNKNOWN, UIS_ON_GATE_WHY_RECORD,
+        UIS_ON_GATE_NOTE, UIS_ON_GATE_FWD, UIS_ON_GATE_MANUAL, UIS_ON_GATE_LAN,
+        UIS_ON_GATE_DETAIL };
     const int sizes[5][2] = {{700,700},{1280,720},{1536,864},{640,480},{640,1000}}; // 3B-scale
     for (int si = 0; si < 5; si++) {
         int w = sizes[si][0], h = sizes[si][1]; float s = UiLayoutScaleFor(w, h);
@@ -4262,6 +4422,46 @@ static void ValidateOnlineContent() {
                     if (UITextWidthAtSize(ln.c_str(), size, 0, w, h) > washW + 0.6f)
                         snprintf(fail, sizeof(fail), "status id %d lang %d line exceeds wash", (int)id, lg);
                 if (lines.empty()) snprintf(fail, sizeof(fail), "status id %d lang %d empty", (int)id, lg);
+            }
+            // Fix round host gate: the composed message (why +
+            // consequence + forwarding instruction, worst-case
+            // five-digit port) must wrap completely inside the
+            // wash at the prose floor, and the gate's fitted
+            // rows (detail with a three-digit fault, the manual
+            // row mid-edit with a full IPv4) at theirs.
+            {
+                const UiStrId gateWhys[] = { UIS_ON_GATE_WHY_NOGW, UIS_ON_GATE_WHY_NOSVC,
+                    UIS_ON_GATE_WHY_UNUSABLE, UIS_ON_GATE_WHY_REFUSED,
+                    UIS_ON_GATE_WHY_PERMANENT, UIS_ON_GATE_WHY_CONFLICT,
+                    UIS_ON_GATE_WHY_OCCUPIED, UIS_ON_GATE_WHY_EXTIP,
+                    UIS_ON_GATE_WHY_SHARED, UIS_ON_GATE_WHY_UNKNOWN,
+                    UIS_ON_GATE_WHY_RECORD };
+                auto subst = [](string s, const char* v) {
+                    size_t p = s.find("%d");
+                    if (p != string::npos) s.replace(p, 2, v);
+                    return s;
+                };
+                for (UiStrId id : gateWhys) {
+                    string logical = subst(UiStringIn(id, lg), "65535") + " " +
+                                     UiStringIn(UIS_ON_GATE_NOTE, lg);
+                    if (id != UIS_ON_GATE_WHY_SHARED)
+                        logical += " " + subst(UiStringIn(UIS_ON_GATE_FWD, lg), "65535");
+                    float size = FitTextSizeIn(logical, 19, 13, washW, 0, w, h, lg);
+                    vector<string> lines = WrapTextLinesIn(logical, washW, size, 0, w, h, lg);
+                    for (auto& ln : lines)
+                        if (UITextWidthAtSize(ln.c_str(), size, 0, w, h) > washW + 0.6f)
+                            snprintf(fail, sizeof(fail), "gate message id %d lang %d line exceeds wash", (int)id, lg);
+                    if (lines.empty()) snprintf(fail, sizeof(fail), "gate message id %d lang %d empty", (int)id, lg);
+                }
+                string fitted[2] = { subst(UiStringIn(UIS_ON_GATE_DETAIL, lg), "999"),
+                                     string(UiStringIn(UIS_ON_PUBLIC_IP, lg)) + ": 255.255.255.255_" };
+                for (auto& row : fitted) {
+                    float size = FitTextSizeIn(row, 19, 11, washW, 0, w, h, lg);
+                    vector<string> lines = WrapTextLinesIn(row, washW, size, 0, w, h, lg);
+                    for (auto& ln : lines)
+                        if (UITextWidthAtSize(ln.c_str(), size, 0, w, h) > washW + 0.6f)
+                            snprintf(fail, sizeof(fail), "gate fitted row lang %d exceeds wash", lg);
+                }
             }
             // name / code / IP rows: auto-fit must reach containment
             string names[3] = { string(24, 'W'), "", "" };
@@ -4680,7 +4880,12 @@ void DrawMenu() {
         for (int stop = 1; stop < MAIN_STOPS; stop++) {
             float y = L.rowBase[stop];
             string label = MenuRowLabel(stop);
-            if (stop == mainMenuSel) {
+            if (stop == MAIN_CONTINUE_STOP && !GameContinuable()) {
+                // Bug B fix: no game to return to - the row
+                // sits dimmed and inert (navigation skips it,
+                // Enter does nothing) until a game exists.
+                UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 0.42f, 0.44f, 0.40f, 1.0f, RowVisual(label).c_str());
+            } else if (stop == mainMenuSel) {
                 ShellWash(L, y);
                 UITextDrawCentered(cx, y, MENU_TEXT_SIZE, 0, 1.0f, 0.98f, 0.92f, 1.0f, RowVisual(label).c_str());
             } else {
@@ -4699,11 +4904,14 @@ void DrawMenu() {
             string label = OnlineRowLabel(stop);
             if (OnlineRowIsSetting(stop)) {
                 DrawMenuSettingRow(L, y, label, stop == onlineSel, stop);
-            } else if (rows[stop] == ON_STATUS) {
+            } else if (rows[stop] == ON_STATUS || rows[stop] == ON_GATE_MSG) {
                 // C1: prose guidance wraps in the reserved
                 // two-line slot inside its row tile; longer
                 // still plate-backs extra lines - complete,
                 // never truncated, never below 13px nominal.
+                // The fix-round gate message (why + consequence
+                // + forwarding instruction) takes the same
+                // prose treatment.
                 if (stop == onlineSel) ShellWash(L, y);
                 float usable = (L.px1 - L.px0) - 56 * L.s;
                 DrawFittedCentered(cx, y + 5.0f * L.s, MENU_TEXT_SIZE, 13.0f, usable,
@@ -4712,7 +4920,9 @@ void DrawMenu() {
                                    stop == onlineSel ? 0.98f : 0.80f,
                                    stop == onlineSel ? 0.92f : 0.74f, label);
             } else if (rows[stop] == ON_CODE || rows[stop] == ON_CODE_EDIT ||
-                       rows[stop] == ON_PEER || rows[stop] == ON_NAME || rows[stop] == ON_PUBIP) {
+                       rows[stop] == ON_PEER || rows[stop] == ON_NAME || rows[stop] == ON_PUBIP ||
+                       rows[stop] == ON_GATE_MANUAL || rows[stop] == ON_GATE_LAN ||
+                       rows[stop] == ON_GATE_DETAIL) {
                 // The connect code is longer than the panel at
                 // menu size (the owner's first live test: it
                 // spilled past both edges, host and guest
@@ -5570,6 +5780,11 @@ void OnMouse(int button, int state_, int x, int y) {
     }
     KickTimer();
     PawnNoteInput(glutGet(GLUT_ELAPSED_TIME)); // any real input resets the Pawn's long-idle clock
+    // Stranger pass (fix round): the promotion picker owns
+    // the pointer whole - wheel zoom and drag-orbit must
+    // not move the board under an open picker (the hover
+    // square already honours this; the camera now does too).
+    if (promoPending && (button == 3 || button == 4)) return;
     if (button == 3 && state_ == GLUT_DOWN) {
         camDistT -= 1.0f * CamFactor(); if (camDistT < 6.0f) camDistT = 6.0f;
         glutPostRedisplay(); return;
@@ -5811,6 +6026,7 @@ void OnMotion(int x, int y) {
     KickTimer();
     PawnNoteInput(glutGet(GLUT_ELAPSED_TIME));
     if (!leftDown) return;
+    if (promoPending) return; // the picker owns the pointer (stranger pass): no drag-orbit under it; the release still lands as the pick click
     if (!dragging && (abs(x - pressX) > 5 || abs(y - pressY) > 5)) dragging = true;
     if (dragging) {
         camThetaT -= (x - lastX) * 0.4f * CamFactor();
@@ -5823,6 +6039,193 @@ void OnMotion(int x, int y) {
     lastX = x; lastY = y;
 }
 
+// ------------------------------------------------------------------
+// Bug C fix (17 Dec 2026, ChatGPT delta round): letter
+// shortcuts fire from PHYSICAL key position, not from the
+// character the OS keyboard layout produces. glutKeyboardFunc
+// delivers the layout's character - on an Arabic layout the
+// physical M key yields an Arabic letter, so every letter
+// shortcut (M mute, A AI toggle, C sides, promotion Q/R/B/N,
+// ...) silently died.
+//
+// Round 1 polled GetAsyncKeyState(VK) on the timer tick.
+// ChatGPT's review (HOLD) rejected that on two grounds, both
+// correct: virtual-key codes are not a physical-position
+// guarantee (Microsoft defines scan codes as the physical
+// key identity, delivered in keyboard-message lParams), and
+// a press+release entirely between two samples was lost.
+//
+// The Windows path is now event-driven: the game window's
+// WndProc is subclassed (chaining to freeglut's proc for
+// every message) and WM_KEYDOWN/WM_KEYUP/WM_SYSKEYDOWN/
+// WM_SYSKEYUP carry the Set-1 scan code (lParam bits 16-23,
+// extended bit 24, previous-state bit 30). A fixed
+// physical-position table maps scan code -> shortcut
+// character; dispatch happens on the key-down edge only,
+// so a short tap can never fall between samples. The
+// tracker below is platform-free and unit-tested; only the
+// WndProc shim is Windows code. Control keys (Esc, Enter,
+// Space, Tab) are layout-safe and stay on the char path;
+// while a text edit is open the char path owns every key,
+// because there the character itself is the input (Ctrl+V
+// paste included - modifier suppression below applies to
+// shortcut dispatch only, never to text entry).
+// Linux keeps the char path (GLUT exposes no portable
+// keycode).
+//
+// Modifier policy (ChatGPT NIT 2 + delta-2 detail):
+// shortcut dispatch is suppressed while Ctrl or Alt is
+// held, so Ctrl+A cannot fire the A toggle. Shift is
+// split by binding class: shifted LETTERS still dispatch
+// (the old char path accepted Shift+M as 'M', and
+// caps-lock users must keep working), but Shift+digit
+// does NOT - the char path received '!'/ '@' / '#' for
+// Shift+1/2/3 and never fired the digit shortcuts, and
+// the scan path must not widen that behaviour. Numpad
+// 1-3 count as digits for this rule (with NumLock on,
+// Shift+numpad is a navigation chord in char terms;
+// treating it as a digit shortcut would widen behaviour
+// the same way).
+struct ScanKeyEvent {
+    unsigned scan = 0;    // Set-1 scan code (lParam bits 16-23)
+    bool extended = false; // lParam bit 24 (E0-prefixed keys)
+    bool down = false;     // key-down (vs key-up)
+    bool repeat = false;   // lParam bit 30: key was already down
+    bool ctrl = false;     // Ctrl held at event time
+    bool alt = false;      // Alt held at event time
+    bool shift = false;    // Shift held at event time
+};
+struct ScanKeyBinding {
+    unsigned scan;
+    bool extended;
+    char ch;
+};
+// The fixed physical-position table: US-layout key
+// POSITIONS, named by the shortcut each position stands
+// for. Letters and the top-row digits are non-extended;
+// the numpad digits share base codes with the arrow keys
+// and are told apart by the extended bit (numpad 2 is
+// 0x50 plain, Down is 0x50 extended).
+static constexpr ScanKeyBinding kScanKeyBindings[] = {
+    {0x10,false,'q'},{0x11,false,'w'},{0x12,false,'e'},{0x13,false,'r'},
+    {0x14,false,'t'},{0x15,false,'y'},{0x16,false,'u'},{0x17,false,'i'},
+    {0x18,false,'o'},{0x19,false,'p'},
+    {0x1E,false,'a'},{0x1F,false,'s'},{0x20,false,'d'},{0x21,false,'f'},
+    {0x22,false,'g'},{0x23,false,'h'},{0x24,false,'j'},{0x25,false,'k'},
+    {0x26,false,'l'},
+    {0x2C,false,'z'},{0x2D,false,'x'},{0x2E,false,'c'},{0x2F,false,'v'},
+    {0x30,false,'b'},{0x31,false,'n'},{0x32,false,'m'},
+    {0x02,false,'1'},{0x03,false,'2'},{0x04,false,'3'},
+    {0x4F,false,'1'},{0x50,false,'2'},{0x51,false,'3'}, // numpad 1-3
+};
+static constexpr int kScanKeyCount =
+    int(sizeof kScanKeyBindings / sizeof kScanKeyBindings[0]);
+// The shortcut character a physical key stands for, or 0
+// for a key the game does not use.
+static char ScanCodeToShortcutChar(unsigned scan, bool extended) {
+    for (const ScanKeyBinding& b : kScanKeyBindings)
+        if (b.scan == scan && b.extended == extended) return b.ch;
+    return 0;
+}
+// Down-state maintained from actual key events. Feed
+// returns the shortcut character to dispatch, or 0.
+// Dispatch fires on the key-down edge only: a repeat event
+// (bit 30 set, or state already down) never re-fires -
+// holding a key toggling repeatedly was incidental OS
+// behaviour, never designed. State updates even when
+// dispatch is not allowed (text edit, modal), so a key
+// held across such a boundary cannot burst when the
+// boundary lifts; its repeats stay suppressed until a
+// real release+press. Ctrl/Alt suppress dispatch but not
+// state tracking, for the same reason; Shift suppresses
+// digit bindings only (delta-2 detail). ClearAll drops all
+// held state (focus loss: the matching key-ups may never
+// be delivered, and a stuck key must not outlive focus).
+struct ScanKeyTracker {
+    bool down[kScanKeyCount] = {};
+    char Feed(const ScanKeyEvent& ev, bool dispatchAllowed) {
+        int idx = -1;
+        for (int i = 0; i < kScanKeyCount; i++)
+            if (kScanKeyBindings[i].scan == ev.scan &&
+                kScanKeyBindings[i].extended == ev.extended) { idx = i; break; }
+        if (idx < 0) return 0;
+        if (!ev.down) { down[idx] = false; return 0; }
+        bool was = down[idx];
+        down[idx] = true;
+        char ch = kScanKeyBindings[idx].ch;
+        // Shift+digit suppression (delta-2 detail): state
+        // still tracks, so releasing Shift mid-hold cannot
+        // burst - same no-burst rule as Ctrl/Alt.
+        bool shiftDigit = ev.shift && ch >= '1' && ch <= '3';
+        if (was || ev.repeat || !dispatchAllowed || ev.ctrl || ev.alt ||
+            shiftDigit)
+            return 0;
+        return ch;
+    }
+    void ClearAll() { for (int i = 0; i < kScanKeyCount; i++) down[i] = false; }
+};
+static void HandleKeyChar(unsigned char key); // defined with OnKeyboard below
+#ifdef _WIN32
+static ScanKeyTracker gScanKeys;
+static WNDPROC gPrevWndProc = nullptr;
+static bool gScanInputActive = false; // subclass installed: scan path owns letters/digits
+static LRESULT CALLBACK ScanKeyWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_KEYDOWN: case WM_SYSKEYDOWN:
+        case WM_KEYUP:   case WM_SYSKEYUP: {
+            ScanKeyEvent ev;
+            ev.scan = unsigned((lp >> 16) & 0xFF);
+            ev.extended = (lp & (LPARAM(1) << 24)) != 0;
+            ev.down = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
+            ev.repeat = (lp & (LPARAM(1) << 30)) != 0;
+            // GetKeyState inside a message handler reflects
+            // the state as of this message - the modifiers
+            // that were held when the key event occurred.
+            ev.ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            ev.alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            ev.shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            bool allowed = editField < 0 &&
+                           !ResConfirmActive() && !ResNoticeActive();
+            char ch = gScanKeys.Feed(ev, allowed);
+            if (ch) HandleKeyChar((unsigned char)ch);
+            break;
+        }
+        case WM_KILLFOCUS:
+            gScanKeys.ClearAll(); // no stuck keys across focus loss
+            break;
+        case WM_DESTROY:
+            if (gPrevWndProc)
+                SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)gPrevWndProc);
+            break;
+    }
+    // Every message chains to freeglut's proc: WM_CHAR text
+    // entry, special keys, Alt+F4 and window management are
+    // freeglut's, untouched by the subclass.
+    return CallWindowProc(gPrevWndProc, hwnd, msg, wp, lp);
+}
+// Install the scan-code subclass on the game window (called
+// once, right after glutCreateWindow, on the interactive
+// path only - the benchmark keeps its locked input). If
+// installation fails the game degrades to the pre-fix char
+// path (correct on English layouts) instead of losing
+// letter input entirely; OnKeyboard's discard guard keys
+// off gScanInputActive so the two paths can never both own
+// a press, and never neither.
+void InstallScanKeyInput(HWND hwnd) {
+    if (!hwnd || gScanInputActive) return;
+    SetLastError(0);
+    LONG_PTR prev = SetWindowLongPtr(hwnd, GWLP_WNDPROC,
+                                     (LONG_PTR)ScanKeyWndProc);
+    if (!prev && GetLastError() != 0) {
+        fprintf(stderr, "[input] scan-code subclass failed; "
+                        "falling back to character input\n");
+        return;
+    }
+    gPrevWndProc = (WNDPROC)prev;
+    gScanInputActive = true;
+}
+#endif
+
 void OnKeyboard(unsigned char key, int, int) {
     if (ResConfirmActive()) { // the confirmation is modal from the moment the transaction opens (verification included) - only Enter and Esc exist until it resolves
         if (key == 13 || key == '\r') ResConfirmAnswer(true);
@@ -5833,6 +6236,26 @@ void OnKeyboard(unsigned char key, int, int) {
         if (key == 13 || key == '\r' || key == 27 || key == ' ') { resConfirmHover = -1; ResNoticeDismiss(); }
         return;
     }
+#ifdef _WIN32
+    // Bug C: with the scan-code subclass active, it owns
+    // letter/digit shortcuts on Windows, so the same press
+    // cannot fire twice - once as a character, once as a
+    // physical key. Control keys stay here; while a text
+    // edit is open every character stays here too. If the
+    // subclass failed to install, this guard lifts and the
+    // char path owns everything, as before the fix.
+    if (gScanInputActive && editField < 0 &&
+        ((key >= 'a' && key <= 'z') || (key >= 'A' && key <= 'Z') ||
+         (key >= '0' && key <= '9')))
+        return;
+#endif
+    HandleKeyChar(key);
+}
+
+// The one shortcut dispatch, fed by the char path (Linux,
+// and Windows control keys / text entry) and by the
+// physical-key poller (Windows letters/digits) alike.
+static void HandleKeyChar(unsigned char key) {
     KickTimer();
     PawnNoteInput(glutGet(GLUT_ELAPSED_TIME));
     if (ui == UI_CONTROLS) {
@@ -5926,13 +6349,31 @@ void OnKeyboard(unsigned char key, int, int) {
     else if (k == 'a') {
         if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
         aiEnabled = !aiEnabled;
-        if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
+        if (aiEnabled) {
+            // Bug A fix: the AI takes the side opposite the
+            // human's CURRENT colour - toggling never moves
+            // the human to the other side.
+            aiPlaysWhite = !humanPlaysWhite;
+            if (!gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
+        } else {
+            // Toggling off returns control at once: no owed
+            // AI move, no think in flight may land later.
+            aiPending = false;
+            aiAfterAnim = false;
+            AIInvalidate();
+        }
         glutPostRedisplay();
     }
     else if (k == 'c') {
         if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
-        aiPlaysWhite = !aiPlaysWhite;
+        // C swaps sides: the human takes the other colour
+        // and the AI derives from that (Bug A fix - the old
+        // handler flipped aiPlaysWhite alone, leaving the
+        // human's colour unrecorded anywhere).
+        humanPlaysWhite = !humanPlaysWhite;
+        aiPlaysWhite = !humanPlaysWhite;
         if (aiEnabled && !gameOver && state.wt == aiPlaysWhite) { aiPending = true; aiWait = 0.0f; }
+        else if (aiEnabled) { aiPending = false; aiAfterAnim = false; AIInvalidate(); }
         glutPostRedisplay();
     }
     else if (k == 't') { themeIndex = (themeIndex + 1) % THEME_COUNT; glutPostRedisplay(); }
@@ -6051,11 +6492,26 @@ void OnWindowStatus(int status) {
         KickTimer();
         glutPostRedisplay();
     }
+    // Stranger pass (fix round): a hidden/covered window
+    // (minimise, Alt-Tab away) cancels any in-progress
+    // drag - the release may never be delivered, and a
+    // stuck leftDown would orbit the camera on re-entry
+    // with no button held.
+    if (status == GLUT_HIDDEN || status == GLUT_FULLY_COVERED) {
+        leftDown = false;
+        dragging = false;
+    }
 }
 
 void OnEntry(int state_) {
     KickTimer();
     if (state_ == GLUT_ENTERED) glutPostRedisplay();
+    // Pointer left the window mid-press: same stuck-drag
+    // guard as the hidden-window path above.
+    if (state_ == GLUT_LEFT) {
+        leftDown = false;
+        dragging = false;
+    }
 }
 
 // If the one-shot timer chain ever dies (it can when the window
@@ -6106,6 +6562,8 @@ void OnTimer(int gen) {
     PawnTick(now); // the Pawn's frame tick: dialogue, duck envelope, idle life (menu-only inside; a near-no-op elsewhere)
     OnlinePoll((uint64_t)now); // the online manager's per-frame service (accepts, pumps, applies session events)
     OnlineSyncSelection(); PauseSyncSelection(); // reconcile identity the tick a phase flips (C10), before any late Enter can land
+    // (Bug C: letter shortcuts are event-driven scan-code
+    // input now - nothing polls keys on the timer tick.)
 
     {   // camera easing: glide to the target
         float k = 1.0f - expf(-dt * 16.0f);

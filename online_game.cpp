@@ -7,6 +7,7 @@
 #include "Staunton.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -113,22 +114,32 @@ static bool B64UrlDecode(const std::string& s, std::vector<uint8_t>& out) {
 
 struct ParsedCode { std::string ip; int port; uint8_t secret[32]; };
 static bool ParseCode(const std::string& code, ParsedCode& out) {
-    size_t hash = code.rfind('#');
-    size_t colon = code.rfind(':');
+    // Stranger pass (fix round): a code pasted with spaces
+    // or line breaks joins exactly like the clean code -
+    // whitespace is stripped here, at the manager boundary,
+    // not only in the edit field. The address and port are
+    // then judged strictly (a real dotted quad, digits
+    // only): lenient parsing turned typos into confusing
+    // connect failures instead of an honest BadCode.
+    std::string c;
+    for (char ch : code)
+        if (!isspace((unsigned char)ch)) c += ch;
+    size_t hash = c.rfind('#');
+    size_t colon = c.rfind(':');
     if (hash == std::string::npos || colon == std::string::npos || colon > hash) return false;
-    out.ip = code.substr(0, colon);
-    std::string portStr = code.substr(colon + 1, hash - colon - 1);
-    std::string secStr = code.substr(hash + 1);
+    out.ip = c.substr(0, colon);
+    std::string portStr = c.substr(colon + 1, hash - colon - 1);
+    std::string secStr = c.substr(hash + 1);
     if (out.ip.empty() || portStr.empty() || secStr.size() != 43) return false;
-    // dotted IPv4 only
-    int dots = 0;
-    for (char c : out.ip) {
-        if (c == '.') dots++;
-        else if (!isdigit((unsigned char)c)) return false;
+    unsigned octets[4];
+    if (!upnp::ParseIpv4Strict(out.ip, octets)) return false;
+    long p = 0;
+    for (char ch : portStr) {
+        if (!isdigit((unsigned char)ch)) return false;
+        p = p * 10 + (ch - '0');
+        if (p > 65535) return false;
     }
-    if (dots != 3) return false;
-    long p = strtol(portStr.c_str(), nullptr, 10);
-    if (p < 1024 || p > 65535) return false;
+    if (p < 1024) return false;
     out.port = int(p);
     std::vector<uint8_t> sec;
     if (!B64UrlDecode(secStr, sec) || sec.size() != 32) {
@@ -250,81 +261,858 @@ static std::string XmlTag(const std::string& xml, const std::string& tag) {
     return xml.substr(a + open.size(), b - a - open.size());
 }
 
-static bool DiscoverControlUrl(std::string& controlUrl, std::string& serviceType) {
+// Pull the LOCATION header out of one SSDP response. Header
+// names are case-insensitive; the value runs to end of line.
+bool ExtractSsdpLocation(const std::string& resp, std::string& locationOut) {
+    for (size_t k = 0; k + 9 <= resp.size(); k++) {
+        std::string head = resp.substr(k, 9);
+        for (char& c : head) c = char(toupper((unsigned char)c));
+        if (head == "LOCATION:") {
+            size_t a = resp.find_first_not_of(" \t", k + 9);
+            size_t b = resp.find_first_of("\r\n", a);
+            if (a != std::string::npos && b != std::string::npos && b > a) {
+                locationOut = resp.substr(a, b - a);
+                return true;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
+// Resolve a service's controlURL against the description it
+// came from (fix round): an absolute URL stands; a rooted
+// path takes the base's origin; a bare relative path takes
+// the base's directory. The base is the description's
+// <URLBase> when present, else the description URL itself -
+// the old code ignored URLBase and always rooted at the
+// LOCATION's origin, which mis-resolves gateways that mount
+// their control endpoints under a sub-path.
+static std::string ResolveControlUrl(const std::string& location,
+                                     const std::string& urlBase,
+                                     const std::string& rel) {
+    if (rel.compare(0, 7, "http://") == 0) return rel;
+    std::string base = urlBase.empty() ? location : urlBase;
+    std::string host, path;
+    int port = 80;
+    if (!ParseUrl(base, host, port, path)) {
+        if (!ParseUrl(location, host, port, path)) return "";
+    }
+    std::string origin = "http://" + host + ":" + std::to_string(port);
+    if (!rel.empty() && rel[0] == '/') return origin + rel;
+    size_t slash = path.rfind('/');
+    std::string dir = slash == std::string::npos ? "/" : path.substr(0, slash + 1);
+    return origin + dir + rel;
+}
+
+// Every WAN connection service a gateway description offers
+// (fix round): all <service> blocks whose type names
+// WANIPConnection or WANPPPConnection, any version - the
+// old substring search saw only ":1" services and stopped
+// at the first, so a PPP-only or v2 gateway read as "no
+// service". WANIP candidates come first (the common case);
+// the caller probes each in turn, so an inert service on a
+// PPPoE router costs one probe, not the whole attempt.
+//
+// Mapping-table identity (delta-2/delta-3 rounds): a port
+// mapping configures forwarding on the external interface
+// of its particular WANConnectionDevice (WANIPConnection
+// spec), and one root gateway may contain several
+// WANConnectionDevice instances (two ISPs, two DSL PVCs),
+// each with its own mapping table. A service therefore
+// carries a non-empty identity only when ALL of these
+// hold: the <service> sits in the <serviceList> of a
+// device whose <deviceType> is the canonical
+// urn:schemas-upnp-org:device:WANConnectionDevice:<n>
+// (numeric version, delta-4 round), and
+// that device has a determinable UDN. Every other
+// placement - under the root InternetGatewayDevice, under
+// a WANDevice, outside any serviceList, deviceType
+// missing or different - yields an EMPTY identity: the
+// candidate may still be probed for its own mapping, but
+// it can never prove a shared table, so sibling
+// resolution against it is refused and any outstanding
+// record is retained.
+//
+// The description is read by a bounded XML tokenizer, not
+// by substring search (delta-3 round): comments, CDATA
+// sections, processing instructions and DOCTYPE
+// declarations are lexed as what they are, so markup-
+// looking text inside them is never mistaken for
+// elements - a commented-out <UDN> cannot name a device,
+// and a <service> inside CDATA is character data, not a
+// discovered service. Unterminated constructs stop the
+// tokenization: regions past the failure are never
+// interpreted, and identities that would need them stay
+// unproven.
+//
+// Nesting is strict (delta-4 round): a closing tag must
+// match the innermost open element exactly, and its
+// syntax admits only XML whitespace between the name
+// and '>'. A mismatched or malformed close stops the
+// interpretation at that point - intervening frames are
+// never implicitly closed, so a <service> without its
+// own </service> is never recorded, however complete
+// its fields look. Elements fully closed before the
+// malformed region stand; nothing after it is read.
+//
+// Entity references fail closed (delta-5 round): the
+// tokenizer skips DOCTYPE declarations, so DTD-declared
+// entities are unknowable and must never be guessed.
+// Captured text decodes only the references that need
+// no DTD - the five predefined entities (&amp; &lt;
+// &gt; &apos; &quot;) and numeric character references
+// (&#NN; / &#xHH;, decoded to UTF-8 after validating
+// the code point as an XML Char). Any other named
+// entity, a bare '&' that forms no valid reference, or
+// an invalid numeric reference marks its field
+// UNRESOLVED: an unresolved UDN or deviceType yields an
+// empty identity (two descriptions may spell the same
+// "&connection;" for different UUIDs - treating the
+// spelling as the value would forge a shared-table
+// match), an unresolved serviceType is not a recognised
+// WAN service, and an unresolved controlURL keeps an
+// empty identity and never reaches the mapping/claim
+// path. CDATA content is literal character data: no
+// reference processing applies inside it, so a UDN
+// written in CDATA is taken exactly as written.
+//
+// The DOCTYPE skipper itself is comment- and PI-aware
+// (delta-6 round): comments and processing
+// instructions are legal inside a DTD internal subset
+// and are skipped as opaque regions wherever they
+// appear in the declaration, so a ']' or '>' inside
+// one cannot move the bracket depth or end the
+// DOCTYPE early. Without this, tokenization could
+// resume inside a DTD comment and a commented-out
+// fake WANConnectionDevice - canonical type, UDN,
+// properly closed service - would earn a real
+// mapping-table identity. An unterminated comment or
+// PI inside the declaration fails closed, keeping
+// only the proven prefix.
+namespace {
+
+struct XmlTok {
+    enum Kind { Open, Close, SelfClose, Text } kind;
+    std::string name; // element name (Open/Close/SelfClose)
+    std::string text; // character data (Text)
+    bool literal = false; // Text from CDATA: no reference
+                          // processing (delta-5 round)
+};
+
+bool XmlNameStart(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           c == '_' || c == ':';
+}
+bool XmlNameChar(char c) {
+    return XmlNameStart(c) || (c >= '0' && c <= '9') ||
+           c == '-' || c == '.';
+}
+
+// Lex a description into element/text tokens. Stops at
+// the first unterminated or malformed construct, keeping
+// the tokens gathered so far; the interpreter treats the
+// unlexed remainder as unproven territory.
+void XmlTokenize(const std::string& xml, std::vector<XmlTok>& out) {
+    out.clear();
+    const size_t kMaxTokens = 65536;
+    const size_t n = xml.size();
+    size_t pos = 0;
+    auto startsWith = [&](const char* s) {
+        size_t len = std::strlen(s);
+        return pos + len <= n && xml.compare(pos, len, s) == 0;
+    };
+    while (pos < n && out.size() < kMaxTokens) {
+        if (xml[pos] != '<') {
+            size_t lt = xml.find('<', pos);
+            if (lt == std::string::npos) lt = n;
+            out.push_back({XmlTok::Text, "", xml.substr(pos, lt - pos)});
+            pos = lt;
+            continue;
+        }
+        if (startsWith("<!--")) {
+            size_t end = xml.find("-->", pos + 4);
+            if (end == std::string::npos) return;
+            pos = end + 3;
+            continue;
+        }
+        if (startsWith("<![CDATA[")) {
+            size_t end = xml.find("]]>", pos + 9);
+            if (end == std::string::npos) return;
+            // CDATA is character data: it feeds text
+            // capture like ordinary text, but its content
+            // is never markup and never reference-decoded
+            // (delta-5 round: literal flag).
+            out.push_back({XmlTok::Text, "",
+                           xml.substr(pos + 9, end - (pos + 9)), true});
+            pos = end + 3;
+            continue;
+        }
+        if (startsWith("<?")) {
+            size_t end = xml.find("?>", pos + 2);
+            if (end == std::string::npos) return;
+            pos = end + 2;
+            continue;
+        }
+        if (startsWith("<!DOCTYPE")) {
+            // Skip to the closing '>', honouring quoted
+            // strings and a bracketed internal subset.
+            // Comments and processing instructions are
+            // legal inside the subset - and anywhere else
+            // in the declaration - and are skipped as
+            // opaque regions (delta-6 round): a ']' or
+            // '>' inside one must not move the bracket
+            // depth or end the DOCTYPE early, or
+            // tokenization would resume inside the
+            // comment and a commented-out fake device
+            // could earn a real identity. An unterminated
+            // comment or PI fails closed, like every
+            // other unterminated construct.
+            size_t q = pos + 9;
+            int brackets = 0;
+            char quote = '\0';
+            bool closed = false;
+            for (; q < n; q++) {
+                char c = xml[q];
+                if (quote) {
+                    if (c == quote) quote = '\0';
+                    continue;
+                }
+                if (c == '<' && q + 4 <= n &&
+                    xml.compare(q, 4, "<!--") == 0) {
+                    size_t end = xml.find("-->", q + 4);
+                    if (end == std::string::npos) return;
+                    q = end + 2; // loop step moves past '>'
+                    continue;
+                }
+                if (c == '<' && q + 2 <= n &&
+                    xml.compare(q, 2, "<?") == 0) {
+                    size_t end = xml.find("?>", q + 2);
+                    if (end == std::string::npos) return;
+                    q = end + 1; // loop step moves past '>'
+                    continue;
+                }
+                if (c == '"' || c == '\'') {
+                    quote = c;
+                } else if (c == '[') {
+                    brackets++;
+                } else if (c == ']') {
+                    if (brackets > 0) brackets--;
+                } else if (c == '>' && brackets == 0) {
+                    closed = true;
+                    break;
+                }
+            }
+            if (!closed) return;
+            pos = q + 1;
+            continue;
+        }
+        if (startsWith("</")) {
+            size_t q = pos + 2;
+            if (q >= n || !XmlNameStart(xml[q])) return;
+            size_t nameEnd = q;
+            while (nameEnd < n && XmlNameChar(xml[nameEnd])) nameEnd++;
+            // Closing-tag grammar (delta-4 round): after
+            // the element name only XML whitespace may
+            // precede '>'. Anything else (</device
+            // garbage>) is a lexical error: stop here,
+            // keeping only the proven prefix.
+            size_t gt = nameEnd;
+            while (gt < n && (xml[gt] == ' ' || xml[gt] == '\t' ||
+                              xml[gt] == '\r' || xml[gt] == '\n'))
+                gt++;
+            if (gt >= n || xml[gt] != '>') return;
+            out.push_back({XmlTok::Close,
+                           xml.substr(q, nameEnd - q), ""});
+            pos = gt + 1;
+            continue;
+        }
+        // Open or self-closing tag. Anything else after
+        // '<' is malformed markup: stop.
+        size_t q = pos + 1;
+        if (q >= n || !XmlNameStart(xml[q])) return;
+        size_t nameEnd = q;
+        while (nameEnd < n && XmlNameChar(xml[nameEnd])) nameEnd++;
+        std::string name = xml.substr(q, nameEnd - q);
+        // Scan attributes to '>', skipping quoted values
+        // (a '>' inside quotes does not end the tag).
+        char quote = '\0';
+        bool closed = false, selfClose = false;
+        size_t gt = nameEnd;
+        for (; gt < n; gt++) {
+            char c = xml[gt];
+            if (quote) {
+                if (c == quote) quote = '\0';
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '>') {
+                closed = true;
+                size_t b = gt;
+                while (b > nameEnd &&
+                       (xml[b - 1] == ' ' || xml[b - 1] == '\t' ||
+                        xml[b - 1] == '\r' || xml[b - 1] == '\n'))
+                    b--;
+                selfClose = b > nameEnd && xml[b - 1] == '/';
+                break;
+            } else if (c == '<') {
+                return; // '<' inside a tag: malformed
+            }
+        }
+        if (!closed) return;
+        out.push_back({selfClose ? XmlTok::SelfClose : XmlTok::Open,
+                       name, ""});
+        pos = gt + 1;
+    }
+}
+
+std::string XmlTrim(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return "";
+    size_t b = s.find_last_not_of(" \t\r\n");
+    return s.substr(a, b - a + 1);
+}
+
+// Reference decoding for captured text (delta-5 round).
+// Only DTD-free references decode: the five predefined
+// entities and numeric character references. Everything
+// else - a DTD-declared named entity (the tokenizer
+// skips DOCTYPEs, so its value is unknowable), a bare
+// '&' forming no valid reference, a numeric reference
+// whose code point is not an XML Char (0, surrogates,
+// > 0x10FFFF, other forbidden controls, malformed
+// digits) - marks the field unresolved, and the caller
+// fails closed on it. CDATA tokens bypass this entirely:
+// their content is literal.
+bool XmlIsChar(uint32_t cp) {
+    return cp == 0x9 || cp == 0xA || cp == 0xD ||
+           (cp >= 0x20 && cp <= 0xD7FF) ||
+           (cp >= 0xE000 && cp <= 0xFFFD) ||
+           (cp >= 0x10000 && cp <= 0x10FFFF);
+}
+
+void XmlAppendUtf8(std::string& out, uint32_t cp) {
+    if (cp < 0x80) {
+        out += char(cp);
+    } else if (cp < 0x800) {
+        out += char(0xC0 | (cp >> 6));
+        out += char(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out += char(0xE0 | (cp >> 12));
+        out += char(0x80 | ((cp >> 6) & 0x3F));
+        out += char(0x80 | (cp & 0x3F));
+    } else {
+        out += char(0xF0 | (cp >> 18));
+        out += char(0x80 | ((cp >> 12) & 0x3F));
+        out += char(0x80 | ((cp >> 6) & 0x3F));
+        out += char(0x80 | (cp & 0x3F));
+    }
+}
+
+// Decode one ordinary (non-CDATA) text token into out.
+// On the first unresolvable reference, sets unresolved
+// and stops: the field's value is unproven, and no
+// partial decoding of it may be trusted.
+void XmlDecodeText(const std::string& s, std::string& out,
+                   bool& unresolved) {
+    const size_t n = s.size();
+    size_t i = 0;
+    while (i < n) {
+        if (s[i] != '&') {
+            out += s[i];
+            i++;
+            continue;
+        }
+        // Numeric character reference: &#NN; or &#xHH;
+        // (XML admits lowercase 'x' only).
+        if (i + 1 < n && s[i + 1] == '#') {
+            size_t j = i + 2;
+            bool hex = false;
+            if (j < n && s[j] == 'x') { hex = true; j++; }
+            const size_t digitsBegin = j;
+            uint64_t value = 0;
+            bool overflow = false;
+            for (; j < n; j++) {
+                char c = s[j];
+                int digit;
+                if (c >= '0' && c <= '9') digit = c - '0';
+                else if (hex && c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+                else if (hex && c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+                else break;
+                value = value * (hex ? 16u : 10u) + uint64_t(digit);
+                if (value > 0x10FFFF) overflow = true;
+            }
+            if (j == digitsBegin || j >= n || s[j] != ';' || overflow ||
+                !XmlIsChar(uint32_t(value))) {
+                unresolved = true;
+                return;
+            }
+            XmlAppendUtf8(out, uint32_t(value));
+            i = j + 1;
+            continue;
+        }
+        // Named reference: only the five predefined
+        // entities resolve without a DTD.
+        size_t j = i + 1;
+        if (j >= n || !XmlNameStart(s[j])) {
+            unresolved = true; // bare '&': malformed, fail closed
+            return;
+        }
+        const size_t nameBegin = j;
+        while (j < n && XmlNameChar(s[j])) j++;
+        if (j >= n || s[j] != ';') {
+            unresolved = true;
+            return;
+        }
+        const std::string name = s.substr(nameBegin, j - nameBegin);
+        if (name == "amp") out += '&';
+        else if (name == "lt") out += '<';
+        else if (name == "gt") out += '>';
+        else if (name == "apos") out += '\'';
+        else if (name == "quot") out += '"';
+        else {
+            unresolved = true; // DTD-declared: value unknowable
+            return;
+        }
+        i = j + 1;
+    }
+}
+
+// A deviceType names a WANConnectionDevice only in the
+// canonical UPnP form (delta-4 round):
+// urn:schemas-upnp-org:device:WANConnectionDevice:<n>
+// with a numeric version (digits only - UPnP device
+// versions are integers, so "1.0" is not accepted).
+// Surrounding whitespace is trimmed, as the capture
+// already does. A token appearing anywhere else -
+// urn:unrelated:device:WANConnectionDevice:1, a missing
+// version, a non-numeric version - does not qualify.
+bool IsWanConnectionDeviceType(const std::string& deviceType) {
+    const std::string t = XmlTrim(deviceType);
+    const std::string prefix =
+        "urn:schemas-upnp-org:device:WANConnectionDevice:";
+    if (t.compare(0, prefix.size(), prefix) != 0) return false;
+    if (t.size() == prefix.size()) return false;
+    for (size_t i = prefix.size(); i < t.size(); i++)
+        if (t[i] < '0' || t[i] > '9') return false;
+    return true;
+}
+
+struct DescDevice {
+    std::string udn;        // first <UDN> direct child, decoded+trimmed
+    std::string deviceType; // first <deviceType> direct child, decoded+trimmed
+    bool hasUdn = false;
+    bool hasType = false;
+    bool udnUnresolved = false;  // UDN carried an unresolved
+                                 // reference (delta-5): no identity
+    bool typeUnresolved = false; // deviceType likewise
+};
+
+struct DescService {
+    std::string rel;  // controlURL, decoded (or as written when
+                      // unresolved), trimmed
+    std::string type; // serviceType, decoded+trimmed
+    int deviceIdx;    // containing device when properly in
+                      // its serviceList, else -1
+    bool isIp;
+    bool ctrlUnresolved = false; // controlURL carried an
+                                 // unresolved reference
+};
+
+// Walk a tokenized description: collect device records
+// (UDN + deviceType per <device>), WAN services with
+// their containment, the first URLBase, and the root
+// device's index. Services are recorded only at their
+// own </service>, matched against the innermost open
+// frame (delta-4 round); a service left open by
+// malformed input is dropped, never half-attributed,
+// and a mismatched close ends the walk with whatever
+// was fully closed before it.
+void ParseDescriptionTokens(const std::string& desc,
+                            std::vector<DescDevice>& devices,
+                            std::vector<DescService>& services,
+                            std::string& urlBase,
+                            bool& urlBaseUnresolved,
+                            int& rootDeviceIdx) {
+    devices.clear();
+    services.clear();
+    urlBase.clear();
+    urlBaseUnresolved = false;
+    rootDeviceIdx = -1;
+    bool urlBaseSet = false;
+    std::vector<XmlTok> toks;
+    XmlTokenize(desc, toks);
+
+    struct Frame {
+        enum Kind { Generic, Device, ServiceList, Service, Capture } kind;
+        std::string name;
+        int deviceIdx = -1;    // Device: own index;
+                               // ServiceList: parent device
+        int captureDevice = -1; // Capture: parent device
+        std::string text;       // Capture: decoded character data
+        std::string rawText;    // Capture: text as written
+                                // (unresolved controlURL probe)
+        bool textUnresolved = false; // Capture: a reference
+                                     // could not be resolved
+        std::string svcType;    // Service: captured fields
+        std::string svcCtrl;
+        std::string svcCtrlRaw;
+        bool svcTypeSet = false;
+        bool svcCtrlSet = false;
+        bool svcTypeUnresolved = false;
+        bool svcCtrlUnresolved = false;
+        int svcDevice = -1;     // Service: containing device
+    };
+    const size_t kMaxDepth = 128;
+    std::vector<Frame> stack;
+
+    auto closeFrame = [&](const Frame& f) {
+        if (f.kind == Frame::Capture) {
+            if (f.name == "UDN" && f.captureDevice >= 0) {
+                DescDevice& d = devices[size_t(f.captureDevice)];
+                if (!d.hasUdn) {
+                    // An unresolved UDN is no identity at
+                    // all (delta-5): the spelling of a
+                    // reference is not its value.
+                    d.udn = f.textUnresolved ? "" : XmlTrim(f.text);
+                    d.udnUnresolved = f.textUnresolved;
+                    d.hasUdn = true;
+                }
+            } else if (f.name == "deviceType" && f.captureDevice >= 0) {
+                DescDevice& d = devices[size_t(f.captureDevice)];
+                if (!d.hasType) {
+                    d.deviceType = f.textUnresolved ? "" : XmlTrim(f.text);
+                    d.typeUnresolved = f.textUnresolved;
+                    d.hasType = true;
+                }
+            } else if (f.name == "URLBase" && !urlBaseSet) {
+                urlBase = f.textUnresolved ? "" : XmlTrim(f.text);
+                urlBaseUnresolved = f.textUnresolved;
+                urlBaseSet = true;
+            }
+            // serviceType/controlURL are assigned by the
+            // Service frame below via the stack walk in
+            // the Close handling (parent lookup).
+        } else if (f.kind == Frame::Service) {
+            // An unresolved serviceType is not a
+            // recognised WAN service (delta-5): what it
+            // would expand to is unknowable here.
+            if (f.svcTypeUnresolved) return;
+            bool isIp = f.svcType.find("WANIPConnection") !=
+                        std::string::npos;
+            bool isPpp = f.svcType.find("WANPPPConnection") !=
+                         std::string::npos;
+            if (!isIp && !isPpp) return;
+            // An unresolved controlURL is probed as
+            // written (it will simply fail) but never
+            // claimed; the candidate carries the flag.
+            std::string rel = XmlTrim(f.svcCtrlUnresolved
+                                          ? f.svcCtrlRaw
+                                          : f.svcCtrl);
+            if (rel.empty()) return;
+            // Resolution against URLBase happens after
+            // the walk: URLBase is a whole-document
+            // property, wherever it sits.
+            services.push_back({rel, XmlTrim(f.svcType),
+                                f.svcDevice, isIp,
+                                f.svcCtrlUnresolved});
+        }
+    };
+
+    for (const XmlTok& tok : toks) {
+        if (tok.kind == XmlTok::Text) {
+            // Character data feeds the innermost open
+            // capture element, if any. Ordinary text is
+            // reference-decoded (delta-5); CDATA is
+            // literal and bypasses decoding. The raw
+            // spelling is kept alongside for the
+            // unresolved-controlURL probe path.
+            for (size_t k = stack.size(); k-- > 0;) {
+                if (stack[k].kind == Frame::Capture) {
+                    stack[k].rawText += tok.text;
+                    if (tok.literal) {
+                        stack[k].text += tok.text;
+                    } else if (!stack[k].textUnresolved) {
+                        XmlDecodeText(tok.text, stack[k].text,
+                                      stack[k].textUnresolved);
+                    }
+                    break;
+                }
+            }
+            continue;
+        }
+        if (tok.kind == XmlTok::Close) {
+            // Strict nesting (delta-4 round): a closing
+            // tag must match the innermost open frame
+            // exactly. A mismatch - including a close
+            // with nothing open - stops the
+            // interpretation here: intervening frames
+            // are NOT implicitly closed, so an unclosed
+            // <service> is never finalized by a later
+            // </serviceList> or </device>. Elements
+            // fully closed before this point stand;
+            // nothing after the malformed region is
+            // interpreted.
+            if (stack.empty() || stack.back().name != tok.name)
+                break;
+            Frame f = stack.back();
+            stack.pop_back();
+            if (f.kind == Frame::Capture &&
+                (f.name == "serviceType" ||
+                 f.name == "controlURL") &&
+                !stack.empty() &&
+                stack.back().kind == Frame::Service) {
+                Frame& svc = stack.back();
+                // First field wins, unresolved or not: a
+                // later duplicate must not launder an
+                // unresolved first value into a proven one.
+                if (f.name == "serviceType" && !svc.svcTypeSet) {
+                    svc.svcType = f.text;
+                    svc.svcTypeUnresolved = f.textUnresolved;
+                    svc.svcTypeSet = true;
+                }
+                if (f.name == "controlURL" && !svc.svcCtrlSet) {
+                    svc.svcCtrl = f.text;
+                    svc.svcCtrlRaw = f.rawText;
+                    svc.svcCtrlUnresolved = f.textUnresolved;
+                    svc.svcCtrlSet = true;
+                }
+            }
+            closeFrame(f);
+            continue;
+        }
+        // Open / SelfClose.
+        if (stack.size() >= kMaxDepth) break; // fail safe
+        Frame f;
+        f.name = tok.name;
+        if (tok.name == "device") {
+            f.kind = Frame::Device;
+            f.deviceIdx = int(devices.size());
+            devices.push_back(DescDevice{});
+            if (rootDeviceIdx < 0) rootDeviceIdx = f.deviceIdx;
+        } else if (tok.name == "serviceList") {
+            f.kind = Frame::ServiceList;
+            f.deviceIdx = !stack.empty() &&
+                                  stack.back().kind == Frame::Device
+                              ? stack.back().deviceIdx
+                              : -1;
+        } else if (tok.name == "service") {
+            f.kind = Frame::Service;
+            // Proper containment: this serviceList's
+            // parent is the device frame directly below.
+            if (stack.size() >= 2 &&
+                stack.back().kind == Frame::ServiceList &&
+                stack[stack.size() - 2].kind == Frame::Device &&
+                stack.back().deviceIdx ==
+                    stack[stack.size() - 2].deviceIdx &&
+                stack.back().deviceIdx >= 0)
+                f.svcDevice = stack.back().deviceIdx;
+        } else if (tok.name == "UDN" || tok.name == "deviceType" ||
+                   tok.name == "serviceType" ||
+                   tok.name == "controlURL" ||
+                   tok.name == "URLBase") {
+            f.kind = Frame::Capture;
+            f.captureDevice = !stack.empty() &&
+                                      stack.back().kind == Frame::Device
+                                  ? stack.back().deviceIdx
+                                  : -1;
+        } else {
+            f.kind = Frame::Generic;
+        }
+        if (tok.kind == XmlTok::SelfClose) {
+            // A self-closing capture assigns empty text;
+            // a self-closing service has no type and is
+            // dropped by closeFrame like any typeless one.
+            closeFrame(f);
+        } else {
+            stack.push_back(f);
+        }
+    }
+}
+
+} // namespace
+
+bool ParseDescriptionServices(const std::string& desc, const std::string& location,
+                              std::vector<UpnpCandidate>& out) {
+    out.clear();
+    std::vector<DescDevice> devices;
+    std::vector<DescService> services;
+    std::string urlBase;
+    bool urlBaseUnresolved = false;
+    int rootDeviceIdx = -1;
+    ParseDescriptionTokens(desc, devices, services,
+                           urlBase, urlBaseUnresolved,
+                           rootDeviceIdx);
+    std::string rootId = rootDeviceIdx >= 0
+                             ? devices[size_t(rootDeviceIdx)].udn
+                             : "";
+    for (int pass = 0; pass < 2; pass++) {
+        for (const DescService& s : services) {
+            if ((pass == 0) != s.isIp) continue;
+            std::string ctrl = ResolveControlUrl(location, urlBase, s.rel);
+            if (ctrl.empty()) continue;
+            // An unresolved URLBase leaves every
+            // non-absolute controlURL unresolved too: its
+            // true base is unknowable, so the resolved
+            // form is probe-only (delta-5).
+            const bool ctrlUnresolved =
+                s.ctrlUnresolved ||
+                (urlBaseUnresolved &&
+                 s.rel.compare(0, 7, "http://") != 0);
+            std::string connId;
+            if (s.deviceIdx >= 0 && !ctrlUnresolved) {
+                const DescDevice& d = devices[size_t(s.deviceIdx)];
+                // Non-empty identity only for a verified
+                // WANConnectionDevice with a resolved UDN
+                // and a resolved canonical deviceType.
+                if (d.hasUdn && !d.udnUnresolved && !d.udn.empty() &&
+                    !d.typeUnresolved &&
+                    IsWanConnectionDeviceType(d.deviceType))
+                    connId = d.udn;
+            }
+            out.push_back({ctrl, s.type, connId, rootId,
+                           ctrlUnresolved});
+        }
+    }
+    return !out.empty();
+}
+
+std::string ParseDescriptionDeviceId(const std::string& desc) {
+    std::vector<DescDevice> devices;
+    std::vector<DescService> services;
+    std::string urlBase;
+    bool urlBaseUnresolved = false;
+    int rootDeviceIdx = -1;
+    ParseDescriptionTokens(desc, devices, services,
+                           urlBase, urlBaseUnresolved,
+                           rootDeviceIdx);
+    // An unresolved root UDN is stored empty: the
+    // spelling of a reference names nothing (delta-5).
+    return rootDeviceIdx >= 0
+               ? devices[size_t(rootDeviceIdx)].udn
+               : "";
+}
+
+// SSDP discovery (fix round, 17 Dec 2026). The old code
+// sent ONE M-SEARCH and stopped at the first LOCATION: a
+// single lost UDP packet - on a router whose UPnP log
+// proves AddPortMapping works - read as total failure.
+// Now: up to three M-SEARCH rounds (IGD:2 and IGD:1 each),
+// collecting every LOCATION that answers within the round;
+// rounds stop early once any gateway has answered, so the
+// working-router path stays fast. A final ssdp:all round
+// covers gateways that ignore the IGD search targets. The
+// socket binds to the LAN interface (LocalIp) and sends on
+// it explicitly - on a multi-adapter Windows machine
+// (Tailscale, VPNs) an unbound multicast can leave by the
+// wrong interface and hear nothing. Every discovered
+// description is fetched and every WAN service it offers
+// becomes a candidate for the caller to probe in turn.
+static bool DiscoverCandidates(std::vector<UpnpCandidate>& candidates,
+                               UpnpFailReason& reason) {
+    candidates.clear();
+    reason = UpnpFailReason::NoGateway;
 #ifdef _WIN32
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 #else
     int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 #endif
     if (s == OnlineInvalidSock()) return false;
+    std::string local = LocalIp();
+    {
+        sockaddr_in bindAddr{};
+        bindAddr.sin_family = AF_INET;
+        bindAddr.sin_port = 0;
+        bindAddr.sin_addr.s_addr = inet_addr(local.c_str());
+        bind(s, (sockaddr*)&bindAddr, sizeof bindAddr); // best effort: an unbound socket still works on single-adapter machines
+        in_addr ifAddr{};
+        ifAddr.s_addr = inet_addr(local.c_str());
 #ifdef _WIN32
-    DWORD tvWin = 900;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tvWin, sizeof tvWin);
+        setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, (const char*)&ifAddr, sizeof ifAddr);
 #else
-    timeval tv{0, 900000};
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, &ifAddr, sizeof ifAddr);
 #endif
+    }
     sockaddr_in mcast{};
     mcast.sin_family = AF_INET;
     mcast.sin_port = htons(1900);
     mcast.sin_addr.s_addr = inet_addr("239.255.255.250");
-    const char* search =
-        "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
-        "MAN: \"ssdp:discover\"\r\nMX: 1\r\n"
-        "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
-    sendto(s, search, int(strlen(search)), 0, (sockaddr*)&mcast, sizeof mcast);
-    std::string location;
-    char buf[2048];
-    for (int i = 0; i < 3 && location.empty(); i++) {
+    auto sendSearch = [&](const char* st) {
+        std::string search =
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
+            "MAN: \"ssdp:discover\"\r\nMX: 1\r\nST: ";
+        search += st;
+        search += "\r\n\r\n";
+        sendto(s, search.data(), int(search.size()), 0, (sockaddr*)&mcast, sizeof mcast);
+    };
+    std::vector<std::string> locations;
+    auto nowMs = []() {
+        return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    };
+    auto collectRound = [&](int windowMs) {
+        // Poll in short slices until the round's window
+        // closes, so late answers in the same round count.
+        uint64_t deadline = nowMs() + uint64_t(windowMs);
+        char buf[2048];
+        while (nowMs() < deadline) {
 #ifdef _WIN32
-        int n = recv(s, buf, sizeof buf - 1, 0);
+            DWORD tvWin = 150;
+            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tvWin, sizeof tvWin);
+            int n = recv(s, buf, sizeof buf - 1, 0);
 #else
-        ssize_t n = recv(s, buf, sizeof buf - 1, 0);
+            timeval tv{0, 150000};
+            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+            ssize_t n = recv(s, buf, sizeof buf - 1, 0);
 #endif
-        if (n <= 0) continue;
-        std::string resp(buf, size_t(n));
-        for (size_t k = 0; k + 9 <= resp.size(); k++) {
-            std::string head = resp.substr(k, 9);
-            for (char& c : head) c = char(toupper((unsigned char)c));
-            if (head == "LOCATION:") {
-                size_t a = resp.find_first_not_of(" ", k + 9);
-                size_t b = resp.find_first_of("\r\n", a);
-                if (a != std::string::npos && b != std::string::npos)
-                    location = resp.substr(a, b - a);
-                break;
-            }
+            if (n <= 0) continue;
+            std::string loc;
+            if (!ExtractSsdpLocation(std::string(buf, size_t(n)), loc)) continue;
+            bool seen = false;
+            for (const std::string& l : locations) if (l == loc) seen = true;
+            if (!seen) locations.push_back(loc);
         }
+    };
+    for (int round = 0; round < 3 && locations.empty(); round++) {
+        sendSearch("urn:schemas-upnp-org:device:InternetGatewayDevice:2");
+        sendSearch("urn:schemas-upnp-org:device:InternetGatewayDevice:1");
+        collectRound(800);
+    }
+    if (locations.empty()) {
+        sendSearch("ssdp:all");
+        collectRound(1000);
     }
 #ifdef _WIN32
     closesocket(s);
 #else
     close(s);
 #endif
-    if (location.empty()) return false;
-    std::string host, path;
-    int port;
-    if (!ParseUrl(location, host, port, path)) return false;
-    std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
-    std::string desc;
-    if (!Http(host, port, req, desc, 1500)) return false;
-    // find the WANIPConnection (or WANPPPConnection) service block
-    const char* types[2] = {"urn:schemas-upnp-org:service:WANIPConnection:1",
-                            "urn:schemas-upnp-org:service:WANPPPConnection:1"};
-    for (int t = 0; t < 2; t++) {
-        size_t at = desc.find(types[t]);
-        if (at == std::string::npos) continue;
-        size_t blockEnd = desc.find("</service>", at);
-        std::string block = desc.substr(at, blockEnd == std::string::npos ? std::string::npos : blockEnd - at);
-        std::string rel = XmlTag(block, "controlURL");
-        if (rel.empty()) continue;
-        serviceType = types[t];
-        if (rel.compare(0, 7, "http://") == 0) { controlUrl = rel; return true; }
-        if (rel[0] != '/') rel = "/" + rel;
-        controlUrl = "http://" + host + ":" + std::to_string(port) + rel;
-        return true;
+    if (locations.empty()) return false; // reason stays NoGateway
+    bool anyDescription = false;
+    for (const std::string& location : locations) {
+        std::string host, path;
+        int port;
+        if (!ParseUrl(location, host, port, path)) continue;
+        std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
+        std::string desc;
+        if (!Http(host, port, req, desc, 1500)) continue;
+        anyDescription = true;
+        std::vector<UpnpCandidate> svcs;
+        ParseDescriptionServices(desc, location, svcs);
+        for (auto& sv : svcs) {
+            bool seen = false;
+            for (auto& c : candidates)
+                if (c.controlUrl == sv.controlUrl && c.serviceType == sv.serviceType) seen = true;
+            if (!seen) candidates.push_back(sv);
+        }
+        if (candidates.size() >= 4) break; // probing is bounded; four candidates cover real gateways
     }
-    return false;
+    if (candidates.empty()) {
+        reason = anyDescription ? UpnpFailReason::NoService
+                                : UpnpFailReason::ServiceUnusable;
+        return false;
+    }
+    reason = UpnpFailReason::NoFailure;
+    return true;
 }
 
 // Three distinguishable SOAP outcomes (Round 6 review): a
@@ -352,12 +1140,24 @@ static SoapOutcome SoapCall(const std::string& controlUrl, const std::string& se
     std::string resp;
     if (!Http(host, port, req, resp, 2000)) return SoapOutcome::Fail;
     outBody = resp;
-    if (resp.find("200 OK") != std::string::npos) return SoapOutcome::Ok;
+    // The status line decides (fix round): "200 OK" anywhere
+    // in the body could be echoed text, and a fault without
+    // an <errorCode> is still an explicit refusal - Fault
+    // with code 0 - not a transport failure. Ownership
+    // decisions hang on that difference.
+    int status = 0;
+    if (resp.compare(0, 5, "HTTP/") == 0) {
+        size_t sp = resp.find(' ');
+        if (sp != std::string::npos) status = atoi(resp.c_str() + sp + 1);
+    }
+    if (status == 200) return SoapOutcome::Ok;
     std::string code = XmlTag(resp, "errorCode");
     if (!code.empty()) {
         faultCode = atoi(code.c_str());
         return SoapOutcome::Fault;
     }
+    if (status >= 400 && resp.find("Fault") != std::string::npos)
+        return SoapOutcome::Fault;  // refused, code unreported
     return SoapOutcome::Fail;
 }
 
@@ -371,6 +1171,16 @@ static bool Soap(const std::string& controlUrl, const std::string& serviceType,
 struct Mapping {
     bool active = false;
     std::string controlUrl, serviceType;
+    // The mapping-table identity of the endpoint that
+    // created this record: the UDN of its
+    // WANConnectionDevice. Record resolution may verify
+    // against a different endpoint ONLY when that endpoint
+    // carries the same connectionDeviceId (same connection
+    // device, same mapping table) - another connection
+    // device's NotFound proves nothing about this record,
+    // even under the same root gateway (ChatGPT delta-2
+    // round). Empty = unproven; never a shared-table proof.
+    std::string connectionDeviceId;
     int externalPort = 0;
     // What the mapping forwards TO, recorded at creation: the
     // ownership identity re-verified before any deletion
@@ -464,6 +1274,95 @@ static MappingQuery QuerySpecificMapping(const std::string& controlUrl,
                                  clientOut, portOut, descOut, enabledOut);
 }
 
+// The same query with the raw outcome exposed: record
+// resolution distinguishes "the router answered with a
+// fault" (ownership unproven, refuse) from "the router did
+// not answer at all" (the recorded control URL may be
+// dead - fall back to the candidate's own queries).
+static MappingQuery QuerySpecificMappingEx(const std::string& controlUrl,
+                                           const std::string& serviceType,
+                                           int externalPort,
+                                           std::string& clientOut, int& portOut,
+                                           std::string& descOut,
+                                           bool* enabledOut,
+                                           SoapOutcome& ocOut, int& faultOut) {
+    char args[256];
+    snprintf(args, sizeof args,
+             "<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort>"
+             "<NewProtocol>TCP</NewProtocol>", externalPort);
+    std::string body;
+    faultOut = 0;
+    ocOut = SoapCall(controlUrl, serviceType,
+                     "GetSpecificPortMappingEntry", args, body, faultOut);
+    return ClassifySpecificEntry(ocOut != SoapOutcome::Fail,
+                                 ocOut == SoapOutcome::Ok, faultOut, body,
+                                 clientOut, portOut, descOut, enabledOut);
+}
+
+// Walk the router's mapping table by index looking for our
+// external port (fix round). Some gateways answer the
+// specific query with a generic fault (501 and friends)
+// while the generic query works fine; the scan decides
+// what the specific query could not. Fault 713/714 ends
+// the table (scan complete); any other fault or a lost
+// answer aborts as inconclusive. Bounded at 64 entries -
+// a gateway with more mappings than that keeps its
+// mystery, and the caller proceeds on the Add+verify path.
+static MappingQuery ScanGenericMappings(const std::string& controlUrl,
+                                        const std::string& serviceType,
+                                        int externalPort,
+                                        std::string& clientOut, int& portOut,
+                                        std::string& descOut,
+                                        bool* enabledOut) {
+    for (int idx = 0; idx < 64; idx++) {
+        char args[128];
+        snprintf(args, sizeof args,
+                 "<NewPortMappingIndex>%d</NewPortMappingIndex>", idx);
+        std::string body;
+        int faultCode = 0;
+        SoapOutcome oc = SoapCall(controlUrl, serviceType,
+                                  "GetGenericPortMappingEntry", args, body,
+                                  faultCode);
+        if (oc == SoapOutcome::Fault && (faultCode == 713 || faultCode == 714))
+            return MappingQuery::NotFound; // end of table: no entry for our port
+        if (oc != SoapOutcome::Ok) return MappingQuery::Unknown;
+        std::string ext = XmlTag(body, "NewExternalPort");
+        std::string proto = XmlTag(body, "NewProtocol");
+        if (ext.empty() || proto.empty()) return MappingQuery::Unknown;
+        if (atoi(ext.c_str()) != externalPort || proto != "TCP") continue;
+        return ParseSpecificMappingEntry(body, clientOut, portOut, descOut,
+                                         enabledOut)
+                   ? MappingQuery::Found
+                   : MappingQuery::Unknown;
+    }
+    return MappingQuery::Unknown; // cap reached: inconclusive
+}
+
+// Establish the port's state as firmly as the router
+// allows (fix round): the specific query, one retry, then
+// the generic scan. The old pre-check vetoed hosting on
+// ANY inconclusive answer - a router faulting the query
+// with 501 blocked a mapping AddPortMapping would have
+// granted. Unknown still never authorises a deletion; the
+// creation path treats it as "proceed, then verify".
+static MappingQuery QueryWithFallback(const std::string& controlUrl,
+                                      const std::string& serviceType,
+                                      int externalPort,
+                                      std::string& clientOut, int& portOut,
+                                      std::string& descOut,
+                                      bool* enabledOut = nullptr) {
+    MappingQuery q = QuerySpecificMapping(controlUrl, serviceType,
+                                          externalPort, clientOut, portOut,
+                                          descOut, enabledOut);
+    if (q != MappingQuery::Unknown) return q;
+    q = QuerySpecificMapping(controlUrl, serviceType,
+                             externalPort, clientOut, portOut,
+                             descOut, enabledOut);
+    if (q != MappingQuery::Unknown) return q;
+    return ScanGenericMappings(controlUrl, serviceType, externalPort,
+                               clientOut, portOut, descOut, enabledOut);
+}
+
 // Our ownership marker format: "Staunton-" + the 128-bit
 // session ID as 32 hex characters. Anything else with the
 // prefix is not provably ours (1A review).
@@ -513,165 +1412,597 @@ static bool MatchesRecordedDescription(const std::string& desc) {
             desc == gMapping.altDescription);
 }
 
-bool RemoveMapping();  // defined below; AddMapping resolves
-                       // an outstanding record through it
+bool RemoveMapping();  // defined below; record resolution
+                       // deletes through the same verification
 
-// Ensures a forwarding for (port -> this machine) exists.
-// ownedOut is set only when THIS call created the entry and
-// recorded it for later verified deletion; a pre-existing entry
-// that already forwards to us is used but never claimed, and an
-// entry owned by another client is never overwritten. When the
-// pre-check cannot determine whether an entry exists (Unknown),
-// nothing is added: the port's state was not established.
-bool AddMapping(int port, std::string& externalIp, bool& ownedOut,
-                const std::string& marker) {
-    ownedOut = false;
-    // Never overwrite an outstanding ownership record
-    // (Round 7 review): a record retained after an
-    // unverifiable or failed removal must be resolved before
-    // a new mapping may be recorded - otherwise the original
-    // entry becomes untracked and its teardown retries stop.
-    // This early guard refuses before discovery; the
-    // creation core enforces the same invariant at the
-    // record-writing boundary itself.
-    if (gMapping.active && !RemoveMapping()) return false;
-    std::string controlUrl, serviceType;
-    if (!DiscoverControlUrl(controlUrl, serviceType)) return false;
+const char* UpnpReasonName(UpnpFailReason r) {
+    switch (r) {
+        case UpnpFailReason::NoFailure: return "none";
+        case UpnpFailReason::NoGateway: return "no-gateway";
+        case UpnpFailReason::NoService: return "no-service";
+        case UpnpFailReason::ServiceUnusable: return "service-unusable";
+        case UpnpFailReason::ExternalIpUnavailable: return "external-ip-unavailable";
+        case UpnpFailReason::SharedAddress: return "shared-address";
+        case UpnpFailReason::PortOccupied: return "port-occupied";
+        case UpnpFailReason::PortStateUnknown: return "port-state-unknown";
+        case UpnpFailReason::MappingRefused: return "mapping-refused";
+        case UpnpFailReason::MappingRefusedPermanentOnly: return "mapping-refused-permanent-only";
+        case UpnpFailReason::MappingConflict: return "mapping-conflict";
+        case UpnpFailReason::RecordUnresolved: return "record-unresolved";
+    }
+    return "unknown";
+}
+
+static void ClearMappingRecord() {
+    gMapping.active = false;
+    gMapping.pendingCleanup = false;
+    gMapping.altDescription.clear();
+    gMapping.connectionDeviceId.clear();
+}
+
+// Claim a verified stale Staunton entry as this session's
+// record (description holds the stale marker until
+// re-adoption lands; teardown can already delete it).
+static void ClaimStaleRecord(const std::string& controlUrl,
+                             const std::string& serviceType,
+                             const std::string& connectionDeviceId, int port,
+                             const std::string& local,
+                             const std::string& staleDesc) {
+    gMapping.active = true;
+    gMapping.controlUrl = controlUrl;
+    gMapping.serviceType = serviceType;
+    gMapping.connectionDeviceId = connectionDeviceId;
+    gMapping.externalPort = port;
+    gMapping.internalClient = local;
+    gMapping.internalPort = port;
+    gMapping.description = staleDesc;
+    gMapping.leaseSeconds = 0;
+    gMapping.renewAtMs = 0;
+    gMapping.pendingCleanup = false;
+    gMapping.altDescription.clear();
+}
+
+// Record ownership PROVISIONALLY, before a creation
+// request (Round 8 review): if the router applies the
+// mapping but the response is lost, the record must
+// already exist so teardown can resolve it - the record
+// alone authorises no deletion; removal still verifies
+// target and marker first.
+static void ProvisionalRecord(const std::string& controlUrl,
+                              const std::string& serviceType,
+                              const std::string& connectionDeviceId, int port,
+                              const std::string& local,
+                              const std::string& marker) {
+    gMapping.active = true;
+    gMapping.controlUrl = controlUrl;
+    gMapping.serviceType = serviceType;
+    gMapping.connectionDeviceId = connectionDeviceId;
+    gMapping.externalPort = port;
+    gMapping.internalClient = local;
+    gMapping.internalPort = port;
+    gMapping.description = marker;
+    gMapping.leaseSeconds = 0;
+    gMapping.renewAtMs = 0;
+    gMapping.pendingCleanup = false;
+    gMapping.altDescription.clear();
+}
+
+static bool DeleteEntryAt(const std::string& controlUrl,
+                          const std::string& serviceType, int port) {
+    char args[256];
+    snprintf(args, sizeof args,
+             "<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort>"
+             "<NewProtocol>TCP</NewProtocol>", port);
     std::string body;
-    if (!Soap(controlUrl, serviceType, "GetExternalIPAddress", "", body)) return false;
-    externalIp = XmlTag(body, "NewExternalIPAddress");
-    if (externalIp.empty()) return false;
-    return AddMappingAt(controlUrl, serviceType, port, ownedOut, marker);
+    return Soap(controlUrl, serviceType, "DeletePortMapping", args, body);
+}
+
+// Resolve an outstanding ownership record before any new
+// record may be written (Rounds 7/9 invariant). ChatGPT
+// delta round (BLOCKER 2) tightened WHERE resolution may
+// be decided: the record's own endpoint is asked FIRST,
+// and its answer decides. Only when that endpoint is
+// transport-dead (the recorded control URL may be stale
+// after a router address change) may the candidate's
+// endpoint decide - and then only when the candidate is
+// the recorded endpoint itself, or carries the same
+// connectionDeviceId. Delta-2 round: that identity is
+// the WANConnectionDevice UDN, because a mapping lives
+// on its connection device's external interface - two
+// connection devices under one root gateway hold
+// different tables, so a sibling under the same root
+// but a different connection device is foreign evidence
+// exactly like another gateway. An empty identity on
+// either side proves nothing. A foreign NotFound leaves
+// the record preserved unresolved instead of cleared.
+// An answered fault at the deciding endpoint leaves
+// ownership unproven and refuses - the Round 10
+// contract. Deletion still requires the entry to prove
+// itself ours (target + marker); an entry that no
+// longer matches was replaced, and nothing of ours
+// remains to resolve.
+static bool ResolveRecordAt(const std::string& controlUrl,
+                            const std::string& serviceType,
+                            const std::string& connectionDeviceId) {
+    if (!gMapping.active) return true;
+    const bool sameEndpoint = controlUrl == gMapping.controlUrl &&
+                              serviceType == gMapping.serviceType;
+    const bool sameTable = !connectionDeviceId.empty() &&
+                           connectionDeviceId == gMapping.connectionDeviceId;
+    std::string curClient, curDesc;
+    int curPort = 0;
+    SoapOutcome oc = SoapOutcome::Fail;
+    int faultCode = 0;
+    // The recorded endpoint decides whenever it answers.
+    MappingQuery q = QuerySpecificMappingEx(gMapping.controlUrl,
+                                            gMapping.serviceType,
+                                            gMapping.externalPort,
+                                            curClient, curPort, curDesc,
+                                            nullptr, oc, faultCode);
+    std::string decideUrl = gMapping.controlUrl;
+    std::string decideSvc = gMapping.serviceType;
+    if (q == MappingQuery::Unknown && oc == SoapOutcome::Fail) {
+        // Transport-dead recorded endpoint: fall back to
+        // retry+scan - at the recorded endpoint itself, or
+        // at a same-table sibling endpoint (same
+        // WANConnectionDevice). Any other endpoint's
+        // answer is foreign evidence: refuse, preserving
+        // the record.
+        if (sameEndpoint) {
+            q = QueryWithFallback(gMapping.controlUrl, gMapping.serviceType,
+                                  gMapping.externalPort,
+                                  curClient, curPort, curDesc);
+        } else if (sameTable) {
+            q = QueryWithFallback(controlUrl, serviceType,
+                                  gMapping.externalPort,
+                                  curClient, curPort, curDesc);
+            decideUrl = controlUrl;
+            decideSvc = serviceType;
+        } else {
+            return false; // unresolved: no endpoint entitled to decide
+        }
+    }
+    if (q == MappingQuery::NotFound) {
+        ClearMappingRecord(); // verified gone at an entitled endpoint
+        return true;
+    }
+    if (q == MappingQuery::Unknown) return false; // unproven: refuse
+    if (curClient != gMapping.internalClient ||
+        curPort != gMapping.internalPort ||
+        !MatchesRecordedDescription(curDesc)) {
+        ClearMappingRecord(); // replaced: not ours, never touched
+        return true;
+    }
+    if (!DeleteEntryAt(decideUrl, decideSvc, gMapping.externalPort))
+        return false; // record retained for the cleanup retry
+    ClearMappingRecord();
+    return true;
+}
+
+// Re-adopt a stale Staunton entry under this session's
+// marker with a fresh finite lease (1A review): the stale
+// entry's remaining lease is unknown and could lapse
+// mid-session, and a disabled stale entry must be
+// re-enabled. Safe because HostBegin binds the listener
+// before mapping: holding the port proves no live
+// Staunton host owns this entry. The record is claimed
+// first, so teardown can delete the entry whatever the
+// re-adoption's outcome. Fix round: a 718 here (some
+// firmware refuses to treat Add as overwrite-renew for an
+// entry it still holds) no longer fails the attempt - the
+// entry is re-queried, and if it is still the enabled
+// stale entry forwarding to us, it is adopted under its
+// existing marker with prompt re-verification scheduled
+// (renewal re-adopts under the session marker at once).
+static bool AdoptStaleEntry(const std::string& controlUrl,
+                            const std::string& serviceType,
+                            const std::string& connectionDeviceId, int port,
+                            const std::string& local,
+                            const std::string& staleDesc,
+                            const std::string& marker, bool& ownedOut,
+                            UpnpFailReason& reason, int& faultOut) {
+    ClaimStaleRecord(controlUrl, serviceType, connectionDeviceId, port, local, staleDesc);
+    int faultCode = 0;
+    SoapOutcome oc = AddWithLease(controlUrl, serviceType, port, port,
+                                  local, marker, kLeaseSeconds, faultCode);
+    if (oc == SoapOutcome::Ok) {
+        gMapping.description = marker;
+        gMapping.altDescription.clear();
+        gMapping.leaseSeconds = kLeaseSeconds;
+        gMapping.renewAtMs = 0;
+        ownedOut = true;
+        return true;
+    }
+    if (oc == SoapOutcome::Fail) {
+        // Ambiguous lost response: either marker may be on
+        // the router; both are recorded and renewal resolves
+        // promptly (1A review rounds 2-3).
+        gMapping.altDescription = marker;
+        gMapping.leaseSeconds = kLeaseSeconds;
+        gMapping.renewAtMs = 1;
+        reason = UpnpFailReason::PortStateUnknown;
+        return false;
+    }
+    faultOut = faultCode;
+    if (faultCode == 725) {
+        // Keep the claim (teardown still deletes the stale
+        // entry) but never re-create it as a permanent
+        // forward under the new marker (owner policy).
+        reason = UpnpFailReason::MappingRefusedPermanentOnly;
+        return false;
+    }
+    if (faultCode == 718) {
+        std::string curClient, curDesc;
+        int curPort = 0;
+        bool curEnabled = false;
+        MappingQuery q = QueryWithFallback(controlUrl, serviceType, port,
+                                           curClient, curPort, curDesc,
+                                           &curEnabled);
+        if (q == MappingQuery::Found && curClient == local &&
+            curPort == port && curDesc == staleDesc && curEnabled) {
+            // Still the stale entry, forwarding to us: adopt
+            // under its marker; renewal (due at once) moves
+            // it to the session marker with a fresh lease.
+            gMapping.altDescription = marker;
+            gMapping.leaseSeconds = kLeaseSeconds;
+            gMapping.renewAtMs = 1;
+            ownedOut = true;
+            return true;
+        }
+        if (q == MappingQuery::Found &&
+            (curClient != local || curPort != port)) {
+            ClearMappingRecord(); // replaced under us: not ours
+            reason = UpnpFailReason::PortOccupied;
+            return false;
+        }
+        if (q == MappingQuery::Found) {
+            ClearMappingRecord(); // changed/disabled: not provably ours
+            reason = UpnpFailReason::MappingConflict;
+            return false;
+        }
+        if (q == MappingQuery::NotFound) {
+            ClearMappingRecord(); // vanished: nothing to adopt
+            reason = UpnpFailReason::MappingConflict;
+            return false;
+        }
+        reason = UpnpFailReason::PortStateUnknown; // claim stands for teardown
+        return false;
+    }
+    reason = UpnpFailReason::MappingRefused;
+    return false;
+}
+
+// Create the mapping in a slot the pre-check proved free,
+// or whose state could not be established (verifyAfter:
+// the Add's success must be confirmed by a query before
+// the mapping counts as usable - an unestablished slot
+// may have held a foreign entry the Add quietly replaced
+// or ignored, and only the router's own answer settles
+// which). Fault 718 is never the end of the story: the
+// entry is re-queried and judged - ours, usable-unclaimed,
+// occupied, or conflict.
+static bool CreateFreshMapping(const std::string& controlUrl,
+                               const std::string& serviceType,
+                               const std::string& connectionDeviceId, int port,
+                               const std::string& local,
+                               const std::string& marker, bool verifyAfter,
+                               bool& ownedOut,
+                               UpnpFailReason& reason, int& faultOut) {
+    ProvisionalRecord(controlUrl, serviceType, connectionDeviceId, port, local, marker);
+    int faultCode = 0;
+    SoapOutcome oc = AddWithLease(controlUrl, serviceType, port, port,
+                                  local, marker, kLeaseSeconds, faultCode);
+    if (oc == SoapOutcome::Fail) {
+        // Ambiguous: the mapping may exist with our marker.
+        // Keep the provisional record for teardown/renewal
+        // to resolve; report no usable mapping.
+        gMapping.leaseSeconds = kLeaseSeconds;
+        gMapping.renewAtMs = 0;
+        reason = UpnpFailReason::PortStateUnknown;
+        return false;
+    }
+    if (oc == SoapOutcome::Ok) {
+        if (!verifyAfter) {
+            gMapping.leaseSeconds = kLeaseSeconds;
+            gMapping.renewAtMs = 0; // set on the first poll tick
+            ownedOut = true;
+            return true;
+        }
+        std::string curClient, curDesc;
+        int curPort = 0;
+        bool curEnabled = false;
+        MappingQuery q = QueryWithFallback(controlUrl, serviceType, port,
+                                           curClient, curPort, curDesc,
+                                           &curEnabled);
+        if (q == MappingQuery::Found && curClient == local &&
+            curPort == port && curDesc == marker && curEnabled) {
+            gMapping.leaseSeconds = kLeaseSeconds;
+            gMapping.renewAtMs = 0;
+            ownedOut = true;
+            return true;
+        }
+        if (q == MappingQuery::Found && curClient == local &&
+            curPort == port && !IsStauntonMarker(curDesc)) {
+            // A foreign entry forwards to us; our Add did
+            // not replace it. Usable while enabled, never
+            // claimed (the pre-check would have said so had
+            // it been able to answer).
+            ClearMappingRecord();
+            if (curEnabled) { ownedOut = false; return true; }
+            reason = UpnpFailReason::PortOccupied;
+            return false;
+        }
+        if (q == MappingQuery::Found && curClient == local &&
+            curPort == port && IsStauntonMarker(curDesc)) {
+            // A stale Staunton entry the pre-check could not
+            // see: adopt it properly.
+            ClearMappingRecord();
+            return AdoptStaleEntry(controlUrl, serviceType, connectionDeviceId, port, local,
+                                   curDesc, marker, ownedOut, reason,
+                                   faultOut);
+        }
+        if (q == MappingQuery::Found) {
+            ClearMappingRecord();
+            reason = UpnpFailReason::PortOccupied;
+            return false;
+        }
+        if (q == MappingQuery::NotFound) {
+            // Add claimed success, nothing is there: the
+            // router's answers contradict each other - fail
+            // safe, claim nothing.
+            ClearMappingRecord();
+            reason = UpnpFailReason::PortStateUnknown;
+            return false;
+        }
+        // Unverifiable: the record stands (renewal resolves
+        // promptly), but the mapping is not reported usable.
+        gMapping.leaseSeconds = kLeaseSeconds;
+        gMapping.renewAtMs = 1;
+        reason = UpnpFailReason::PortStateUnknown;
+        return false;
+    }
+    // Fault: the router explicitly refused this Add.
+    faultOut = faultCode;
+    if (faultCode == 725) {
+        // Permanent leases only (owner policy, 10 Dec 2026):
+        // Staunton never creates a permanent automatic
+        // forward - the player forwards by hand instead.
+        ClearMappingRecord();
+        reason = UpnpFailReason::MappingRefusedPermanentOnly;
+        return false;
+    }
+    if (faultCode == 718) {
+        std::string curClient, curDesc;
+        int curPort = 0;
+        bool curEnabled = false;
+        MappingQuery q = QueryWithFallback(controlUrl, serviceType, port,
+                                           curClient, curPort, curDesc,
+                                           &curEnabled);
+        if (q == MappingQuery::Found && curClient == local &&
+            curPort == port && curDesc == marker) {
+            // Our entry stands despite the fault (applied,
+            // then misreported): owned, usable while enabled.
+            if (curEnabled) {
+                gMapping.leaseSeconds = kLeaseSeconds;
+                gMapping.renewAtMs = 0;
+                ownedOut = true;
+                return true;
+            }
+            reason = UpnpFailReason::PortStateUnknown; // record stands
+            return false;
+        }
+        if (q == MappingQuery::Found && curClient == local &&
+            curPort == port && IsStauntonMarker(curDesc)) {
+            ClearMappingRecord();
+            return AdoptStaleEntry(controlUrl, serviceType, connectionDeviceId, port, local,
+                                   curDesc, marker, ownedOut, reason,
+                                   faultOut);
+        }
+        if (q == MappingQuery::Found && curClient == local &&
+            curPort == port) {
+            ClearMappingRecord(); // foreign, forwarding to us
+            if (curEnabled) { ownedOut = false; return true; }
+            reason = UpnpFailReason::PortOccupied;
+            return false;
+        }
+        if (q == MappingQuery::Found) {
+            ClearMappingRecord();
+            reason = UpnpFailReason::PortOccupied;
+            return false;
+        }
+        if (q == MappingQuery::NotFound) {
+            ClearMappingRecord();
+            reason = UpnpFailReason::MappingConflict;
+            return false;
+        }
+        reason = UpnpFailReason::PortStateUnknown; // provisional stands
+        return false;
+    }
+    ClearMappingRecord();
+    reason = UpnpFailReason::MappingRefused;
+    return false;
 }
 
 // The creation core, against an already-discovered control
 // URL (exposed for the suite's fake-router regression test).
-bool AddMappingAt(const std::string& controlUrl, const std::string& serviceType,
-                  int port, bool& ownedOut, const std::string& marker) {
+bool AddMappingAtEx(const std::string& controlUrl, const std::string& serviceType,
+                    const std::string& connectionDeviceId,
+                    int port, bool& ownedOut, const std::string& marker,
+                    UpnpFailReason& reason, int& faultOut) {
     ownedOut = false;
+    reason = UpnpFailReason::NoFailure;
+    faultOut = 0;
     // The invariant is enforced HERE, at the record-writing
     // boundary (Round 9 review): this core is the record's
     // only writer besides RemoveMapping, and it refuses to
     // overwrite an unresolved record no matter who calls it -
     // production path or test seam alike.
-    if (gMapping.active && !RemoveMapping()) return false;
+    if (gMapping.active && !ResolveRecordAt(controlUrl, serviceType, connectionDeviceId)) {
+        reason = UpnpFailReason::RecordUnresolved;
+        return false;
+    }
     std::string local = LocalIp();
     std::string curClient, curDesc;
     int curPort = 0;
     bool curEnabled = false;
-    MappingQuery q = QuerySpecificMapping(controlUrl, serviceType, port,
-                                          curClient, curPort, curDesc,
-                                          &curEnabled);
+    MappingQuery q = QueryWithFallback(controlUrl, serviceType, port,
+                                       curClient, curPort, curDesc,
+                                       &curEnabled);
     if (q == MappingQuery::Found) {
-        if (curClient != local || curPort != port)
+        if (curClient != local || curPort != port) {
+            reason = UpnpFailReason::PortOccupied;
             return false;  // someone else's entry: never claim it
+        }
         if (!IsStauntonMarker(curDesc)) {
             // A foreign entry forwarding to us: used while it
             // is enabled, never claimed; a disabled one
             // forwards nothing and is not a usable mapping.
-            return curEnabled;
+            if (curEnabled) return true;
+            reason = UpnpFailReason::PortOccupied;
+            return false;
         }
         // Ours: a stale entry from a crashed or window-closed
-        // earlier session (Batch 1A, M2). Safe to adopt
-        // because HostBegin binds the listener before mapping:
-        // holding the port proves no live Staunton host owns
-        // this entry. Re-adopt it under THIS session's marker
-        // with a fresh finite lease (1A review): the stale
-        // entry's remaining lease is unknown and could lapse
-        // mid-session, and a disabled stale entry must be
-        // re-enabled. AddPortMapping overwriting our own
-        // same-client entry is the spec's renewal operation.
-        gMapping.active = true;
-        gMapping.controlUrl = controlUrl;
-        gMapping.serviceType = serviceType;
-        gMapping.externalPort = port;
-        gMapping.internalClient = local;
-        gMapping.internalPort = port;
-        gMapping.description = curDesc;  // until re-adoption lands
-        gMapping.leaseSeconds = 0;
-        gMapping.renewAtMs = 0;
-        gMapping.pendingCleanup = false;
-        gMapping.altDescription.clear();
-        int faultCode = 0;
-        SoapOutcome oc = AddWithLease(controlUrl, serviceType, port, port,
-                                      local, marker, kLeaseSeconds,
-                                      faultCode);
-        // 725 on re-adoption: keep the claim (teardown still
-        // deletes the stale entry) but never re-create it as
-        // a permanent forward under the new marker.
-        int leaseUsed = kLeaseSeconds;
+        // earlier session (Batch 1A, M2).
+        return AdoptStaleEntry(controlUrl, serviceType, connectionDeviceId, port, local,
+                               curDesc, marker, ownedOut, reason, faultOut);
+    }
+    if (q == MappingQuery::NotFound)
+        return CreateFreshMapping(controlUrl, serviceType, connectionDeviceId, port, local,
+                                  marker, false, ownedOut, reason, faultOut);
+    // Unknown: the router would not establish the port's
+    // state. The old code vetoed hosting here; the fix
+    // round proceeds to Add and lets its verified result
+    // decide (CreateFreshMapping with verifyAfter).
+    return CreateFreshMapping(controlUrl, serviceType, connectionDeviceId, port, local,
+                              marker, true, ownedOut, reason, faultOut);
+}
+
+bool AddMappingAt(const std::string& controlUrl, const std::string& serviceType,
+                  int port, bool& ownedOut, const std::string& marker) {
+    UpnpFailReason reason;
+    int fault = 0;
+    return AddMappingAtEx(controlUrl, serviceType, "", port, ownedOut, marker,
+                          reason, fault);
+}
+
+// Ensures a forwarding for (port -> this machine) exists.
+// ownedOut is set only when THIS call created (or adopted)
+// the entry and recorded it for later verified deletion; a
+// pre-existing entry that already forwards to us is used
+// but never claimed, and an entry owned by another client
+// is never overwritten. Discovery yields every WAN service
+// candidate; each is probed (GetExternalIPAddress must
+// yield a usable address) and tried in turn, so an inert
+// WANIPConnection on a PPPoE gateway costs one probe, not
+// the attempt. The reported reason is the last candidate
+// that reached the Add stage, else the probe failure.
+//
+// ChatGPT delta round (BLOCKER 2): iteration STOPS the
+// moment a candidate attempt fails with an ownership
+// record still active. That record is an ambiguous
+// creation - the candidate's router may have applied the
+// mapping while its answer was lost - and it may only be
+// settled against its own endpoint (or a same-table
+// sibling: same WANConnectionDevice, delta-2 round). Trying the next candidate would resolve the
+// record against foreign evidence and could clear it
+// while the mapping it tracks still exists, untracked.
+// The record is preserved; teardown/renewal verified
+// cleanup settles it against its recorded endpoint.
+bool AddMappingCandidatesEx(const std::vector<UpnpCandidate>& candidates,
+                            int port, std::string& externalIp,
+                            bool& ownedOut, const std::string& marker,
+                            UpnpFailReason& reason, int& faultOut) {
+    ownedOut = false;
+    reason = UpnpFailReason::NoFailure;
+    faultOut = 0;
+    externalIp.clear();
+    bool anyAddStage = false;
+    UpnpFailReason addReason = UpnpFailReason::NoFailure;
+    int addFault = 0;
+    bool anyExtIpFailure = false;
+    for (const UpnpCandidate& cand : candidates) {
+        std::string body;
+        int probeFault = 0;
+        SoapOutcome oc = SoapCall(cand.controlUrl, cand.serviceType,
+                                  "GetExternalIPAddress", "", body,
+                                  probeFault);
+        std::string ext;
         if (oc == SoapOutcome::Ok) {
-            gMapping.description = marker;
-            gMapping.altDescription.clear();
-            gMapping.leaseSeconds = leaseUsed;
-            gMapping.renewAtMs = 0;
-            ownedOut = true;
+            ext = XmlTag(body, "NewExternalIPAddress");
+            unsigned octets[4];
+            if (!ParseIpv4Strict(ext, octets) || ext == "0.0.0.0") {
+                anyExtIpFailure = true;
+                continue; // answered, but no usable public address
+            }
+        } else if (oc == SoapOutcome::Fault && probeFault != 401) {
+            anyExtIpFailure = true;
+            continue;
+        } else {
+            continue; // 401 (action unsupported) or silence: inert candidate
+        }
+        if (cand.controlUrlUnresolved) {
+            // Delta-5 round: the controlURL as written
+            // carried a reference this parser cannot
+            // resolve, so the endpoint just probed may
+            // not be the endpoint the description meant.
+            // The probe above is read-only; the mapping
+            // stage - the only path that records
+            // ownership - is never entered for such a
+            // candidate, however the probe answered.
+            continue;
+        }
+        bool owned = false;
+        UpnpFailReason candReason = UpnpFailReason::NoFailure;
+        int candFault = 0;
+        if (AddMappingAtEx(cand.controlUrl, cand.serviceType, cand.connectionDeviceId,
+                           port, owned, marker, candReason, candFault)) {
+            externalIp = ext;
+            ownedOut = owned;
             return true;
         }
-        // Re-adoption did not provably succeed (1A review
-        // round 2): an enabled stale entry is not proof. The
-        // claimed record stays for teardown deletion; on an
-        // ambiguous lost response either marker may be on the
-        // router, so both are recorded for resolution.
-        if (oc == SoapOutcome::Fail) {
-            gMapping.altDescription = marker;
-            gMapping.leaseSeconds = leaseUsed;
-            // Resolve promptly on the first poll tick, not at
-            // half-life: if the old marker remained, its
-            // remaining lease is unknown (round 3).
-            gMapping.renewAtMs = 1;
+        anyAddStage = true;
+        addReason = candReason;
+        addFault = candFault;
+        if (gMapping.active) {
+            // Unresolved record: stop. No further candidate
+            // is probed, no replacement Add is attempted.
+            reason = UpnpFailReason::RecordUnresolved;
+            faultOut = addFault;
+            return false;
         }
+    }
+    if (anyAddStage) {
+        reason = addReason;
+        faultOut = addFault;
+    } else {
+        reason = anyExtIpFailure ? UpnpFailReason::ExternalIpUnavailable
+                                 : UpnpFailReason::ServiceUnusable;
+    }
+    return false;
+}
+
+bool AddMappingEx(int port, std::string& externalIp, bool& ownedOut,
+                  const std::string& marker,
+                  UpnpFailReason& reason, int& faultOut) {
+    ownedOut = false;
+    reason = UpnpFailReason::NoFailure;
+    faultOut = 0;
+    externalIp.clear();
+    std::vector<UpnpCandidate> candidates;
+    UpnpFailReason discReason = UpnpFailReason::NoGateway;
+    if (!DiscoverCandidates(candidates, discReason)) {
+        reason = discReason;
         return false;
     }
-    if (q == MappingQuery::Unknown)
-        return false;      // port state not established: do not add
-    // NotFound: the slot is provably free. Record ownership
-    // PROVISIONALLY, before the creation request (Round 8
-    // review): if the router applies the mapping but the
-    // response is lost, the record must already exist so
-    // teardown can resolve it - the record alone authorises
-    // no deletion; RemoveMapping still verifies target and
-    // marker first.
-    gMapping.active = true;
-    gMapping.controlUrl = controlUrl;
-    gMapping.serviceType = serviceType;
-    gMapping.externalPort = port;
-    gMapping.internalClient = local;
-    gMapping.internalPort = port;
-    gMapping.description = marker;
-    gMapping.pendingCleanup = false;
-    gMapping.altDescription.clear();
-    // Finite lease (Batch 1A): if the process dies without
-    // teardown the forward expires by itself instead of
-    // staying on the router forever. Renewed from OnlinePoll
-    // at half-life. Permanent-only routers (fault 725) are
-    // refused: manual forwarding instead (owner policy).
-    int faultCode = 0;
-    SoapOutcome oc = AddWithLease(controlUrl, serviceType, port, port,
-                                  local, marker, kLeaseSeconds, faultCode);
-    if (oc == SoapOutcome::Fault) {
-        // The router explicitly refused: nothing was created.
-        // Fault 725 (permanent leases only) lands here too, by
-        // owner policy (10 Dec 2026): Staunton never creates a
-        // permanent automatic forward - the player forwards by
-        // hand instead, and the status guidance says so.
-        gMapping.active = false;
-        return false;
-    }
-    int leaseUsed = kLeaseSeconds;
-    if (oc == SoapOutcome::Fail) {
-        // Ambiguous: the mapping may exist with our marker.
-        // Keep the provisional record (with the lease it would
-        // carry) for teardown/renewal to resolve, but do not
-        // report a usable mapping or established ownership.
-        gMapping.leaseSeconds = leaseUsed;
-        gMapping.renewAtMs = 0;
-        return false;
-    }
-    gMapping.leaseSeconds = leaseUsed;
-    gMapping.renewAtMs = 0;  // set on the first poll tick
-    ownedOut = true;
-    return true;
+    return AddMappingCandidatesEx(candidates, port, externalIp, ownedOut,
+                                  marker, reason, faultOut);
+}
+
+bool AddMapping(int port, std::string& externalIp, bool& ownedOut,
+                const std::string& marker) {
+    UpnpFailReason reason;
+    int fault = 0;
+    return AddMappingEx(port, externalIp, ownedOut, marker, reason, fault);
 }
 
 bool MappingRecordActive() { return gMapping.active; }
@@ -721,9 +2052,7 @@ bool RemoveMapping() {
                                           gMapping.externalPort,
                                           curClient, curPort, curDesc);
     if (q == MappingQuery::NotFound) {
-        gMapping.active = false;  // the entry is already gone
-        gMapping.pendingCleanup = false;
-        gMapping.altDescription.clear();
+        ClearMappingRecord();  // the entry is already gone
         return true;
     }
     if (q == MappingQuery::Unknown)
@@ -735,9 +2064,7 @@ bool RemoveMapping() {
         // The entry at our external port is not provably the
         // one we created (replaced, or the router does not
         // return our marker): never delete it.
-        gMapping.active = false;
-        gMapping.pendingCleanup = false;
-        gMapping.altDescription.clear();
+        ClearMappingRecord();
         return true;
     }
     char args[256];
@@ -749,9 +2076,7 @@ bool RemoveMapping() {
               "DeletePortMapping", args, body))
         return false;  // record retained: retried at shutdown
                        // and at the next session teardown
-    gMapping.active = false;
-    gMapping.pendingCleanup = false;
-        gMapping.altDescription.clear();
+    ClearMappingRecord();
     return true;
 }
 
@@ -841,6 +2166,44 @@ void RenewMappingIfDue(uint64_t nowMs, bool entitled) {
         gMapping.description = renewMarker;
         gMapping.altDescription.clear();
         gMapping.renewAtMs = nowMs + uint64_t(gMapping.leaseSeconds) * 500;
+    } else if (oc == SoapOutcome::Fault && faultCode == 718) {
+        // Fix round: some firmware refuses Add-as-renew for
+        // an entry it still holds (718). That is not a loss
+        // if the entry is still ours and enabled - verify,
+        // and re-verify on a shorter cadence (the lease
+        // cannot be extended by Add on such firmware, so
+        // the entry's remaining life is watched instead).
+        std::string vClient, vDesc;
+        int vPort = 0;
+        bool vEnabled = false;
+        MappingQuery vq = QuerySpecificMapping(gMapping.controlUrl,
+                                               gMapping.serviceType,
+                                               gMapping.externalPort,
+                                               vClient, vPort, vDesc,
+                                               &vEnabled);
+        if (vq == MappingQuery::Found &&
+            vClient == gMapping.internalClient &&
+            vPort == gMapping.internalPort &&
+            MatchesRecordedDescription(vDesc) && vEnabled) {
+            if (gMapping.lostReported) {
+                gMapping.lostReported = false;
+                gMapping.restoredFlag = true;
+            }
+            gMapping.description = vDesc;
+            gMapping.altDescription.clear();
+            gMapping.renewAtMs = nowMs + 600000; // re-verify in 10 min
+        } else if (vq == MappingQuery::Found) {
+            // Replaced or disabled under us (the query gate's
+            // verdict, reached one step later).
+            fprintf(stderr, "[online] UPnP mapping changed or disabled; "
+                            "renewal refused\n");
+            gMapping.active = false;
+            gMapping.lostFlag = true;
+        } else {
+            if (q == MappingQuery::NotFound || vq == MappingQuery::NotFound)
+                gMapping.lostFlag = true;
+            gMapping.renewAtMs = nowMs + 60000;
+        }
     } else {
         // Confirmed absent (NotFound) and re-creation failed:
         // forwarding is lost, say so now (round 3).
@@ -1080,6 +2443,23 @@ void OnlineInit() {
 }
 void OnlineTestDisableUpnp() { gUpnpEnabled = false; }
 
+// Fix round test hook: force the UPnP attempt's outcome at
+// OnlineHostBegin (see header). Cleared by passing
+// mapped=false with reason None.
+static bool gTestUpnpForced = false;
+static bool gTestUpnpMapped = false;
+static std::string gTestUpnpExtIp;
+static upnp::UpnpFailReason gTestUpnpReason = upnp::UpnpFailReason::NoFailure;
+static int gTestUpnpFault = 0;
+void OnlineTestForceUpnp(bool mapped, const std::string& externalIp,
+                         upnp::UpnpFailReason reason, int faultCode) {
+    gTestUpnpForced = mapped || reason != upnp::UpnpFailReason::NoFailure;
+    gTestUpnpMapped = mapped;
+    gTestUpnpExtIp = externalIp;
+    gTestUpnpReason = reason;
+    gTestUpnpFault = faultCode;
+}
+
 void OnlineClocksMs(uint32_t& whiteMs, uint32_t& blackMs) {
     whiteMs = uint32_t(state.wc * 1000.0f);
     blackMs = uint32_t(state.bc * 1000.0f);
@@ -1222,6 +2602,14 @@ static void HostSendSync(OnlineSession* sess, uint64_t nowMs) {
 }
 
 // ------------------------------------------------------------------
+// The connect code for an address the host has settled on
+// (fix round: built at Begin when ready, or at the gate's
+// exits - never while gated).
+static std::string BuildConnectCode(const std::string& addr) {
+    return addr + ":" + std::to_string(gOnline.port) + "#" +
+           B64UrlEncode(gSecret, 32);
+}
+
 OnlineStatus OnlineManualAddrStatus(bool addrPrivate, bool mapped,
                                     bool addrMatches) {
     if (addrPrivate) return OnlineStatus::CgnatWarning;
@@ -1287,6 +2675,8 @@ bool OnlineHostBegin(int colourChoice, int tcIndexOnline, int port,
     gOnline.publicMode = publicMode;
     std::string extIp;
     bool mapped = false, owned = false;
+    upnp::UpnpFailReason reason = upnp::UpnpFailReason::NoFailure;
+    int fault = 0;
     if (publicMode && gUpnpEnabled) {
         // Session-unique ownership marker for the mapping's
         // description: the full (non-secret) session ID in
@@ -1298,15 +2688,31 @@ bool OnlineHostBegin(int colourChoice, int tcIndexOnline, int port,
             snprintf(hex, sizeof hex, "%02x", gSid[i]);
             marker += hex;
         }
-        mapped = upnp::AddMapping(int(bound), extIp, owned, marker);
+        if (gTestUpnpForced) {
+            mapped = gTestUpnpMapped;
+            extIp = gTestUpnpExtIp;
+            reason = gTestUpnpReason;
+            fault = gTestUpnpFault;
+        } else {
+            mapped = upnp::AddMappingEx(int(bound), extIp, owned, marker,
+                                        reason, fault);
+        }
+    } else if (publicMode) {
+        reason = upnp::UpnpFailReason::NoGateway; // UPnP disabled (test hook): nothing answered
     }
     gOnline.upnpOk = mapped;
-    // The address the code carries, per Brief v3 (see header).
+    gOnline.upnpReason = reason;
+    gOnline.upnpFaultCode = fault;
+    // The address the code carries, per Brief v3 (see header),
+    // gated since the fix round: a code that cannot work is
+    // never presented as ready.
     std::string addr;
     OnlineStatus st;
+    bool ready = false;
     if (!publicMode) {
         addr = upnp::LocalIp();
         st = OnlineStatus::HostingWait;
+        ready = true;
     } else if (!manualIp.empty()) {
         // The status judges the address actually placed in the
         // code and its relationship to the mapping (Round 5
@@ -1316,18 +2722,79 @@ bool OnlineHostBegin(int colourChoice, int tcIndexOnline, int port,
         addr = manualIp;
         st = OnlineManualAddrStatus(upnp::IpIsPrivateOrShared(manualIp),
                                     mapped, mapped && extIp == manualIp);
-    } else if (mapped) {
+        ready = true;
+    } else if (mapped && !upnp::IpIsPrivateOrShared(extIp)) {
         addr = extIp;
-        st = upnp::IpIsPrivateOrShared(extIp) ? OnlineStatus::CgnatWarning
-                                              : OnlineStatus::HostingWait;
+        st = OnlineStatus::HostingWait;
+        ready = true;
     } else {
-        addr = upnp::LocalIp();
-        st = OnlineStatus::UpnpFailed;
+        // The host gate: no code is built or shown. The
+        // listener stays open (a peer cannot authenticate
+        // without the secret, and the secret was never
+        // shared), and the host screen explains from
+        // upnpReason until the player chooses an exit.
+        if (mapped) gOnline.upnpReason = upnp::UpnpFailReason::SharedAddress;
+        addr = extIp; // informational: the router's address, if any
+        st = OnlineStatus::HostGate;
+        fprintf(stderr, "[online] UPnP host mapping failed: reason=%s fault=%d\n",
+                upnp::UpnpReasonName(gOnline.upnpReason), fault);
     }
     gOnline.externalIp = addr;
+    gOnline.cgnat = st == OnlineStatus::CgnatWarning ||
+                    gOnline.upnpReason == upnp::UpnpFailReason::SharedAddress;
+    gOnline.codeReady = ready;
+    gOnline.connectCode = ready ? BuildConnectCode(addr) : "";
+    SetPhase(OnlinePhase::Hosting, st);
+    return true;
+}
+
+// The gate's same-network exit: build the LAN code and
+// label the session same-network (publicMode false), so
+// the code is never mistaken for an internet code.
+// ChatGPT delta round (NIT 1): the shared-address path can
+// reach the gate with a mapping already created - a LAN
+// session has no use for it, so it is retired here through
+// the verified cleanup path. If removal cannot be
+// confirmed the record is retained as pending cleanup
+// (retried in the background, never renewed - a LAN
+// session must not keep a public forward alive).
+bool OnlineHostChooseLan() {
+    if (gOnline.role != OnlineRole::Host ||
+        gOnline.phase != OnlinePhase::Hosting || gOnline.codeReady)
+        return false;
+    if (upnp::MappingRecordActive()) {
+        upnp::RemoveMapping();
+        if (upnp::MappingRecordActive()) {
+            upnp::MarkPendingCleanup();
+            fprintf(stderr, "[online] LAN choice: UPnP mapping removal "
+                            "unconfirmed; retrying in background\n");
+        }
+    }
+    gOnline.upnpOk = false;
+    gOnline.publicMode = false;
+    gOnline.externalIp = upnp::LocalIp();
+    gOnline.cgnat = false;
+    gOnline.codeReady = true;
+    gOnline.connectCode = BuildConnectCode(gOnline.externalIp);
+    SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
+    return true;
+}
+
+// The gate's manual exit: the code is built from the
+// entered address and judged exactly as a manual address
+// at Begin is (OnlineManualAddrStatus).
+bool OnlineHostSetManualIp(const std::string& ip) {
+    if (gOnline.role != OnlineRole::Host ||
+        gOnline.phase != OnlinePhase::Hosting || gOnline.codeReady)
+        return false;
+    if (!OnlineValidIpv4(ip)) return false;
+    OnlineStatus st = OnlineManualAddrStatus(
+        upnp::IpIsPrivateOrShared(ip), gOnline.upnpOk,
+        gOnline.upnpOk && gOnline.externalIp == ip);
+    gOnline.externalIp = ip;
     gOnline.cgnat = st == OnlineStatus::CgnatWarning;
-    gOnline.connectCode = addr + ":" + std::to_string(bound) + "#" +
-                          B64UrlEncode(gSecret, 32);
+    gOnline.codeReady = true;
+    gOnline.connectCode = BuildConnectCode(ip);
     SetPhase(OnlinePhase::Hosting, st);
     return true;
 }
@@ -1767,6 +3234,20 @@ static void HandlePeerEvent(OnlineSession* sess, uint64_t gen,
         NoteGenerationAuthenticated(nowMs);
         if (gOnline.role == OnlineRole::Host) {
             if (gOnline.phase == OnlinePhase::Hosting) {
+                if (!gOnline.codeReady) {
+                    // Defensive (fix round): a peer authenticated
+                    // while the host gate was still up - it can
+                    // only have arrived over the local network
+                    // with the secret, so settle the session as
+                    // same-network and build the code the
+                    // PeerWaiting screen displays. The code row
+                    // must never render empty.
+                    gOnline.publicMode = false;
+                    gOnline.externalIp = upnp::LocalIp();
+                    gOnline.cgnat = false;
+                    gOnline.codeReady = true;
+                    gOnline.connectCode = BuildConnectCode(gOnline.externalIp);
+                }
                 gOnline.peerState = OnlinePeerState::Live;
                 SetPhase(OnlinePhase::PeerWaiting, OnlineStatus::PeerWaiting);
             } else if ((gOnline.phase == OnlinePhase::InGame ||

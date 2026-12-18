@@ -384,6 +384,15 @@ extern int promoTo;
 extern bool aiEnabled;
 extern bool boardFromOnline; // Batch 1D: the displayed board belongs to an online session (set by online setup/SYNC, cleared by a local StartGame or a successful local PGN import (Batch 2B)); the AI tick refuses it even after aiEnabled is restored as a preference
 extern bool aiPlaysWhite;
+// The human's colour is the single source of truth for sides
+// (Bug A fix round, 17 Dec 2026): aiPlaysWhite is DERIVED
+// from it (aiPlaysWhite == !humanPlaysWhite) at every
+// transition - StartGame, the A toggle, the C key, PGN
+// import - so no stale AI colour from an earlier game or
+// keypress can survive into a later one and hand the human
+// the wrong side. playAsBlack remains the New Game page's
+// choice; StartGame folds it into humanPlaysWhite.
+extern bool humanPlaysWhite;
 extern int aiLevel;
 extern bool aiPending;
 extern bool aiAfterAnim;
@@ -424,13 +433,18 @@ extern UiState ui;
 extern bool paused;
 // the main menu is two pages inside UI_MENU, each with its own
 // remembered selection. mainMenuSel starts on New Game.
-// Main page stop order: 0 Look cards, 1 New Game, 2 Online,
-// 3 Load PGN, 4 Settings, 5 Graphics, 6 Controls, 7 Quit
-// (8 = the music switcher). The Quit stop is named here
-// because the Pawn's quit dwell and its tests key on it -
-// when the Online row joined, a bare 6 silently moved the
-// dwell onto Online.
-constexpr int MAIN_QUIT_STOP = 7;
+// Main page stop order: 0 Look cards, 1 Continue, 2 New
+// Game, 3 Online, 4 Load PGN, 5 Settings, 6 Graphics,
+// 7 Controls, 8 Quit (9 = the music switcher). The Quit
+// stop is named here because the Pawn's quit dwell and its
+// tests key on it - when the Online row joined, a bare 6
+// silently moved the dwell onto Online. Continue joined in
+// the Bug B fix round (17 Dec 2026): without it, a game in
+// progress was stranded the moment the player reached the
+// main menu mid-game, and re-entry through New Game reset
+// it - settings visits included.
+constexpr int MAIN_QUIT_STOP = 8;
+constexpr int MAIN_NEW_GAME_STOP = 2; // the boot selection (engine.cpp) - named here so the renumbering cannot strand it on Continue
 enum class MenuPage { Main, NewGame, Online };
 extern MenuPage menuPage;
 extern int mainMenuSel;
@@ -695,6 +709,7 @@ void PawnNoteInput(int nowMs); // any menu input resets the long-idle clock
 // beats or fire floating lines.
 enum { PAWN_SRC_PLAYER = 0, PAWN_SRC_TUTORIAL = 1, PAWN_SRC_SYSTEM = 2 };
 void PawnNoteGameStarted(); // a fresh game began through StartGame (ui.cpp) - the Load-PGN path never calls this, so a loaded game is not the tour's first game
+void PawnNoteGameResumed(); // Bug B fix round: Continue returned to the in-progress game - the tour-game context re-enters around the same game (ui.cpp)
 void PawnNoteMove(int source, bool promotion, bool givesCheck); // the live-move seam (DoMove in engine.cpp), facts captured around Apply
 void PawnNoteMusicToggled(int source); // a keyboard M press actually toggled the music (ui.cpp calls this only when MusicToggle() succeeded)
 void PawnNoteSceneChanged(); // the in-game B handler changed the room (ui.cpp, game handler only - review-mode B never calls this)
@@ -1248,6 +1263,15 @@ enum UiStrId {
     UIS_ON_EDIT_NAME_INVALID, UIS_ON_EDIT_PORT_INVALID,
     UIS_ON_EDIT_IP_INVALID, UIS_ON_EDIT_CODE_INVALID,
     UIS_ON_EDIT_TRIMMED, UIS_ON_EDIT_INVALID_CHARS,
+    // Fix round 17 Dec 2026 (host gate + Continue), appended last.
+    UIS_MENU_CONTINUE,
+    UIS_ON_HOSTING_LAN,
+    UIS_ON_GATE_WHY_NOGW, UIS_ON_GATE_WHY_NOSVC, UIS_ON_GATE_WHY_UNUSABLE,
+    UIS_ON_GATE_WHY_REFUSED, UIS_ON_GATE_WHY_PERMANENT, UIS_ON_GATE_WHY_CONFLICT,
+    UIS_ON_GATE_WHY_OCCUPIED, UIS_ON_GATE_WHY_EXTIP, UIS_ON_GATE_WHY_SHARED,
+    UIS_ON_GATE_WHY_UNKNOWN, UIS_ON_GATE_WHY_RECORD,
+    UIS_ON_GATE_NOTE, UIS_ON_GATE_FWD, UIS_ON_GATE_MANUAL, UIS_ON_GATE_LAN,
+    UIS_ON_GATE_DETAIL,
     UIS_COUNT
 };
 int UiCommittedLang(); // the ONE committed language: 1 Arabic, 0 English (the Pawn's persisted selector, read through PawnStateRef - never a second state)
@@ -1265,6 +1289,12 @@ void OnMouse(int button, int state_, int x, int y);
 void OnPassiveMotion(int x, int y);
 void OnMotion(int x, int y);
 void OnKeyboard(unsigned char key, int, int);
+#ifdef _WIN32
+// Bug C delta: install the event-driven scan-code WndProc
+// subclass (ui.cpp) on the game window. Called once after
+// glutCreateWindow on the interactive path.
+void InstallScanKeyInput(HWND hwnd);
+#endif
 void OnSpecial(int key, int, int);
 void OnWindowStatus(int status);
 void OnEntry(int state_);

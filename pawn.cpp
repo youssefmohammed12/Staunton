@@ -2106,6 +2106,31 @@ void PawnNoteGameStarted() {
     if (PawnBeatCursor() == 0) PawnTourAdvance(); // beat 0 completes on this seam only (StartGame) - the Load-PGN path never calls here; a failed save leaves it pending for the next fresh game
 }
 
+// Bug B fix round (17 Dec 2026): the main menu's Continue
+// returns to the SAME game the tour was running in. The
+// departure at the Main arrival already fired (its context
+// clears stand); this seam re-enters the tour-game context
+// around the resumed game instead of a fresh one: the
+// wandered premise dissolved when he came back, and the
+// RESUME debt - whose line greets a return through a NEW
+// game - is consumed here, because the return happened
+// in-game. Beat 0 completes if its save failed at
+// StartGame: the game it asked for is the one being
+// resumed, and no fresh game may ever come to complete it.
+void PawnNoteGameResumed() {
+    if (!PawnTourStateOn()) return;
+    g_TourInGame = true;
+    g_TourGameEnded = false;
+    g_TourWanderedOwed = false;
+    if (PawnBeatFlag(PAWN_BEAT_FLAG_RESUME)) {
+        g_Pawn.beat &= ~PAWN_BEAT_FLAG_RESUME;
+        g_ResumeDebtDayOrdinal = 0;
+        SaveSettings(); // memory-first, as everywhere: a failed save risks only a replayed resume line after a restart
+    }
+    g_TourContextId++;
+    if (PawnBeatCursor() == 0) PawnTourAdvance();
+}
+
 void PawnNoteMove(int source, bool promotion, bool givesCheck) {
     if (!PawnTourStateOn()) return;
     int cursor = PawnBeatCursor();
