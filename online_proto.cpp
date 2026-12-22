@@ -698,7 +698,9 @@ void OnlineSession::HandleAuthed(uint8_t type, const uint8_t* body, size_t len, 
     switch (type) {
     case OM_START: {
         if (isHost_ || started_ || len != 1 + 1 + 32 + 4 + 4) { RaiseViolation(); return; }
-        if (body[0] > 1 || body[1] > 3) { RaiseViolation(); return; }  // colour, time control
+        // colour; time control in bits 0-1, pause-clocks OFF flag
+        // in bit 0x04; any other bit is a violation (fail closed)
+        if (body[0] > 1 || (body[1] & ~0x07) != 0 || (body[1] & 0x03) > 3) { RaiseViolation(); return; }
         started_ = true;
         awaitingStartAck_ = true;  // gameplay stays blocked until
                                     // the game installs the state
@@ -713,7 +715,8 @@ void OnlineSession::HandleAuthed(uint8_t type, const uint8_t* body, size_t len, 
         haveAuthState_ = true;
         OnlineEvent e; e.kind = OnlineEventKind::StartReceived;
         e.hostColourIsWhite = body[0] == 0;
-        e.tcIndex = body[1];
+        e.tcIndex = body[1] & 0x03;
+        e.pauseClocksInMenus = (body[1] & 0x04) == 0;
         memcpy(e.positionId, body + 2, 32);
         e.whiteClockMs = Get32(body + 34);
         e.blackClockMs = Get32(body + 38);
@@ -894,6 +897,20 @@ void OnlineSession::HandleAuthed(uint8_t type, const uint8_t* body, size_t len, 
         }
         return;
     }
+    case OM_MENU_STATE: {
+        // Either role; one byte, 0/1 only; post-START only.
+        // No gameplay gate: a menu report during a reconnect
+        // SYNC cycle is still just clock state, and the game
+        // re-sends its current state after every resync.
+        if (len != 1 || body[0] > 1 || !started_) {
+            RaiseViolation();
+            return;
+        }
+        OnlineEvent e; e.kind = OnlineEventKind::MenuStateReceived;
+        e.peerInMenu = body[0] != 0;
+        events_.push_back(e);
+        return;
+    }
     default:
         RaiseViolation();
         return;
@@ -909,8 +926,16 @@ void OnlineSession::SetAuthoritativeState(uint32_t ply, const uint8_t positionId
 
 void OnlineSession::SendStart(bool hostColourIsWhite, int tcIndex,
                               const uint8_t initialPositionId[32],
-                              uint32_t whiteClockMs, uint32_t blackClockMs) {
+                              uint32_t whiteClockMs, uint32_t blackClockMs,
+                              bool pauseClocksInMenus) {
     if (!isHost_) return;
+    // Fail closed at this boundary too: an out-of-range time
+    // control must never be masked into a valid one by the bit
+    // packing below (tcIndex=4 would silently become TC 0).
+    // OnlineHostBegin validates its input, but SendStart does
+    // not trust that - refuse before marking the session
+    // started or constructing the START message.
+    if (tcIndex < 0 || tcIndex > 3) return;
     started_ = true;
     haveExpectedStartAck_ = true;
     startAcked_ = false;
@@ -918,7 +943,8 @@ void OnlineSession::SendStart(bool hostColourIsWhite, int tcIndex,
     memcpy(expectedStartAckId_, initialPositionId, 32);
     std::vector<uint8_t> body;
     body.push_back(hostColourIsWhite ? 0 : 1);
-    body.push_back(uint8_t(tcIndex));
+    body.push_back(uint8_t(tcIndex |
+                           (pauseClocksInMenus ? 0 : 0x04)));
     PutRaw(body, initialPositionId, 32);
     Put32(body, whiteClockMs);
     Put32(body, blackClockMs);
@@ -1057,6 +1083,17 @@ bool OnlineSession::SendSyncAck(uint32_t ply, const uint8_t positionId[32],
         }
     }
     return ok;
+}
+
+bool OnlineSession::SendMenuState(bool inMenu) {
+    // Post-START only: before START there are no clocks to
+    // freeze, and the receiver gates on started_ the same way.
+    // Game-over is allowed through (a menu opened as the game
+    // ends is harmless; the game ignores it once finished).
+    if (!authenticated_ || !started_ || closed_) return false;
+    std::vector<uint8_t> body;
+    body.push_back(inMenu ? 1 : 0);
+    return EmitFrame(OM_MENU_STATE, body);
 }
 
 void OnlineSession::SendPing(uint32_t correlation) {

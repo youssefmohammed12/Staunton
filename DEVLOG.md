@@ -3062,3 +3062,58 @@ audio 13, online 745 checks, 0 failed. Still open, as owner
 gates: the Windows build and rendered EN/AR review of the current
 tree, two-machine online verification, and the packaged .exe
 release archive.
+
+## Pause-clocks option + settings merge · 22 Dec 2026
+
+Two owner decisions from the post-audit list, built the same
+day (unpushed at time of writing; ChatGPT review first).
+
+- **Pause clocks in menus** (host option, default On = the
+  historical behaviour). Host setup gains the row; the rule
+  governs the match on both sides and the joiner sees it on
+  the online page from START. Off means both clocks keep
+  running through Pause / Settings / Graphics (host
+  authoritative, joiner display extrapolation, flag fall
+  still declared host-side only; promotion picker and review
+  still freeze). Wire: bit 0x04 of the START time-control
+  byte, set only for Off, so a default-rule START is
+  byte-identical to every earlier build and old joiners play
+  unchanged; Off against an old joiner fails closed at its
+  time-control bound check rather than starting under the
+  wrong rule. No protocol-version bump (the version gate is
+  exact-match; bumping would break even default games).
+- **Merge settings on save.** Two instances sharing one
+  `settings.txt` no longer last-writer-wins the whole file.
+  Save re-reads the file and merges per key against the
+  baseline captured at load: a key this instance changed
+  wins, a key only the other instance changed is kept
+  verbatim (pawn progress included), unknown lines follow
+  the disk, and a same-key conflict goes to the last saver
+  (documented). Live in-memory state is never mutated by a
+  merge. A corrupt/oversize disk file is not merged from;
+  the save rewrites a bounded file with our values. This
+  replaces the Batch 2A D6 "loaded snapshot wins" rule; its
+  test now asserts the merge semantics.
+
+Clean harness: pawn 1932, ui 592, settings 110, engine 230,
+audio 13 (2877 total), online 765 checks, 0 failed.
+MinGW-target compile clean on every touched unit (not proof
+of the owner's Code::Blocks headers). Owner gates remain:
+Windows build, rendered EN/AR review (the new Arabic row
+label is MSA, unreviewed), two-machine online verification.
+
+Delta 1 (ChatGPT HOLD, same day): the pause is now genuinely
+synchronized - menu state is reported over a new
+OM_MENU_STATE message (edge-triggered, re-sent after START
+and every reconnect SYNC), so under rule On both clocks
+freeze while either player is in Pause / Settings / Graphics
+/ Controls, host authoritative, no flag fall while frozen.
+An older peer never reports (unknown type = violation event
+only, session stays up), so its menus degrade to local-only.
+The settings-merge baseline now tracks this instance's
+serialized values instead of the merged file, so a second
+save can no longer overwrite a value preserved from the
+other instance. SendStart refuses an out-of-range time
+control instead of masking it. Clean harness: pawn 1932,
+ui 603, settings 112, engine 230, audio 13 (2890 total),
+online 778 checks, 0 failed.

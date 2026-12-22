@@ -45,7 +45,19 @@ enum OnlineMsgType : uint8_t {
     OM_SYNC_ACK = 0x0B,
     OM_PING = 0x0C,
     OM_PONG = 0x0D,
-    OM_BYE = 0x0E
+    OM_BYE = 0x0E,
+    // Menu-state sync for the pause-clocks rule (22 Dec 2026):
+    // body is one byte, 1 = sender is in Pause/Settings/
+    // Graphics/Controls, 0 = back on the game screen. Either
+    // role sends it edge-triggered; the host's authoritative
+    // clock and the joiner's extrapolation both freeze while
+    // either side reports in-menu (rule On). An older peer
+    // does not know this type and answers with a Violation
+    // event only - the session stays up and that side simply
+    // never reports, degrading to the pre-sync local-only
+    // behaviour for its menus. No version bump (exact-match
+    // gate would break every default game).
+    OM_MENU_STATE = 0x0F
 };
 
 enum OnlineHelloStage : uint8_t {
@@ -93,6 +105,7 @@ enum class OnlineEventKind {
     SyncReceived,    // joiner: full state snapshot to apply
     SyncAcked,       // host: joiner confirmed the restored state
     ClockSnapshot,   // joiner: a host PONG carried authoritative clocks
+    MenuStateReceived, // peer entered/left a menu (peerInMenu valid)
     PongReceived,    // valid PONG answering our outstanding PING (1C heartbeat)
     Violation        // authenticated but state-invalid message; ignored
 };
@@ -138,6 +151,8 @@ struct OnlineEvent {
     uint8_t byeReason = 0;
     bool hostColourIsWhite = true;
     int tcIndex = 0;
+    bool pauseClocksInMenus = true; // StartReceived: host's rule
+    bool peerInMenu = false;        // MenuStateReceived
     int from = 0, to = 0, promo = 0;
     uint32_t ply = 0;
     uint8_t positionId[32] = {};
@@ -236,9 +251,18 @@ public:
     void SetAuthoritativeState(uint32_t ply, const uint8_t positionId[32]);
 
     // ---- game-driven sends (post-auth; no-ops before) ----
+    // pauseClocksInMenus rides bit 0x04 of the START time-control
+    // byte, set only when the rule is OFF (clocks run through
+    // menus). The default ON therefore stays byte-identical to
+    // every earlier build and old joiners play unchanged; OFF
+    // against an old joiner fails closed at its tc bound check
+    // (body[1] > 3) instead of starting under the wrong rule.
+    // No protocol-version bump: the version gate is exact-match,
+    // so bumping would break even default-rule games.
     void SendStart(bool hostColourIsWhite, int tcIndex,
                    const uint8_t initialPositionId[32],
-                   uint32_t whiteClockMs, uint32_t blackClockMs);
+                   uint32_t whiteClockMs, uint32_t blackClockMs,
+                   bool pauseClocksInMenus = true);
     bool SendStartAck(uint32_t ply, const uint8_t positionId[32]);
     // Testing seam: emits a signed frame with no send-side state
     // guards, so the suite can play a non-compliant peer against
@@ -282,6 +306,11 @@ public:
                             const uint8_t historyDigest[32]);
     bool SendSyncAck(uint32_t ply, const uint8_t positionId[32],
                      const uint8_t historyDigest[32]);
+    // Menu-state sync (OM_MENU_STATE): either role, post-START.
+    // Returns false when the send-side gate refused (not
+    // authenticated/started, or closed) so the caller keeps its
+    // edge tracker unlatched and retries on a later poll.
+    bool SendMenuState(bool inMenu);
     void SendPing(uint32_t correlation);
     // Clock snapshot the host attaches to its PONGs (spec 4/0x0C).
     void SetClockSnapshot(uint32_t whiteClockMs, uint32_t blackClockMs) {

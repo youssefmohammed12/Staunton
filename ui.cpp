@@ -1520,6 +1520,7 @@ static int onlineColour = 0;      // 0 white, 1 black, 2 random
 static int onlineTcChoice = 1;    // kOnlineTcNames index
 static int onlinePort = 51820;
 static int onlinePublic = 1;      // host: 1 internet, 0 same network
+static int onlinePauseClocks = 1; // host: 1 clocks freeze in menus (default, pre-option behaviour), 0 they run
 static string onlineManualIp;     // host: manual public IP ("" = auto)
 static string joinName = "Player";
 static string joinCodeText;
@@ -1575,12 +1576,13 @@ static bool ModeSwitchActivate() {
     return true;
 }
 
-enum OnRow { ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP,
+enum OnRow { ON_MODE, ON_COLOUR, ON_TC, ON_PAUSECLOCKS, ON_PORT, ON_CONN, ON_PUBIP,
              ON_START_HOSTING, ON_CODE,
              ON_STATUS, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL,
              ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_RECONNECT, ON_LEAVE, ON_BACK,
              ON_GATE_MSG, ON_GATE_MANUAL, ON_GATE_LAN, ON_GATE_DETAIL,
              ON_ATTEMPT,  // host last-attempt diagnostic line (4.6)
+             ON_RULE,     // pause-clocks rule in force (info row)
              ON_COUNT }; // Batch 4C (L18): enumeration sentinel - not a row
 
 // Batch 4A (H7/D4): the row lists are named compile-time
@@ -1594,16 +1596,19 @@ static constexpr OnRow kOnlineHostHostingRows[] = {ON_MODE, ON_CODE, ON_STATUS, 
 static constexpr OnRow kOnlineHostHostingWithAttemptRows[] = {ON_MODE, ON_CODE, ON_STATUS, ON_ATTEMPT, ON_CANCEL};
 static constexpr OnRow kOnlineHostGateRows[] = {ON_MODE, ON_GATE_MSG, ON_GATE_MANUAL, ON_GATE_LAN, ON_CANCEL};
 static constexpr OnRow kOnlineHostGateDetailRows[] = {ON_MODE, ON_GATE_MSG, ON_GATE_MANUAL, ON_GATE_LAN, ON_GATE_DETAIL, ON_CANCEL};
-static constexpr OnRow kOnlineHostPeerWaitingRows[] = {ON_MODE, ON_CODE, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL};
-static constexpr OnRow kOnlineHostPeerWaitingWithAttemptRows[] = {ON_MODE, ON_CODE, ON_PEER, ON_ATTEMPT, ON_START_GAME, ON_REJECT, ON_CANCEL};
+static constexpr OnRow kOnlineHostPeerWaitingRows[] = {ON_MODE, ON_CODE, ON_PEER, ON_RULE, ON_START_GAME, ON_REJECT, ON_CANCEL};
+static constexpr OnRow kOnlineHostPeerWaitingWithAttemptRows[] = {ON_MODE, ON_CODE, ON_PEER, ON_ATTEMPT, ON_RULE, ON_START_GAME, ON_REJECT, ON_CANCEL};
+// In-game rows carry ON_RULE so the joiner sees the host's
+// pause-clocks rule on the online page from START, before play.
+static constexpr OnRow kOnlineInGameRows[] = {ON_MODE, ON_RULE, ON_STATUS, ON_LEAVE};
 static constexpr OnRow kOnlineModeStatusCancelRows[] = {ON_MODE, ON_STATUS, ON_CANCEL};
 static constexpr OnRow kOnlineModeStatusLeaveRows[] = {ON_MODE, ON_STATUS, ON_LEAVE};
 static constexpr OnRow kOnlineModeStatusReconnectLeaveRows[] = {ON_MODE, ON_STATUS, ON_RECONNECT, ON_LEAVE};
 // Host setup lists carry ON_STATUS (brief 4.8, Q5): the idle
 // status in the normal flow, NetUnavailable when local
 // networking initialisation failed - never set-but-unrendered.
-static constexpr OnRow kOnlineHostSetupPublicRows[] = {ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_STATUS, ON_PUBIP, ON_START_HOSTING, ON_BACK};
-static constexpr OnRow kOnlineHostSetupLanRows[] = {ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_STATUS, ON_START_HOSTING, ON_BACK};
+static constexpr OnRow kOnlineHostSetupPublicRows[] = {ON_MODE, ON_COLOUR, ON_TC, ON_PAUSECLOCKS, ON_PORT, ON_CONN, ON_STATUS, ON_PUBIP, ON_START_HOSTING, ON_BACK};
+static constexpr OnRow kOnlineHostSetupLanRows[] = {ON_MODE, ON_COLOUR, ON_TC, ON_PAUSECLOCKS, ON_PORT, ON_CONN, ON_STATUS, ON_START_HOSTING, ON_BACK};
 static constexpr OnRow kOnlineJoinSetupRows[] = {ON_MODE, ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_STATUS, ON_BACK};
 
 template <size_t N>
@@ -1617,7 +1622,8 @@ constexpr int ONLINE_MAX_ROWS = OnlineMaxOf(
                 (int)(sizeof(kOnlineHostPeerWaitingWithAttemptRows) / sizeof(OnRow))),
     OnlineMaxOf(
         OnlineMaxOf((int)(sizeof(kOnlineModeStatusCancelRows) / sizeof(OnRow)),
-                    (int)(sizeof(kOnlineModeStatusLeaveRows) / sizeof(OnRow))),
+                    OnlineMaxOf((int)(sizeof(kOnlineModeStatusLeaveRows) / sizeof(OnRow)),
+                                (int)(sizeof(kOnlineInGameRows) / sizeof(OnRow)))),
         OnlineMaxOf(
             OnlineMaxOf((int)(sizeof(kOnlineModeStatusReconnectLeaveRows) / sizeof(OnRow)),
                         (int)(sizeof(kOnlineHostSetupPublicRows) / sizeof(OnRow))),
@@ -1663,7 +1669,7 @@ static std::vector<OnRow> OnlineRows() {
                         return OnlineRowList(kOnlineHostPeerWaitingWithAttemptRows);
                     return OnlineRowList(kOnlineHostPeerWaitingRows);
                 case P::PeerGone: return OnlineRowList(kOnlineModeStatusCancelRows);
-                case P::InGame: return OnlineRowList(kOnlineModeStatusLeaveRows);
+                case P::InGame: return OnlineRowList(kOnlineInGameRows);
                 case P::Finished: return OnlineRowList(kOnlineModeStatusLeaveRows);
                 case P::Failed: return OnlineRowList(kOnlineModeStatusLeaveRows);
                 default: break;
@@ -1681,7 +1687,7 @@ static std::vector<OnRow> OnlineRows() {
                 if (gOnline.status == OnlineStatus::LegacySession)
                     return OnlineRowList(kOnlineModeStatusLeaveRows);
                 return OnlineRowList(kOnlineModeStatusReconnectLeaveRows);
-            case P::InGame: return OnlineRowList(kOnlineModeStatusLeaveRows);
+            case P::InGame: return OnlineRowList(kOnlineInGameRows);
             case P::Finished:
                 // Reconnect only while recovery is still owed;
                 // after HostEnded/Legacy it would be a lie.
@@ -1709,7 +1715,7 @@ static std::vector<OnRow> OnlineRows() {
 // silently become Leave).
 static bool OnlineRowActionable(OnRow r) {
     if (r == ON_STATUS || r == ON_PEER || r == ON_GATE_MSG ||
-        r == ON_GATE_DETAIL || r == ON_ATTEMPT) return false;
+        r == ON_GATE_DETAIL || r == ON_ATTEMPT || r == ON_RULE) return false;
     if (r == ON_RECONNECT && gOnline.reconnecting) return false;
     return true;
 }
@@ -1949,6 +1955,8 @@ static string OnlineRowLabelFor(OnRow row) {
             return string(UiString(UIS_ON_MODE)) + ": " + UiString(onlineMode == 0 ? UIS_ON_HOST : UIS_ON_JOIN);
         case ON_COLOUR: return string(UiString(UIS_NG_PLAY_AS)) + ": " + UiString(onlineColour == 0 ? UIS_VAL_WHITE : onlineColour == 1 ? UIS_VAL_BLACK : UIS_ON_RANDOM);
         case ON_TC: return string(UiString(UIS_NG_TIME_CONTROL)) + ": " + (onlineTcChoice == 0 ? string(UiString(UIS_VAL_NO_CLOCK)) : string(kOnlineTcNames[onlineTcChoice]));
+        case ON_PAUSECLOCKS: return string(UiString(UIS_ON_PAUSE_CLOCKS)) + ": " + UiString(onlinePauseClocks ? UIS_VAL_ON_M : UIS_VAL_OFF_M);
+        case ON_RULE: return string(UiString(UIS_ON_PAUSE_CLOCKS)) + ": " + UiString(gOnline.pauseClocksInMenus ? UIS_VAL_ON_M : UIS_VAL_OFF_M);
         case ON_PORT: return string(UiString(UIS_ON_PORT)) + ": " + (editField == 2 ? editBuf + "_" : std::to_string(onlinePort));
         case ON_CONN: return string(UiString(UIS_ON_CONNECTION)) + ": " + UiString(onlinePublic ? UIS_ON_PUBLIC : UIS_ON_LAN);
         case ON_PUBIP: return string(UiString(UIS_ON_PUBLIC_IP)) + ": " + (editField == 3 ? editBuf + "_" : onlineManualIp.empty() ? string(UiString(UIS_ON_AUTOMATIC)) : onlineManualIp);
@@ -1989,7 +1997,7 @@ bool OnlineRowIsSetting(int i) {
     std::vector<OnRow> rows = OnlineRows();
     if (i < 0 || i >= (int)rows.size()) return false;
     OnRow r = rows[i];
-    return r == ON_MODE || r == ON_COLOUR || r == ON_TC || r == ON_PORT || r == ON_CONN;
+    return r == ON_MODE || r == ON_COLOUR || r == ON_TC || r == ON_PAUSECLOCKS || r == ON_PORT || r == ON_CONN;
 }
 
 static bool OnlineCommitEdit(); // defined with the edit machinery below
@@ -2011,6 +2019,7 @@ void OnlineAdjust(int dir) {
         case ON_MODE: ModeSwitchActivate(); break;
         case ON_COLOUR: onlineColour = (onlineColour + dir + 3) % 3; break;
         case ON_TC: onlineTcChoice = (onlineTcChoice + dir + ONLINE_TC_COUNT) % ONLINE_TC_COUNT; break;
+        case ON_PAUSECLOCKS: onlinePauseClocks = onlinePauseClocks ? 0 : 1; break;
         case ON_PORT: onlinePort += dir; if (onlinePort < 1024) onlinePort = 1024; if (onlinePort > 65535) onlinePort = 65535; break;
         case ON_CONN: onlinePublic = onlinePublic ? 0 : 1; break;
         default: break;
@@ -2192,12 +2201,12 @@ void OnlineActivate() {
         onlineSel = found;
     }
     switch (rows[onlineSel]) {
-        case ON_MODE: case ON_COLOUR: case ON_TC: case ON_CONN: OnlineAdjust(1); break;
+        case ON_MODE: case ON_COLOUR: case ON_TC: case ON_PAUSECLOCKS: case ON_CONN: OnlineAdjust(1); break;
         case ON_PORT: OnlineOpenEdit(2, std::to_string(onlinePort)); break;
         case ON_PUBIP: OnlineOpenEdit(3, onlineManualIp); break;
         case ON_NAME: OnlineOpenEdit(0, joinName); break;
         case ON_CODE_EDIT: OnlineOpenEdit(1, joinCodeText); break;
-        case ON_START_HOSTING: OnlineHostBegin(onlineColour, onlineTcChoice, onlinePort, onlinePublic != 0, onlineManualIp); OnlineSelectionReset(); break;
+        case ON_START_HOSTING: OnlineHostBegin(onlineColour, onlineTcChoice, onlinePort, onlinePublic != 0, onlineManualIp, onlinePauseClocks != 0); OnlineSelectionReset(); break;
         case ON_CODE:
             // Audit M3: a failed copy must say so - the player
             // must never walk away believing a stale clipboard
@@ -6705,6 +6714,39 @@ void OnIdle() {
     if (settings.fpscap != 0 && soloIdx < 0) glutPostRedisplay();
 }
 
+// Whether the chess clocks are charged this tick.
+// Offline: historical behaviour - clocks run only on the
+// unpaused game screen.
+// Online, host rule "Pause clocks in menus: On" (default):
+// BOTH clocks freeze while EITHER player is in Pause /
+// Settings / Graphics / Controls. Menu state is synchronized
+// (OM_MENU_STATE, edge-triggered from OnlinePoll): the host's
+// authoritative clock stops when the joiner reports in-menu,
+// and the joiner's display extrapolation stops when the host
+// does. Flag fall cannot occur while frozen - it is declared
+// host-side only, from this same predicate.
+// Online, rule Off: menus never freeze the clocks, either
+// side; they run through Pause/Settings/Graphics/Controls.
+// Promotion picker and review freeze the local tick either
+// way (they are not menu state and are not reported: a
+// promotion is part of the mover's own move, so the host
+// clock keeps charging it). No-clock TCs never tick. A peer
+// on an older build never reports menu state, so its menus
+// degrade to the pre-sync local-only behaviour; ours still
+// freeze our own side (and an older host keeps charging
+// through our menus - its clock is authoritative).
+bool ClocksTickNow() {
+    if (!started || gameOver || promoPending || reviewing || !clocksOn)
+        return false;
+    if (!OnlineActive())
+        return ui == UI_GAME && !paused;
+    if (ui != UI_GAME && ui != UI_SETTINGS &&
+        ui != UI_GRAPHICS && ui != UI_CONTROLS)
+        return false;
+    if (!gOnline.pauseClocksInMenus) return true;
+    return !LocalMenuOpen() && !gOnline.peerInMenu;
+}
+
 void OnTimer(int gen) {
     if (gen != g_timerGen) return; // stale callback from before a KickTimer restart
     ++g_timerGen;
@@ -6760,7 +6802,7 @@ void OnTimer(int gen) {
         else { float d = target - promoHoverAmt[i], step = dt * 6.0f; promoHoverAmt[i] += d < -step ? -step : d > step ? step : d; }
     }
 
-    if (started && !gameOver && !promoPending && !reviewing && clocksOn && ui == UI_GAME && !paused) {
+    if (ClocksTickNow()) {
         if (OnlineActive() && gOnline.role == OnlineRole::Joiner) {
             // Joiner: display extrapolation only. The host's
             // snapshots and commits carry the authoritative

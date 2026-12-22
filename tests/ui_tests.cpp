@@ -2150,7 +2150,7 @@ int main(int argc, char** argv) {
         OnlineSyncSelection();
         selectOnlineId(ON_CANCEL);
         gOnline.phase = OnlinePhase::PeerWaiting; OnlineSyncSelection();
-        Check(OnlineRowIdAt(onlineSel) == ON_CANCEL && onlineSel == 5,
+        Check(OnlineRowIdAt(onlineSel) == ON_CANCEL && onlineSel == 6,
               "3B-inter C10: Cancel identity preserved Hosting -> PeerWaiting (index moves)");
         selectOnlineId(ON_START_GAME);
         gOnline.phase = OnlinePhase::InGame; OnlineSyncSelection();
@@ -2633,9 +2633,8 @@ int main(int argc, char** argv) {
             settings = saved;
         }
         // Online capacity: every phase x role x mode list fits,
-        // and the maximum is the host-setup-public list (9 since
-        // join diagnostics added ON_STATUS there; the brief's
-        // 7->8 count missed ON_PUBIP - public was 8, LAN 7->8).
+        // and the maximum is the host-setup-public list (10 since
+        // the pause-clocks row joined it, 22 Dec 2026).
         {
             OnlineGameState savedOnline = gOnline;
             int savedMode = onlineMode, savedPublic = onlinePublic;
@@ -2657,23 +2656,23 @@ int main(int argc, char** argv) {
                 if (n > maxRows) maxRows = n;
                 if (n > (size_t)ONLINE_MAX_ROWS || n > (size_t)ShellLayout::ROW_CAPACITY) allFit = false;
             }
-            Check(allFit && maxRows == 9 && ONLINE_MAX_ROWS == 9 &&
+            Check(allFit && maxRows == 10 && ONLINE_MAX_ROWS == 10 &&
                   ShellLayout::ROW_CAPACITY >= ONLINE_MAX_ROWS,
-                  "4A H7: every Online phase/role/mode list fits derived capacity, max 9");
+                  "4A H7: every Online phase/role/mode list fits derived capacity, max 10");
             // Kind 3 geometry: same panel and row formula as
-            // kind 1; the 9th (host-setup status) row continues
+            // kind 1; the 10th (host-setup Back) row continues
             // the same 36s ladder inside the panel.
             onlineMode = 0; onlinePublic = 1; gOnline = OnlineGameState{};
             ShellLayout on = ComputeShellLayout(700, 700, 3);
             ShellLayout ng = ComputeShellLayout(700, 700, 1);
-            bool same = on.stops == (int)OnlineRows().size() && on.stops == 9 &&
+            bool same = on.stops == (int)OnlineRows().size() && on.stops == 10 &&
                         on.px0 == ng.px0 && on.px1 == ng.px1 &&
                         on.py0 == ng.py0 && on.py1 == ng.py1 && on.hintBase == ng.hintBase;
             for (int i = 0; i < ng.stops; i++) if (on.rowBase[i] != ng.rowBase[i]) same = false;
-            same = same && on.rowBase[8] == on.top - (168 + 8 * 36) * on.s &&
-                   on.rowBase[8] > on.py0;
+            same = same && on.rowBase[9] == on.top - (168 + 9 * 36) * on.s &&
+                   on.rowBase[9] > on.py0;
             Check(same && MenuShellKind() != 3, // menuPage is Main here
-                  "4A H7: Online shell kind 3 geometry = New Game ladder + 9th row in panel");
+                  "4A H7: Online shell kind 3 geometry = New Game ladder + 10th row in panel");
             menuPage = MenuPage::Online;
             Check(MenuShellKind() == 3, "4A H7: Online page maps to shell kind 3");
             menuPage = MenuPage::Main;
@@ -2698,11 +2697,10 @@ int main(int argc, char** argv) {
         int savedLang = PawnStateRef().lang;
         Settings savedSettings = settings;
         int savedTheme = themeIndex, savedTc = tcIndex;
-        // String-table completeness: 494 UiStrIds (486 swept
-        // above, -1 dead UIS_ST_39 removed, +9 scene/theme/
-        // clipboard entries folded in from the auxiliary table).
-        Check(UIS_COUNT == 494,
-              "auditC: string completeness 494 UiStrIds");
+        // String-table completeness: 495 UiStrIds (494 at the
+        // audit-fix, +1 pause-clocks host option 22 Dec 2026).
+        Check(UIS_COUNT == 495,
+              "auditC: string completeness 495 UiStrIds");
         {
             bool complete = true;
             for (int i = 0; i < 9; i++) {
@@ -2979,6 +2977,104 @@ int main(int argc, char** argv) {
         settings = savedSettings; themeIndex = savedTheme; tcIndex = savedTc;
         playAsBlack = false;
         StartGame(false);
+        ui = UI_MENU; menuPage = MenuPage::Main; paused = false;
+    }
+
+    // ---- Pause-clocks host option (22 Dec 2026) ----
+    {
+        OnlineGameState savedOnline = gOnline;
+        int savedMode = onlineMode, savedPauseClocks = onlinePauseClocks;
+        started = true; gameOver = false; promoPending = false;
+        reviewing = false; clocksOn = true;
+        // Offline: menus always freeze (pre-option behaviour).
+        gOnline = OnlineGameState{};
+        ui = UI_GAME; paused = false;
+        Check(ClocksTickNow(), "pauseclocks: offline game screen ticks");
+        paused = true;
+        Check(!ClocksTickNow(), "pauseclocks: offline pause freezes");
+        ui = UI_SETTINGS;
+        Check(!ClocksTickNow(), "pauseclocks: offline settings freezes");
+        // Online, rule On (default): menus freeze both sides.
+        gOnline.role = OnlineRole::Host; gOnline.phase = OnlinePhase::InGame;
+        gOnline.pauseClocksInMenus = true;
+        ui = UI_GAME; paused = true;
+        Check(!ClocksTickNow(), "pauseclocks: rule On, host pause freezes");
+        ui = UI_SETTINGS;
+        Check(!ClocksTickNow(), "pauseclocks: rule On, host settings freezes");
+        // Synchronized pause (delta 1): the PEER's menu freezes
+        // this side too, whichever role we are - host clock and
+        // joiner extrapolation alike. Exit resumes.
+        ui = UI_GAME; paused = false; gOnline.peerInMenu = true;
+        Check(!ClocksTickNow(), "pauseclocks: rule On, peer in menu freezes host clock");
+        gOnline.role = OnlineRole::Joiner;
+        Check(!ClocksTickNow(), "pauseclocks: rule On, peer in menu freezes joiner display");
+        gOnline.peerInMenu = false;
+        Check(ClocksTickNow(), "pauseclocks: rule On, peer exit resumes");
+        // Both in menu: still frozen; one exit is not enough.
+        ui = UI_SETTINGS; gOnline.peerInMenu = true;
+        Check(!ClocksTickNow(), "pauseclocks: rule On, both in menu frozen");
+        ui = UI_GAME;
+        Check(!ClocksTickNow(), "pauseclocks: rule On, local exit alone does not resume");
+        gOnline.peerInMenu = false; gOnline.role = OnlineRole::Host;
+        // LocalMenuOpen is the reported predicate: same matrix.
+        ui = UI_GAME; paused = true;
+        Check(LocalMenuOpen(), "pauseclocks: LocalMenuOpen pause");
+        ui = UI_CONTROLS;
+        Check(LocalMenuOpen(), "pauseclocks: LocalMenuOpen controls from pause");
+        paused = false;
+        Check(!LocalMenuOpen(), "pauseclocks: LocalMenuOpen controls without pause is not mid-game menu");
+        ui = UI_GRAPHICS;
+        Check(LocalMenuOpen(), "pauseclocks: LocalMenuOpen graphics");
+        ui = UI_GAME;
+        Check(!LocalMenuOpen(), "pauseclocks: LocalMenuOpen game screen clear");
+        // Online, rule Off: clocks run through menus.
+        gOnline.pauseClocksInMenus = false;
+        ui = UI_GAME; paused = true;
+        Check(ClocksTickNow(), "pauseclocks: rule Off, host pause runs");
+        ui = UI_SETTINGS;
+        Check(ClocksTickNow(), "pauseclocks: rule Off, host settings runs");
+        ui = UI_GRAPHICS;
+        Check(ClocksTickNow(), "pauseclocks: rule Off, graphics runs");
+        gOnline.role = OnlineRole::Joiner;
+        ui = UI_SETTINGS;
+        Check(ClocksTickNow(), "pauseclocks: rule Off, joiner settings runs (display)");
+        gOnline.peerInMenu = true; ui = UI_GAME; paused = false;
+        Check(ClocksTickNow(), "pauseclocks: rule Off, peer in menu never freezes");
+        gOnline.peerInMenu = false;
+        // No-clock TC and picker/review freeze either way.
+        clocksOn = false; ui = UI_GAME; paused = false;
+        Check(!ClocksTickNow(), "pauseclocks: no-clock TC never ticks");
+        clocksOn = true; promoPending = true;
+        Check(!ClocksTickNow(), "pauseclocks: promotion picker freezes");
+        promoPending = false; reviewing = true;
+        Check(!ClocksTickNow(), "pauseclocks: review freezes");
+        reviewing = false;
+        // Host setup row exists, toggles, labels in both states.
+        gOnline = OnlineGameState{}; onlineMode = 0; onlinePauseClocks = 1;
+        Check(OnlineRowLabelFor(ON_PAUSECLOCKS).find("On") != string::npos,
+              "pauseclocks: setup row labels On by default");
+        auto rows = OnlineRows();
+        bool inSetup = false;
+        for (auto r : rows) if (r == ON_PAUSECLOCKS) inSetup = true;
+        Check(inSetup, "pauseclocks: setup row present in host setup");
+        for (int i = 0; i < (int)rows.size(); i++)
+            if (rows[i] == ON_PAUSECLOCKS) onlineSel = i;
+        OnlineAdjust(1);
+        Check(onlinePauseClocks == 0 &&
+              OnlineRowLabelFor(ON_PAUSECLOCKS).find("Off") != string::npos,
+              "pauseclocks: adjust toggles to Off");
+        // Joiner sees the rule in game (ON_RULE info row).
+        gOnline.role = OnlineRole::Joiner; gOnline.phase = OnlinePhase::InGame;
+        gOnline.pauseClocksInMenus = false; onlineMode = 1;
+        rows = OnlineRows();
+        bool ruleShown = false;
+        for (auto r : rows) if (r == ON_RULE) ruleShown = true;
+        Check(ruleShown &&
+              OnlineRowLabelFor(ON_RULE).find("Off") != string::npos &&
+              !OnlineRowActionable(ON_RULE),
+              "pauseclocks: joiner in-game rule row shows Off, info only");
+        gOnline = savedOnline; onlineMode = savedMode;
+        onlinePauseClocks = savedPauseClocks;
         ui = UI_MENU; menuPage = MenuPage::Main; paused = false;
     }
 

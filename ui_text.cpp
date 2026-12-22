@@ -1596,6 +1596,11 @@ constexpr UiStrPair kUiStrings[] = {
     { UIS_CLIP_COPY_FAILED, "Copy failed - type the code by hand", "فشل النسخ - اكتب الرمز يدويًا" },
     { UIS_CLIP_PASTE_FAILED, "Paste failed - type it by hand", "فشل اللصق - اكتب النص يدويًا" },
     { UIS_CLIP_EMPTY, "Clipboard is empty - nothing to paste", "الحافظة فارغة - لا شيء للصقه" },
+    // Pause-clocks host option (22 Dec 2026). Byte audit: EN 21 B,
+    // AR 45 B; composed label with UIS_VAL_ON_M/OFF_M peaks at
+    // 26 B EN / 57 B AR, built as std::string (OnlineRowLabelFor),
+    // no fixed buffer. Arabic is MSA, owner review pending.
+    { UIS_ON_PAUSE_CLOCKS, "Pause clocks in menus", "إيقاف الساعات في القوائم" },
 };
 constexpr bool UiStringsKeyed() {
     if ((int)(sizeof(kUiStrings) / sizeof(kUiStrings[0])) != (int)UIS_COUNT) return false;

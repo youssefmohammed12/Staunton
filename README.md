@@ -62,7 +62,16 @@ history.
   a dropped connection can reconnect and resynchronise, and clocks pause
   while a peer is gone. UPnP port mapping is attempted automatically,
   with manual forwarding as the fallback (default port 51820, editable).
-  Online time controls: no clock, 10+0, 15+10, 30+0. If automatic
+  Online time controls: no clock, 10+0, 15+10, 30+0. The host
+  also chooses **Pause clocks in menus** (on by default): on,
+  both clocks freeze while either player is in Pause,
+  Settings, Graphics or Controls - menu state is reported to
+  the other side, so the host's clock stops for the joiner's
+  menus and vice versa, and no flag can fall while frozen;
+  off, they keep running through menus on both sides. The
+  joiner sees the rule on the online page once the game
+  starts. (Against an older build, which does not report
+  menu state, only your own menus freeze your side.) If automatic
   port mapping cannot produce an honest public code, hosting stops
   at a gate that explains why in plain words and offers manual
   forwarding or same-network play instead - a LAN code is never
@@ -91,6 +100,11 @@ history.
 - **Settings** — music/effects volume, shadows, animation, camera speed,
   language, Guider options and the full Graphics page, saved to
   `settings.txt` in the working directory and reloaded at startup.
+  Two copies of the game sharing one `settings.txt` merge on
+  save instead of overwriting each other: a setting only one
+  copy changed survives either copy's save (pawn progress
+  included); if both changed the same setting, the copy that
+  saves last wins that one.
 
 ## Controls
 

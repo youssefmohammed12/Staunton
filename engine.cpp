@@ -131,6 +131,19 @@ int lastDrawDeclinePly = -1;
 // UI states, menu, music
 UiState ui = UI_MENU;
 bool paused = false;
+// The local player is in a menu that the pause-clocks rule
+// cares about. This exact predicate is what OM_MENU_STATE
+// reports to the peer, so both sides judge "in menu" by the
+// same definition. Controls counts only from the pause stack
+// (paused stays set there); from the main menu it is not a
+// mid-game menu at all. Defined here, beside ui/paused,
+// because online_game.cpp (which reports it) links into
+// suites that do not carry ui.cpp.
+bool LocalMenuOpen() {
+    if (ui == UI_SETTINGS || ui == UI_GRAPHICS) return true;
+    if (paused && (ui == UI_GAME || ui == UI_CONTROLS)) return true;
+    return false;
+}
 MenuPage menuPage = MenuPage::Main;
 int mainMenuSel = MAIN_NEW_GAME_STOP; // initial focus is the New Game row
 int newGameSel = 0;

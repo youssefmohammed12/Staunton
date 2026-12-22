@@ -410,6 +410,8 @@ extern unsigned long long g_c0FlightHitViolations; // cache hits served mid-flig
 extern float promoSpin;
 extern int lastTickMs;
 extern void OnTimer(int);
+bool ClocksTickNow(); // clock-run predicate (ui.cpp): online rule On freezes both clocks while either player is in a menu (synced), Off never freezes for menus
+bool LocalMenuOpen(); // engine.cpp (beside ui/paused): local player is in Pause/Settings/Graphics/Controls (the state OM_MENU_STATE reports)
 extern void KickTimer();
 extern int hintFrom;
 extern int hintTo;
@@ -697,6 +699,7 @@ struct PawnState {
 PawnState& PawnStateRef(); // the one state object (pawn.cpp owns it)
 bool PawnSettingsParse(const char* line); // accept one settings.txt line; true when it was a pawn key
 int PawnSettingsWrite(FILE* f); // write the pawn keys; returns the fprintf result
+bool PawnSettingsSerialize(string& out); // the pawn block as text (merge-on-save serializes before writing)
 void PawnSettingsLoaded(); // post-parse normalization, called once after the whole settings file is read (the legacy tour migration needs pawnbeat's bit 15, which the file may carry after pawntour)
 int PawnQualityOwedClearForExplicitChoice(); void PawnQualityOwedRestore(int v); // Batch 2A D3
 void PawnTick(int nowMs); // the frame tick (OnTimer feeds it the elapsed clock): dialogue, duck envelope, idle life
@@ -1297,6 +1300,8 @@ enum UiStrId {
     UIS_SCENE_STUDY, UIS_SCENE_GARDEN, UIS_SCENE_MIDNIGHT,
     UIS_THEME_WALNUT, UIS_THEME_TOURNAMENT, UIS_THEME_SLATE,
     UIS_CLIP_COPY_FAILED, UIS_CLIP_PASTE_FAILED, UIS_CLIP_EMPTY,
+    // Pause-clocks host option (22 Dec 2026), appended last.
+    UIS_ON_PAUSE_CLOCKS,
     UIS_COUNT
 };
 int UiCommittedLang(); // the ONE committed language: 1 Arabic, 0 English (the Pawn's persisted selector, read through PawnStateRef - never a second state)

@@ -261,6 +261,140 @@ static void ProtoTests() {
         CheckTrue("replayed proof: not authenticated", !h2.IsAuthenticated());
     }
 
+    // --- pause-clocks rule on the wire (22 Dec 2026) ---
+    {
+        int board[64] = {}; board[60] = 6; board[4] = -6;
+        uint8_t id0[32];
+        OnlinePositionId(board, true, 15, -1, 0, 0, id0);
+        // Rule Off: joiner receives pauseClocksInMenus=false, tc intact.
+        Pair p(secret, "Youssef");
+        p.Handshake();
+        p.host.SetAuthoritativeState(0, id0);
+        p.host.SendStart(false, 2, id0, 900000, 900000, false);
+        Pump(p.host, p.joiner, p.now);
+        auto jev = p.joiner.DrainEvents();
+        const OnlineEvent* sr = FindKind(jev, OnlineEventKind::StartReceived);
+        CheckTrue("pauseclocks wire: Off received", sr && !sr->pauseClocksInMenus);
+        CheckTrue("pauseclocks wire: tc survives flag bit", sr && sr->tcIndex == 2);
+        // Rule On (default arg): byte-identical to pre-option START.
+        Pair q(secret, "Youssef");
+        q.Handshake();
+        q.host.SetAuthoritativeState(0, id0);
+        q.host.SendStart(true, 3, id0, 1800000, 1800000);
+        Pump(q.host, q.joiner, q.now);
+        jev = q.joiner.DrainEvents();
+        sr = FindKind(jev, OnlineEventKind::StartReceived);
+        CheckTrue("pauseclocks wire: default On received",
+                  sr && sr->pauseClocksInMenus && sr->tcIndex == 3);
+        // Reserved bits in the tc byte fail closed (violation, no start).
+        Pair r(secret, "Youssef");
+        r.Handshake();
+        std::vector<uint8_t> body;
+        body.push_back(0); body.push_back(0x09); // tc 1 + reserved bit
+        body.insert(body.end(), id0, id0 + 32);
+        for (int i = 0; i < 8; i++) body.push_back(0);
+        r.host.SendRawForTest(OM_START, body);
+        Pump(r.host, r.joiner, r.now);
+        jev = r.joiner.DrainEvents();
+        CheckTrue("pauseclocks wire: reserved bit is a violation, no start",
+                  HasKind(jev, OnlineEventKind::Violation) &&
+                  !HasKind(jev, OnlineEventKind::StartReceived));
+        // SendStart refuses an out-of-range tc at its own
+        // boundary: nothing is queued, the session is not
+        // marked started, and a later valid START still works
+        // (no silent masking of tcIndex=4 into TC 0).
+        Pair s(secret, "Youssef");
+        s.Handshake();
+        s.host.DrainEvents(); s.joiner.DrainEvents();
+        s.host.SetAuthoritativeState(0, id0);
+        s.host.SendStart(true, 4, id0, 600000, 600000);
+        CheckTrue("pauseclocks wire: invalid tc queues nothing",
+                  s.host.OutboxEmpty());
+        s.host.SendStart(true, -1, id0, 600000, 600000);
+        CheckTrue("pauseclocks wire: negative tc queues nothing",
+                  s.host.OutboxEmpty());
+        s.host.SendStart(true, 1, id0, 600000, 600000);
+        Pump(s.host, s.joiner, s.now);
+        jev = s.joiner.DrainEvents();
+        sr = FindKind(jev, OnlineEventKind::StartReceived);
+        CheckTrue("pauseclocks wire: valid START after refused ones",
+                  sr && sr->tcIndex == 1);
+    }
+
+    // --- menu-state sync (OM_MENU_STATE, delta 1) ---
+    {
+        int board[64] = {}; board[60] = 6; board[4] = -6;
+        uint8_t id0[32];
+        OnlinePositionId(board, true, 15, -1, 0, 0, id0);
+        Pair p(secret, "Youssef");
+        p.Handshake();
+        // Pre-START: sender gate refuses, nothing queued.
+        CheckTrue("menustate: pre-start send refused",
+                  !p.joiner.SendMenuState(true) && p.joiner.OutboxEmpty());
+        p.host.SetAuthoritativeState(0, id0);
+        p.host.SendStart(true, 1, id0, 600000, 600000);
+        Pump(p.host, p.joiner, p.now);
+        p.joiner.DrainEvents(); p.host.DrainEvents();
+        p.joiner.SendStartAck(0, id0);
+        Pump(p.host, p.joiner, p.now);
+        p.host.DrainEvents();
+        // Joiner enters Settings: host receives in-menu.
+        CheckTrue("menustate: joiner send accepted", p.joiner.SendMenuState(true));
+        Pump(p.host, p.joiner, p.now);
+        auto hev = p.host.DrainEvents();
+        const OnlineEvent* ms = FindKind(hev, OnlineEventKind::MenuStateReceived);
+        CheckTrue("menustate: host sees joiner in menu", ms && ms->peerInMenu);
+        // Joiner exits: host receives clear.
+        p.joiner.SendMenuState(false);
+        Pump(p.host, p.joiner, p.now);
+        hev = p.host.DrainEvents();
+        ms = FindKind(hev, OnlineEventKind::MenuStateReceived);
+        CheckTrue("menustate: host sees joiner exit", ms && !ms->peerInMenu);
+        // Host enters Pause: joiner receives in-menu.
+        p.host.SendMenuState(true);
+        Pump(p.host, p.joiner, p.now);
+        auto jev = p.joiner.DrainEvents();
+        ms = FindKind(jev, OnlineEventKind::MenuStateReceived);
+        CheckTrue("menustate: joiner sees host in menu", ms && ms->peerInMenu);
+        p.host.SendMenuState(false);
+        Pump(p.host, p.joiner, p.now);
+        p.joiner.DrainEvents();
+        // Malformed bodies are violations, session stays usable.
+        p.joiner.SendRawForTest(OM_MENU_STATE, std::vector<uint8_t>{2});
+        Pump(p.host, p.joiner, p.now);
+        hev = p.host.DrainEvents();
+        CheckTrue("menustate: body 2 is a violation",
+                  HasKind(hev, OnlineEventKind::Violation) &&
+                  !HasKind(hev, OnlineEventKind::MenuStateReceived));
+        p.joiner.SendRawForTest(OM_MENU_STATE, std::vector<uint8_t>{1, 0});
+        Pump(p.host, p.joiner, p.now);
+        hev = p.host.DrainEvents();
+        CheckTrue("menustate: two-byte body is a violation",
+                  HasKind(hev, OnlineEventKind::Violation));
+        p.joiner.SendMenuState(true);
+        Pump(p.host, p.joiner, p.now);
+        hev = p.host.DrainEvents();
+        ms = FindKind(hev, OnlineEventKind::MenuStateReceived);
+        CheckTrue("menustate: session usable after violations",
+                  ms && ms->peerInMenu && !p.host.IsClosed());
+        // Unknown message type (what an older peer does with
+        // OM_MENU_STATE): Violation event only, session stays
+        // up and later messages still flow - the compat
+        // fail-safe the design relies on.
+        p.host.SendRawForTest(0x7F, std::vector<uint8_t>{1});
+        Pump(p.host, p.joiner, p.now);
+        jev = p.joiner.DrainEvents();
+        CheckTrue("menustate: unknown type is violation-only, session alive",
+                  HasKind(jev, OnlineEventKind::Violation) &&
+                  !p.joiner.IsClosed());
+        p.host.SendMenuState(true);
+        Pump(p.host, p.joiner, p.now);
+        jev = p.joiner.DrainEvents();
+        ms = FindKind(jev, OnlineEventKind::MenuStateReceived);
+        CheckTrue("menustate: messages flow after unknown type",
+                  ms && ms->peerInMenu);
+    }
+
     // --- full game flow: start, propose, commit, stale propose ---
     {
         Pair p(secret, "Youssef");
@@ -3886,6 +4020,78 @@ int main(int, char**) {
                       settings.scene == 1 && settings.musicVol == 44);
             settings = settingsBefore;
             g_testLang = 0;
+            raw.Drop();
+            OnlineShutdown();
+        }
+
+        // Menu-state manager integration (ChatGPT delta-1
+        // NIT, 22 Dec 2026): ServicePeerChannel detects the
+        // local menu transition, sends OM_MENU_STATE once per
+        // transition (never repeats while unchanged), the
+        // receiving manager stores it in gOnline.peerInMenu,
+        // and a reconnect generation resets the edge tracker
+        // so the current state is resent unconditionally.
+        {
+            RawPeer raw; uint8_t secret[32];
+            hostSetup(0, raw, secret);
+            auto menuEvents = [&]() {
+                int n = 0; bool last = false;
+                for (const auto& e : raw.ev)
+                    if (e.kind == OnlineEventKind::MenuStateReceived) {
+                        n++; last = e.peerInMenu;
+                    }
+                return std::pair<int,bool>(n, last);
+            };
+            UiState savedUi = ui; bool savedPaused = paused;
+            ui = UI_GAME; paused = false;
+            raw.Clear(); drive(&raw);
+            CheckTrue("menustate mgr: no resend while state unchanged",
+                      menuEvents().first == 0);
+            ui = UI_SETTINGS; drive(&raw);
+            CheckTrue("menustate mgr: entering Settings sends once (in-menu)",
+                      menuEvents().first == 1 && menuEvents().second);
+            drive(&raw); drive(&raw);
+            CheckTrue("menustate mgr: still in menu, no repeat send",
+                      menuEvents().first == 1);
+            ui = UI_GAME; drive(&raw);
+            CheckTrue("menustate mgr: leaving menu sends once (out)",
+                      menuEvents().first == 2 && !menuEvents().second);
+            // receiving side: raw reports, manager stores it
+            CheckTrue("menustate mgr: peerInMenu starts false",
+                      !gOnline.peerInMenu);
+            raw.sess->SendMenuState(true); drive(&raw);
+            CheckTrue("menustate mgr: peer report stored in gOnline.peerInMenu",
+                      gOnline.peerInMenu);
+            raw.sess->SendMenuState(false); drive(&raw);
+            CheckTrue("menustate mgr: peer exit stored",
+                      !gOnline.peerInMenu);
+            // reconnect: host sits in Settings across the drop;
+            // the new generation must resend in-menu state even
+            // though it never changed during the outage
+            ui = UI_SETTINGS; drive(&raw);
+            CheckTrue("menustate mgr: in-menu sent before drop",
+                      menuEvents().first == 3 && menuEvents().second);
+            raw.Drop(); tick(100); drive(nullptr);
+            CheckTrue("menustate mgr: PeerGone after drop",
+                      gOnline.phase == OnlinePhase::PeerGone);
+            raw.Clear();
+            rawRejoin(raw, secret, 0);
+            const OnlineEvent* sy = raw.Find(OnlineEventKind::SyncReceived);
+            CheckTrue("menustate mgr: reconnect SYNC received", sy != nullptr);
+            if (sy) {
+                uint8_t id[32], hist[32];
+                computeId(sy->syncMoves, id, hist);
+                raw.sess->SendSyncAck(sy->ply, sy->positionId, hist);
+            }
+            drive(&raw);
+            CheckTrue("menustate mgr: live again after SYNC_ACK",
+                      gOnline.sessionLive && !gOnline.peerGone);
+            CheckTrue("menustate mgr: current state resent on new generation",
+                      menuEvents().first == 1 && menuEvents().second);
+            drive(&raw);
+            CheckTrue("menustate mgr: no repeat after resend",
+                      menuEvents().first == 1);
+            ui = savedUi; paused = savedPaused;
             raw.Drop();
             OnlineShutdown();
         }

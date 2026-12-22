@@ -124,7 +124,7 @@ bool PawnSettingsParse(const char* line) {
     if (SettingsParseIntLine(line,"guideacc",v)) { g_Pawn.guideacc=v<0?0:v; g_PawnSawGuideacc=true; return true; }
     return false;
 }
-int PawnSettingsWrite(FILE* f) {
+bool PawnSettingsSerialize(string& out) {
     // Batch 2A D2: SIXTEEN keys, pawnfmt first, guideacc LAST.
     // Additive pawnlanghome/pawnqualityowed before guideacc; pawnfmt stays 3.
     // Loading compat only: an older build may load/ignore them, but its save
@@ -135,8 +135,14 @@ int PawnSettingsWrite(FILE* f) {
     char buf[1024];
     int n=snprintf(buf,sizeof(buf),"pawnfmt=%d\npawnconsent=%d\npawnenabled=%d\npawndefer=%d\npawnlang=%d\npawntour=%d\npawnbeat=%d\npawnreset=%d\npawnguide=%d\npawnstats=%d\npawncovered=%d\npawnguidegfx=%d\npawncoveredgfx=%d\npawnlanghome=%d\npawnqualityowed=%d\nguideacc=%d\n",
       3,g_Pawn.consent,g_Pawn.enabled,g_Pawn.defer,(g_PawnLangStage>=0?g_PawnLangStage:g_Pawn.lang),g_Pawn.tour,g_Pawn.beat,g_Pawn.resetArmed,g_Pawn.guide,g_Pawn.stats,g_Pawn.covered,g_Pawn.guidegfx,g_Pawn.coveredgfx,g_Pawn.langHome,g_Pawn.qualityOwed,g_Pawn.guideacc);
-    if(n<0||n>=(int)sizeof(buf)) return -1;
-    return fwrite(buf,1,(size_t)n,f)==(size_t)n?n:-1;
+    if(n<0||n>=(int)sizeof(buf)) return false;
+    out.assign(buf,(size_t)n);
+    return true;
+}
+int PawnSettingsWrite(FILE* f) {
+    string s;
+    if(!PawnSettingsSerialize(s)) return -1;
+    return fwrite(s.data(),1,s.size(),f)==s.size()?(int)s.size():-1;
 }
 // Post-parse normalization (ChatGPT's Phase 3 implementation
 // caution): the serializer writes pawntour BEFORE pawnbeat, and

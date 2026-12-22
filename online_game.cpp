@@ -2346,6 +2346,14 @@ static bool gUpnpEnabled = true;
 static bool gEndSent = false;
 static uint32_t gPingCorr = 0;
 static uint64_t gLastPingMs = 0;
+// Menu-state sync edge tracker (pause-clocks rule): the last
+// local menu state successfully queued to THIS peer generation.
+// Invalidated whenever the generation changes, so the current
+// state is re-sent after START and after every reconnect SYNC
+// (the peer's copy of our state does not survive a reconnect,
+// and neither does ours of theirs - peerInMenu resets with it).
+static bool gMenuSentValid = false;
+static bool gMenuSentState = false;
 static std::string gJoinIp;
 static int gJoinPort = 0;
 static std::string gJoinName;
@@ -2419,6 +2427,8 @@ static void DestroyPeer() {
     if (gPeer) { delete gPeer; gPeer = nullptr; }
     gPeerGen = 0;
     gSyncDeadlineMs = 0;
+    gOnline.peerInMenu = false;
+    gMenuSentValid = false;
 }
 
 // Enter/refresh PeerGone: clocks and input freeze (peerGone),
@@ -2428,6 +2438,8 @@ static void EnterPeerGone(OnlineStatus st, uint64_t nowMs,
                           OnlinePeerState ps = OnlinePeerState::Gone) {
     gOnline.peerGone = true;
     gOnline.sessionLive = false;
+    gOnline.peerInMenu = false;  // stale report dies with the
+    gMenuSentValid = false;      // connection; re-synced on return
     gOnline.reconnecting = false;
     gOnline.peerState = ps;
     if (gOnline.peerGoneSinceMs == 0) gOnline.peerGoneSinceMs = nowMs ? nowMs : 1;
@@ -2474,6 +2486,8 @@ static void NoteOnlineTerminal() {
 static void NoteGenerationAuthenticated(uint64_t nowMs) {
     gOnline.desynced = false;
     gDesyncGen = 0;
+    gOnline.peerInMenu = false;
+    gMenuSentValid = false;
     gPeerSinceMs = nowMs;
     gLastPingMs = nowMs;
 }
@@ -3061,7 +3075,8 @@ bool OnlineValidIpv4(const std::string& s) {
 }
 
 bool OnlineHostBegin(int colourChoice, int tcIndexOnline, int port,
-                     bool publicMode, const std::string& manualIp) {
+                     bool publicMode, const std::string& manualIp,
+                     bool pauseClocksInMenus) {
     // Validation lives at the operation boundary, not only in
     // the UI (Round 4 review): out-of-range values and an invalid
     // nonempty manual address are rejected outright - an invalid
@@ -3100,6 +3115,7 @@ bool OnlineHostBegin(int colourChoice, int tcIndexOnline, int port,
     gOnline.port = int(bound);
     gOnline.tcIndex = tcIndexOnline;
     gOnline.colourChoice = colourChoice;
+    gOnline.pauseClocksInMenus = pauseClocksInMenus;
     gOnline.publicMode = publicMode;
     std::string extIp;
     bool mapped = false, owned = false;
@@ -3314,7 +3330,8 @@ void OnlineHostStartGame() {
     gPeer->SetAuthoritativeState(0, id0);
     uint32_t w, b;
     OnlineClocksMs(w, b);
-    gPeer->SendStart(hostWhite, gOnline.tcIndex, id0, w, b);
+    gPeer->SendStart(hostWhite, gOnline.tcIndex, id0, w, b,
+                     gOnline.pauseClocksInMenus);
     gOnline.sessionLive = false;  // until the joiner's START_ACK
     gOnline.peerState = OnlinePeerState::Syncing;  // ack window:
     // a second candidate cannot displace it (1C D4)
@@ -3748,6 +3765,7 @@ static void HandlePeerEvent(OnlineSession* sess, uint64_t gen,
         break;
     case OnlineEventKind::StartReceived:
         gOnline.tcIndex = e.tcIndex;
+        gOnline.pauseClocksInMenus = e.pauseClocksInMenus;
         SetupOnlineGame(e.tcIndex);
         state.wc = e.whiteClockMs / 1000.0f;
         state.bc = e.blackClockMs / 1000.0f;
@@ -3840,6 +3858,14 @@ static void HandlePeerEvent(OnlineSession* sess, uint64_t gen,
             state.wc = e.whiteClockMs / 1000.0f;
             state.bc = e.blackClockMs / 1000.0f;
         }
+        break;
+    case OnlineEventKind::MenuStateReceived:
+        // Peer's menu state for the pause-clocks rule. Stored
+        // regardless of the rule value; ClocksTickNow only
+        // freezes on it under rule On. Reset on generation
+        // change / PeerGone, re-reported by the peer after
+        // every START/SYNC cycle.
+        gOnline.peerInMenu = e.peerInMenu;
         break;
     case OnlineEventKind::PongReceived:
         break;  // liveness timestamp lives in the session
@@ -4207,6 +4233,27 @@ static void ServicePeerChannel(uint64_t nowMs) {
             sess->SetClockSnapshot(uint32_t(state.wc * 1000.0f), uint32_t(state.bc * 1000.0f));
         bool alive = gPeerChan->Pump(nowMs, 0);
         DrainPeerEventsAndCleanup(sess, gen, alive, nowMs);
+        // Menu-state sync (pause-clocks rule): report the local
+        // menu state edge-triggered, and once per generation
+        // unconditionally (gMenuSentValid reset on generation
+        // change / PeerGone), so after START and after every
+        // reconnect SYNC both sides hold the other's current
+        // state. Sent regardless of the rule value: the rule
+        // is the host's, fixed at START, and reporting always
+        // keeps the state correct if it ever becomes
+        // changeable; receivers under rule Off simply never
+        // freeze on it. A refused send (pre-START) does not
+        // latch the tracker - the next poll retries.
+        if (gPeer == sess && alive && !sess->IsClosed() &&
+            gOnline.phase == OnlinePhase::InGame && !gOnline.peerGone) {
+            bool inMenu = LocalMenuOpen();
+            if ((!gMenuSentValid || inMenu != gMenuSentState) &&
+                sess->SendMenuState(inMenu)) {
+                gMenuSentValid = true;
+                gMenuSentState = inMenu;
+                gPeerChan->Flush(nowMs, 0);
+            }
+        }
         if (gPeer == sess && alive && !sess->IsClosed() &&
             (gOnline.phase == OnlinePhase::InGame ||
              gOnline.phase == OnlinePhase::Finished ||

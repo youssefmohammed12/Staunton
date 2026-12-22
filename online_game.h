@@ -149,6 +149,18 @@ struct OnlineGameState {
     int port = 51820;
     int tcIndex = ONLINE_TC_10_0; // online TC identity (OnlineTcId)
     int colourChoice = 0;      // host: 0 white, 1 black, 2 random
+    bool pauseClocksInMenus = true; // host's rule, governs the
+                               // match both sides: true = clocks
+                               // freeze while EITHER player is in
+                               // Pause/Settings/Graphics/Controls
+                               // (menu state is synced over
+                               // OM_MENU_STATE), false = they run
+                               // through menus. Joiner learns the
+                               // rule from START.
+    bool peerInMenu = false;   // peer's last OM_MENU_STATE report;
+                               // reset whenever the peer connection
+                               // generation changes or the peer is
+                               // gone (clocks freeze then anyway)
     bool proposalPending = false;  // joiner: a proposal awaits its commit
     bool sessionLive = false;  // host: the peer has confirmed the
                                // state it plays from (START_ACK on a
@@ -410,7 +422,8 @@ void RetryPendingRemoval(uint64_t nowMs);
 // address) are rejected. Returns false on invalid arguments
 // or when the listener itself cannot be opened.
 bool OnlineHostBegin(int colourChoice, int tcIndex, int port,
-                     bool publicMode, const std::string& manualIp);
+                     bool publicMode, const std::string& manualIp,
+                     bool pauseClocksInMenus = true);
 // The gate's two exits (fix round). Both require a hosting
 // session still gated (role Host, phase Hosting, !codeReady)
 // and return false otherwise. ChooseLan builds the

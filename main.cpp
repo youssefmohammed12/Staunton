@@ -214,7 +214,8 @@ static bool g_perftimingOverride = false; static int g_filePerftiming = 0;
 static bool g_persistenceSaveFailed = false;
 bool PersistenceSaveFailed() { return g_persistenceSaveFailed; }
 // Batch 2A D6: unknown/comment/blank lines from loaded snapshot, preserved verbatim.
-// External edits after load are NOT merged; loaded snapshot wins next save.
+// Since merge-on-save (22 Dec 2026) external edits ARE merged
+// per key at save; see the merge block above SaveSettings.
 static vector<string> g_preservedSettingsLines;
 // Settings file bound (audit 2026-12-22, workstream A spec): a
 // legitimate file is ~40 known lines + the pawn block (< 4 KiB) +
@@ -278,45 +279,6 @@ static bool SettingsParseStringLine(const char* line,const char* key,string& out
     if(s.size()>maxLen) return false; // reject whole, never truncate identity/label
     out=s; return true;
 }
-bool SaveSettings() {
-    string tmp=SettingsTmpPath();
-    FILE* f=fopen(tmp.c_str(),"w"); if(!f){g_persistenceSaveFailed=true;return false;}
-    int fileScene=g_sceneOverride?g_fileScene:settings.scene;
-    int fileRich=g_richOverride?(g_fileRich?1:0):(settings.rich?1:0);
-    int filePerf=g_perftimingOverride?g_filePerftiming:settings.perftiming;
-    int rc=fprintf(f,"music=%d\nmusictrack=%d\nmusicauto=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\nuianim=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nautopreset=%d\nrectier=%d\nresw=%d\nresh=%d\nconfw=%d\nconfh=%d\nconfbpp=%d\nconfrate=%d\nconfmon=%s\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
-      settings.musicVol,settings.musicTrack,settings.musicAuto?1:0,settings.sfxVol,settings.shadows,settings.anim?1:0,settings.camSpeed,fileScene,settings.quality,settings.perf?1:0,settings.fullscreen?1:0,settings.panel?1:0,settings.uianim?1:0,settings.cine?1:0,fileRich,settings.sceneshadow?1:0,(g_mapsizeOverride&&g_fileMapsize>0)?g_fileMapsize:settings.mapsize,settings.studymap?1:0,settings.snapmode,filePerf,settings.culltight,settings.fpscap,settings.post,settings.hdrmsaa,settings.fxaa,settings.aniso,settings.boarddetail,settings.autopreset,settings.rectier,settings.resw,settings.resh,settings.confw,settings.confh,settings.confbpp,settings.confrate,settings.confmon.c_str(),settings.bench,settings.benchlabel,settings.benchmatrix);
-    // Preserved lines BEFORE pawn block: guideacc stays last in file
-    // (truncation argument + recovery-candidate completeness).
-    for(size_t i=0;rc>=0&&i<g_preservedSettingsLines.size();i++){
-        const string& l=g_preservedSettingsLines[i];
-        if(fwrite(l.data(),1,l.size(),f)!=l.size()) rc=-1;
-        else if(l.empty()||l.back()!='\n'){ if(fputc('\n',f)==EOF) rc=-1; }
-    }
-    if(rc>=0) rc=PawnSettingsWrite(f);
-    bool wok=(rc>=0);
-    bool sok=wok&&FileSync(f); // fflush+fsync/_commit before close/replace
-    bool cok=(fclose(f)==0);
-    if(!wok||!sok||!cok){remove(tmp.c_str());g_persistenceSaveFailed=true;return false;}
-    FileReplaceResult rr=FileReplaceEx(tmp.c_str(),"settings.txt");
-    if(rr==FileReplaceResult::Failed){remove(tmp.c_str());g_persistenceSaveFailed=true;return false;}
-    if(rr==FileReplaceResult::PublishedUnconfirmed){
-        // Published: transaction stands, callers must not roll back.
-        // Durability unconfirmed is a standing persistence warning.
-        g_persistenceSaveFailed=true; return true;
-    }
-    g_persistenceSaveFailed=false;
-    { PawnPostPayload p; p.choice=PCHOICE_SETTINGS;
-      PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED,p); } // direct SaveSettings success also clears generic post (fix L6)
-    return true;
-}
-bool SaveSettingsOrStatus() {
-    bool ok=SaveSettings();
-    PawnPostPayload p; p.choice=PCHOICE_SETTINGS;
-    if(!ok||PersistenceSaveFailed()) PawnStatusPost(POST_CHOICE_SAVE_FAILED,p); // incl. published-unconfirmed
-    else PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED,p);
-    return ok;
-}
 // Bounded settings line reader (audit 2026-12-22, workstream A
 // spec): never allocates a whole logical line before rejecting it,
 // and never reads past the total byte budget. A line that
@@ -371,6 +333,256 @@ struct SettingsLineReader {
         return true; // final line without trailing '\n', as getline gave
     }
 };
+// ------------------- merge-on-save (22 Dec 2026) -------------------
+// Two instances sharing one settings.txt used to be
+// last-writer-wins for the WHOLE file: whichever copy closed
+// last silently overwrote the other's changes, pawn progress
+// included. Now SaveSettings re-reads the file and merges per
+// key against the baseline captured at load (and refreshed
+// after every successful save to THIS instance's serialized
+// values - never to merged disk values, which live memory does
+// not hold; see localNorm in SaveSettings):
+//   * a key this instance changed since baseline: ours wins;
+//   * a key only the other instance changed: their line is
+//     kept verbatim (pawn keys included);
+//   * both changed the same key: the last saver wins that key
+//     (documented conflict rule - no merge can do better
+//     without asking);
+//   * unknown/comment/blank lines: the disk set wins (this
+//     instance never edits them, so disk is their latest
+//     state; a deletion by the other copy is respected).
+// Values compare normalized (parsed int / parsed string), so
+// formatting ("music = 44") never reads as a change, and a
+// clamped load (music=999 -> 100) still counts as OUR change
+// against the raw baseline. Live in-memory state is never
+// mutated by a merge - only the file is; the other copy's
+// values reach this copy's screen on its next launch, never
+// mid-session under the player's hands. A disk file that is
+// absent, unreadable, oversize/truncated or holds an overlong
+// line is not merged from: the save proceeds with our values
+// and the loaded preserved snapshot, rewriting a bounded
+// file (the audit bound is preserved). Residual race: another
+// save landing between our re-read and our atomic replace is
+// still last-writer-wins for that window - the per-key rule
+// covers every interleaving outside it.
+static std::map<string,string> g_settingsBaseline; // key -> normalized value at load / last save
+static bool g_settingsBaselineValid = false;
+
+static bool SettingsNormalizedValue(const string& line, const string& key,
+                                    string& norm) {
+    if (key == "confmon" || key == "benchlabel") {
+        string sv;
+        if (!SettingsParseStringLine(line.c_str(), key.c_str(), sv,
+                                     key == "confmon" ? 511 : 63))
+            return false;
+        norm = "s:" + sv;
+        return true;
+    }
+    int v;
+    if (!SettingsParseIntLine(line.c_str(), key.c_str(), v)) return false;
+    norm = "i:" + to_string(v);
+    return true;
+}
+
+typedef std::vector<std::pair<string,string> > SettingsKeyLines; // (key, line)
+
+static bool SettingsSplitKeyLines(const string& text, SettingsKeyLines& out) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        string line = text.substr(pos, nl == string::npos
+                                           ? string::npos : nl - pos);
+        pos = nl == string::npos ? text.size() : nl + 1;
+        if (line.empty()) continue;
+        string key;
+        if (!SettingsLineKey(line.c_str(), key)) return false;
+        out.push_back(std::make_pair(key, line));
+    }
+    return true;
+}
+
+// This instance's serialized known keys, main block and pawn
+// block separately (preserved lines stay between them and
+// guideacc stays last, as before).
+static bool SettingsSerializeOurs(SettingsKeyLines& mainLines,
+                                  SettingsKeyLines& pawnLines) {
+    int fileScene = g_sceneOverride ? g_fileScene : settings.scene;
+    int fileRich = g_richOverride ? (g_fileRich ? 1 : 0)
+                                  : (settings.rich ? 1 : 0);
+    int filePerf = g_perftimingOverride ? g_filePerftiming
+                                        : settings.perftiming;
+    // Worst case: 39 numeric lines + confmon (511) + benchlabel
+    // (63) < 1.5 KiB; 4096 cannot truncate a legal state.
+    char buf[4096];
+    int n = snprintf(buf, sizeof(buf),
+      "music=%d\nmusictrack=%d\nmusicauto=%d\nsfx=%d\nshadows=%d\nanim=%d\ncam=%d\nscene=%d\nquality=%d\nperf=%d\nfullscreen=%d\npanel=%d\nuianim=%d\ncine=%d\nrich=%d\nsceneshadow=%d\nmapsize=%d\nstudyshadows=%d\nsnapmode=%d\nperftiming=%d\nculltight=%d\nfpscap=%d\npost=%d\nhdrmsaa=%d\nfxaa=%d\naniso=%d\nboarddetail=%d\nautopreset=%d\nrectier=%d\nresw=%d\nresh=%d\nconfw=%d\nconfh=%d\nconfbpp=%d\nconfrate=%d\nconfmon=%s\nbench=%d\nbenchlabel=%s\nbenchmatrix=%d\n",
+      settings.musicVol,settings.musicTrack,settings.musicAuto?1:0,settings.sfxVol,settings.shadows,settings.anim?1:0,settings.camSpeed,fileScene,settings.quality,settings.perf?1:0,settings.fullscreen?1:0,settings.panel?1:0,settings.uianim?1:0,settings.cine?1:0,fileRich,settings.sceneshadow?1:0,(g_mapsizeOverride&&g_fileMapsize>0)?g_fileMapsize:settings.mapsize,settings.studymap?1:0,settings.snapmode,filePerf,settings.culltight,settings.fpscap,settings.post,settings.hdrmsaa,settings.fxaa,settings.aniso,settings.boarddetail,settings.autopreset,settings.rectier,settings.resw,settings.resh,settings.confw,settings.confh,settings.confbpp,settings.confrate,settings.confmon.c_str(),settings.bench,settings.benchlabel,settings.benchmatrix);
+    if (n < 0 || n >= (int)sizeof(buf)) return false;
+    string pawnText;
+    if (!PawnSettingsSerialize(pawnText)) return false;
+    return SettingsSplitKeyLines(string(buf, (size_t)n), mainLines) &&
+           SettingsSplitKeyLines(pawnText, pawnLines);
+}
+
+// Re-read settings.txt for the merge. False = do not merge
+// (absent/unreadable/oversize/overlong/preserved-overflow):
+// the caller saves ours + the loaded snapshot instead.
+static bool SettingsReadDiskForMerge(std::map<string,string>& diskNorm,
+                                     std::map<string,string>& diskRaw,
+                                     vector<string>& diskPreserved) {
+    ifstream in("settings.txt", ios::binary);
+    if (!in) return false;
+    SettingsLineReader reader(in);
+    size_t preservedBytes = 0;
+    string line;
+    bool first = true, overlong = false;
+    while (reader.Next(line, overlong)) {
+        if (overlong) return false;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        string parseLine = line;
+        if (first && parseLine.size() >= 3 &&
+            (unsigned char)parseLine[0] == 0xEF &&
+            (unsigned char)parseLine[1] == 0xBB &&
+            (unsigned char)parseLine[2] == 0xBF)
+            parseLine.erase(0, 3);
+        first = false;
+        string key, norm;
+        if (SettingsLineKey(parseLine.c_str(), key) &&
+            IsKnownSettingsKey(key) &&
+            SettingsNormalizedValue(parseLine, key, norm)) {
+            diskNorm[key] = norm;       // duplicate keys: last wins,
+            diskRaw[key] = parseLine;   // as the loader reads them
+        } else {
+            if (diskPreserved.size() >= kSettingsMaxPreservedLines ||
+                preservedBytes + line.size() + 1 >
+                    kSettingsMaxPreservedBytes)
+                return false;
+            preservedBytes += line.size() + 1;
+            diskPreserved.push_back(line);
+        }
+    }
+    return !reader.truncated();
+}
+
+bool SaveSettings() {
+    SettingsKeyLines mainLines, pawnLines;
+    if (!SettingsSerializeOurs(mainLines, pawnLines)) {
+        g_persistenceSaveFailed = true;
+        return false;
+    }
+    // Normalized values of OUR serialized lines, captured before
+    // any disk substitution below. The post-save baseline is
+    // refreshed from these, never from the merged output: the
+    // baseline must stay aligned with this instance's actual
+    // in-memory values (which a merge never mutates). Refreshing
+    // from the merged file would advance an untouched key's
+    // baseline to the other instance's preserved value, so the
+    // NEXT save would read our unchanged live value as our own
+    // change and overwrite theirs (ChatGPT HOLD, 22 Dec 2026).
+    std::map<string,string> localNorm;
+    {
+        SettingsKeyLines* bl[2] = { &mainLines, &pawnLines };
+        for (int b = 0; b < 2; b++)
+            for (size_t i = 0; i < bl[b]->size(); i++) {
+                string norm;
+                if (SettingsNormalizedValue(bl[b]->at(i).second,
+                                            bl[b]->at(i).first, norm))
+                    localNorm[bl[b]->at(i).first] = norm;
+            }
+    }
+    vector<string> preserved = g_preservedSettingsLines;
+    if (g_settingsBaselineValid) {
+        std::map<string,string> diskNorm, diskRaw;
+        vector<string> diskPreserved;
+        if (SettingsReadDiskForMerge(diskNorm, diskRaw, diskPreserved)) {
+            preserved = diskPreserved;
+            SettingsKeyLines* blocks[2] = { &mainLines, &pawnLines };
+            for (int b = 0; b < 2; b++)
+                for (size_t i = 0; i < blocks[b]->size(); i++) {
+                    const string& key = (*blocks[b])[i].first;
+                    string ourNorm;
+                    if (!SettingsNormalizedValue((*blocks[b])[i].second,
+                                                 key, ourNorm))
+                        continue;
+                    std::map<string,string>::const_iterator base =
+                        g_settingsBaseline.find(key);
+                    std::map<string,string>::const_iterator disk =
+                        diskNorm.find(key);
+                    if (base != g_settingsBaseline.end() &&
+                        ourNorm == base->second &&
+                        disk != diskNorm.end() &&
+                        disk->second != base->second)
+                        (*blocks[b])[i].second = diskRaw[key];
+                }
+        }
+    }
+    string tmp = SettingsTmpPath();
+    FILE* f = fopen(tmp.c_str(), "w");
+    if (!f) { g_persistenceSaveFailed = true; return false; }
+    int rc = 0;
+    SettingsKeyLines* blocks[2] = { &mainLines, &pawnLines };
+    for (int b = 0; b < 2 && rc >= 0; b++) {
+        if (b == 1) {
+            // Preserved lines BEFORE pawn block: guideacc stays
+            // last in file (truncation argument + recovery
+            // candidate completeness), merge or not.
+            for (size_t i = 0; rc >= 0 && i < preserved.size(); i++) {
+                const string& l = preserved[i];
+                if (fwrite(l.data(), 1, l.size(), f) != l.size()) rc = -1;
+                else if (l.empty() || l.back() != '\n') {
+                    if (fputc('\n', f) == EOF) rc = -1;
+                }
+            }
+        }
+        for (size_t i = 0; rc >= 0 && i < blocks[b]->size(); i++) {
+            const string& l = (*blocks[b])[i].second;
+            if (fwrite(l.data(), 1, l.size(), f) != l.size() ||
+                fputc('\n', f) == EOF)
+                rc = -1;
+        }
+    }
+    bool wok = (rc >= 0);
+    bool sok = wok && FileSync(f); // fflush+fsync/_commit before close/replace
+    bool cok = (fclose(f) == 0);
+    if (!wok || !sok || !cok) {
+        remove(tmp.c_str());
+        g_persistenceSaveFailed = true;
+        return false;
+    }
+    FileReplaceResult rr = FileReplaceEx(tmp.c_str(), "settings.txt");
+    if (rr == FileReplaceResult::Failed) {
+        remove(tmp.c_str());
+        g_persistenceSaveFailed = true;
+        return false;
+    }
+    // Published (confirmed or not): OUR serialized values are
+    // the new baseline (see localNorm above - a preserved disk
+    // value must not become our baseline while our live value
+    // still differs, or the next save overwrites it). The
+    // preserved-line snapshot follows the file as written.
+    {
+        g_settingsBaseline = localNorm;
+        g_settingsBaselineValid = true;
+        g_preservedSettingsLines = preserved;
+    }
+    if (rr == FileReplaceResult::PublishedUnconfirmed) {
+        // Published: transaction stands, callers must not roll back.
+        // Durability unconfirmed is a standing persistence warning.
+        g_persistenceSaveFailed = true;
+        return true;
+    }
+    g_persistenceSaveFailed = false;
+    { PawnPostPayload p; p.choice = PCHOICE_SETTINGS;
+      PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED, p); } // direct SaveSettings success also clears generic post (fix L6)
+    return true;
+}
+bool SaveSettingsOrStatus() {
+    bool ok=SaveSettings();
+    PawnPostPayload p; p.choice=PCHOICE_SETTINGS;
+    if(!ok||PersistenceSaveFailed()) PawnStatusPost(POST_CHOICE_SAVE_FAILED,p); // incl. published-unconfirmed
+    else PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED,p);
+    return ok;
+}
 static bool SettingsCandidateComplete(const string& path) {
     ifstream in(path.c_str(),ios::binary); if(!in) return false;
     SettingsLineReader reader(in);
@@ -411,8 +623,25 @@ static string FindSettingsRecoveryCandidate() {
     }
     return best;
 }
+// Fill baseline entries for keys the loaded file lacked with
+// this instance's current (default) serialized values, so
+// another instance adding such a key later is kept, not
+// clobbered by our untouched default.
+static void SettingsBaselineFillAbsent() {
+    SettingsKeyLines ml,pl;
+    if(!SettingsSerializeOurs(ml,pl)) return;
+    SettingsKeyLines* bl[2]={&ml,&pl};
+    for(int b=0;b<2;b++) for(size_t i=0;i<bl[b]->size();i++)
+        if(!g_settingsBaseline.count(bl[b]->at(i).first)){
+            string norm;
+            if(SettingsNormalizedValue(bl[b]->at(i).second,bl[b]->at(i).first,norm))
+                g_settingsBaseline[bl[b]->at(i).first]=norm;
+        }
+}
 static void LoadSettingsFrom(const string& path) {
-    ifstream in(path.c_str(),ios::binary); if(!in) return;
+    ifstream in(path.c_str(),ios::binary);
+    if(!in){ g_settingsBaselineValid=false; return; }
+    std::map<string,string> rawBaseline; // merge baseline: raw file values, last duplicate wins
     SettingsLineReader reader(in);
     g_preservedSettingsLines.clear();
     size_t preservedBytes=0; int droppedPreserved=0;
@@ -425,6 +654,10 @@ static void LoadSettingsFrom(const string& path) {
         if(overlong) continue; // overlong logical line rejected whole, never split/smuggled or written truncated
         string key; bool hasKey=SettingsLineKey(parseLine.c_str(),key);
         int v; string sv; bool handled=false;
+        if(hasKey&&IsKnownSettingsKey(key)&&!overlong){
+            string norm;
+            if(SettingsNormalizedValue(parseLine,key,norm)) rawBaseline[key]=norm;
+        }
         if(hasKey&&IsKnownSettingsKey(key)){
             if(key=="confmon"){ if(SettingsParseStringLine(parseLine.c_str(),"confmon",sv,511)){settings.confmon=sv;handled=true;} else continue; }
             else if(key=="benchlabel"){ if(SettingsParseStringLine(parseLine.c_str(),"benchlabel",sv,63)){strncpy(settings.benchlabel,sv.c_str(),63);settings.benchlabel[63]=0;handled=true;} else continue; }
@@ -478,6 +711,15 @@ static void LoadSettingsFrom(const string& path) {
             } else droppedPreserved++;
         }
     }
+    // Merge baseline: raw values for keys the file carried;
+    // keys it lacked baseline at the loaded (default) value, so
+    // another instance adding one later is kept, not clobbered
+    // by our untouched default. Captured before PawnSettingsLoaded
+    // repairs and the perftiming consume below, so those count
+    // as our changes and win their keys.
+    g_settingsBaseline=rawBaseline;
+    SettingsBaselineFillAbsent();
+    g_settingsBaselineValid=true;
     if(reader.truncated()||droppedPreserved>0){
         printf("[settings] settings file exceeds size bounds; excess ignored (truncated=%d dropped-preserved=%d)\n",
                reader.truncated()?1:0,droppedPreserved);
@@ -501,6 +743,21 @@ void LoadSettings() {
         string cand=FindSettingsRecoveryCandidate(); // primary absent: newest complete tmp wins; primary existing always wins above
         if(!cand.empty()){printf("[settings] settings.txt missing; recovered complete candidate %s\n",cand.c_str());fflush(stdout);LoadSettingsFrom(cand);return;}
         gFirstRunPending=true;
+        // Absent file = every key absent: baseline is the
+        // loaded defaults, exactly as for a file that lacked
+        // them. Two instances launched before settings.txt
+        // exists then merge on save instead of the second
+        // overwriting the first's changes whole (ChatGPT HOLD
+        // delta-1, 22 Dec 2026). The first-run preset applied
+        // later in CompleteSettingsLoad differs from this
+        // baseline, so it counts as our change and wins its
+        // keys; keys it does not touch keep the other
+        // instance's values. An unreadable/corrupt file takes
+        // the LoadSettingsFrom path (or the non-ENOENT path
+        // below) and keeps the no-merge fallback.
+        g_settingsBaseline.clear();
+        SettingsBaselineFillAbsent();
+        g_settingsBaselineValid=true;
     }
 }
 

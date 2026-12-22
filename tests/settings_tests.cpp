@@ -113,10 +113,94 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     Check(settings.scene==3,"2A L9 overflow clamps safely");
     Check(SaveSettings(),"2A D6 save with preserved lines");
     { std::string f=ReadFile("settings.txt"); Check(f.find("# keep me")!=std::string::npos&&f.find("futurekey=hello")!=std::string::npos,"2A D6 unknown/comment preserved"); }
-    // external edit after load not merged: snapshot wins
+    // merge-on-save (22 Dec 2026): a key we changed wins, a key
+    // only the other instance changed is kept, unknown lines
+    // follow the disk. (Replaces the 2A D6 snapshot-wins rule.)
     WriteFile("settings.txt","music=10\nexternal=1\n"); resetAll(); LoadSettings();
     WriteFile("settings.txt","music=99\nexternal=2\n"); settings.musicVol=20; SaveSettings();
-    { std::string f=ReadFile("settings.txt"); Check(f.find("music=20")!=std::string::npos&&f.find("external=1")!=std::string::npos&&f.find("external=2")==std::string::npos,"2A D6 loaded snapshot wins external edit"); }
+    { std::string f=ReadFile("settings.txt"); Check(f.find("music=20")!=std::string::npos&&f.find("external=2")!=std::string::npos&&f.find("external=1")==std::string::npos,"merge: our changed key wins, unknown line follows disk"); }
+    // two-instance simulation: A loads, B saves sfx+pawnbeat+
+    // unknown, A changes music and saves - all three survive
+    WriteFile("settings.txt","music=10\nsfx=30\npawnfmt=3\npawnbeat=5\nguideacc=0\n"); resetAll(); LoadSettings();
+    WriteFile("settings.txt","music=10\nsfx=77\npawnfmt=3\npawnbeat=9\nguideacc=0\nfuturekey=kept\n");
+    settings.musicVol=44; SaveSettings();
+    { std::string f=ReadFile("settings.txt");
+      Check(f.find("music=44")!=std::string::npos&&f.find("sfx=77")!=std::string::npos,"merge: disjoint changes both survive");
+      Check(f.find("pawnbeat=9")!=std::string::npos&&f.find("futurekey=kept")!=std::string::npos,"merge: pawn progress + unknown key from other instance kept");
+      { size_t guide=f.find("guideacc=");
+        Check(guide!=std::string::npos&&f.rfind("guideacc=")==guide&&guide>f.find("futurekey=kept"),"merge: guideacc exists exactly once and remains last"); } }
+    // repeated-save regression (ChatGPT HOLD 22 Dec): A preserved
+    // B's sfx=77 above while A's live sfxVol stayed 30. A second,
+    // unrelated A save must NOT overwrite B's value - the baseline
+    // tracks A's serialized values, not the merged file. A
+    // deliberate later A edit to that key still wins.
+    settings.musicVol=45; SaveSettings();
+    { std::string f=ReadFile("settings.txt");
+      Check(f.find("music=45")!=std::string::npos&&f.find("sfx=77")!=std::string::npos&&f.find("pawnbeat=9")!=std::string::npos,"merge: second unrelated save keeps preserved values"); }
+    settings.sfxVol=51; SaveSettings();
+    { std::string f=ReadFile("settings.txt");
+      Check(f.find("sfx=51")!=std::string::npos&&f.find("sfx=77")==std::string::npos,"merge: deliberate later edit to preserved key wins"); }
+    // same-key conflict: last saver wins that key
+    WriteFile("settings.txt","music=10\n"); resetAll(); LoadSettings();
+    WriteFile("settings.txt","music=88\n"); settings.musicVol=33; SaveSettings();
+    Check(ReadFile("settings.txt").find("music=33")!=std::string::npos,"merge: same-key conflict, last saver wins");
+    // untouched-by-us key the other instance added (absent at load)
+    WriteFile("settings.txt","music=10\n"); resetAll(); LoadSettings();
+    { std::string b=ReadFile("settings.txt"); }
+    WriteFile("settings.txt","music=10\nmusictrack=2\n"); settings.sfxVol=41; SaveSettings();
+    { std::string f=ReadFile("settings.txt"); Check(f.find("musictrack=2")!=std::string::npos&&f.find("sfx=41")!=std::string::npos,"merge: key added by other instance kept over our default"); }
+    // corrupt disk mid-merge: garbage + oversize never fail the
+    // save and never lose our values; file rewrites bounded
+    WriteFile("settings.txt","music=10\nsfx=30\n"); resetAll(); LoadSettings();
+    { std::string junk="\x01\x02 not settings at all\n"; junk+=std::string(70000,'x'); junk+="\n";
+      WriteFile("settings.txt",junk.c_str()); settings.musicVol=55;
+      Check(SaveSettings(),"merge: corrupt/oversize disk does not fail save");
+      std::string f=ReadFile("settings.txt");
+      Check(f.find("music=55")!=std::string::npos&&f.size()<65536,"merge: our values stand, rewrite bounded"); }
+    // formatting is not a change: disk reformats, we change sfx
+    WriteFile("settings.txt","music=10\nsfx=30\n"); resetAll(); LoadSettings();
+    WriteFile("settings.txt","music = 10\nsfx=66\n"); settings.sfxVol=31; SaveSettings();
+    { std::string f=ReadFile("settings.txt"); Check(f.find("sfx=31")!=std::string::npos,"merge: reformat alone does not steal a key"); }
+    // first-run concurrency (ChatGPT HOLD delta-1, 22 Dec
+    // 2026): two instances launched before settings.txt
+    // exists both load defaults. A changes music and saves
+    // (creating the file); B, still on its defaults baseline,
+    // changes sfx and saves - A's music must survive, and
+    // vice versa in the opposite save order. Simulated in
+    // one process: B's baseline is the one captured by the
+    // absent-file LoadSettings; A's save is the file landing
+    // on disk between B's load and B's save.
+    fs::remove("settings.txt",ec); resetAll(); LoadSettings(); // B: first run, defaults
+    WriteFile("settings.txt","music=61\nsfx=30\n");              // A saved first
+    settings.sfxVol=72; SaveSettings();                          // B saves second
+    { std::string f=ReadFile("settings.txt");
+      Check(f.find("music=61")!=std::string::npos&&f.find("sfx=72")!=std::string::npos,
+            "merge first-run: disjoint changes both survive (A music, B sfx)"); }
+    fs::remove("settings.txt",ec); resetAll(); LoadSettings(); // A: first run, defaults
+    WriteFile("settings.txt","music=35\nsfx=72\n");              // B saved first
+    settings.musicVol=61; SaveSettings();                        // A saves second
+    { std::string f=ReadFile("settings.txt");
+      Check(f.find("music=61")!=std::string::npos&&f.find("sfx=72")!=std::string::npos,
+            "merge first-run: opposite save order, both survive"); }
+    // first-run same-key: B deliberately edits the key A
+    // created the file with - B's edit wins that key; a key
+    // B never touched keeps A's value.
+    fs::remove("settings.txt",ec); resetAll(); LoadSettings();
+    WriteFile("settings.txt","music=61\nsfx=66\n");
+    settings.musicVol=48; SaveSettings();
+    { std::string f=ReadFile("settings.txt");
+      Check(f.find("music=48")!=std::string::npos&&f.find("sfx=66")!=std::string::npos,
+            "merge first-run: deliberate same-key edit wins, untouched key preserved"); }
+    // first-run untouched save (the CompleteSettingsLoad
+    // shape: preset keys differ from baseline, the rest do
+    // not): A's values survive a save that changed only
+    // unrelated keys.
+    fs::remove("settings.txt",ec); resetAll(); LoadSettings();
+    WriteFile("settings.txt","music=61\nsfx=66\n");
+    settings.quality=0; SaveSettings();
+    { std::string f=ReadFile("settings.txt");
+      Check(f.find("music=61")!=std::string::npos&&f.find("sfx=66")!=std::string::npos&&f.find("quality=0")!=std::string::npos,
+            "merge first-run: unrelated save preserves other instance's values"); }
     // overlong smuggle + confmon reject whole
     { std::string big="music=33"; big+=std::string(9000,'x'); big+="\nscene=2\nconfmon="; big+=std::string(600,'m'); big+="\n";
       WriteFile("settings.txt",big.c_str()); resetAll(); LoadSettings();
