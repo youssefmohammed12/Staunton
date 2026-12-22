@@ -5,6 +5,18 @@
 #include "online_proto.h"
 #include <cctype> // tolower for RecommendTier's renderer-string matching
 
+// Compose a two-%s table format with std::string only -
+// localized payloads are a byte constraint, never a fixed
+// buffer (Arabic runs ~2 bytes/char).
+static string UiFormat2(const char* fmt, const string& a, const string& b) {
+    string out = fmt ? fmt : "";
+    size_t p = out.find("%s");
+    if (p != string::npos) out.replace(p, 2, a);
+    p = out.find("%s");
+    if (p != string::npos) out.replace(p, 2, b);
+    return out;
+}
+
 // ----------------------------- HUD -----------------------------
 void Text(float x, float y, const string& s, void* font, float r, float g, float b) {
     glColor3f(r, g, b);
@@ -203,7 +215,7 @@ static void ValidateHUDLayout() {
         c.status = RowVisualIn(UiStringIn(UIS_HUD_PROMO, vlang), vlang);
         { char eb[64]; if (vlang==1) snprintf(eb, sizeof(eb), UiStringIn(UIS_FMT_HUD_EVAL, 1), 12.3); else snprintf(eb, sizeof(eb), "Eval  %+.1f", 12.3); c.evalLine = RowVisualIn(eb, vlang); }
         { char mb[128]; if (vlang==1) snprintf(mb, sizeof(mb), UiStringIn(UIS_FMT_HUD_MATERIAL, 1), 40.0); else snprintf(mb, sizeof(mb), "Material  %s %+.1f", "White", 40.0); c.matLogical = mb; c.matLine = RowVisualIn(mb, vlang); }
-        { char cb[192]; snprintf(cb, sizeof(cb), UiStringIn(UIS_FMT_HUD_CLOCK_THEME, vlang), TcDisplayNameIn(0, vlang), THEMES[0].name); c.clockThemeLogical = cb; c.clockThemeLine = RowVisualIn(cb, vlang); }
+        { string cb = UiFormat2(UiStringIn(UIS_FMT_HUD_CLOCK_THEME, vlang), TcDisplayNameIn(0, vlang), UiThemeNameIn(0, vlang)); c.clockThemeLogical = cb; c.clockThemeLine = RowVisualIn(cb, vlang); }
         const char* stress[2] = {"128. exd8=Q#    Qhxd5+", "88. Nbxd5+    exd8=Q#"};
         for (int r = 0; r < 8; r++) c.moveRows.push_back(stress[r % 2]);
         c.expanded = true;
@@ -227,7 +239,7 @@ static void ValidateHUDLayout() {
         float inner = L.sideInnerW;
         for (int tc = 0; tc < 6 && !why[0]; tc++)
             for (int th = 0; th < 4 && !why[0]; th++) {
-                char cb[192]; snprintf(cb, sizeof(cb), UiStringIn(UIS_FMT_HUD_CLOCK_THEME, vlang), TcDisplayNameIn(tc, vlang), THEMES[th].name);
+                string cb = UiFormat2(UiStringIn(UIS_FMT_HUD_CLOCK_THEME, vlang), TcDisplayNameIn(tc, vlang), UiThemeNameIn(th, vlang));
                 HudRowPresentation RP = HudRowPresent(cb, inner, w, h, vlang);
                 if (RP.size < 11.0f || RP.lines.empty() || RP.lines.size() > 2) snprintf(why, sizeof(why), "Clock/Theme row lang %d tc %d th %d presentation invalid", vlang, tc, th);
                 for (auto& ln : RP.lines) if (UITextWidthAtSize(ln.c_str(), RP.size, 0, w, h) > inner + 0.6f)
@@ -615,7 +627,7 @@ void DrawHUD() {
             else snprintf(mb, sizeof(mb), "Material  %s %+.1f", matDiff > 0 ? "White" : "Black", matDiff / 100.0);
             hc.matLogical = mb; hc.matLine = RowVisual(mb);
         }
-        { char cb[160]; snprintf(cb, sizeof(cb), UiString(UIS_FMT_HUD_CLOCK_THEME), TcDisplayName(activeTc), THEMES[themeIndex].name); hc.clockThemeLogical = cb; hc.clockThemeLine = RowVisual(cb); } // the table's EN format is the legacy composition verbatim ("Clock  %s    Theme  %s")
+        { string cb = UiFormat2(UiString(UIS_FMT_HUD_CLOCK_THEME), TcDisplayName(activeTc), UiThemeNameIn(themeIndex, UiCommittedLang())); hc.clockThemeLogical = cb; hc.clockThemeLine = RowVisual(cb); } // the table's EN format is the legacy composition verbatim ("Clock  %s    Theme  %s"); std::string composition, no fixed buffer for localized bytes
         hc.moveRows = HudMoveRows();
         hc.expanded = settings.panel;
     }
@@ -1028,8 +1040,8 @@ string MenuRowLabel(int i) {
         case NG_DIFFICULTY_STOP: return string(UiString(UIS_NG_DIFFICULTY)) + ": " + UiString(aiLevel == 0 ? UIS_VAL_EASY : aiLevel == 1 ? UIS_VAL_MEDIUM : UIS_VAL_HARD);
         case NG_PLAY_AS_STOP: return string(UiString(UIS_NG_PLAY_AS)) + ": " + UiString(playAsBlack ? UIS_VAL_BLACK : UIS_VAL_WHITE);
         case NG_TIME_CONTROL_STOP: return string(UiString(UIS_NG_TIME_CONTROL)) + ": " + TcDisplayName(tcIndex);
-        case NG_THEME_STOP: return string(UiString(UIS_NG_THEME)) + ": " + THEMES[themeIndex].name;
-        case NG_SCENE_STOP: return string(UiString(UIS_NG_SCENE)) + ": " + SCENES[settings.scene].name;
+        case NG_THEME_STOP: return string(UiString(UIS_NG_THEME)) + ": " + UiThemeNameIn(themeIndex, UiCommittedLang());
+        case NG_SCENE_STOP: return string(UiString(UIS_NG_SCENE)) + ": " + UiSceneNameIn(settings.scene, UiCommittedLang());
         case NG_BACK_STOP: return UiString(UIS_BACK);
     }
     return "";
@@ -2021,6 +2033,13 @@ static void OnlineFlash(UiStrId id) {
     onlineFlashUntilMs = glutGet(GLUT_ELAPSED_TIME) + 2500;
     glutPostRedisplay();
 }
+// Same flash for the clipboard-failure strings (
+// audit-fix C) - one mechanism, one lifetime.
+static void OnlineFlashText(const char* text) {
+    onlineFlash = text ? text : "";
+    onlineFlashUntilMs = glutGet(GLUT_ELAPSED_TIME) + 2500;
+    glutPostRedisplay();
+}
 static bool Utf8DecodeAt(const string& s, size_t pos, uint32_t& cp, size_t& len) {
     unsigned char c = (unsigned char)s[pos];
     if (c < 0x80) { cp = c; len = 1; return true; }
@@ -2180,10 +2199,11 @@ void OnlineActivate() {
         case ON_CODE_EDIT: OnlineOpenEdit(1, joinCodeText); break;
         case ON_START_HOSTING: OnlineHostBegin(onlineColour, onlineTcChoice, onlinePort, onlinePublic != 0, onlineManualIp); OnlineSelectionReset(); break;
         case ON_CODE:
-            if (OnlineClipboardSet(gOnline.connectCode)) {
-                onlineFlash = UiString(UIS_ON_COPIED);
-                onlineFlashUntilMs = glutGet(GLUT_ELAPSED_TIME) + 2500;
-            }
+            // Audit M3: a failed copy must say so - the player
+            // must never walk away believing a stale clipboard
+            // holds the join code.
+            if (OnlineClipboardSet(gOnline.connectCode)) OnlineFlash(UIS_ON_COPIED);
+            else OnlineFlashText(UiClipboardFlashIn(0, UiCommittedLang()));
             break;
         case ON_START_GAME: OnlineHostStartGame(); break;
         case ON_REJECT: OnlineHostRejectPeer(); break;
@@ -2242,13 +2262,25 @@ static bool OnlineEditKey(unsigned char key) {
         else Utf8PopScalar(editBuf);
     } else if (key == 22) {  // Ctrl+V
         string clip;
-        if (OnlineClipboardGet(clip)) {
+        // Audit M3: a failed paste read and an empty clipboard
+        // are different news. The API returns one bool, so a
+        // failed read (including a clipboard holding no text
+        // at all, which the Windows path also reports as
+        // false) flashes paste-failed; a successful read that
+        // is empty, or filters to nothing for this field,
+        // flashes clipboard-empty. Neither is silent.
+        if (!OnlineClipboardGet(clip)) {
+            OnlineFlashText(UiClipboardFlashIn(1, UiCommittedLang()));
+        } else {
             string add;
             for (char c : clip) {
                 if (c == '\r' || c == '\n') continue;
                 if (editField == 1 && isspace((unsigned char)c)) continue; // codes carry no spaces
                 add += c;
             }
+            if (add.empty()) {
+                OnlineFlashText(UiClipboardFlashIn(2, UiCommittedLang()));
+            } else {
             bool trimmed = false, valid = true;
             string cand = Utf8TrimToCaps(editBuf + add, maxScalars, maxBytes, trimmed, valid);
             if (!valid) {
@@ -2266,6 +2298,7 @@ static bool OnlineEditKey(unsigned char key) {
                         if (trimmed) OnlineFlash(UIS_ON_EDIT_TRIMMED);
                     }
                 } else if (trimmed) OnlineFlash(UIS_ON_EDIT_TRIMMED);
+            }
             }
         }
     } else if (key >= 32 && key < 127) {
@@ -2309,8 +2342,8 @@ string SettingsRowLabel(int i) {
         case 0: snprintf(buf, sizeof(buf), "%d%%", settings.musicVol); return string(UiString(UIS_LBL_MUSIC_VOLUME)) + ": " + buf;
         case 1: snprintf(buf, sizeof(buf), "%d%%", settings.sfxVol); return string(UiString(UIS_LBL_EFFECTS_VOLUME)) + ": " + buf;
         case 2: return string(UiString(UIS_LBL_CAMERA_SPEED)) + ": " + UiString(settings.camSpeed == 0 ? UIS_VAL_SLOW : settings.camSpeed == 1 ? UIS_VAL_NORMAL : UIS_VAL_FAST);
-        case 3: return string(UiString(UIS_NG_SCENE)) + ": " + SCENES[settings.scene].name;
-        case 4: return string(UiString(UIS_LBL_BOARD_THEME)) + ": " + THEMES[themeIndex].name;
+        case 3: return string(UiString(UIS_NG_SCENE)) + ": " + UiSceneNameIn(settings.scene, UiCommittedLang());
+        case 4: return string(UiString(UIS_LBL_BOARD_THEME)) + ": " + UiThemeNameIn(themeIndex, UiCommittedLang());
         case 5: return string(UiString(UIS_LBL_UI_ANIMATIONS)) + ": " + UiString(settings.uianim ? UIS_VAL_ON_F : UIS_VAL_OFF_F);
         case 6: case 7: case 8: case 9: case 10: return PawnSettingsRowLabel(i); // the Guider rows are the Pawn's own (pawn.cpp)
         case 11: return UiString(UIS_BACK);
@@ -2598,7 +2631,8 @@ string GraphicsRowLabel(int i) {
         case 8: { // while a resolution transaction is open the row shows the ATTEMPTED size and its stage - the saved preference underneath stays untouched until a commit
             if (ResConfirmActive()) { int pw, ph; ResConfirmPendingSize(pw, ph);
                 return string(UiString(UIS_LBL_RESOLUTION)) + ": " + ResConfirmValueText(pw, ph, ResConfirmPhase()); }
-            if (settings.resw <= 0) return string(UiString(UIS_LBL_RESOLUTION)) + ": " + UiString(UIS_VAL_NATIVE); char rb[40]; snprintf(rb, sizeof(rb), "%dx%d", settings.resw, settings.resh); return string(UiString(UIS_LBL_RESOLUTION)) + ": " + rb; }
+            if (settings.resw <= 0) return string(UiString(UIS_LBL_RESOLUTION)) + ": " + UiString(UIS_VAL_NATIVE);
+            char rb[40]; snprintf(rb, sizeof(rb), "%dx%d", settings.resw, settings.resh); return string(UiString(UIS_LBL_RESOLUTION)) + ": " + rb; }
         case 9: return string(UiString(UIS_LBL_CINEMATIC_CAMERA)) + ": " + UiString(settings.cine ? UIS_VAL_ON_F : UIS_VAL_OFF_F);
         case 10: return string(UiString(UIS_LBL_RENDERER)) + ": " + (settings.rich ? (RichReady() ? UiString(UIS_VAL_RICH_BETA) : UiString(UIS_VAL_RICH_UNAVAILABLE)) : UiString(UIS_VAL_CLASSIC)); // the label follows the renderer actually in use, not just the setting
         case 11: return string(UiString(UIS_LBL_TIGHT_CULLING)) + ": " + UiString(settings.culltight ? UIS_VAL_ON_M : UIS_VAL_OFF_M);
@@ -3723,8 +3757,8 @@ static void ValidatePhase4() {
 #endif
 }
 static void ValidatePhase4In(int vlang) {
+    (void)vlang; // used only inside the opt-in body below; unconditional so the normal build is warning-clean (audit C3)
 #ifdef STAUNTON_VALIDATE_PHASE4 // L11: body exists only in opt-in test/diagnostic build
-    (void)vlang;
     ValidateUianimPersistence();
 
     // the ten-row Settings wiring (the Guider rows landed with

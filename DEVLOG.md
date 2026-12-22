@@ -2987,3 +2987,78 @@ screen review of the v3.0 tree, two-machine online
 verification, a clean-machine build following the README
 literally, Release executable DLL inspection, and the packaged
 .exe release archive.
+
+## Post-v3.0 - heartbeat, fix round, join diagnostics (13-22 Dec 2026)
+
+Three pushes landed after the v3.0 bump without a version change;
+v3.1 (below) is the bump that distinguishes them.
+
+- **Waiting-for-start heartbeat** (13 Dec 2026): a joiner who has
+  connected and is waiting for the host to start is guarded by the
+  heartbeat, so a host who vanishes during the wait is reported as
+  gone instead of being waited on indefinitely.
+- **Repository public** (16 Dec 2026): the repository flipped to
+  public with the complete asset set in place.
+- **Fix round** (17-18 Dec 2026, `92424370`): three stranger-class
+  bugs from the owner's screen fixed in one round - the A key
+  handing the human the wrong colour (`humanPlaysWhite` is now the
+  source of truth), a Settings trip stranding the game (the
+  Continue row), and letter shortcuts dead on an Arabic keyboard
+  layout (event-driven scan-code input by physical key position).
+  With them: the host gate (automatic hosting that cannot produce
+  an honest public code stops and explains itself, offering manual
+  forwarding or same-network play; a LAN code is never presented
+  as an internet code), the UPnP ownership rebuild (candidate
+  probing, lease ownership, XML-tokenizer identity), and the
+  stranger-pass checklist that now gates input/settings/online
+  work.
+- **Join diagnostics** (22 Dec 2026, `a0e94db4`): a failed join
+  names the stage that failed - bad code (short / secret / address
+  parts), TCP refused / reset / timeout / unreachable / local
+  error, no hello, invalid greeting, version mismatch, proof
+  refused, slot busy - in English and Arabic, and the host sees a
+  recorded line for each join attempt with its outcome class. The
+  wire protocol is unchanged (`kProtocolVersion = 1`).
+
+## v3.1 - completeness audit fixes (Dec 2026)
+
+A full completeness audit of the `a0e94db4` tree (22 Dec 2026)
+ranked its findings; this round closes the UI-strings, clipboard,
+documentation and coverage items:
+
+- **Scene and board-theme names localize.** The Study / The
+  Garden / Midnight and Walnut / Tournament / Slate stayed English
+  in Arabic mode on the New Game rows, the Settings rows and the
+  HUD clock/theme line, against the README's whole-interface
+  claim. They now carry EN/AR display names (Classic reuses the
+  existing table entry); the data tables keep the canonical
+  English identifiers for bench CSV and logs. Arabic wording is
+  MSA, pending the owner's review.
+- **Clipboard failure is surfaced.** Copying the join code and
+  pasting into an edit field failed silently; both now flash a
+  reason, and paste distinguishes a failed read from an empty
+  clipboard where the API allows.
+- **Documentation brought current.** README, ROADMAP and this
+  DEVLOG described v3.0 while the code was three pushes past it.
+  They now record the heartbeat, the fix round, the join
+  diagnostics, the public repository, all four runtime DLLs a
+  standalone build needs (`freeglut.dll`, `libstdc++-6.dll`,
+  `libgcc_s_seh-1.dll`, `libwinpthread-1.dll` - the docs named
+  only freeglut), the settings-file-only keys
+  (`studyshadows`, `snapmode`, `perftiming`, `bench` /
+  `benchmatrix` / `benchlabel`), the diagnostic `STAUNTON_*`
+  environment variables, and the in-game Tests screen's dormancy
+  (menu entries removed, code compiled but unreachable; the
+  headless suites are the test surface).
+- **Stranger-pass coverage.** New fixtures: click-spam during AI
+  animation and thinking, draw-offer acceptance on the flag-fall
+  boundary in both orders, mate exactly on promotion (and the
+  underpromotion that is not mate), undo/restart during animation
+  and AI thinking, both-colours toggles beyond A/C, and a
+  settings trip mid-online at the UI level.
+
+Clean harness: pawn 1932, ui 576, settings 50, engine 230,
+audio 13, online 745 checks, 0 failed. Still open, as owner
+gates: the Windows build and rendered EN/AR review of the current
+tree, two-machine online verification, and the packaged .exe
+release archive.

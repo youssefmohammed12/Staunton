@@ -37,6 +37,116 @@ extern "C" __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 //  Positive = white, negative = black, 0 = empty.
 // =====================================================================
 
+// ------------------------- asset root (cwd) -------------------------
+// Every asset, settings.txt and game.pgn resolves relative to the
+// working directory. A shortcut with the wrong "Start in", or a
+// double-click from a zip preview, used to launch the silently
+// degraded game (procedural pieces, GLUT text, forked settings)
+// with no warning (completeness audit, 22 Dec 2026, runtime-proven
+// from an empty cwd). Resolve once at startup, before settings or
+// any asset is touched: if the working directory holds the game
+// files, stay (the installed/dev/harness case, unchanged); else if
+// the executable's own directory holds them, chdir there so the
+// whole relative-path surface follows; else warn the player and
+// continue degraded in the working directory, as before.
+// State-touch audit: exactly one process-wide chdir, before
+// glutInit/LoadSettings/any file access, for the process lifetime;
+// nothing has opened a file yet and nothing restores it, by design.
+// The test suites rename main() away (harness -Dmain=...), so this
+// never runs under them and their cwd fixtures are untouched.
+static bool AssetSentinelsPresentA(const string& dir) {
+    // dir is "" for the working directory, else a path ending in '/'
+    struct stat st;
+    return stat((dir + "textures/planks.bmp").c_str(), &st) == 0 && S_ISREG(st.st_mode)
+        && stat((dir + "models/pawn.obj").c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static void WarnAssetsNotFound() {
+    printf("[startup] WARNING: Staunton's game files (textures/, models/, fonts/, sounds/) "
+           "were not found in the working directory or beside the executable. "
+           "The game will run degraded (procedural pieces, basic text) and settings "
+           "will be kept in the working directory. Launch Staunton from its own folder.\n");
+    fflush(stdout);
+#ifdef _WIN32
+    MessageBoxW(nullptr,
+                L"Staunton's game files (textures, models, fonts, sounds) were not found "
+                L"in the working directory or beside the executable.\n\n"
+                L"The game will run degraded (procedural pieces, basic text). "
+                L"Please launch Staunton from its own folder.",
+                L"Staunton - game files not found", MB_OK | MB_ICONWARNING);
+#endif
+}
+
+static void ResolveAssetRootAtStartup() {
+    if (AssetSentinelsPresentA("")) return; // working directory is the install: unchanged
+#ifdef _WIN32
+    // wide API throughout, so an install path outside the ANSI
+    // codepage still resolves; the log line converts to UTF-8
+    vector<wchar_t> buf(MAX_PATH);
+    DWORD n = 0;
+    for (;;) {
+        n = GetModuleFileNameW(nullptr, buf.data(), (DWORD)buf.size());
+        if (n == 0) break;
+        if (n < buf.size()) break;
+        if (buf.size() >= 32768) { n = 0; break; }
+        buf.resize(buf.size() * 2);
+    }
+    if (n > 0) {
+        wstring exe(buf.data(), n);
+        size_t slash = exe.find_last_of(L"\\/");
+        if (slash != wstring::npos) {
+            // drive-root install (C:\Staunton.exe): keep the root
+            // separator - "C:" alone is drive-relative cwd
+            // semantics, not the root the sentinels check
+            wstring dir = (slash == 2 && exe[1] == L':')
+                              ? exe.substr(0, slash + 1)
+                              : exe.substr(0, slash);
+            auto present = [&dir](const wchar_t* rel) {
+                DWORD a = GetFileAttributesW((dir + L"\\" + rel).c_str());
+                return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
+            };
+            if (present(L"textures\\planks.bmp") && present(L"models\\pawn.obj") &&
+                SetCurrentDirectoryW(dir.c_str())) {
+                int need = WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                string dirUtf8;
+                if (need > 1) {
+                    dirUtf8.resize((size_t)need - 1);
+                    WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, &dirUtf8[0], need, nullptr, nullptr);
+                }
+                printf("[startup] game files not in the working directory; using the executable's folder: %s\n",
+                       dirUtf8.c_str());
+                fflush(stdout);
+                return;
+            }
+        }
+    }
+#else
+    vector<char> buf(4096);
+    ssize_t n = -1;
+    for (;;) {
+        n = readlink("/proc/self/exe", buf.data(), buf.size() - 1);
+        if (n < 0) break;
+        if ((size_t)n < buf.size() - 1) break;
+        if (buf.size() >= 65536) { n = -1; break; }
+        buf.resize(buf.size() * 2);
+    }
+    if (n > 0) {
+        string exe(buf.data(), (size_t)n);
+        size_t slash = exe.find_last_of('/');
+        if (slash != string::npos) {
+            string dir = exe.substr(0, slash + 1); // keep the trailing '/'
+            if (AssetSentinelsPresentA(dir) && chdir(dir.c_str()) == 0) {
+                printf("[startup] game files not in the working directory; using the executable's folder: %s\n",
+                       dir.c_str());
+                fflush(stdout);
+                return;
+            }
+        }
+    }
+#endif
+    WarnAssetsNotFound();
+}
+
 // ----------------------------- settings -----------------------------
 // Player-tweakable, saved to settings.txt beside the game and
 // reloaded at startup: music/effects volume, shadow quality,
@@ -74,12 +184,24 @@ void MapSizeOverrideClear() { if (g_mapsizeOverride) { g_mapsizeOverride = false
 bool MapSizeOverrideActive() { return g_mapsizeOverride; }
 int MapSizeOverrideFileValue() { return g_fileMapsize; }
 void MapSizeOverrideRestore(bool active, int fileValue) { g_mapsizeOverride = active; g_fileMapsize = fileValue; }
+// Settings-load clamp for mapsize (audit 22 Dec 2026): the Graphics
+// row and the Very High preset legitimately persist 4096, so an
+// exact ladder value is preserved whole; anything else is corrupt
+// or hand-edited and rounds DOWN to the nearest ladder rung - a
+// corrupt 3000 must never escalate the shadow maps to 4096, and a
+// value beyond the ladder falls back to the 2048 default rather
+// than being rewarded with the maximum.
+static int ClampMapSizeSetting(int v) {
+    if (v == 512 || v == 1024 || v == 2048 || v == 4096) return v;
+    if (v > 4096) return 2048;
+    if (v > 2048) return 2048;
+    if (v > 1024) return 1024;
+    return 512;
+}
 // Batch 2A M7: independent scene/rich diagnostic overrides.
 static int g_fileScene = 0; static bool g_sceneOverride = false;
 static bool g_fileRich = false; static bool g_richOverride = false;
 void DiagnosticSceneRichOverrideBegin(bool scene,bool rich){ if(scene&&!g_sceneOverride){g_fileScene=settings.scene;g_sceneOverride=true;} if(rich&&!g_richOverride){g_fileRich=settings.rich;g_richOverride=true;} }
-static void SceneOverrideBegin() { if (!g_sceneOverride) { g_fileScene = settings.scene; g_sceneOverride = true; } }
-static void RichOverrideBegin() { if (!g_richOverride) { g_fileRich = settings.rich; g_richOverride = true; } }
 void SceneOverrideClear() { if (g_sceneOverride) { g_sceneOverride = false; g_fileScene = settings.scene; } }
 void RichOverrideClear() { if (g_richOverride) { g_richOverride = false; g_fileRich = settings.rich; } }
 bool SceneOverrideActive() { return g_sceneOverride; }
@@ -94,6 +216,15 @@ bool PersistenceSaveFailed() { return g_persistenceSaveFailed; }
 // Batch 2A D6: unknown/comment/blank lines from loaded snapshot, preserved verbatim.
 // External edits after load are NOT merged; loaded snapshot wins next save.
 static vector<string> g_preservedSettingsLines;
+// Settings file bound (audit 2026-12-22, workstream A spec): a
+// legitimate file is ~40 known lines + the pawn block (< 4 KiB) +
+// preserved unknown lines, so 64 KiB total is >8x legitimate; the
+// preserved caps leave generous room for future-version keys while
+// bounding memory and every rewrite.
+static const size_t kSettingsMaxFileBytes      = 65536; // total raw bytes read, incl. BOM/newlines
+static const size_t kSettingsMaxLineBytes      = 8192;  // existing per-line cap, content excl. \r\n
+static const size_t kSettingsMaxPreservedLines = 256;
+static const size_t kSettingsMaxPreservedBytes = 32768; // sum of (line.size()+1) over preserved lines
 static bool gFirstRunApplied = false;
 static bool gFirstRunPending = false;
 const int RES_LADDER[][2] = { {0, 0}, {1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160} };
@@ -112,7 +243,8 @@ static const char* kKnownSettingsKeys[] = {
  "pawnfmt","pawnconsent","pawnenabled","pawndefer","pawnlang","pawntour","pawnbeat","pawnreset","pawnguide","pawnstats","pawncovered","pawnguidegfx","pawncoveredgfx","pawnlanghome","pawnqualityowed","guideacc", nullptr};
 static bool IsKnownSettingsKey(const string& k) { for (int i=0;kKnownSettingsKeys[i];i++) if (k==kKnownSettingsKeys[i]) return true; return false; }
 bool SettingsLineKey(const char* line, string& key) {
-    if (!line) return false; const unsigned char* p=(const unsigned char*)line;
+    if (!line) return false;
+    const unsigned char* p=(const unsigned char*)line;
     if (p[0]==0xEF && p[1]==0xBB && p[2]==0xBF) p+=3;
     while (*p==' '||*p=='\t') p++;
     if (!((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||*p=='_')) return false;
@@ -135,7 +267,8 @@ bool SettingsParseIntLine(const char* line, const char* key, int& out) {
     while(*end==' '||*end=='\t'||*end=='\r'||*end=='\n') end++;
     if(*end) return false; // whole logical line must be the value; no smuggled suffix
     if(errno==ERANGE) x=(x<0?INT_MIN:INT_MAX);
-    if(x>INT_MAX)x=INT_MAX; if(x<INT_MIN)x=INT_MIN;
+    if(x>INT_MAX)x=INT_MAX;
+    if(x<INT_MIN)x=INT_MIN;
     out=(int)x; return true;
 }
 static bool SettingsParseStringLine(const char* line,const char* key,string& out,size_t maxLen) {
@@ -184,11 +317,66 @@ bool SaveSettingsOrStatus() {
     else PawnStatusDismissIfPost(POST_CHOICE_SAVE_FAILED,p);
     return ok;
 }
+// Bounded settings line reader (audit 2026-12-22, workstream A
+// spec): never allocates a whole logical line before rejecting it,
+// and never reads past the total byte budget. A line that
+// straddles the budget is discarded whole - never split, never
+// smuggled - the same rule the overlong-line cap already applies.
+// truncated() reports that bytes existed beyond the budget. An
+// oversize primary loads its prefix (SaveSettings writes known
+// keys first, so appended junk cannot reset the player's settings
+// or pawn progress); the next save rewrites a bounded file.
+struct SettingsLineReader {
+    std::ifstream& in;
+    size_t budget = kSettingsMaxFileBytes;
+    bool truncatedFlag = false;
+    bool done = false;
+    explicit SettingsLineReader(std::ifstream& s) : in(s) {}
+    bool truncated() const { return truncatedFlag; }
+    // False when no more complete lines exist. On true, `line`
+    // holds the line without its '\n' (a trailing '\r' is kept;
+    // callers strip it as today), capped at
+    // kSettingsMaxLineBytes+1 stored bytes; `overlong` is true
+    // when the content (after stripping one trailing '\r')
+    // exceeds kSettingsMaxLineBytes.
+    bool Next(string& line, bool& overlong) {
+        line.clear(); overlong = false;
+        if (done) return false;
+        size_t contentLen = 0;   // bytes excl. '\n', incl. any '\r'
+        bool lastWasCR = false;
+        bool any = false;
+        for (;;) {
+            if (budget == 0) {
+                done = true;
+                if (in.peek() != EOF) { truncatedFlag = true; return false; }
+                break; // EOF exactly at the cap: emit what we have
+            }
+            int ch = in.get();
+            if (ch == EOF) { done = true; break; }
+            budget--;
+            any = true;
+            if (ch == '\n') {
+                size_t eff = contentLen - (lastWasCR ? 1 : 0);
+                overlong = eff > kSettingsMaxLineBytes;
+                return true;
+            }
+            contentLen++;
+            lastWasCR = (ch == '\r');
+            if (line.size() <= kSettingsMaxLineBytes)
+                line.push_back(char(ch)); // store at most cap+1
+        }
+        if (!any && contentLen == 0) return false;
+        size_t eff = contentLen - (lastWasCR ? 1 : 0);
+        overlong = eff > kSettingsMaxLineBytes;
+        return true; // final line without trailing '\n', as getline gave
+    }
+};
 static bool SettingsCandidateComplete(const string& path) {
     ifstream in(path.c_str(),ios::binary); if(!in) return false;
-    string line,lastKey; bool hasFmt=false,hasMusic=false,hasScene=false,any=false,lastGuideValid=false;
-    while(std::getline(in,line)){
-        if(line.size()>8192) return false;
+    SettingsLineReader reader(in);
+    string line,lastKey; bool hasFmt=false,hasMusic=false,hasScene=false,any=false,lastGuideValid=false,overlong=false;
+    while(reader.Next(line,overlong)){
+        if(overlong) return false;
         string k; if(SettingsLineKey(line.c_str(),k)){
             lastKey=k; any=true; lastGuideValid=false;
             int v;
@@ -198,6 +386,7 @@ static bool SettingsCandidateComplete(const string& path) {
             if(k=="guideacc"&&SettingsParseIntLine(line.c_str(),"guideacc",v)) lastGuideValid=true;
         } else if(line.find_first_not_of(" \t\r")!=string::npos){ lastKey.clear(); lastGuideValid=false; }
     }
+    if(reader.truncated()) return false; // completeness must be verified within the bound; an oversize candidate is incomplete, never recovered, never deleted
     // Required fields parse-valid, incl. actual guideacc integer tail:
     // guideacc= / guideacc=not-a-number is incomplete, never recovery.
     return any&&hasFmt&&hasMusic&&hasScene&&lastKey=="guideacc"&&lastGuideValid;
@@ -224,14 +413,16 @@ static string FindSettingsRecoveryCandidate() {
 }
 static void LoadSettingsFrom(const string& path) {
     ifstream in(path.c_str(),ios::binary); if(!in) return;
+    SettingsLineReader reader(in);
     g_preservedSettingsLines.clear();
-    string raw; bool first=true;
-    while(std::getline(in,raw)){
-        string line=raw; if(!line.empty()&&line.back()=='\r') line.pop_back();
+    size_t preservedBytes=0; int droppedPreserved=0;
+    string line; bool first=true, overlong=false;
+    while(reader.Next(line,overlong)){
+        if(!line.empty()&&line.back()=='\r') line.pop_back();
         string parseLine=line;
         if(first&&parseLine.size()>=3&&(unsigned char)parseLine[0]==0xEF&&(unsigned char)parseLine[1]==0xBB&&(unsigned char)parseLine[2]==0xBF) parseLine.erase(0,3);
         first=false;
-        if(line.size()>8192) continue; // overlong logical line rejected whole, never split/smuggled or written truncated
+        if(overlong) continue; // overlong logical line rejected whole, never split/smuggled or written truncated
         string key; bool hasKey=SettingsLineKey(parseLine.c_str(),key);
         int v; string sv; bool handled=false;
         if(hasKey&&IsKnownSettingsKey(key)){
@@ -255,7 +446,7 @@ static void LoadSettingsFrom(const string& path) {
                 else if(key=="cine")settings.cine=(v!=0);
                 else if(key=="rich")settings.rich=(v!=0);
                 else if(key=="sceneshadow")settings.sceneshadow=(v!=0)?1:0;
-                else if(key=="mapsize")settings.mapsize=(v<=512)?512:(v<=1024)?1024:(v<=2048)?2048:4096;
+                else if(key=="mapsize")settings.mapsize=ClampMapSizeSetting(v);
                 else if(key=="studyshadows")settings.studymap=(v!=0)?1:0;
                 else if(key=="snapmode")settings.snapmode=max(-1,min(2,v));
                 else if(key=="perftiming")settings.perftiming=(v!=0)?1:0;
@@ -279,7 +470,18 @@ static void LoadSettingsFrom(const string& path) {
                 else handled=PawnSettingsParse(parseLine.c_str());
             }
         }
-        if(!handled) g_preservedSettingsLines.push_back(line); // unknown/comment/blank/malformed snapshot preserved verbatim
+        if(!handled){ // unknown/comment/blank/malformed snapshot preserved verbatim, under the preserved caps (known-key parsing above is never gated by them)
+            if(g_preservedSettingsLines.size()<kSettingsMaxPreservedLines &&
+               preservedBytes+line.size()+1<=kSettingsMaxPreservedBytes){
+                preservedBytes+=line.size()+1;
+                g_preservedSettingsLines.push_back(line);
+            } else droppedPreserved++;
+        }
+    }
+    if(reader.truncated()||droppedPreserved>0){
+        printf("[settings] settings file exceeds size bounds; excess ignored (truncated=%d dropped-preserved=%d)\n",
+               reader.truncated()?1:0,droppedPreserved);
+        fflush(stdout);
     }
     PawnSettingsLoaded();
     if(!((settings.resw==0&&settings.resh==0)||ResIsLadderPair(settings.resw,settings.resh))){settings.resw=0;settings.resh=0;}
@@ -1266,6 +1468,7 @@ static void ResCappedSize(int wantW, int wantH, int& outW, int& outH, bool start
         if (ah > 0 && outH > ah) outH = ah;
     }
 #else
+    (void)startup; // the GLUT screen size stands in on non-Windows
     int sw = glutGet(GLUT_SCREEN_WIDTH), sh = glutGet(GLUT_SCREEN_HEIGHT);
     if (sw > 0 && outW > sw) outW = sw;
     if (sh > 0 && outH > sh) outH = sh;
@@ -2380,7 +2583,7 @@ void InitGraphics(int argc, char** argv) {
     g_fileMapsize = settings.mapsize; //the loaded value is the file's value for the whole session, whatever the session does
     BenchConsume(); //latch and consume a one-shot bench=1 if present (a no-op otherwise); sets benchActive for the callback selection at the end of this function
     PawnResetConsumeAtStartup(); //consume a pawn reset armed at close, the same one-shot discipline (a no-op otherwise)
-    { // STAUNTON_MAPSIZE=4096 raises the shadow-map size for this session only. The placement after BenchConsume() is load-bearing: its SaveSettings (the bench one-shot) must serialize the loaded value, never the override. While the override is active, SaveSettings itself serializes g_fileMapsize (see its mapsize argument), so no save path - F11, a Graphics change, anything - can persist 4096; the load clamp (<=2048, LoadSettings) remains as a second line of defence.
+    { // STAUNTON_MAPSIZE=4096 raises the shadow-map size for this session only. The placement after BenchConsume() is load-bearing: its SaveSettings (the bench one-shot) must serialize the loaded value, never the override. While the override is active, SaveSettings itself serializes g_fileMapsize (see its mapsize argument), so no save path - F11, a Graphics change, anything - can persist 4096; the load clamp (ClampMapSizeSetting) is NOT a second line of defence for this - an exact 4096 is a legitimate persisted Graphics-row/Very-High value and loads as 4096; the clamp only rounds corrupt non-ladder values down.
         const char* msEnv = getenv("STAUNTON_MAPSIZE");
         if (msEnv && strcmp(msEnv, "4096") == 0) { settings.mapsize = 4096; g_mapsizeOverride = true; printf("[stage4] STAUNTON_MAPSIZE=4096: shadow maps at 4096 for this session (file value %d preserved)\n", g_fileMapsize); fflush(stdout); } //exact string match (review) - atoi would also have accepted "4096abc"
     }
@@ -2415,8 +2618,12 @@ void InitGraphics(int argc, char** argv) {
                 snprintf(pathBuf, sizeof(pathBuf), "textures/%s/classic_dark_%s.bmp", tn[tier], pn[t]);
                 pieceTexDarkClassic[tier][t] = LoadBmpTexture(pathBuf);
                 printf("[textures] %s %s classic: light %s, dark %s\n", tn[tier], pn[t],
-                       pieceTexLightClassic[tier][t] ? "loaded" : "ABSENT (canonical used)",
-                       pieceTexDarkClassic[tier][t] ? "loaded" : "ABSENT (canonical used)");
+                       pieceTexLightClassic[tier][t] ? "loaded"
+                           : pieceTexLight[tier][t] ? "ABSENT (canonical used)"
+                                                    : "ABSENT (canonical also absent; procedural fallback)",
+                       pieceTexDarkClassic[tier][t] ? "loaded"
+                           : pieceTexDark[tier][t] ? "ABSENT (canonical used)"
+                                                   : "ABSENT (canonical also absent; procedural fallback)");
                 fflush(stdout);
             }
     }
@@ -2788,6 +2995,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     EnableDpiAwareness();
 #endif
+    ResolveAssetRootAtStartup(); // before settings/assets: cwd if it holds the game files, else the executable's folder
     srand((unsigned)time(0));
     InitGraphics(argc, argv);
     return 0;

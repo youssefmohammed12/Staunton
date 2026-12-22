@@ -2690,6 +2690,298 @@ int main(int argc, char** argv) {
         ui = UI_MENU; menuPage = MenuPage::Main; paused = false;
     }
 
+    // ---- Audit-fix C (22 Dec 2026): localized scene/theme
+    // names, clipboard flashes, and the stranger-pass
+    // coverage gaps (click-spam, undo/restart mid-animation,
+    // draw-on-flag, both-colours toggles, settings mid-online).
+    {
+        int savedLang = PawnStateRef().lang;
+        Settings savedSettings = settings;
+        int savedTheme = themeIndex, savedTc = tcIndex;
+        // String-table completeness: 494 UiStrIds (486 swept
+        // above, -1 dead UIS_ST_39 removed, +9 scene/theme/
+        // clipboard entries folded in from the auxiliary table).
+        Check(UIS_COUNT == 494,
+              "auditC: string completeness 494 UiStrIds");
+        {
+            bool complete = true;
+            for (int i = 0; i < 9; i++) {
+                UiStrId id = (UiStrId)(UIS_SCENE_STUDY + i);
+                if (!UiStringIn(id, 0)[0] || !UiStringIn(id, 1)[0]) complete = false;
+            }
+            Check(complete && UiStringIn(UIS_COUNT, 0)[0] == 0 &&
+                  UiStringIn((UiStrId)-1, 1)[0] == 0,
+                  "auditC: folded scene/theme/clipboard strings non-empty EN+AR, out-of-range empty");
+        }
+        // Scene/theme names: EN matches the canonical data
+        // names, AR differs (descriptive names localize),
+        // Classic reuses UIS_VAL_CLASSIC in both tables.
+        {
+            bool namesOk = true;
+            for (int i = 0; i < SCENE_COUNT; i++) {
+                if (string(UiSceneNameIn(i, 0)) != SCENES[i].name) namesOk = false;
+                if (i > 0 && string(UiSceneNameIn(i, 1)) == SCENES[i].name) namesOk = false;
+            }
+            for (int i = 0; i < THEME_COUNT; i++) {
+                if (string(UiThemeNameIn(i, 0)) != THEMES[i].name) namesOk = false;
+                if (i > 0 && string(UiThemeNameIn(i, 1)) == THEMES[i].name) namesOk = false;
+            }
+            Check(namesOk, "auditC: scene/theme EN names canonical, AR names localized");
+            Check(string(UiSceneNameIn(0, 1)) == UiStringIn(UIS_VAL_CLASSIC, 1) &&
+                  string(UiThemeNameIn(0, 1)) == UiStringIn(UIS_VAL_CLASSIC, 1) &&
+                  UiSceneNameIn(4, 0)[0] == 0 && UiThemeNameIn(-1, 1)[0] == 0,
+                  "auditC: Classic reuses UIS_VAL_CLASSIC, out-of-range names empty");
+        }
+        // Draw sites: New Game + Settings rows carry the
+        // localized value in Arabic, the English value in EN.
+        {
+            bool rowsOk = true;
+            for (int lang = 0; lang < 2; lang++) {
+                PawnStateRef().lang = lang;
+                menuPage = MenuPage::NewGame;
+                for (int sc = 0; sc < SCENE_COUNT; sc++) {
+                    settings.scene = sc;
+                    if (MenuRowLabel(NG_SCENE_STOP).find(UiSceneNameIn(sc, lang)) == string::npos) rowsOk = false;
+                    if (SettingsRowLabel(3).find(UiSceneNameIn(sc, lang)) == string::npos) rowsOk = false;
+                }
+                for (int th = 0; th < THEME_COUNT; th++) {
+                    themeIndex = th;
+                    if (MenuRowLabel(NG_THEME_STOP).find(UiThemeNameIn(th, lang)) == string::npos) rowsOk = false;
+                    if (SettingsRowLabel(4).find(UiThemeNameIn(th, lang)) == string::npos) rowsOk = false;
+                }
+            }
+            Check(rowsOk, "auditC: New Game + Settings scene/theme rows localized EN+AR");
+            // HUD clock/theme composition: widest form stays
+            // a short std::string (byte audit, no fixed buffer).
+            size_t widest = 0;
+            for (int lang = 0; lang < 2; lang++)
+                for (int tc = 0; tc < TC_COUNT; tc++)
+                    for (int th = 0; th < THEME_COUNT; th++) {
+                        string line = UiFormat2(UiStringIn(UIS_FMT_HUD_CLOCK_THEME, lang),
+                                                TcDisplayNameIn(tc, lang), UiThemeNameIn(th, lang));
+                        if (line.size() > widest) widest = line.size();
+                        if (line.find(UiThemeNameIn(th, lang)) == string::npos) rowsOk = false;
+                    }
+            Check(rowsOk && widest < 96, "auditC: HUD clock/theme line carries localized theme, widest < 96 bytes");
+        }
+        settings = savedSettings; themeIndex = savedTheme;
+
+        // Clipboard flashes: three distinct messages per
+        // language; paste-failure fires through the real
+        // edit handler where the clipboard API fails (the
+        // non-Windows path always does; on Windows a real
+        // clipboard may answer, so only the flash's presence
+        // and identity set are pinned there).
+        {
+            bool distinct = true;
+            for (int lang = 0; lang < 2; lang++) {
+                string c0 = UiClipboardFlashIn(0, lang), c1 = UiClipboardFlashIn(1, lang), c2 = UiClipboardFlashIn(2, lang);
+                if (c0.empty() || c1.empty() || c2.empty() || c0 == c1 || c1 == c2 || c0 == c2) distinct = false;
+            }
+            Check(distinct && UiClipboardFlashIn(3, 0)[0] == 0,
+                  "auditC: copy-failed / paste-failed / clipboard-empty are three distinct EN+AR flashes");
+            PawnStateRef().lang = 0;
+            gOnline = OnlineGameState{}; onlineMode = 1;
+            ui = UI_MENU; menuPage = MenuPage::Online;
+            OnlineOpenEdit(1, "");
+            onlineFlash.clear();
+            OnlineEditKey(22); // Ctrl+V
+#ifndef _WIN32
+            Check(onlineFlash == UiClipboardFlashIn(1, 0),
+                  "auditC: failed paste read flashes paste-failed, never silent");
+#else
+            Check(!onlineFlash.empty() || editField < 0,
+                  "auditC: paste attempt is never silent (flash or committed edit)");
+#endif
+            OnlineCancelEdit();
+            // Copy: host with a ready code, activate the code row.
+            gOnline = OnlineGameState{};
+            gOnline.role = OnlineRole::Host; gOnline.phase = OnlinePhase::Hosting;
+            gOnline.codeReady = true; gOnline.connectCode = "1.2.3.4:51820#secret";
+            onlineMode = 0; OnlineSyncSelection();
+            {
+                std::vector<OnRow> rows = OnlineRows();
+                for (int i = 0; i < (int)rows.size(); i++) if (rows[i] == ON_CODE) onlineSel = i;
+            }
+            onlineFlash.clear();
+            OnlineActivate();
+#ifndef _WIN32
+            Check(onlineFlash == UiClipboardFlashIn(0, 0),
+                  "auditC: failed copy flashes copy-failed, never silent");
+#else
+            Check(onlineFlash == UiString(UIS_ON_COPIED) || onlineFlash == UiClipboardFlashIn(0, 0),
+                  "auditC: copy attempt flashes copied or copy-failed, never silent");
+#endif
+            gOnline = OnlineGameState{}; onlineMode = 0; editField = -1;
+        }
+
+        // Click-spam during AI animation + thinking: board
+        // input is refused whole, nothing queues.
+        {
+            playAsBlack = false;
+            StartGame(true); // human White, AI Black
+            settings.anim = true;
+            Move m; m.from = 52; m.to = 36; m.promo = 0;
+            m.isEP = false; m.isCastleK = m.isCastleQ = false;
+            DoMove(m, false, PAWN_SRC_PLAYER); // e2e4, animated
+            Check(anim.active && aiAfterAnim, "auditC spam: setup - animation running, AI owed after it");
+            for (int i = 0; i < 20; i++) { PickSquare(350, 350); OnMouse(GLUT_LEFT_BUTTON, GLUT_DOWN, 350, 350); OnMouse(GLUT_LEFT_BUTTON, GLUT_UP, 350, 350); }
+            Check(selectedFrom == -1 && moveLog.size() == 1 && anim.active,
+                  "auditC spam: 20 clicks during AI animation select nothing, queue nothing");
+            anim.active = false; aiAfterAnim = false; aiPending = true; // thinking
+            for (int i = 0; i < 20; i++) PickSquare(350, 350);
+            Check(selectedFrom == -1 && moveLog.size() == 1 && aiPending,
+                  "auditC spam: 20 clicks during AI thinking select nothing, think undisturbed");
+            aiPending = false;
+        }
+
+        // Undo / Restart during animation and AI thinking.
+        {
+            playAsBlack = false;
+            StartGame(false);
+            settings.anim = true;
+            Move m; m.from = 52; m.to = 36; m.promo = 0;
+            m.isEP = false; m.isCastleK = m.isCastleQ = false;
+            DoMove(m, false, PAWN_SRC_PLAYER);
+            Check(anim.active, "auditC undo: setup - animation running");
+            OnKeyboard('u', 0, 0);
+            Check(!anim.active && moveLog.empty() && state.wt,
+                  "auditC undo: undo mid-animation cancels it and takes the move back");
+            DoMove(m, false, PAWN_SRC_PLAYER);
+            OnKeyboard('r', 0, 0);
+            Check(!anim.active && moveLog.empty() && state.wt && !started,
+                  "auditC restart: restart mid-animation cancels it, fresh board");
+            StartGame(true);
+            DoMove(m, true, PAWN_SRC_PLAYER);
+            aiPending = true;
+            OnKeyboard('u', 0, 0);
+            Check(!aiPending && moveLog.empty() && state.wt,
+                  "auditC undo: undo during AI thinking disarms the owed move");
+            DoMove(m, true, PAWN_SRC_PLAYER);
+            aiPending = true;
+            OnKeyboard('r', 0, 0);
+            Check(!aiPending && !aiAfterAnim && moveLog.empty(),
+                  "auditC restart: restart during AI thinking disarms the owed move");
+        }
+
+        // Draw offer on the flag-fall boundary, both orders:
+        // acceptance before the tick stands (the tick cannot
+        // flag a finished game); flag first, and the offer
+        // afterwards changes nothing.
+        {
+            playAsBlack = false;
+            StartGame(false);
+            Move m; m.from = 52; m.to = 36; m.promo = 0;
+            m.isEP = false; m.isCastleK = m.isCastleQ = false;
+            DoMove(m, true, PAWN_SRC_PLAYER); // e2e4
+            m.from = 12; m.to = 28;
+            DoMove(m, true, PAWN_SRC_PLAYER); // e7e5, White to move
+            clocksOn = true; state.wc = 0.05f; state.bc = 60.0f;
+            drawOfferPending = true; drawOfferByWhite = false; // Black offered
+            OnKeyboard('d', 0, 0); // White accepts on the boundary
+            Check(gameOver && gameEnd.kind == GameEndKind::DrawAgreement,
+                  "auditC draw-flag: acceptance before the flag tick agrees the draw");
+            lastTickMs = glutGet(GLUT_ELAPSED_TIME) - 2000;
+            OnTimer(g_timerGen);
+            Check(gameOver && gameEnd.kind == GameEndKind::DrawAgreement && gameResult == "1/2-1/2",
+                  "auditC draw-flag: the boundary tick cannot flag a finished game");
+            StartGame(false);
+            m.from = 52; m.to = 36;
+            DoMove(m, true, PAWN_SRC_PLAYER);
+            m.from = 12; m.to = 28;
+            DoMove(m, true, PAWN_SRC_PLAYER);
+            clocksOn = true; state.wc = 0.05f; state.bc = 60.0f;
+            lastTickMs = glutGet(GLUT_ELAPSED_TIME) - 2000;
+            OnTimer(g_timerGen);
+            Check(gameOver && gameEnd.kind == GameEndKind::FlagFall && gameResult == "0-1",
+                  "auditC draw-flag: flag falls first when the tick lands first");
+            drawOfferPending = true; drawOfferByWhite = false;
+            OfferDraw();
+            Check(gameEnd.kind == GameEndKind::FlagFall && gameResult == "0-1",
+                  "auditC draw-flag: a draw offer after the flag changes nothing");
+            drawOfferPending = false;
+        }
+
+        // Both-colours toggles beyond A/C: theme, scene,
+        // flip, difficulty, panel, cinematic, time control -
+        // each from a White-human and a Black-human game.
+        {
+            bool togglesOk = true;
+            for (int asBlack = 0; asBlack < 2; asBlack++) {
+                playAsBlack = asBlack != 0;
+                StartGame(false);
+                Move m; m.from = 52; m.to = 36; m.promo = 0;
+                m.isEP = false; m.isCastleK = m.isCastleQ = false;
+                DoMove(m, true, PAWN_SRC_PLAYER); // started, Black to move
+                int th0 = themeIndex, sc0 = settings.scene;
+                float cam0 = camThetaT;
+                bool panel0 = settings.panel, cine0 = settings.cine;
+                OnKeyboard('t', 0, 0);
+                if (themeIndex != (th0 + 1) % THEME_COUNT) togglesOk = false;
+                OnKeyboard('b', 0, 0);
+                if (settings.scene != (sc0 + 1) % SCENE_COUNT) togglesOk = false;
+                OnKeyboard('f', 0, 0);
+                if (camThetaT != cam0 + 180.0f) togglesOk = false;
+                OnKeyboard('1', 0, 0);
+                if (aiLevel != 0) togglesOk = false;
+                OnKeyboard('2', 0, 0);
+                if (aiLevel != 1) togglesOk = false;
+                OnKeyboard('3', 0, 0);
+                if (aiLevel != 2) togglesOk = false;
+                OnKeyboard('\t', 0, 0);
+                if (settings.panel == panel0) togglesOk = false;
+                OnKeyboard('v', 0, 0);
+                if (settings.cine == cine0) togglesOk = false;
+                int tc0 = tcIndex;
+                OnKeyboard('k', 0, 0); // mid-game: next-game control
+                if (tcIndex != (tc0 + 1) % TC_COUNT || moveLog.size() != 1) togglesOk = false;
+                if (humanPlaysWhite == (asBlack != 0)) togglesOk = false; // toggles never move the human
+            }
+            Check(togglesOk, "auditC toggles: T/B/F/1-3/Tab/V/K work from both colours, human colour unmoved");
+            tcIndex = savedTc;
+        }
+
+        // Settings trip mid-online (UI level): a live host
+        // session's board, clocks and phase survive Pause ->
+        // Settings adjustments and the return. (An opponent
+        // move arriving during the trip is online-suite
+        // territory; this pins the UI half.)
+        {
+            playAsBlack = false;
+            StartGame(false);
+            Move m; m.from = 52; m.to = 36; m.promo = 0;
+            m.isEP = false; m.isCastleK = m.isCastleQ = false;
+            DoMove(m, true, PAWN_SRC_PLAYER);
+            state.wc = 321.0f; state.bc = 234.0f;
+            gOnline = OnlineGameState{};
+            gOnline.role = OnlineRole::Host; gOnline.phase = OnlinePhase::InGame;
+            gOnline.localIsWhite = true;
+            string boardBefore;
+            for (int i = 0; i < 64; i++) boardBefore += char('0' + state.b[i] + 6);
+            paused = true; pauseSel = 0;
+            PauseSyncSelection(); PauseSyncSelection();
+            for (int i = 0; i < PAUSE_SETTINGS_ROW; i++) OnSpecial(GLUT_KEY_DOWN, 0, 0);
+            OnKeyboard(13, 0, 0);
+            Check(ui == UI_SETTINGS, "auditC online-settings: Pause -> Settings opens mid-online");
+            for (int r = 0; r <= 5; r++) { settingsSel = r; SettingsAdjust(1); SettingsAdjust(-1); }
+            SettingsBack();
+            string boardAfter;
+            for (int i = 0; i < 64; i++) boardAfter += char('0' + state.b[i] + 6);
+            Check(boardAfter == boardBefore && moveLog.size() == 1 &&
+                  state.wc == 321.0f && state.bc == 234.0f &&
+                  gOnline.role == OnlineRole::Host && gOnline.phase == OnlinePhase::InGame,
+                  "auditC online-settings: board, clocks and session survive the settings trip");
+            gOnline = OnlineGameState{};
+            paused = false;
+        }
+
+        PawnStateRef().lang = savedLang;
+        settings = savedSettings; themeIndex = savedTheme; tcIndex = savedTc;
+        playAsBlack = false;
+        StartGame(false);
+        ui = UI_MENU; menuPage = MenuPage::Main; paused = false;
+    }
+
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)
 
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);

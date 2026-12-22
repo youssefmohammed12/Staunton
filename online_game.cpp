@@ -2717,7 +2717,7 @@ static void PromoteConnected(uint64_t nowMs) {
     gPeerGen = gNextGen++;  // this connection's identity (1C)
     gOnline.peerState = OnlinePeerState::Authenticating;
     gPeer->SetLastKnownPly(gRejoinPly);
-    gPeerChan = new OnlineChannel{s, gPeer};
+    gPeerChan = new OnlineChannel{s, gPeer, {}};
     gPeer->BeginJoin();
     // Handshake re-anchor (brief 4.3.3): the 10 s handshake
     // deadline and the 5 s greeting window run from TCP
@@ -4321,7 +4321,7 @@ void OnlinePoll(uint64_t nowMs) {
                 continue;
             }
             auto* sess = new OnlineSession(true, gSecret, gSid, GameRng, "Host");
-            auto* chan = new OnlineChannel{c, sess};
+            auto* chan = new OnlineChannel{c, sess, {}};
             sess->BeginHost();
             gPending.push_back({c, sess, chan, nowMs, ip, gNextGen++, false});
         }

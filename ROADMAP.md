@@ -4,7 +4,7 @@ Youssef's own game project (NOT the course project). Started 24 Nov 2026 from
 helpy's one-file full chess game, after Youssef said he always wanted to
 develop games and wants to build this into a real game together.
 
-## Current state (v3.0, 13 Dec 2026)
+## Current state (v3.1, Dec 2026)
 
 The game is modular: fourteen C++ sources plus the vendored SheenBidi C
 unit around `Staunton.h`, developed in a staging tree and pushed to this
@@ -38,7 +38,8 @@ own terms), music track 1 and the sound effects are recorded as
 project-generated (synthesised for Staunton, 25 Nov 2026), a
 full-history secret scan found no secrets in file contents or commit
 messages (commit identity metadata still carries a personal email
-address — an owner privacy decision before any public flip), and the
+address — an owner privacy decision taken before the repository
+went public on 16 Dec 2026), and the
 repository is complete — the 59 Study room textures and the 14 Study
 room models (28 OBJ/MTL files) that existed only in staging are now
 committed and blob-verified, so the repository contains the complete
@@ -47,24 +48,38 @@ gate (below). A marker visibility fix followed (Rich HDR
 colour-space correction and a
 deepened quiet dot, plus a dark-square glow correction), verified
 against framebuffer pixels with Classic captures unchanged. With
-the v3.0 version bump, all 69 audit findings are closed. The clean
-harness: pawn 1932, ui 476, settings 50, engine 220, audio 13 checks,
+the v3.0 version bump, all 69 audit findings are closed.
+
+Since v3.0: the repository went public (16 Dec 2026); the
+waiting-for-start heartbeat guards a joiner waiting on the host;
+the 17-18 Dec fix round (`92424370`) landed the host gate (no code
+until an honest public/manual/LAN route exists), the Continue row,
+scan-code (physical-position) letter shortcuts that work on an
+Arabic layout, and the UPnP ownership rebuild; and the join
+diagnostics (`a0e94db4`) name the exact stage a join failed at,
+with host-side attempt lines. A completeness audit (22 Dec 2026)
+then drove the v3.1 audit-fix round: localized scene/theme names,
+clipboard failure flashes, documentation brought current, and
+stranger-pass coverage fixtures. The clean harness: pawn 1932,
+ui 576, settings 50, engine 230, audio 13, online 745 checks,
 0 failed.
 
 Next, in order:
 
-1. **Owner acceptance** — the owner's Windows build of the v3.0 tree,
-   a rendered English/Arabic screen review, two-machine online
-   verification over the real internet, a clean-machine build
-   following the README literally, and inspection of the Release
-   executable's DLL dependencies. These gates are open; nothing in
-   this file should be read as claiming they have passed.
+1. **Owner acceptance** — the owner's Windows build of the current
+   tree, a rendered English/Arabic screen review (including the new
+   Arabic scene/theme names), two-machine online verification over
+   the real internet (the friend retest the join diagnostics were
+   built for), and a clean-machine build following the README
+   literally. These gates are open; nothing in this file should be
+   read as claiming they have passed.
 2. **Release packaging** — the standalone .exe archive (Release build,
-   runtime DLLs and licence notices, asset folders) published as a
-   GitHub Release. The `v3.0` tag is created together with that
-   packaged release, so players get one owner-verified release point.
-   Before any public flip of the repository, the owner decides how
-   the commit author identity is handled.
+   all four runtime DLLs - `freeglut.dll`, `libstdc++-6.dll`,
+   `libgcc_s_seh-1.dll`, `libwinpthread-1.dll` - licence notices,
+   asset folders) published as a GitHub Release with its version
+   tag, so players get one owner-verified release point. The
+   repository itself is already public (16 Dec 2026); packaging is
+   what remains.
 3. **The Guider rework** — the owner judges the pawn an incomplete
    feature; after acceptance, his vision is cleared decision by
    decision and he is rebuilt as a character rather than patched.
@@ -189,15 +204,17 @@ synchronisation, no server, accounts or matchmaking.
   The mechanics backlog (FEN positions, resume, opening names,
   auto-flip, clock tenths) slots in after the presentation track.
 - **v2.0 — the .exe release** — Release build, custom icon and name,
-  freeglut.dll bundled beside the exe, zipped so it runs on any Windows PC
-  with no Code::Blocks installed. (The version string reached v3.0 on
-  13 Dec 2026 with the audit complete; the packaged .exe archive is
-  still ahead. Online play, once listed here as post-v2.0, has already
-  shipped.)
+  the four runtime DLLs bundled beside the exe, zipped so it runs on
+  any Windows PC with no Code::Blocks installed. (The version string
+  reached v3.0 on 13 Dec 2026 with the audit complete and v3.1 in
+  Dec 2026; the packaged .exe archive is still ahead. Online play,
+  once listed here as post-v2.0, has already shipped.)
 
 ## The .exe facts
 - Every F9 already produces an .exe in the project's bin\Debug.
-- Standalone = Release-build .exe + freeglut.dll + the asset folders
+- Standalone = Release-build .exe + the four runtime DLLs
+  (`freeglut.dll`, `libstdc++-6.dll`, `libgcc_s_seh-1.dll`,
+  `libwinpthread-1.dll`) + the asset folders
   (`models/`, `models-hi/`, `models-lo/`, `models-room/`, `textures/`,
   `sounds/`, `fonts/`). The game resolves assets, `settings.txt` and
   `game.pgn` relative to its working directory, so the folders sit

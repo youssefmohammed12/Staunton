@@ -11,10 +11,12 @@
 #endif
 // Batch 4C (A5): post-GL-1.1 tokens, each guarded INDIVIDUALLY
 // (the presence of one proves nothing about the rest on the
-// owner's 1.1-era headers). This header is the single guard site:
-// every TU that uses these tokens (rich/scenes/main/ui_text)
-// includes Staunton.h before any use, so the guards are in force
-// there - verified by include-order sweep in the 4C packet.
+// owner's 1.1-era headers). This header is the shared guard site
+// for the tokens below: every TU that uses them includes
+// Staunton.h before any use, so the guards are in force there.
+// (A few TUs also carry local guards for tokens only they use -
+// e.g. ui_text.cpp/rich.cpp - each individually #ifndef-guarded
+// the same way.)
 #ifndef GL_MULTISAMPLE
 #define GL_MULTISAMPLE 0x809D // ARB multisample token; the 1.1-era headers omit it
 #endif
@@ -68,7 +70,7 @@
 #include <sys/stat.h>
 using namespace std;
 
-#define STAUNTON_VERSION "v3.0"
+#define STAUNTON_VERSION "v3.1"
 const int PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
 
 
@@ -1206,7 +1208,7 @@ enum UiStrId {
     UIS_ST_20, UIS_ST_21, UIS_ST_22, UIS_ST_23, UIS_ST_24, UIS_ST_25,
     UIS_ST_26, UIS_ST_27, UIS_ST_28, UIS_ST_29, UIS_ST_30, UIS_ST_31,
     UIS_ST_32, UIS_ST_33, UIS_ST_34, UIS_ST_35, UIS_ST_36, UIS_ST_37,
-    UIS_ST_38, UIS_ST_39, UIS_ST_40,
+    UIS_ST_38, UIS_ST_40, // ST-39 removed 22 Dec 2026 (dead duplicate of UIS_HUD_PROMO; joint enum+table removal - ids are never persisted, swept)
     // Pawn status posts (§2.12 + the G2/G3 addendum, POST-01..42)
     UIS_POST_01, UIS_POST_02, UIS_POST_03, UIS_POST_04, UIS_POST_05, UIS_POST_06,
     UIS_POST_07, UIS_POST_08, UIS_POST_09, UIS_POST_10, UIS_POST_11, UIS_POST_12,
@@ -1289,11 +1291,20 @@ enum UiStrId {
     UIS_ON_HOST_RATE_LIMITED, UIS_ON_HOST_PENDING_CAP,
     UIS_ON_HOST_SLOT_BUSY, UIS_ON_HOST_LOCAL_CRYPTO,
     UIS_ON_HOST_RECORDED_COUNT,
+    // Audit-fix integration (22 Dec 2026): scene/theme display
+    // names + clipboard flashes, folded in from the auxiliary
+    // table (appended last; Classic reuses UIS_VAL_CLASSIC).
+    UIS_SCENE_STUDY, UIS_SCENE_GARDEN, UIS_SCENE_MIDNIGHT,
+    UIS_THEME_WALNUT, UIS_THEME_TOURNAMENT, UIS_THEME_SLATE,
+    UIS_CLIP_COPY_FAILED, UIS_CLIP_PASTE_FAILED, UIS_CLIP_EMPTY,
     UIS_COUNT
 };
 int UiCommittedLang(); // the ONE committed language: 1 Arabic, 0 English (the Pawn's persisted selector, read through PawnStateRef - never a second state)
 const char* UiString(UiStrId id); // the id's payload in the committed language, logical order
 const char* UiStringIn(UiStrId id, int lang); // the id's payload in an explicit language (lang 1 = Arabic, anything else English) - validators and tests read through this
+const char* UiSceneNameIn(int scene, int lang); // scene display name by SCENES index (0 Classic reuses UIS_VAL_CLASSIC; out-of-range empty)
+const char* UiThemeNameIn(int theme, int lang); // theme display name by THEMES index (same Classic/out-of-range rule)
+const char* UiClipboardFlashIn(int kind, int lang); // 0 copy failed, 1 paste failed, 2 clipboard empty; out-of-range empty
 void DrawMenu();
 void DrawControls();
 void DrawSettings();

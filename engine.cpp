@@ -97,6 +97,9 @@ int tcIndex = 0;        // chosen preset (applies at Restart)
 int activeTc = 0;       // preset the current game's clocks came from
 bool clocksOn = true;
 
+// Theme name fields are canonical English identifiers;
+// player-facing display names localize through UiThemeNameIn
+// in ui_text.cpp (audit M2, 22 Dec 2026).
 const Theme THEMES[] = {
     {"Classic",    {1.0f, 1.0f, 1.0f}, {0.0f, 0.0f, 0.0f}, {0.45f, 0.30f, 0.16f}, {0.87f, 0.79f, 0.63f}}, // Classic theme: pure black and white squares, as the theme has always been. v1.99.0 pulled the pair toward each other chasing piece-separation ratios; the owner playthrough (C8) restored the identity - the rim and the warm black finish carry black-on-dark (measured: the amended floor still clears, see the v1.99.1 report). Frame/coords unchanged
     {"Walnut",     {0.93f, 0.85f, 0.71f}, {0.52f, 0.35f, 0.19f}, {0.30f, 0.19f, 0.10f}, {0.85f, 0.75f, 0.58f}},

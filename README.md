@@ -12,9 +12,13 @@ documentation. Third-party material keeps its own terms — see
 [ASSETS.md](ASSETS.md) and
 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
-Current version: `v3.0` (13 Dec 2026). The 69 tracked pre-release
-audit findings are closed; Windows acceptance and release packaging
-remain open. See [DEVLOG.md](DEVLOG.md) for the batch history.
+Current version: `v3.1` (Dec 2026). The repository has been public
+since 16 Dec 2026. The 69 tracked pre-release audit findings closed
+at v3.0; since then the waiting-for-start heartbeat, the 17-18 Dec
+fix round (`92424370`) and the join diagnostics (`a0e94db4`) have
+landed. Windows acceptance of the current tree and release
+packaging remain open. See [DEVLOG.md](DEVLOG.md) for the batch
+history.
 
 ## Features
 
@@ -58,13 +62,26 @@ remain open. See [DEVLOG.md](DEVLOG.md) for the batch history.
   a dropped connection can reconnect and resynchronise, and clocks pause
   while a peer is gone. UPnP port mapping is attempted automatically,
   with manual forwarding as the fallback (default port 51820, editable).
-  Online time controls: no clock, 10+0, 15+10, 30+0. Online play is
-  implemented and exercised on one machine; two-machine play over the
-  real internet is still in the owner's verification queue, so treat it
-  as new.
+  Online time controls: no clock, 10+0, 15+10, 30+0. If automatic
+  port mapping cannot produce an honest public code, hosting stops
+  at a gate that explains why in plain words and offers manual
+  forwarding or same-network play instead - a LAN code is never
+  dressed as an internet code. A failed join names the stage that
+  failed (bad code, connection refused/timed out, handshake,
+  version, slot busy), and the host sees a line for each join
+  attempt. While a joiner waits for the host to start, a heartbeat
+  guards the wait, so a vanished host is reported rather than
+  waited on forever. Online play is implemented and exercised on
+  one machine; two-machine play over the real internet is still in
+  the owner's verification queue, so treat it as new.
 - **English and Arabic** — the whole interface, including the Guider's
-  dialogue, switches between English and Arabic with proper right-to-left
-  layout (SheenBidi shaping, Cairo fonts).
+  dialogue, scene and board-theme names, and failure messages such as
+  a clipboard copy/paste that did not work, switches between English
+  and Arabic with proper right-to-left layout (SheenBidi shaping,
+  Cairo fonts). Letter shortcuts follow physical key position, so
+  they work on an Arabic keyboard layout too. A game in progress can
+  be left for the main menu or Settings and resumed with the
+  **Continue** row, exactly as it was left.
 - **The Guider** — a pawn who comments on the game and offers guided
   tours of the game, the Settings page and the Graphics page. He can be
   turned off completely; his progress is remembered.
@@ -149,10 +166,14 @@ to its working directory** — it does not look beside the executable. So:
   cloned: `models/`, `models-hi/`, `models-lo/`, `models-room/`,
   `textures/`, `sounds/` and `fonts/` are already there.
 - For a standalone `.exe`, copy those folders next to the executable,
-  together with `freeglut.dll`, and launch the executable with its
+  together with all four runtime DLLs a MinGW build needs -
+  `freeglut.dll`, `libstdc++-6.dll`, `libgcc_s_seh-1.dll` and
+  `libwinpthread-1.dll` - and launch the executable with its
   working directory set to that same folder. For a shortcut, set its
   **Start in** field to that folder. `settings.txt` and `game.pgn` will
-  be written there.
+  be written there. (On a machine with Code::Blocks' MinGW installed
+  the three GCC runtime DLLs may already be on the path; a clean PC
+  needs all four beside the exe.)
 - Without `fonts/` the game still runs on its built-in GLUT text
   fallback (Arabic then degrades, since it needs the Cairo faces).
 
@@ -163,9 +184,10 @@ folder (`models/`, `models-hi/`, `models-lo/` and `models-room/` —
 including the 14 Study room models and their materials) and every
 texture (including the 59 Study room textures, `textures/room_*.bmp`)
 is present, so a fresh clone builds and renders the Study room fully
-textured. The only runtime piece not in the repository is the freeglut
-DLL — a separately installed or bundled runtime dependency (see the
-standalone layout above), not part of the game's asset inventory. See
+textured. The only runtime pieces not in the repository are the
+four DLLs named above (freeglut plus the three MinGW runtimes) -
+separately installed or bundled runtime dependencies, not part of
+the game's asset inventory. See
 [ASSETS.md](ASSETS.md) for the full inventory.
 
 ## Developer notes
@@ -180,7 +202,39 @@ standalone layout above), not part of the game's asset inventory. See
   Diagnostic writes are checked and published atomically; a failure is
   reported instead of claimed as success.
 - The test suites live in `tests/` and run headlessly; they are not part
-  of the game build.
+  of the game build. Current counts: pawn 1932, ui 576, settings 50,
+  engine 230, audio 13, online 745 checks, 0 failed. (The in-game
+  Tests screen is dormant: its menu entries were removed and the
+  screen code remains compiled but unreachable - the headless suites
+  are the test surface.)
+- Settings-file-only keys (no menu row; edit `settings.txt` by hand):
+  `studyshadows` (1 = the Study's furniture shadows come from the
+  shadow map in Rich, 0 = stencil pass), `snapmode` (-1 = config
+  policy, 0 = unsnapped, 1 = snapped, 2 = snapped with sub-texel
+  correction), `perftiming` (1 = per-pass GPU profiler for that one
+  launch; consumed back to 0 on disk), and the benchmark trio
+  `bench` / `benchmatrix` / `benchlabel` (`bench=1` is a one-shot:
+  the next launch runs the deterministic benchmark, writes
+  `benchlog.csv`, and clears the flag; `benchmatrix=1` alongside it
+  cycles the audit configurations; `benchlabel` names the build in
+  the CSV).
+- Diagnostic environment variables (all inert when unset; none is
+  needed to play): `STAUNTON_AB_DUMP`, `STAUNTON_ANISO_AUDIT`,
+  `STAUNTON_ANISO_FORCE_MAX4`, `STAUNTON_ANISO_FORCE_OFF`,
+  `STAUNTON_BENCH_FAST`, `STAUNTON_BLOOM` (bloom amount override),
+  `STAUNTON_CLASSIC` (with `STAUNTON_SOLO`), `STAUNTON_DIST`,
+  `STAUNTON_DUMP`, `STAUNTON_FORCE_FALLBACK` (procedural pieces),
+  `STAUNTON_FPS_WINDOW`, `STAUNTON_FURN_DEBUG`, `STAUNTON_FXAA`
+  (`=0` overrides the FXAA Graphics row for the session),
+  `STAUNTON_GEOM_ONLY`, `STAUNTON_GGXGEN`, `STAUNTON_MAPSIZE`
+  (`=4096` raises shadow maps for the session only),
+  `STAUNTON_MAPSIZE_TEST`, `STAUNTON_MIPS_OFF`, `STAUNTON_MIP_TEST`,
+  `STAUNTON_NO_MARKERS`, `STAUNTON_PHI`, `STAUNTON_ROUGH_FLAT`,
+  `STAUNTON_ROUGH_TEST`, `STAUNTON_SOLO` (single-piece diagnostic
+  scene), `STAUNTON_THETA`, `STAUNTON_UI_TEXT_FORCE_BITMAP`,
+  `STAUNTON_UI_TEXT_PROBE`, `STAUNTON_UV_CHECK`. They exist for the
+  verification gates; a stray one (notably `STAUNTON_FXAA=0`) can
+  make a Graphics row look broken, so unset them for normal play.
 
 ## Credits
 

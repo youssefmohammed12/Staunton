@@ -46,6 +46,8 @@
 			<Add library="ws2_32" />
 		</Linker>
 		<Unit filename="Staunton.h" />
+		<Unit filename="arabic_pipeline.h" />
+		<Unit filename="stb_truetype.h" />
 		<Unit filename="main.cpp" />
 		<Unit filename="audio.cpp" />
 		<Unit filename="engine.cpp" />

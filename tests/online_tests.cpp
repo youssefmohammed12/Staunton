@@ -2,6 +2,14 @@
 // This file covers the crypto foundation against published vectors;
 // the protocol state machine and adversarial cases join it as the
 // proto layer lands. Standalone runner: online-work/run_online_tests.sh
+#ifdef _WIN32
+// WSAPoll declaration floor (see online_net.h), set before
+// any header can pull in winsock2.h at a lower floor.
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#endif
 #include "../online_crypto.h"
 #include "../online_proto.h"
 #include "../online_engine.h"
@@ -17,7 +25,8 @@
 #include <utility>
 #include <vector>
 #ifndef _WIN32
-#include <sys/select.h>
+#include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -50,7 +59,10 @@ static int g_testElapsedMs = 0;
 int glutGet(int) { return g_testElapsedMs; }
 #endif
 const char* UiStringIn(UiStrId, int) { return ""; }
-int UiCommittedLang() { return 0; }
+// Flippable so the settings-mid-online fixture can switch the
+// committed language under a live session (audit 2026-12-22).
+static int g_testLang = 0;
+int UiCommittedLang() { return g_testLang; }
 string GameStatusDisplayIn(const GameStatus&, const GameEndState&, int) { return ""; }
 
 static int g_checks = 0, g_failed = 0;
@@ -1652,12 +1664,20 @@ int main(int, char**) {
                 std::string buf;
                 char tmp[1024];
                 for (;;) {
-                    fd_set rf;
-                    FD_ZERO(&rf);
-                    FD_SET(c, &rf);
-                    timeval tv{2, 0};
-                    if (select(int(c) + 1, &rf, nullptr, nullptr, &tv) <= 0)
-                        break;
+                    // poll/WSAPoll, not select: an fd >=
+                    // FD_SETSIZE must not abort the suite
+                    // (audit 2026-12-22).
+#ifdef _WIN32
+                    WSAPOLLFD pfd{};
+                    pfd.fd = c;
+                    pfd.events = POLLIN;
+                    if (WSAPoll(&pfd, 1, 2000) <= 0) break;
+#else
+                    pollfd pfd{};
+                    pfd.fd = c;
+                    pfd.events = POLLIN;
+                    if (poll(&pfd, 1, 2000) <= 0) break;
+#endif
                     int n = recv(c, tmp, int(sizeof tmp), 0);
                     if (n <= 0) break;
                     buf.append(tmp, size_t(n));
@@ -2321,7 +2341,7 @@ int main(int, char**) {
             // A applies the mapping; the answer is lost.
             fr.Start({httpOk(extBody), httpFault(714), ""});
             bool okc = upnp::AddMappingCandidatesEx(
-                {{ctrl, svc, "uuid-conn-a"}, {ctrlB, svc, "uuid-conn-b"}},
+                {{ctrl, svc, "uuid-conn-a", ""}, {ctrlB, svc, "uuid-conn-b", ""}},
                 51820, extIp, owned, newMarker, reason, fault);
             fr.Join();
             CheckTrue("delta: ambiguous creation stops iteration, record preserved",
@@ -2343,7 +2363,7 @@ int main(int, char**) {
             // deletes it, and B's own creation proceeds.
             fr.Start({httpOk(extBody), httpFault(714), ""});
             okc = upnp::AddMappingCandidatesEx(
-                {{ctrl, svc, "uuid-conn-a"}},
+                {{ctrl, svc, "uuid-conn-a", ""}},
                 51820, extIp, owned, newMarker, reason, fault);
             fr.Join();
             CheckTrue("delta: ambiguous creation again leaves the record",
@@ -2362,7 +2382,7 @@ int main(int, char**) {
                        httpFault(714),
                        httpOk("<u:AddPortMappingResponse/>")});
             okc = upnp::AddMappingCandidatesEx(
-                {{ctrlB, svc, "uuid-conn-a"}},
+                {{ctrlB, svc, "uuid-conn-a", ""}},
                 51820, extIp, owned, newMarker, reason, fault);
             frB.Join();
             CheckTrue("delta: same-table sibling resolves, then recreates",
@@ -3793,7 +3813,7 @@ int main(int, char**) {
             raw.sock = OnlineConnect("127.0.0.1", uint16_t(gOnline.port), 3000);
             uint8_t zeroSid[16] = {};
             raw.sess = new OnlineSession(false, secret, zeroSid, TestRng, "Raw");
-            raw.chan = new OnlineChannel{raw.sock, raw.sess};
+            raw.chan = new OnlineChannel{raw.sock, raw.sess, {}};
             raw.sess->BeginJoin();
             drive(&raw);
             CheckTrue("1c: raw joiner authenticated, PeerWaiting",
@@ -3816,10 +3836,59 @@ int main(int, char**) {
             uint8_t zeroSid[16] = {};
             raw.sess = new OnlineSession(false, secret, zeroSid, TestRng, "Raw");
             raw.sess->SetLastKnownPly(lastPly);
-            raw.chan = new OnlineChannel{raw.sock, raw.sess};
+            raw.chan = new OnlineChannel{raw.sock, raw.sess, {}};
             raw.sess->BeginJoin();
             drive(&raw);
         };
+
+        // Settings changed mid-online (audit 2026-12-22
+        // coverage gap, session layer): a live host session
+        // survives a settings trip - fields mutated, the
+        // committed language flipped, then the whole Settings
+        // struct replaced as a save/load cycle replaces it -
+        // and the opponent's next move still lands. The UI
+        // trip itself (Pause -> Settings page) is ui.cpp and
+        // remains a ui-suite fixture, specced separately.
+        {
+            RawPeer raw; uint8_t secret[32];
+            hostSetup(0, raw, secret);
+            CheckTrue("auditfix-A settings-mid-online: host move e2e4",
+                      OnlineLocalMove(52, 36, 0));
+            drive(&raw);
+            CheckTrue("auditfix-A settings-mid-online: raw saw commit",
+                      raw.Has(OnlineEventKind::MoveCommitted));
+            Settings settingsBefore = settings;
+            settings.scene = 3;
+            settings.quality = 0;
+            settings.musicVol = 7;
+            settings.rich = true;
+            settings.anim = false;
+            g_testLang = 1;  // language flip under the session
+            drive(&raw);     // poll cycles while "in Settings"
+            CheckTrue("auditfix-A settings-mid-online: session live through settings+language flip",
+                      gOnline.phase == OnlinePhase::InGame &&
+                      gOnline.sessionLive && !gOnline.peerGone);
+            settings = Settings();  // save/load replaces the struct
+            settings.scene = 1;
+            settings.musicVol = 44;
+            g_testLang = 0;
+            anim.active = false;
+            uint8_t id1[32], h1[32];
+            std::vector<uint8_t> m1 = {52, 36, 0};
+            computeId(m1, id1, h1);
+            raw.sess->SendPropose(12, 28, 0, 1, id1);  // e7e5
+            drive(&raw);
+            CheckTrue("auditfix-A settings-mid-online: opponent move lands after the trip",
+                      moveLog.size() == 2 &&
+                      gOnline.phase == OnlinePhase::InGame &&
+                      gOnline.sessionLive);
+            CheckTrue("auditfix-A settings-mid-online: loaded settings not clobbered by online poll",
+                      settings.scene == 1 && settings.musicVol == 44);
+            settings = settingsBefore;
+            g_testLang = 0;
+            raw.Drop();
+            OnlineShutdown();
+        }
 
         // Host White: move, drop, host resigns while gone,
         // reconnect lands on terminal SYNC code 3.
@@ -3956,7 +4025,7 @@ int main(int, char**) {
             uint8_t zeroSid[16] = {};
             raw2.sess = new OnlineSession(false, secret, zeroSid, TestRng, "Raw2");
             raw2.sess->SetLastKnownPly(1);
-            raw2.chan = new OnlineChannel{raw2.sock, raw2.sess};
+            raw2.chan = new OnlineChannel{raw2.sock, raw2.sess, {}};
             raw2.sess->BeginJoin();
             for (int i = 0; i < 60; i++) {
                 OnlinePoll(tNow); raw.PumpRaw(tNow); raw2.PumpRaw(tNow);
@@ -3996,7 +4065,7 @@ int main(int, char**) {
             raw2.sock = OnlineConnect("127.0.0.1", uint16_t(gOnline.port), 3000);
             raw2.sess = new OnlineSession(false, secret, zeroSid, TestRng, "Raw2");
             raw2.sess->SetLastKnownPly(1);
-            raw2.chan = new OnlineChannel{raw2.sock, raw2.sess};
+            raw2.chan = new OnlineChannel{raw2.sock, raw2.sess, {}};
             raw2.sess->BeginJoin();
             for (int i = 0; i < 60; i++) {
                 OnlinePoll(tNow); raw2.PumpRaw(tNow);
@@ -4031,7 +4100,7 @@ int main(int, char**) {
             raw2.sock = OnlineConnect("127.0.0.1", uint16_t(gOnline.port), 3000);
             uint8_t zeroSid[16] = {};
             raw2.sess = new OnlineSession(false, secret, zeroSid, TestRng, "Raw2");
-            raw2.chan = new OnlineChannel{raw2.sock, raw2.sess};
+            raw2.chan = new OnlineChannel{raw2.sock, raw2.sess, {}};
             raw2.sess->BeginJoin();  // fresh (lastPly = FFFFFFFF)
             for (int i = 0; i < 60; i++) {
                 OnlinePoll(tNow); raw.PumpRaw(tNow); raw2.PumpRaw(tNow);
@@ -4059,7 +4128,7 @@ int main(int, char**) {
             void Accept() {
                 peer.sock = OnlineAccept(listener, 3000);
                 peer.sess = new OnlineSession(true, secret, sid, TestRng, "Host");
-                peer.chan = new OnlineChannel{peer.sock, peer.sess};
+                peer.chan = new OnlineChannel{peer.sock, peer.sess, {}};
                 peer.sess->BeginHost();
             }
             void CloseAll() {
@@ -4439,7 +4508,7 @@ int main(int, char**) {
             uint8_t zeroSid[16] = {};
             raw.sess = new OnlineSession(false, secret, zeroSid,
                                          TestRng, "Raw");
-            raw.chan = new OnlineChannel{raw.sock, raw.sess};
+            raw.chan = new OnlineChannel{raw.sock, raw.sess, {}};
             raw.sess->BeginJoin();
             drive(&raw);
             OnlineHostStartGame();
@@ -4597,7 +4666,7 @@ int main(int, char**) {
             uint8_t zeroSid[16] = {};
             raw.sess = new OnlineSession(false, secret, zeroSid,
                                          TestRng, "Raw");
-            raw.chan = new OnlineChannel{raw.sock, raw.sess};
+            raw.chan = new OnlineChannel{raw.sock, raw.sess, {}};
             raw.sess->BeginJoin();
             drive(&raw);
             CheckTrue("waitstart-host: PeerWaiting after auth",
@@ -4627,7 +4696,7 @@ int main(int, char**) {
                                      uint16_t(gOnline.port), 3000);
             raw.sess = new OnlineSession(false, secret, zeroSid,
                                          TestRng, "Raw");
-            raw.chan = new OnlineChannel{raw.sock, raw.sess};
+            raw.chan = new OnlineChannel{raw.sock, raw.sess, {}};
             raw.sess->BeginJoin();
             drive(&raw);
             tick(3000); drive(&raw, 10);  // PONG baseline
@@ -4659,7 +4728,7 @@ int main(int, char**) {
                                      uint16_t(gOnline.port), 3000);
             raw.sess = new OnlineSession(false, secret, zeroSid,
                                          TestRng, "Raw");
-            raw.chan = new OnlineChannel{raw.sock, raw.sess};
+            raw.chan = new OnlineChannel{raw.sock, raw.sess, {}};
             raw.sess->BeginJoin();
             drive(&raw);
             CheckTrue("waitstart-race: PeerWaiting after auth",
@@ -4673,7 +4742,7 @@ int main(int, char**) {
                                       uint16_t(gOnline.port), 3000);
             raw2.sess = new OnlineSession(false, secret, zeroSid,
                                           TestRng, "Raw2");
-            raw2.chan = new OnlineChannel{raw2.sock, raw2.sess};
+            raw2.chan = new OnlineChannel{raw2.sock, raw2.sess, {}};
             raw2.sess->BeginJoin();
             raw2.PumpRaw(tNow);
             OnlinePoll(tNow);  // accept + challenge; old peer not stale yet
@@ -4990,7 +5059,7 @@ int main(int, char**) {
             for (int i = 0; i < 16; i++) sid[i] = uint8_t(secret[i] ^ 0x5A);
             OnlineSession hostS(true, secret, sid, TestRng, "Host");
             OnlineSession joinS(false, secret, sid, TestRng, "Raw");
-            OnlineChannel hChan{hs, &hostS}, jChan{cs, &joinS};
+            OnlineChannel hChan{hs, &hostS, {}}, jChan{cs, &joinS, {}};
             std::vector<uint8_t> m1 = {52, 36, 0};
             uint8_t id1[32], h1[32];
             computeId(m1, id1, h1);
@@ -5259,7 +5328,7 @@ int main(int, char**) {
                 uint8_t zeroSid[16] = {};
                 raw.sess = new OnlineSession(false, sec, zeroSid,
                                              TestRng, name);
-                raw.chan = new OnlineChannel{raw.sock, raw.sess};
+                raw.chan = new OnlineChannel{raw.sock, raw.sess, {}};
                 raw.sess->BeginJoin();
             };
             auto driveBoth = [&](RawPeer* a, RawPeer* b, int rounds = 60) {
@@ -6801,7 +6870,7 @@ int main(int, char**) {
                 setNonBlock(hs);
                 uint8_t sid[16] = {};
                 OnlineSession js(false, jdSec, sid, TestRng, "Youssef");
-                OnlineChannel chan{cs, &js};
+                OnlineChannel chan{cs, &js, {}};
                 js.BeginJoin();
                 js.Feed(challengeBytes(jdSec), 1000);
                 bool queuedNotSent = js.ProofQueued() && !js.ProofSent();
@@ -6824,7 +6893,7 @@ int main(int, char**) {
                 OnlineSock cs2 = OnlineConnect("127.0.0.1", lp2, 3000);
                 OnlineSock hs2 = OnlineAccept(lis2, 3000);
                 OnlineSession js2(false, jdSec, sid, TestRng, "Youssef");
-                OnlineChannel chan2{cs2, &js2};
+                OnlineChannel chan2{cs2, &js2, {}};
                 js2.BeginJoin();
                 auto span = challengeBytes(jdSec);
                 auto bye = byeFrame(OB_AUTH);
@@ -6891,6 +6960,109 @@ int main(int, char**) {
         OnlineShutdown();
         Restart();
     }
+
+    // ---- auditfix-A: FD_SETSIZE regression (audit
+    // 2026-12-22). With inherited/open fds past 1024, the
+    // select-era transport aborted inside glibc's checked
+    // FD_SET before any check ran. Open filler fds past
+    // 1100, then run accept / connect-poll / blocking
+    // connect / pump cycles whose sockets necessarily land
+    // past FD_SETSIZE; all must complete, none may abort.
+    // POSIX only: Winsock fd_sets are count-based and the
+    // SOCKET value is irrelevant there.
+#ifndef _WIN32
+    {
+        struct rlimit rl {};
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < 1200) {
+            rlim_t want = rl.rlim_max < 4096 ? rl.rlim_max : 4096;
+            if (want > rl.rlim_cur) {
+                rl.rlim_cur = want;
+                setrlimit(RLIMIT_NOFILE, &rl);
+            }
+        }
+        std::vector<int> filler;
+        int highest = -1;
+        while (highest < 1100) {
+            int fd = open("/dev/null", O_RDONLY);
+            if (fd < 0) break;
+            filler.push_back(fd);
+            if (fd > highest) highest = fd;
+        }
+        if (highest < 1024) {
+            printf("note: fd-pressure regression skipped, "
+                   "RLIMIT_NOFILE prevents reaching fd 1024 "
+                   "(highest %d)\n", highest);
+        } else {
+            OnlineNetInit();
+            uint16_t port = 0;
+            OnlineSock listener = OnlineListen(0, &port);
+            CheckTrue("auditfix-A fd-pressure: listener fd past FD_SETSIZE",
+                      listener >= 1024 && port != 0);
+            OnlineConnectResult cr = OnlineConnectResult::LocalError;
+            OnlineSock cs = OnlineConnectStart("127.0.0.1", port, &cr);
+            CheckTrue("auditfix-A fd-pressure: connect-start fd past FD_SETSIZE",
+                      cs >= 1024);
+            for (int i = 0; i < 200 &&
+                            cr == OnlineConnectResult::Pending; i++) {
+                cr = OnlineConnectPollOnce(cs);
+                if (cr == OnlineConnectResult::Pending)
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(1));
+            }
+            CheckTrue("auditfix-A fd-pressure: connect-poll completes",
+                      cr == OnlineConnectResult::Connected);
+            OnlineSock hs = OnlineAccept(listener, 3000);
+            CheckTrue("auditfix-A fd-pressure: accept fd past FD_SETSIZE",
+                      hs >= 1024);
+            uint8_t secret[32];
+            for (int i = 0; i < 32; i++) secret[i] = uint8_t(0xC0 + i);
+            uint8_t sid[16] = {};
+            OnlineSession hostS(true, secret, sid, TestRng, "Host");
+            OnlineSession joinS(false, secret, sid, TestRng, "Join");
+            OnlineChannel hChan{hs, &hostS, {}}, jChan{cs, &joinS, {}};
+            hostS.BeginHost();
+            joinS.BeginJoin();
+            for (int i = 0; i < 60; i++) {
+                hChan.Pump(1000, 0);
+                jChan.Pump(1000, 0);
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(1));
+            }
+            CheckTrue("auditfix-A fd-pressure: pump cycle moves bytes, channels alive",
+                      hChan.totalSent > 0 && jChan.totalSent > 0 &&
+                      !hChan.dead && !jChan.dead);
+            // Blocking wrapper (its internal wait loop) too.
+            OnlineSock cs2 = OnlineConnect("127.0.0.1", port, 3000);
+            OnlineSock hs2 = OnlineAccept(listener, 3000);
+            CheckTrue("auditfix-A fd-pressure: blocking connect+accept past FD_SETSIZE",
+                      cs2 >= 1024 && hs2 >= 1024);
+            // Refused classification past FD_SETSIZE: the
+            // POLLERR readiness must still reach SO_ERROR.
+            uint16_t deadPort = 0;
+            OnlineSock deadListener = OnlineListen(0, &deadPort);
+            OnlineCloseSock(deadListener);
+            OnlineConnectResult rr = OnlineConnectResult::LocalError;
+            OnlineSock rs = OnlineConnectStart("127.0.0.1",
+                                               deadPort, &rr);
+            for (int i = 0; i < 200 &&
+                            rr == OnlineConnectResult::Pending; i++) {
+                rr = OnlineConnectPollOnce(rs);
+                if (rr == OnlineConnectResult::Pending)
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(1));
+            }
+            CheckTrue("auditfix-A fd-pressure: refused connect classifies Refused",
+                      rr == OnlineConnectResult::Refused);
+            if (rs != OnlineInvalidSock()) OnlineCloseSock(rs);
+            OnlineCloseSock(cs2);
+            OnlineCloseSock(hs2);
+            OnlineCloseSock(cs);
+            OnlineCloseSock(hs);
+            OnlineCloseSock(listener);
+        }
+        for (int fd : filler) close(fd);
+    }
+#endif
 
     printf("online: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed;

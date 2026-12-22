@@ -1,6 +1,8 @@
 // Staunton - render.cpp
 // All drawing: board, pieces, scenes, shadows and the marker pass.
 #include "Staunton.h"
+#include <cmath> // std::isfinite for the OBJ parser's corrupt-geometry refusal
+#include <climits> // INT_MIN for the BMP height guard
 
 // ----------------------------- rendering -----------------------------
 float camTheta = 0.0f;
@@ -440,6 +442,15 @@ static GLuint CreateSurfaceTexture(const unsigned char* rgb, int w, int h, TexSe
     GLuint tex = 0;
     glGenTextures(1, &tex);
     if (!tex) return 0;
+    // allocation failure in the mip chain (or the registry push)
+    // must not leak the GL name or leave the unpack alignment
+    // changed: the guard cleans up unless the success path disarms
+    // it, and LoadBmpTexture's catch turns the throw into the
+    // procedural fallback
+    struct TexGuard {
+        GLuint tex; GLint align; bool done;
+        ~TexGuard() { if (!done) { glPixelStorei(GL_UNPACK_ALIGNMENT, align); glDeleteTextures(1, &tex); } }
+    } guard = {tex, 4, false};
     glBindTexture(GL_TEXTURE_2D, tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
@@ -447,12 +458,14 @@ static GLuint CreateSurfaceTexture(const unsigned char* rgb, int w, int h, TexSe
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, gMipsOff ? GL_LINEAR : GL_LINEAR_MIPMAP_LINEAR);
     GLint prevAlign = 4;
     glGetIntegerv(GL_UNPACK_ALIGNMENT, &prevAlign);
+    guard.align = prevAlign;
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1); // odd-width RGB rows are not 4-byte aligned
     if (gMipsOff) { // diagnostic parity path: exactly the pre-stage upload - the caller's own bytes, one level
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb);
         glPixelStorei(GL_UNPACK_ALIGNMENT, prevAlign);
         if (gAnisoOK) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (float)gAnisoEff);
         gSurfaceTex.push_back(tex);
+        guard.done = true;
         return tex;
     }
     vector<float> cur;
@@ -471,6 +484,7 @@ static GLuint CreateSurfaceTexture(const unsigned char* rgb, int w, int h, TexSe
     glPixelStorei(GL_UNPACK_ALIGNMENT, prevAlign);
     if (gAnisoOK) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (float)gAnisoEff); // applied at creation; the registry re-applies on change
     gSurfaceTex.push_back(tex);
+    guard.done = true;
     return tex;
 }
 
@@ -863,36 +877,84 @@ void MakeGrassTexture() {
     grassTex = CreateSurfaceTexture(img, S, S, TEX_COLOUR); //mipmapped upload
 }
 
+// Corrupt-texture hardening (completeness audit, 22 Dec 2026): the
+// header is validated against the actual file size BEFORE any
+// allocation, so a 54-byte file claiming a huge image is rejected
+// for the price of a stat, never an ~800 MB allocation attempt.
+// Bounds: the largest shipped BMP is 2048x2109 (~4.32M pixels,
+// textures/env_prefiltered.bmp); 4096 per side / 16.7M pixels is
+// ~3.9x that headroom and a standard texture-size ceiling. Any
+// rejection (absent, corrupt, unsupported, allocation failure)
+// returns 0 and every caller takes its procedural fallback.
+static const int kBmpMaxDim = 4096;
+static const long long kBmpMaxPixels = 4096LL * 4096LL;
+
 GLuint LoadBmpTexture(const char* path, TexSemantic sem) {
-    FILE* f = fopen(path, "rb");
-    if (!f) return 0;
-    unsigned char hdr[54];
-    if (fread(hdr, 1, 54, f) != 54) { fclose(f); return 0; }
-    int dataOff = 0, w = 0, hRaw = 0;
-    short bpp = 0;
-    memcpy(&dataOff, hdr + 10, 4);
-    memcpy(&w, hdr + 18, 4);
-    memcpy(&hRaw, hdr + 22, 4);
-    memcpy(&bpp, hdr + 28, 2);
-    if (bpp != 24 || w <= 0 || hRaw == 0 || dataOff < 54) { fclose(f); return 0; }
-    bool flip = hRaw > 0;
-    long long hLL = hRaw < 0 ? -(long long)hRaw : (long long)hRaw;
-    if (hLL > 16384 || w > 16384) { fclose(f); return 0; }
-    int h = (int)hLL;
-    int rowSize = ((w * 3 + 3) / 4) * 4;
-    vector<unsigned char> data((size_t)rowSize * h);
-    if (fseek(f, dataOff, SEEK_SET) != 0 || fread(data.data(), 1, data.size(), f) != data.size()) { fclose(f); return 0; }
-    fclose(f);
-    vector<unsigned char> rgb((size_t)w * h * 3);
-    for (int y = 0; y < h; y++) {
-        int sy = flip ? (h - 1 - y) : y;
-        for (int x = 0; x < w; x++) {
-            const unsigned char* px = &data[(size_t)sy * rowSize + x * 3];
-            unsigned char* dst = &rgb[((size_t)y * w + x) * 3];
-            dst[0] = px[2]; dst[1] = px[1]; dst[2] = px[0];
+    if (!path || !path[0]) return 0;
+    struct stat st;
+    if (stat(path, &st) != 0) return 0; // absent: the caller logs the fallback
+    FILE* f = nullptr;
+    // present but unusable: say so once, here, so a corrupt map is
+    // never mistaken for a missing one in the log
+    auto reject = [&]() -> GLuint {
+        if (f) fclose(f);
+        printf("[textures] %s: corrupt or unsupported BMP rejected (procedural fallback)\n", path);
+        fflush(stdout);
+        return 0;
+    };
+    if (st.st_size < 54) return reject();
+    f = fopen(path, "rb");
+    if (!f) return 0; // vanished/unreadable between stat and open: treat as absent
+    try {
+        unsigned char hdr[54];
+        if (fread(hdr, 1, 54, f) != 54) return reject();
+        int dataOff = 0, dibSize = 0, w = 0, hRaw = 0, compression = 0;
+        short planes = 0, bpp = 0;
+        memcpy(&dataOff, hdr + 10, 4);
+        memcpy(&dibSize, hdr + 14, 4);
+        memcpy(&w, hdr + 18, 4);
+        memcpy(&hRaw, hdr + 22, 4);
+        memcpy(&planes, hdr + 26, 2);
+        memcpy(&bpp, hdr + 28, 2);
+        memcpy(&compression, hdr + 30, 4);
+        // every shipped BMP is BM / DIB 40 / offset 54 / 1 plane /
+        // 24 bpp / uncompressed (swept 22 Dec 2026); the checks below
+        // accept any well-formed uncompressed 24-bit BMP, including
+        // top-down (negative height) and larger DIB headers
+        if (hdr[0] != 'B' || hdr[1] != 'M') return reject();
+        if (dibSize < 40 || dibSize > 1048576) return reject();
+        if (dataOff < 14 + dibSize) return reject();
+        if (planes != 1 || bpp != 24 || compression != 0) return reject();
+        if (w <= 0 || w > kBmpMaxDim) return reject();
+        if (hRaw == 0 || hRaw == INT_MIN) return reject();
+        long long hLL = hRaw < 0 ? -(long long)hRaw : (long long)hRaw;
+        if (hLL > kBmpMaxDim) return reject();
+        if ((long long)w * hLL > kBmpMaxPixels) return reject();
+        int h = (int)hLL;
+        bool flip = hRaw > 0;
+        long long rowSize = ((long long)w * 3 + 3) / 4 * 4;
+        // the decisive check: the file must actually contain the
+        // pixels its header claims, proven before allocating for them
+        if ((long long)dataOff + rowSize * hLL > (long long)st.st_size) return reject();
+        vector<unsigned char> data((size_t)(rowSize * hLL));
+        if (fseek(f, dataOff, SEEK_SET) != 0 ||
+            fread(data.data(), 1, data.size(), f) != data.size()) return reject();
+        fclose(f); f = nullptr;
+        vector<unsigned char> rgb((size_t)w * (size_t)h * 3);
+        for (int y = 0; y < h; y++) {
+            int sy = flip ? (h - 1 - y) : y;
+            for (int x = 0; x < w; x++) {
+                const unsigned char* px = &data[(size_t)sy * (size_t)rowSize + (size_t)x * 3];
+                unsigned char* dst = &rgb[((size_t)y * (size_t)w + (size_t)x) * 3];
+                dst[0] = px[2]; dst[1] = px[1]; dst[2] = px[0];
+            }
         }
+        return CreateSurfaceTexture(rgb.data(), w, h, sem); //mipmapped upload, semantic-aware (Kd colour / nor vectors / arm data)
+    } catch (...) {
+        // allocation failure anywhere in the load (pixel buffers or
+        // the mip chain) is a fallback, never a crash
+        return reject();
     }
-    return CreateSurfaceTexture(rgb.data(), w, h, sem); //mipmapped upload, semantic-aware (Kd colour / nor vectors / arm data)
 }
 
 
@@ -909,79 +971,228 @@ const char* ScanInt(const char* p, int& out) {
     return p;
 }
 
+// Corrupt-model hardening (completeness audit, 22 Dec 2026). The
+// contract is refuse-the-model, never silently-wrong geometry:
+// any malformed geometry line, non-finite or absurd coordinate,
+// invalid index, or detectable truncation returns false with `out`
+// cleared, and the caller takes the lathe fallback (pieces) exactly
+// as for a missing file. Legal OBJ is supported, not dropped:
+// relative (negative) indices resolve against the lists defined so
+// far, polygons fan-triangulate at any arity, the optional v w
+// coordinate divides through, vt may carry its optional third
+// component, and leading whitespace is allowed. A truncation that
+// lands exactly on a line boundary after complete faces is
+// indistinguishable from a smaller complete model without a
+// manifest/checksum and remains undetectable here - named, not
+// papered over. Bounds: the largest shipped piece OBJ is ~5.7 MB /
+// ~172k corners; 64 MB / 4M corners (the cache cap) is the ceiling.
+static const long long kObjMaxFileBytes = 64LL * 1024 * 1024;
+static const size_t kObjMaxListEntries = 4000000;   // per v/vt/vn list
+static const size_t kObjMaxCorners = 4000000;       // matches LoadObjCache's cap
+static const float kObjMaxCoord = 1.0e6f;           // shipped pieces span ~1.3 units
+
+// One strict float token inside [p, le): must start like a number
+// (so "nan"/"inf" never reach strtof), must be consumed whole up
+// to a space/tab/line-end delimiter (so "1.0abc" and a token cut
+// mid-exponent are corruption, not values), and must be finite
+// and within the coordinate bound ("1e999" overflows to inf and
+// is rejected by the finite test).
+static bool ScanObjFloat(const char*& p, const char* le, float& out) {
+    while (p < le && (*p == ' ' || *p == '\t')) p++;
+    if (p >= le) return false;
+    char c0 = *p;
+    if (!((c0 >= '0' && c0 <= '9') || c0 == '+' || c0 == '-' || c0 == '.')) return false;
+    char* endp = nullptr;
+    float v = strtof(p, &endp);
+    if (endp == p || endp > le) return false;
+    if (endp < le && *endp != ' ' && *endp != '\t') return false;
+    if (!std::isfinite(v) || v > kObjMaxCoord || v < -kObjMaxCoord) return false;
+    out = v;
+    p = endp;
+    return true;
+}
+
+static bool ObjLineEndClean(const char* p, const char* le) {
+    while (p < le && (*p == ' ' || *p == '\t')) p++;
+    return p == le;
+}
+
+// One face-index field [s, e): optional sign, digits only, whole
+// field. Magnitude is capped far below overflow; the range test
+// against the live list count happens in ResolveObjIndex.
+static bool ParseObjIndexField(const char* s, const char* e, long long& out) {
+    if (s >= e) return false;
+    bool neg = false;
+    if (*s == '+' || *s == '-') { neg = (*s == '-'); s++; }
+    if (s >= e) return false;
+    long long acc = 0;
+    for (const char* q = s; q < e; q++) {
+        if (*q < '0' || *q > '9') return false;
+        acc = acc * 10 + (*q - '0');
+        if (acc > 100000000LL) return false;
+    }
+    out = neg ? -acc : acc;
+    return true;
+}
+
+// OBJ index resolution: positive is 1-based, negative is relative
+// to the most recently defined entry (-1 = last). Zero, a forward
+// reference, and a relative index reaching before the list start
+// are all corruption.
+static bool ResolveObjIndex(long long idx, size_t count, int& out) {
+    if (idx > 0) {
+        if ((unsigned long long)idx > (unsigned long long)count) return false;
+        out = (int)idx - 1;
+        return true;
+    }
+    if (idx < 0) {
+        long long r = (long long)count + idx;
+        if (r < 0) return false;
+        out = (int)r;
+        return true;
+    }
+    return false; // 0 names nothing in OBJ
+}
+
 bool ParseObjFast(const char* path, vector<ObjCorner>& out) {
     out.clear(); // the parser owns the output - a caller recovering from a failed cache load must never see stale or partial entries appended
+    if (!path || !path[0]) return false;
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    if (st.st_size <= 0 || (long long)st.st_size > kObjMaxFileBytes) return false;
     FILE* f = fopen(path, "rb");
     if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz < 0) { fclose(f); return false; }
-    vector<char> buf((size_t)sz + 1);
-    if (sz > 0 && fread(buf.data(), 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return false; }
-    fclose(f);
-    buf[(size_t)sz] = '\0';
-    vector<array<float, 3> > vs, ns;
-    vector<array<float, 2> > ts;
-    struct Idx { int v, t, n; };
-    vector<array<Idx, 3> > tris;
-    vs.reserve(60000); ns.reserve(60000); tris.reserve(60000);
-    const char* p = buf.data();
-    const char* end = p + sz;
-    while (p < end) {
-        if (p[0] == 'v' && p + 1 < end && p[1] == ' ') {
-            array<float, 3> a; p += 2;
-            p = ScanFloat(p, a[0]); p = ScanFloat(p, a[1]); p = ScanFloat(p, a[2]);
-            vs.push_back(a);
-        } else if (p[0] == 'v' && p + 2 < end && p[1] == 't' && p[2] == ' ') {
-            array<float, 2> a; p += 3;
-            p = ScanFloat(p, a[0]); p = ScanFloat(p, a[1]);
-            ts.push_back(a);
-        } else if (p[0] == 'v' && p + 2 < end && p[1] == 'n' && p[2] == ' ') {
-            array<float, 3> a; p += 3;
-            p = ScanFloat(p, a[0]); p = ScanFloat(p, a[1]); p = ScanFloat(p, a[2]);
-            ns.push_back(a);
-        } else if (p[0] == 'f' && p + 1 < end && p[1] == ' ') {
-            p += 2;
-            Idx cs[16]; int nc = 0;
-            while (p < end && *p != '\n' && nc < 16) {
-                while (p < end && (*p == ' ' || *p == '\t')) p++;
-                if (p >= end || *p == '\n' || *p == '\r') break;
-                Idx c; c.t = -1; c.n = -1;
-                p = ScanInt(p, c.v); c.v--;
-                if (p < end && *p == '/') {
-                    p++;
-                    if (p < end && *p != '/') { p = ScanInt(p, c.t); c.t--; }
-                    if (p < end && *p == '/') { p++; p = ScanInt(p, c.n); c.n--; }
+    try {
+        size_t sz = (size_t)st.st_size;
+        vector<char> buf(sz + 1);
+        if (fread(buf.data(), 1, sz, f) != sz) { fclose(f); return false; }
+        fclose(f); f = nullptr;
+        buf[sz] = '\0';
+        vector<array<float, 3> > vs, ns;
+        vector<array<float, 2> > ts;
+        struct Idx { int v, t, n; };
+        vector<array<Idx, 3> > tris;
+        vs.reserve(60000); ns.reserve(60000); tris.reserve(60000);
+        const char* p = buf.data();
+        const char* end = p + sz;
+        while (p < end) {
+            const char* ls = p;
+            while (p < end && *p != '\n') p++;
+            const char* le = p;                       // line is [ls, le)
+            if (p < end) p++;                         // consume the newline
+            if (le > ls && le[-1] == '\r') le--;      // CRLF
+            const char* q = ls;
+            while (q < le && (*q == ' ' || *q == '\t')) q++;
+            if (q >= le || *q == '#') continue;
+            // keyword: exact token, so "vp"/"usemtl"/"g" stay ignored
+            // while a bare or malformed geometry keyword is refused
+            enum { K_OTHER, K_V, K_VT, K_VN, K_F } kind = K_OTHER;
+            const char* after = q;
+            if (q + 1 < le && q[0] == 'v' && q[1] == 't' && (q + 2 == le || q[2] == ' ' || q[2] == '\t')) { kind = K_VT; after = q + 2; }
+            else if (q + 1 < le && q[0] == 'v' && q[1] == 'n' && (q + 2 == le || q[2] == ' ' || q[2] == '\t')) { kind = K_VN; after = q + 2; }
+            else if (q[0] == 'v' && (q + 1 == le || q[1] == ' ' || q[1] == '\t')) { kind = K_V; after = q + 1; }
+            else if (q[0] == 'f' && (q + 1 == le || q[1] == ' ' || q[1] == '\t')) { kind = K_F; after = q + 1; }
+            if (kind == K_OTHER) continue;
+            // a complete final line without a terminating newline
+            // is valid text input and accepted; a line actually
+            // cut short still fails its token/arity checks below
+            if (kind == K_V || kind == K_VN) {
+                array<float, 3> a;
+                const char* r = after;
+                if (!ScanObjFloat(r, le, a[0]) || !ScanObjFloat(r, le, a[1]) || !ScanObjFloat(r, le, a[2]))
+                    return false;
+                if (kind == K_V && !ObjLineEndClean(r, le)) {
+                    float wgt; // optional homogeneous w: divide through, never drop
+                    if (!ScanObjFloat(r, le, wgt) || wgt == 0.0f || !ObjLineEndClean(r, le)) return false;
+                    a[0] /= wgt; a[1] /= wgt; a[2] /= wgt;
+                    // the division can amplify past the bound the
+                    // tokens individually satisfied (1e6 / 1e-6 =
+                    // 1e12, finite): reapply bound + finiteness
+                    for (int k = 0; k < 3; k++)
+                        if (!std::isfinite(a[k]) || a[k] > kObjMaxCoord || a[k] < -kObjMaxCoord) return false;
+                } else if (!ObjLineEndClean(r, le)) return false;
+                vector<array<float, 3> >& dst = (kind == K_V) ? vs : ns;
+                if (dst.size() >= kObjMaxListEntries) return false;
+                dst.push_back(a);
+            } else if (kind == K_VT) {
+                array<float, 2> a;
+                const char* r = after;
+                if (!ScanObjFloat(r, le, a[0]) || !ScanObjFloat(r, le, a[1])) return false;
+                if (!ObjLineEndClean(r, le)) {
+                    float wgt; // optional third vt component: validated, unused
+                    if (!ScanObjFloat(r, le, wgt) || !ObjLineEndClean(r, le)) return false;
                 }
-                cs[nc++] = c;
-            }
-            for (int i = 1; i + 1 < nc; i++) {
-                array<Idx, 3> tri = {cs[0], cs[i], cs[i + 1]};
-                tris.push_back(tri);
+                if (ts.size() >= kObjMaxListEntries) return false;
+                ts.push_back(a);
+            } else { // K_F
+                vector<Idx> cs;
+                const char* r = after;
+                for (;;) {
+                    while (r < le && (*r == ' ' || *r == '\t')) r++;
+                    if (r >= le) break;
+                    const char* tokS = r;
+                    while (r < le && *r != ' ' && *r != '\t') r++;
+                    const char* tokE = r;
+                    // split v[/t[/n]] - at most two slashes, no
+                    // trailing slash, t empty only in the v//n form
+                    const char* sl1 = nullptr; const char* sl2 = nullptr;
+                    for (const char* s = tokS; s < tokE; s++) {
+                        if (*s != '/') continue;
+                        if (!sl1) sl1 = s;
+                        else if (!sl2) sl2 = s;
+                        else return false;
+                    }
+                    Idx c; c.t = -1; c.n = -1;
+                    long long iv;
+                    if (!ParseObjIndexField(tokS, sl1 ? sl1 : tokE, iv) ||
+                        !ResolveObjIndex(iv, vs.size(), c.v)) return false;
+                    if (sl1) {
+                        const char* tS = sl1 + 1;
+                        const char* tE = sl2 ? sl2 : tokE;
+                        if (tS < tE) {
+                            if (!ParseObjIndexField(tS, tE, iv) ||
+                                !ResolveObjIndex(iv, ts.size(), c.t)) return false;
+                        } else if (!sl2) return false; // "v/" names no uv
+                    }
+                    if (sl2) {
+                        if (!ParseObjIndexField(sl2 + 1, tokE, iv) ||
+                            !ResolveObjIndex(iv, ns.size(), c.n)) return false;
+                    }
+                    cs.push_back(c);
+                    if (cs.size() > kObjMaxCorners) return false;
+                }
+                if (cs.size() < 3) return false; // a face cut short is truncation, not a sliver to drop
+                for (size_t i = 1; i + 1 < cs.size(); i++) {
+                    if (tris.size() * 3 + 3 > kObjMaxCorners) return false;
+                    array<Idx, 3> tri = {cs[0], cs[i], cs[i + 1]};
+                    tris.push_back(tri);
+                }
             }
         }
-        while (p < end && *p != '\n') p++;
-        if (p < end) p++;
-    }
-    if (vs.empty() || tris.empty()) return false;
-    float maxY = 0.001f;
-    for (size_t i = 0; i < vs.size(); i++) if (vs[i][1] > maxY) maxY = vs[i][1];
-    out.reserve(tris.size() * 3);
-    for (size_t i = 0; i < tris.size(); i++) {
-        for (int k = 0; k < 3; k++) {
-            const Idx& c = tris[i][k];
-            if (c.v < 0 || c.v >= (int)vs.size()) continue;
-            ObjCorner oc;
-            oc.px = vs[c.v][0]; oc.py = vs[c.v][1]; oc.pz = vs[c.v][2];
-            if (c.n >= 0 && c.n < (int)ns.size()) { oc.nx = ns[c.n][0]; oc.ny = ns[c.n][1]; oc.nz = ns[c.n][2]; }
-            else { oc.nx = 0; oc.ny = 1; oc.nz = 0; }
-            if (c.t >= 0 && c.t < (int)ts.size()) { oc.tu = ts[c.t][0]; oc.tv = ts[c.t][1]; }
-            else { oc.tu = (atan2f(oc.pz, oc.px) / 6.28318f + 0.5f) * 3.0f; oc.tv = (oc.py / maxY) * 1.5f; }
-            out.push_back(oc);
+        if (vs.empty() || tris.empty()) return false;
+        float maxY = 0.001f;
+        for (size_t i = 0; i < vs.size(); i++) if (vs[i][1] > maxY) maxY = vs[i][1];
+        vector<ObjCorner> result;
+        result.reserve(tris.size() * 3);
+        for (size_t i = 0; i < tris.size(); i++) {
+            for (int k = 0; k < 3; k++) {
+                const Idx& c = tris[i][k]; // every index resolved and range-checked at parse time
+                ObjCorner oc;
+                oc.px = vs[c.v][0]; oc.py = vs[c.v][1]; oc.pz = vs[c.v][2];
+                if (c.n >= 0) { oc.nx = ns[c.n][0]; oc.ny = ns[c.n][1]; oc.nz = ns[c.n][2]; }
+                else { oc.nx = 0; oc.ny = 1; oc.nz = 0; }
+                if (c.t >= 0) { oc.tu = ts[c.t][0]; oc.tv = ts[c.t][1]; }
+                else { oc.tu = (atan2f(oc.pz, oc.px) / 6.28318f + 0.5f) * 3.0f; oc.tv = (oc.py / maxY) * 1.5f; }
+                result.push_back(oc);
+            }
         }
+        out.swap(result); // publish only a complete model
+        return true;
+    } catch (...) {
+        if (f) fclose(f);
+        out.clear();
+        return false; // allocation failure: lathe fallback, never a crash
     }
-    return !out.empty();
 }
 
 
@@ -991,9 +1202,11 @@ bool LoadObjCache(const char* path, vector<ObjCorner>& out) {
 // header before reading would leave partial entries behind on a
 // truncated cache, and the fallback parse would then append valid
 // geometry after them, corrupting the display list.)
+    if (!path || !path[0]) return false;
     struct stat st;
     if (stat(path, &st) != 0) return false;
-    string cp = string(path) + ".bin";
+    string cp;
+    try { cp = string(path) + ".bin"; } catch (...) { return false; }
     struct stat cst;
     if (stat(cp.c_str(), &cst) != 0) return false;
     FILE* f = fopen(cp.c_str(), "rb");
@@ -1003,14 +1216,24 @@ bool LoadObjCache(const char* path, vector<ObjCorner>& out) {
               && h.recSize == (unsigned)sizeof(ObjCorner)
               && h.objSize == (long long)st.st_size && h.objMtime == (long long)st.st_mtime && h.corners > 0
               && h.corners <= 4000000u //sanity cap before the resize - the largest shipped model is ~176k corners; a length-matched file claiming millions would otherwise force a huge allocation on a corrupt or hostile cache
+              && h.corners % 3 == 0 // whole triangles only, as the parser publishes
               && (long long)cst.st_size == (long long)sizeof(h) + (long long)h.corners * (long long)sizeof(ObjCorner);
     vector<ObjCorner> tmp;
     if (ok) {
-        tmp.resize(h.corners);
+        try { tmp.resize(h.corners); } catch (...) { fclose(f); return false; }
         ok = fread(tmp.data(), sizeof(ObjCorner), h.corners, f) == h.corners;
     }
     fclose(f);
     if (!ok) return false;
+    // a size/mtime-matched but corrupt cache must not smuggle past
+    // the parser's refusal contract: every cached value finite and
+    // in bounds, or the cache is rejected and the OBJ re-parsed
+    for (size_t i = 0; i < tmp.size(); i++) {
+        const float vals[8] = {tmp[i].px, tmp[i].py, tmp[i].pz, tmp[i].nx,
+                               tmp[i].ny, tmp[i].nz, tmp[i].tu, tmp[i].tv};
+        for (int k = 0; k < 8; k++)
+            if (!std::isfinite(vals[k]) || vals[k] > kObjMaxCoord || vals[k] < -kObjMaxCoord) return false;
+    }
     out.swap(tmp);
     return true;
 }

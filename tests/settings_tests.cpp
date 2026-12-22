@@ -21,6 +21,8 @@
 // Exit code is the number of failed checks (0 = all pass).
 #include "Staunton.h"
 #include <cstdio>
+#include <cstring>
+#include <vector>
 #include <string>
 #include <filesystem>
 
@@ -206,6 +208,231 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
         Check(BuildPGN().find("[TimeControl \"-\"]") != string::npos,
               "2B D7 settings: BuildPGN exports - for no clock");
         activeTc = keepTc;
+    }
+
+    // ---- AUDITFIX-A: settings file size bound (audit
+    // 2026-12-22 Part B finding 5). The loader is in
+    // main.cpp (another workstream); the patch spec is
+    // /tmp/auditfix-A-settings-spec.md. These checks FAIL
+    // until that spec is applied - 9 of the 16, listed in
+    // the spec - and must all pass after it. Caps: total
+    // 65536 raw bytes, per-line 8192 (existing), preserved
+    // 256 lines / 32768 bytes.
+    {
+        auto padTo = [](std::string& s, size_t target) {
+            while (s.size() + 65 <= target)
+                s += "#" + std::string(63, 'x') + "\n";
+            size_t rem = target - s.size();
+            if (rem == 1) s += "\n";
+            else if (rem >= 2) s += "#" + std::string(rem - 2, 'x') + "\n";
+        };
+        // 1. total cap: known key before the flood loads,
+        // key after the cap does not, save is bounded.
+        { std::string big = "music=44\n";
+          for (int i = 0; i < 6000; i++) big += "futurekey=hello\n";
+          big += "scene=2\n";
+          WriteFile("settings.txt", big.c_str()); resetAll(); LoadSettings();
+          Check(settings.musicVol == 44, "AUDITFIX-A bound: key before oversize flood loads");
+          Check(settings.scene == 0, "AUDITFIX-A bound: key past total cap ignored");
+          SaveSettings();
+          Check(ReadFile("settings.txt").size() < 65536, "AUDITFIX-A bound: save after oversize load is bounded"); }
+        // 2. boundary: line ending exactly at the cap
+        // loads; line straddling it is discarded whole.
+        { std::string exact = "music=44\n"; padTo(exact, 65528);
+          exact += "scene=2\n";
+          Check(exact.size() == 65536, "AUDITFIX-A bound: boundary fixture is exactly cap-sized");
+          WriteFile("settings.txt", exact.c_str()); resetAll(); LoadSettings();
+          Check(settings.scene == 2, "AUDITFIX-A bound: line ending exactly at cap loads");
+          std::string straddle = "music=44\n"; padTo(straddle, 65530);
+          straddle += "scene=2\n";
+          WriteFile("settings.txt", straddle.c_str()); resetAll(); LoadSettings();
+          Check(settings.musicVol == 44 && settings.scene == 0,
+                "AUDITFIX-A bound: line straddling cap discarded whole"); }
+        // 3. preserved-lines count cap: first 256 kept.
+        { std::string many = "music=44\n";
+          for (int i = 0; i < 300; i++)
+              many += "future" + std::to_string(i) + "=x\n";
+          WriteFile("settings.txt", many.c_str()); resetAll(); LoadSettings();
+          SaveSettings();
+          std::string f = ReadFile("settings.txt");
+          Check(f.find("future255=x") != std::string::npos, "AUDITFIX-A bound: 256th preserved line kept");
+          Check(f.find("future256=x") == std::string::npos, "AUDITFIX-A bound: 257th preserved line dropped");
+          Check(f.find("future299=x") == std::string::npos, "AUDITFIX-A bound: preserved flood tail dropped"); }
+        // 4. preserved-bytes cap: 100 lines x 500 bytes;
+        // 65 fit in 32768 (65*501=32565), the 66th does not.
+        { std::string wide = "music=44\n";
+          for (int i = 0; i < 100; i++) {
+              std::string tag = "f" + std::string(i < 10 ? "00" : "0") +
+                                std::to_string(i) + "=";
+              wide += tag + std::string(500 - tag.size(), 'x') + "\n";
+          }
+          WriteFile("settings.txt", wide.c_str()); resetAll(); LoadSettings();
+          SaveSettings();
+          std::string f = ReadFile("settings.txt");
+          Check(f.find("f064=") != std::string::npos, "AUDITFIX-A bound: preserved line inside byte cap kept");
+          Check(f.find("f065=") == std::string::npos, "AUDITFIX-A bound: preserved line past byte cap dropped");
+          Check(f.find("f099=") == std::string::npos, "AUDITFIX-A bound: preserved byte flood tail dropped");
+          Check(f.size() < 40000, "AUDITFIX-A bound: save bounded by preserved byte cap"); }
+        // 5. huge single line pin (passes pre-spec too;
+        // post-spec it is also allocation-bounded). 30 KB:
+        // overlong, but inside the total cap so the next
+        // line is still reachable.
+        { std::string huge = "music=33" + std::string(30000, 'x') +
+                             "\nscene=2\n";
+          WriteFile("settings.txt", huge.c_str()); resetAll(); LoadSettings();
+          Check(settings.musicVol == 35, "AUDITFIX-A bound: huge line rejected whole");
+          Check(settings.scene == 2, "AUDITFIX-A bound: line after huge line loads"); }
+        // 6. oversize recovery candidate is not recovered:
+        // completeness must verify within the bound.
+        { fs::remove("settings.txt", ec);
+          std::string cand = "music=66\nscene=2\npawnfmt=3\n";
+          for (int i = 0; i < 6000; i++) cand += "futurekey=hello\n";
+          cand += "guideacc=0\n";
+          WriteFile("settings.txt.777777.tmp", cand.c_str());
+          resetAll(); LoadSettings();
+          Check(settings.musicVol == 35, "AUDITFIX-A bound: oversize recovery candidate not recovered");
+          fs::remove("settings.txt.777777.tmp", ec); }
+    }
+
+    // ---- Audit-fix integration (22 Dec 2026): mapsize clamp
+    // + corrupt BMP/OBJ fixtures. This suite links render.cpp
+    // (harness recipe: settings = whole game), so the real
+    // LoadBmpTexture / ParseObjFast run here. Corrupt BMPs
+    // must reject to 0 BEFORE any GL upload (no context in
+    // this suite - a rejection that reached GL would be the
+    // bug); a valid BMP is therefore not loaded here.
+    {
+        // mapsize: exact ladder values preserved, corrupt
+        // values round DOWN, beyond-ladder falls to default
+        const struct { int in, want; } kMap[] = {
+            {3000, 2048}, {4096, 4096}, {99999, 2048},
+            {700, 512}, {1500, 1024}, {512, 512},
+        };
+        for (size_t i = 0; i < sizeof(kMap) / sizeof(kMap[0]); i++) {
+            WriteFile("settings.txt",
+                      ("mapsize=" + std::to_string(kMap[i].in) + "\n").c_str());
+            resetAll(); LoadSettings();
+            char name[96];
+            snprintf(name, sizeof name, "auditfix mapsize: %d -> %d",
+                     kMap[i].in, kMap[i].want);
+            Check(settings.mapsize == kMap[i].want, name);
+        }
+    }
+    {
+        auto writeBmp = [](const char* path, int w, int h, int bpp,
+                           int compression, int dataOff, int dibSize,
+                           bool badMagic, size_t pixelBytes) {
+            unsigned char hdr[54] = {0};
+            hdr[0] = badMagic ? 'X' : 'B'; hdr[1] = 'M';
+            memcpy(hdr + 10, &dataOff, 4);
+            memcpy(hdr + 14, &dibSize, 4);
+            memcpy(hdr + 18, &w, 4);
+            memcpy(hdr + 22, &h, 4);
+            short planes = 1, b = (short)bpp;
+            memcpy(hdr + 26, &planes, 2);
+            memcpy(hdr + 28, &b, 2);
+            memcpy(hdr + 30, &compression, 4);
+            FILE* f = fopen(path, "wb");
+            fwrite(hdr, 1, 54, f);
+            for (size_t i = 0; i < pixelBytes; i++) fputc(0, f);
+            fclose(f);
+        };
+        // the audit case: 54-byte file claiming 16384x16384
+        writeBmp("corrupt.bmp", 16384, 16384, 24, 0, 54, 40, false, 0);
+        Check(LoadBmpTexture("corrupt.bmp") == 0,
+              "auditfix bmp: huge claimed dims in tiny file rejected");
+        // within caps but pixels absent: proven by file size
+        // before allocating for 4096x4096
+        writeBmp("corrupt.bmp", 4096, 4096, 24, 0, 54, 40, false, 0);
+        Check(LoadBmpTexture("corrupt.bmp") == 0,
+              "auditfix bmp: truncated pixel data rejected pre-allocation");
+        writeBmp("corrupt.bmp", 4, 4, 24, 0, 54, 40, true, 64);
+        Check(LoadBmpTexture("corrupt.bmp") == 0,
+              "auditfix bmp: bad magic rejected");
+        writeBmp("corrupt.bmp", 4, 4, 32, 0, 54, 40, false, 64);
+        Check(LoadBmpTexture("corrupt.bmp") == 0,
+              "auditfix bmp: 32bpp rejected");
+        writeBmp("corrupt.bmp", 4, 4, 24, 1, 54, 40, false, 64);
+        Check(LoadBmpTexture("corrupt.bmp") == 0,
+              "auditfix bmp: compressed rejected");
+        writeBmp("corrupt.bmp", 4, 4, 24, 0, 20, 40, false, 64);
+        Check(LoadBmpTexture("corrupt.bmp") == 0,
+              "auditfix bmp: data offset inside header rejected");
+        writeBmp("corrupt.bmp", 4, 4, 24, 0, 54, 12, false, 64);
+        Check(LoadBmpTexture("corrupt.bmp") == 0,
+              "auditfix bmp: pre-40 DIB rejected");
+        writeBmp("corrupt.bmp", 0, 4, 24, 0, 54, 40, false, 64);
+        Check(LoadBmpTexture("corrupt.bmp") == 0,
+              "auditfix bmp: zero width rejected");
+        writeBmp("corrupt.bmp", 4, -2147483647 - 1, 24, 0, 54, 40, false, 64);
+        Check(LoadBmpTexture("corrupt.bmp") == 0,
+              "auditfix bmp: INT_MIN height rejected");
+        WriteFile("corrupt.bmp", "BM tiny");
+        Check(LoadBmpTexture("corrupt.bmp") == 0,
+              "auditfix bmp: sub-header file rejected");
+        Check(LoadBmpTexture("no_such_texture.bmp") == 0,
+              "auditfix bmp: absent file is fallback 0");
+    }
+    {
+        std::vector<ObjCorner> corners;
+        auto objOk = [&](const char* text) {
+            WriteFile("fixture.obj", text);
+            corners.clear();
+            return ParseObjFast("fixture.obj", corners);
+        };
+        auto objBad = [&](const char* text) {
+            WriteFile("fixture.obj", text);
+            corners.assign(1, ObjCorner());
+            return !ParseObjFast("fixture.obj", corners) && corners.empty();
+        };
+        const char* kTri =
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+            "vt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\n"
+            "f 1/1/1 2/2/1 3/3/1\n";
+        Check(objOk(kTri) && corners.size() == 3 &&
+              corners[1].px == 1.0f && corners[2].py == 1.0f,
+              "auditfix obj: valid triangle loads whole");
+        Check(objOk("v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -1\n") &&
+              corners.size() == 3 && corners[0].px == 0.0f,
+              "auditfix obj: relative indices resolve");
+        Check(objOk("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n") &&
+              corners.size() == 6,
+              "auditfix obj: quad fan-triangulates");
+        Check(objOk("v 2 2 2 2\nv 0 0 0\nv 0 1 0\nf 1 2 3\n") &&
+              corners[0].px == 1.0f,
+              "auditfix obj: homogeneous w divides through");
+        Check(objBad("v 1000000 0 0 0.000001\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"),
+              "auditfix obj: homogeneous w quotient past bound refused");
+        Check(objOk("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3") &&
+              corners.size() == 3,
+              "auditfix obj: complete final line w/o newline accepted");
+        Check(objBad("v nan 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"),
+              "auditfix obj: NaN vertex refused, out cleared");
+        Check(objBad("v 1e999 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"),
+              "auditfix obj: overflowing coordinate refused");
+        Check(objBad("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 99\n"),
+              "auditfix obj: out-of-range index refused");
+        Check(objBad("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 0 1 2\n"),
+              "auditfix obj: zero index refused");
+        Check(objBad("f 1 2 3\nv 0 0 0\nv 1 0 0\nv 0 1 0\n"),
+              "auditfix obj: forward reference refused");
+        Check(objBad("v 0 0 0\nv 1 0 0\nv 0 1 0\nf -4 -2 -1\n"),
+              "auditfix obj: relative index before start refused");
+        Check(objBad("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2"),
+              "auditfix obj: truncated final face refused");
+        Check(objBad("v 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"),
+              "auditfix obj: short vertex line refused");
+        Check(objBad("v 0 0 abc\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"),
+              "auditfix obj: garbage coordinate refused");
+        Check(objBad("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2\n"),
+              "auditfix obj: two-corner face refused");
+        Check(objBad("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1/ 2 3\n"),
+              "auditfix obj: dangling slash refused");
+        Check(objBad(""),
+              "auditfix obj: empty file refused");
+        corners.assign(1, ObjCorner());
+        Check(!ParseObjFast("no_such_model.obj", corners) && corners.empty(),
+              "auditfix obj: absent file refused, out cleared");
     }
 
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);

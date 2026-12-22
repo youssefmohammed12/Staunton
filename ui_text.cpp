@@ -1375,7 +1375,6 @@ constexpr UiStrPair kUiStrings[] = {
     { UIS_ST_36, "Next game: %s - finish this one or press R", "اللعبة التالية: %s - أنهِ هذه أو اضغط R" },
     { UIS_ST_37, "Time - White wins on time", "الوقت - فاز الأبيض بانتهاء الوقت" },
     { UIS_ST_38, "Time - Black wins on time", "الوقت - فاز الأسود بانتهاء الوقت" },
-    { UIS_ST_39, "Choose your promotion piece", "اختر قطعة الترقية" },
     { UIS_ST_40, "Hint: %s", "تلميح: %s" },
     // Pawn status posts (§2.12 + G2/G3 addendum, POST-01..42)
     { UIS_POST_01, "auto-play choice could not be saved", "تعذّر حفظ اختيار التشغيل التلقائي" },
@@ -1585,6 +1584,18 @@ constexpr UiStrPair kUiStrings[] = {
     { UIS_ON_HOST_SLOT_BUSY, "A player with the right code tried to join, but your player slot is already taken.", "حاول لاعب بالرمز الصحيح الانضمام، لكن مقعد اللاعب لديك مشغول بالفعل." },
     { UIS_ON_HOST_LOCAL_CRYPTO, "A connection could not be completed because of a local error on this computer. Restart hosting and try again.", "تعذر إكمال اتصال بسبب خطأ محلي على هذا الجهاز. أعد بدء الاستضافة وحاول مرة أخرى." },
     { UIS_ON_HOST_RECORDED_COUNT, " (attempts recorded: %d)", " (المحاولات المسجلة: %d)" },
+    // Scene/theme display names + clipboard flashes (audit-fix
+    // integration, 22 Dec 2026; folded in from the auxiliary
+    // table verbatim, Arabic MSA owner-review pending).
+    { UIS_SCENE_STUDY, "The Study", "غرفة الدراسة" },
+    { UIS_SCENE_GARDEN, "The Garden", "الحديقة" },
+    { UIS_SCENE_MIDNIGHT, "Midnight", "منتصف الليل" },
+    { UIS_THEME_WALNUT, "Walnut", "الجوز" },
+    { UIS_THEME_TOURNAMENT, "Tournament", "البطولة" },
+    { UIS_THEME_SLATE, "Slate", "الأردواز" },
+    { UIS_CLIP_COPY_FAILED, "Copy failed - type the code by hand", "فشل النسخ - اكتب الرمز يدويًا" },
+    { UIS_CLIP_PASTE_FAILED, "Paste failed - type it by hand", "فشل اللصق - اكتب النص يدويًا" },
+    { UIS_CLIP_EMPTY, "Clipboard is empty - nothing to paste", "الحافظة فارغة - لا شيء للصقه" },
 };
 constexpr bool UiStringsKeyed() {
     if ((int)(sizeof(kUiStrings) / sizeof(kUiStrings[0])) != (int)UIS_COUNT) return false;
@@ -1610,6 +1621,33 @@ const char* UiStringIn(UiStrId id, int lang) {
 }
 
 const char* UiString(UiStrId id) { return UiStringIn(id, UiCommittedLang()); }
+
+// Scene/theme display names by data-table index (SCENES /
+// THEMES order), fetched from the main table above. Index 0
+// is Classic in both tables and reuses UIS_VAL_CLASSIC;
+// out-of-range is empty, never a guessed name. Byte audit
+// (UTF-8, Arabic ~2 bytes/char): longest AR payload is the
+// copy-failure flash at 52 bytes, longest EN 37 bytes;
+// consumers compose with std::string, so no fixed-buffer
+// bound applies.
+const char* UiSceneNameIn(int scene, int lang) {
+    if (scene == 0) return UiStringIn(UIS_VAL_CLASSIC, lang);
+    if (scene < 1 || scene > 3) return "";
+    return UiStringIn((UiStrId)(UIS_SCENE_STUDY + scene - 1), lang);
+}
+const char* UiThemeNameIn(int theme, int lang) {
+    if (theme == 0) return UiStringIn(UIS_VAL_CLASSIC, lang);
+    if (theme < 1 || theme > 3) return "";
+    return UiStringIn((UiStrId)(UIS_THEME_WALNUT + theme - 1), lang);
+}
+// Clipboard flashes: 0 copy failed, 1 paste failed,
+// 2 clipboard empty (paste read succeeded / filtered to
+// nothing - distinguished from a failed read where the API
+// allows; see ui.cpp's paste handler).
+const char* UiClipboardFlashIn(int kind, int lang) {
+    if (kind < 0 || kind > 2) return "";
+    return UiStringIn((UiStrId)(UIS_CLIP_COPY_FAILED + kind), lang);
+}
 
 // ---------------- Step 2: status renderers ----------------
 // Display text for the language-independent status identities

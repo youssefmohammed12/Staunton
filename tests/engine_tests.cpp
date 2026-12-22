@@ -1351,6 +1351,69 @@ int main(int, char**) {
             Restart(); aiEnabled = false; tcIndex = 0;
         }
     }
+    // ---- Audit-fix C (22 Dec 2026): stranger-pass coverage
+    // gaps at engine level - game over exactly on promotion,
+    // undo/restart cancelling a running animation.
+    {
+        // Mate on promotion: WK f6, WP e7, WR d1 vs BK e8,
+        // BR d8. exd8=Q is mate (KxQ illegal - the rook
+        // covers d8 up the file; e7/f7 covered by queen and
+        // king, f8 by the queen). Black is not in check
+        // before the move: the pawn attacks d8/f8, not e8.
+        const char* rows[8] = {
+            "...rk...", "....P...", ".....K..", "........",
+            "........", "........", "........", "...R...."
+        };
+        aiEnabled = false; reviewing = false; promoPending = false;
+        state = Pos(rows, true, 0, -1);
+        undoStack.clear(); moveLog.clear(); coordHistory.clear();
+        positionHistory.clear(); positionHistory.push_back(PositionKey(state));
+        gameOver = false; gameEnd = GameEndState();
+        Check(PlaySq(SQ(4, 7), SQ(3, 8), QUEEN),
+              "auditC mate-promo: exd8=Q is a legal promotion");
+        Check(gameOver && gameEnd.kind == GameEndKind::Checkmate &&
+              gameEnd.side == Side::White && gameResult == "1-0",
+              "auditC mate-promo: promotion delivers checkmate, game over on the move");
+        Check(!moveLog.empty() && moveLog.back().find("=Q#") != string::npos,
+              "auditC mate-promo: notation records =Q#");
+        // Underpromotion in the same position is not mate:
+        // the end state must follow the chosen piece.
+        state = Pos(rows, true, 0, -1);
+        undoStack.clear(); moveLog.clear(); coordHistory.clear();
+        positionHistory.clear(); positionHistory.push_back(PositionKey(state));
+        gameOver = false; gameEnd = GameEndState();
+        Check(PlaySq(SQ(4, 7), SQ(3, 8), KNIGHT) && !gameOver,
+              "auditC mate-promo: exd8=N in the same position is not mate");
+    }
+    {
+        // Undo/restart during a running animation (engine
+        // half; the ui suite drives the same through keys).
+        Restart(); aiEnabled = false;
+        settings.anim = true;
+        Check(PlaySq(SQ(4, 2), SQ(4, 4)), "auditC anim: setup move played");
+        // PlaySq is instant; arm the animation the way a
+        // non-instant DoMove leaves it, then undo.
+        anim.active = true; capFlight.active = true;
+        Undo();
+        Check(!anim.active && !capFlight.active && moveLog.empty() && state.wt,
+              "auditC anim: Undo cancels animation + capture flight");
+        anim.active = true; capFlight.active = true;
+        Restart();
+        Check(!anim.active && !capFlight.active && moveLog.empty() && !started,
+              "auditC anim: Restart cancels animation + capture flight");
+        // Draw offer declined by moving (the flag-boundary
+        // orders live in the ui suite, where the clock tick is).
+        Restart(); aiEnabled = false;
+        OfferDraw(); // White offers in two-player
+        Check(drawOfferPending && drawOfferByWhite,
+              "auditC draw: two-player offer stands for the other side");
+        PlaySq(SQ(4, 2), SQ(4, 4)); // White moves instead of waiting
+        Check(drawOfferPending, "auditC draw: the offerer's own move does not decline it");
+        PlaySq(SQ(4, 7), SQ(4, 5)); // Black answers by moving
+        Check(!drawOfferPending && !gameOver,
+              "auditC draw: moving declines the standing offer");
+        Restart(); aiEnabled = false; tcIndex = 0;
+    }
     printf("----\n%d checks, %d failed\n", g_checks, g_failures);
     return g_failures;
 }

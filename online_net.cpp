@@ -10,7 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -138,6 +138,65 @@ static bool PlatformWindowsCodes() {
 #endif
 }
 
+// Single-socket readiness wait (completeness audit 2026-12-22,
+// FD_SETSIZE abort): poll()/WSAPoll replace select() at every
+// site below, so a socket fd >= FD_SETSIZE (1024) under
+// external fd pressure cannot abort the process inside
+// glibc's checked FD_SET. The select-era semantics each
+// caller classified on are preserved exactly:
+//  - timeout is the exact millisecond budget (0 = probe);
+//  - an error return leaves LastSockError() meaningful,
+//    EINTR/WSAEINTR included (join diagnostics depend on
+//    interrupted waits staying Pending, never LocalError);
+//  - POLLERR/POLLHUP count as BOTH readable and writable,
+//    as select reported error/EOF sockets in readfds,
+//    writefds and exceptfds, so the following accept /
+//    recv / send / SO_ERROR read decides the outcome -
+//    notably a failed nonblocking connect (POLLERR) still
+//    reaches the SO_ERROR classification, never Pending;
+//  - POLLNVAL (fd not open) maps back to an error return,
+//    as select's EBADF did, instead of a ready report;
+//  - a negative timeout is an error, as select's negative
+//    timeval was EINVAL; poll would otherwise wait forever.
+static int PollOne(OnlineSock s, bool wantRead, bool wantWrite,
+                   int timeoutMs, bool* readable, bool* writable) {
+    *readable = false;
+    *writable = false;
+    if (timeoutMs < 0) {
+#ifdef _WIN32
+        WSASetLastError(WSAEINVAL);
+#else
+        errno = EINVAL;
+#endif
+        return -1;
+    }
+#ifdef _WIN32
+    WSAPOLLFD pfd{};
+    pfd.fd = s;
+    pfd.events = short((wantRead ? POLLIN : 0) |
+                       (wantWrite ? POLLOUT : 0));
+    int n = WSAPoll(&pfd, 1, timeoutMs);
+#else
+    pollfd pfd{};
+    pfd.fd = s;
+    pfd.events = short((wantRead ? POLLIN : 0) |
+                       (wantWrite ? POLLOUT : 0));
+    int n = poll(&pfd, 1, timeoutMs);
+#endif
+    if (n <= 0) return n;
+    if (pfd.revents & POLLNVAL) {
+#ifdef _WIN32
+        WSASetLastError(WSAENOTSOCK);
+#else
+        errno = EBADF;
+#endif
+        return -1;
+    }
+    *readable = (pfd.revents & (POLLIN | POLLHUP | POLLERR)) != 0;
+    *writable = (pfd.revents & (POLLOUT | POLLHUP | POLLERR)) != 0;
+    return n;
+}
+
 OnlineSock OnlineListen(uint16_t port, uint16_t* boundPort) {
     OnlineSock s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (!SockValid(s)) return OnlineInvalidSock();
@@ -186,11 +245,12 @@ OnlineSock OnlineListen(uint16_t port, uint16_t* boundPort) {
 }
 
 OnlineSock OnlineAccept(OnlineSock listener, int timeoutMs) {
-    fd_set rf;
-    FD_ZERO(&rf);
-    FD_SET(listener, &rf);
-    timeval tv{timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-    if (select(int(listener) + 1, &rf, nullptr, nullptr, &tv) <= 0)
+    // An invalid listener fails closed at once (the select
+    // form FD_SET an invalid fd, which was undefined).
+    if (!SockValid(listener)) return OnlineInvalidSock();
+    bool readable, writable;
+    if (PollOne(listener, true, false, timeoutMs,
+                &readable, &writable) <= 0 || !readable)
         return OnlineInvalidSock();
     OnlineSock c = accept(listener, nullptr, nullptr);
     return c;
@@ -268,13 +328,11 @@ OnlineConnectResult OnlineConnectPollOnce(OnlineSock s) {
     if (ConsumeFault(OnlineTestConnectFaultMode::SelectFail))
         return OnlineConnectResult::LocalError;
 #endif
-    fd_set wf, ef;
-    FD_ZERO(&wf);
-    FD_ZERO(&ef);
-    FD_SET(s, &wf);
-    FD_SET(s, &ef);  // Winsock reports failed connects here (A1)
-    timeval tv{0, 0};
-    int n = select(int(s) + 1, nullptr, &wf, &ef, &tv);
+    bool readable, writable;
+    // Writable-or-error readiness (A1): a failed connect
+    // reports POLLERR/POLLHUP, PollOne counts it ready, and
+    // the SO_ERROR read below classifies it.
+    int n = PollOne(s, false, true, 0, &readable, &writable);
     if (n == 0) return OnlineConnectResult::Pending;  // never timeout:
     // timeout is the state machine's deadline decision.
     if (n < 0) {
@@ -317,8 +375,8 @@ OnlineConnectResult OnlineConnectPollOnce(OnlineSock s) {
 
 OnlineSock OnlineConnect(const char* ipv4, uint16_t port, int timeoutMs) {
     // Blocking wrapper over the classifier (UPnP probe + tests):
-    // same observable contract as before, with the exceptfds
-    // correction benefiting this path too.
+    // same observable contract as before, with the
+    // error-readiness correction benefiting this path too.
     OnlineConnectResult r = OnlineConnectResult::LocalError;
     OnlineSock s = OnlineConnectStart(ipv4, port, &r);
     if (!SockValid(s)) return OnlineInvalidSock();
@@ -328,15 +386,10 @@ OnlineSock OnlineConnect(const char* ipv4, uint16_t port, int timeoutMs) {
         r = OnlineConnectPollOnce(s);
         if (r == OnlineConnectResult::Connected) return s;
         if (r != OnlineConnectResult::Pending) break;
-        fd_set wf, ef;
-        FD_ZERO(&wf);
-        FD_ZERO(&ef);
-        FD_SET(s, &wf);
-        FD_SET(s, &ef);
         int step = timeoutMs - waited;
         if (step > 100) step = 100;
-        timeval tv{step / 1000, (step % 1000) * 1000};
-        int n = select(int(s) + 1, nullptr, &wf, &ef, &tv);
+        bool readable, writable;
+        int n = PollOne(s, false, true, step, &readable, &writable);
         if (n < 0) {
             int err = LastSockError();
 #ifdef _WIN32
@@ -376,16 +429,12 @@ bool OnlineChannel::Pump(uint64_t nowMs, int timeoutMs) {
     std::vector<uint8_t> out = session->TakeOutbox();
     pendingOut.insert(pendingOut.end(), out.begin(), out.end());
 
-    fd_set rf, wf;
-    FD_ZERO(&rf);
-    FD_ZERO(&wf);
-    FD_SET(sock, &rf);
-    if (!pendingOut.empty()) FD_SET(sock, &wf);
-    timeval tv{timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-    int n = select(int(sock) + 1, &rf, &wf, nullptr, &tv);
+    bool readable, writable;
+    int n = PollOne(sock, true, !pendingOut.empty(), timeoutMs,
+                    &readable, &writable);
     if (n < 0) { dead = true; return false; }
 
-    if (n > 0 && FD_ISSET(sock, &wf) && !pendingOut.empty()) {
+    if (n > 0 && writable && !pendingOut.empty()) {
         size_t want = pendingOut.size();
 #ifdef STAUNTON_ONLINE_TESTING
         if (gTestSendCap > 0 && want > size_t(gTestSendCap))
@@ -432,7 +481,7 @@ bool OnlineChannel::Pump(uint64_t nowMs, int timeoutMs) {
         fromInjection = true;
     } else
 #endif
-    if (n > 0 && FD_ISSET(sock, &rf)) {
+    if (n > 0 && readable) {
         int got = recv(sock, (char*)buf, sizeof buf, 0);
         if (got == 0) { dead = true; return false; }  // peer closed
         if (got < 0) {

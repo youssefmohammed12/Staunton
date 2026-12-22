@@ -9,6 +9,15 @@
 #include "online_proto.h"
 
 #ifdef _WIN32
+// WSAPoll (used by online_net.cpp) is declared for
+// _WIN32_WINNT >= 0x0600 (Vista) and exported by ws2_32.dll
+// since Vista; raise the floor before winsock2.h sees it.
+// Assumption: the game already requires Vista-or-later
+// Windows (Winsock2 + CNG crypto); no XP target exists.
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
 #include <winsock2.h>
 typedef SOCKET OnlineSock;
 #else
@@ -33,7 +42,7 @@ OnlineSock OnlineConnect(const char* ipv4, uint16_t port, int timeoutMs);
 
 // ---- join-diagnostics transport classifier (brief 4.3.1) ----
 // Every connect outcome is a named result class; a local
-// failure (socket creation, select error, getsockopt failure)
+// failure (socket creation, poll error, getsockopt failure)
 // is never dressed up as a remote condition.
 enum class OnlineConnectResult {
     Pending,       // still in progress (poll again)
@@ -59,9 +68,10 @@ OnlineConnectResult OnlineClassifyConnectError(int err, bool windowsCodes);
 // void the no-blocking-UI guarantee.
 OnlineSock OnlineConnectStart(const char* ipv4, uint16_t port,
                               OnlineConnectResult* result);
-// Poll completion once (zero-timeout select on writefds AND
-// exceptfds - Winsock reports a failed nonblocking connect
-// through exceptfds). Terminal classes are final; the caller
+// Poll completion once (zero-timeout poll/WSAPoll for
+// writability; a failed nonblocking connect reports
+// POLLERR/POLLHUP, which counts as ready so the SO_ERROR
+// read below classifies it). Terminal classes are final; the caller
 // closes the socket on any terminal non-Connected. On
 // Connected the socket has been restored to blocking mode
 // (checked); restore failure is LocalError.

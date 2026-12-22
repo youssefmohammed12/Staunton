@@ -1,163 +1,496 @@
 // Staunton - scenes.cpp
 #include "Staunton.h"
+#include <cmath>
+#include <set>
 
 // -------------------- room models --------------------
 // Each usemtl group becomes a display list. Its .mtl may name
 // diffuse, normal and ARM maps; Kd supplies the base colour
 // for mapless groups. The piece loader stays single-material.
+//
+// Corrupt-asset hardening (audit-fix integration, 22 Dec
+// 2026), the same contract as render.cpp's ParseObjFast /
+// LoadBmpTexture, adapted to grouped furniture: a malformed
+// face refuses its whole usemtl group (the group is skipped,
+// the rest of the model still loads - never a silently
+// partial group, never a dropped corner making a degenerate
+// triangle), while malformed shared data (v/vt/vn lists,
+// file-level truncation/oversize) refuses the whole model,
+// which the scene then simply does not draw. Legal OBJ is
+// supported, not dropped: relative (negative) indices
+// resolve against the lists defined so far, polygons
+// fan-triangulate at any arity, the optional v w coordinate
+// divides through, vt may carry its optional third
+// component, and leading whitespace is allowed. A truncation
+// landing exactly on a line boundary after complete faces is
+// indistinguishable from a smaller complete model and
+// remains undetectable without a manifest - named, not
+// papered over (the ParseObjFast limit). Bounds mirror
+// render.cpp: the largest shipped room OBJ is books.obj at
+// ~18.3 MB / ~202k list entries / ~202k corners; 64 MB /
+// 4M entries per list / 4M corners is the ceiling, checked
+// before the allocation it bounds wherever a header or a
+// count states the size up front.
+static const long long kRoomObjMaxFileBytes = 64LL * 1024 * 1024;
+static const size_t kRoomObjMaxListEntries = 4000000;
+static const size_t kRoomObjMaxCorners = 4000000;
+static const float kRoomObjMaxCoord = 1.0e6f;
+static const long long kRoomMtlMaxFileBytes = 1024LL * 1024; // largest shipped .mtl is 473 bytes
+static const size_t kRoomMaxMaterials = 4096;
+static const size_t kRoomMaxNameLen = 256;
+static const size_t kRoomMaxPathLen = 1024;
 
-static bool ParseMtl(const string& path, map<string, RoomGroup>& mats) {
-    FILE* f = fopen(path.c_str(), "rb");
+// One strict float token inside [p, le): the render.cpp
+// ScanObjFloat contract - must start like a number (so
+// "nan"/"inf" never reach strtof), be consumed whole up to
+// a delimiter, and be finite within the bound.
+static bool RoomScanFloat(const char*& p, const char* le, float& out,
+                          float bound) {
+    while (p < le && (*p == ' ' || *p == '\t')) p++;
+    if (p >= le) return false;
+    char c0 = *p;
+    if (!((c0 >= '0' && c0 <= '9') || c0 == '+' || c0 == '-' || c0 == '.'))
+        return false;
+    char* endp = nullptr;
+    float v = strtof(p, &endp);
+    if (endp == p || endp > le) return false;
+    if (endp < le && *endp != ' ' && *endp != '\t') return false;
+    if (!std::isfinite(v) || v > bound || v < -bound) return false;
+    out = v;
+    p = endp;
+    return true;
+}
+
+static bool RoomLineEndClean(const char* p, const char* le) {
+    while (p < le && (*p == ' ' || *p == '\t')) p++;
+    return p == le;
+}
+
+// Face-index field + resolution: the render.cpp contract
+// (whole-field digits, magnitude capped below overflow;
+// positive 1-based, negative relative, zero/forward/
+// before-start refused).
+static bool RoomParseIndexField(const char* s, const char* e,
+                                long long& out) {
+    if (s >= e) return false;
+    bool neg = false;
+    if (*s == '+' || *s == '-') { neg = (*s == '-'); s++; }
+    if (s >= e) return false;
+    long long acc = 0;
+    for (const char* q = s; q < e; q++) {
+        if (*q < '0' || *q > '9') return false;
+        acc = acc * 10 + (*q - '0');
+        if (acc > 100000000LL) return false;
+    }
+    out = neg ? -acc : acc;
+    return true;
+}
+
+static bool RoomResolveIndex(long long idx, size_t count, int& out) {
+    if (idx > 0) {
+        if ((unsigned long long)idx > (unsigned long long)count)
+            return false;
+        out = (int)idx - 1;
+        return true;
+    }
+    if (idx < 0) {
+        long long r = (long long)count + idx;
+        if (r < 0) return false;
+        out = (int)r;
+        return true;
+    }
+    return false;
+}
+
+// Read a whole asset file under a size bound proven by stat
+// BEFORE allocating for it. Returns false (buf untouched in
+// content terms) for absent/empty/oversize/truncated-read/
+// allocation failure alike; callers take their fallback.
+static bool RoomReadFileBounded(const char* path, long long maxBytes,
+                                vector<char>& buf) {
+    if (!path || !path[0]) return false;
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    if (st.st_size <= 0 || (long long)st.st_size > maxBytes) return false;
+    FILE* f = fopen(path, "rb");
     if (!f) return false;
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    if (sz < 0) { fclose(f); return false; }
-    vector<char> buf((size_t)sz + 1);
-    if (sz > 0 && fread(buf.data(), 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return false; }
-    fclose(f); buf[(size_t)sz] = '\0';
-    string cur;
-    const char* p = buf.data(); const char* end = p + sz;
-    while (p < end) {
-        const char* nl = p; while (nl < end && *nl != '\n') nl++;
-        string line(p, nl);
-        if (line.rfind("newmtl ", 0) == 0) {
-            cur = line.substr(7);
-            while (!cur.empty() && (cur.back() == '\r' || cur.back() == ' ')) cur.pop_back();
-            RoomGroup g; g.list = 0; g.tex = 0; g.texNor = 0; g.texArm = 0; g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
-            mats[cur] = g;
-        } else if (!cur.empty() && line.rfind("map_Kd ", 0) == 0) {
-            string tp = line.substr(7);
-            while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
-            mats[cur].tex = LoadBmpTexture(tp.c_str(), TEX_COLOUR); // the semantic is explicit - one loader serves all three map kinds
-        } else if (!cur.empty() && line.rfind("map_nor ", 0) == 0) {
-            string tp = line.substr(8);
-            while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
-            mats[cur].texNor = LoadBmpTexture(tp.c_str(), TEX_NORMAL); // vectors, never gamma-averaged
-        } else if (!cur.empty() && line.rfind("map_arm ", 0) == 0) {
-            string tp = line.substr(8);
-            while (!tp.empty() && (tp.back() == '\r' || tp.back() == ' ')) tp.pop_back();
-            mats[cur].texArm = LoadBmpTexture(tp.c_str(), TEX_DATA); // raw channel data
-        } else if (!cur.empty() && line.rfind("Kd ", 0) == 0) {
-            float r = 1, g = 1, b = 1;
-            if (sscanf(line.c_str(), "Kd %f %f %f", &r, &g, &b) == 3) {
-                mats[cur].kd[0] = r; mats[cur].kd[1] = g; mats[cur].kd[2] = b;
+    try {
+        size_t sz = (size_t)st.st_size;
+        buf.assign(sz + 1, '\0');
+        if (fread(buf.data(), 1, sz, f) != sz) { fclose(f); return false; }
+        fclose(f);
+        return true;
+    } catch (...) {
+        fclose(f);
+        return false;
+    }
+}
+
+// The .mtl is parsed in two phases: validate everything
+// into pending records first, load map textures only for
+// materials that survive whole - a corrupt or duplicate
+// material therefore never loads (or leaks) a texture, and
+// its group falls back to the default material exactly as
+// for a missing .mtl. Recognized lines are strict (newmtl:
+// one bounded name token, first definition wins; Kd:
+// exactly three finite floats, magnitude bounded so a
+// corrupt colour cannot blow out the lighting; map_*: a
+// non-empty bounded path, spaces preserved as the old
+// parser preserved them). Unrecognized lines (Ka/Ks/illum/
+// comments) are ignored as before. A recognized line cut
+// off by EOF (no terminating newline on the final line)
+// refuses its material, the ParseObjFast truncation rule.
+static bool ParseMtl(const string& path, map<string, RoomGroup>& mats) {
+    vector<char> buf;
+    if (!RoomReadFileBounded(path.c_str(), kRoomMtlMaxFileBytes, buf))
+        return false;
+    struct Pending {
+        RoomGroup g;
+        string mapKd, mapNor, mapArm;
+        bool bad;
+        Pending() : bad(false) {
+            g.list = 0; g.tex = 0; g.texNor = 0; g.texArm = 0;
+            g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
+        }
+    };
+    try {
+        map<string, Pending> pending;
+        string cur;
+        bool haveCur = false;
+        size_t sz = buf.size() - 1;
+        const char* p = buf.data();
+        const char* end = p + sz;
+        while (p < end) {
+            const char* ls = p;
+            while (p < end && *p != '\n') p++;
+            const char* le = p;
+            if (p < end) p++;
+            if (le > ls && le[-1] == '\r') le--;
+            const char* q = ls;
+            while (q < le && (*q == ' ' || *q == '\t')) q++;
+            if (q >= le || *q == '#') continue;
+            // keyword: exact token up to whitespace
+            const char* ke = q;
+            while (ke < le && *ke != ' ' && *ke != '\t') ke++;
+            string kw(q, ke);
+            bool recognized = kw == "newmtl" || kw == "Kd" ||
+                              kw == "map_Kd" || kw == "map_nor" ||
+                              kw == "map_arm";
+            if (!recognized) continue;
+            if (kw == "newmtl") {
+                const char* r = ke;
+                while (r < le && (*r == ' ' || *r == '\t')) r++;
+                const char* ne = r;
+                while (ne < le && *ne != ' ' && *ne != '\t') ne++;
+                bool ok = r < ne && (size_t)(ne - r) <= kRoomMaxNameLen &&
+                          RoomLineEndClean(ne, le) &&
+                          pending.size() < kRoomMaxMaterials;
+                if (!ok) { haveCur = false; cur.clear(); continue; }
+                cur.assign(r, ne);
+                // first definition wins: a duplicate block is
+                // parsed into the void, never overwriting (or
+                // re-loading textures over) the first
+                haveCur = pending.find(cur) == pending.end();
+                if (haveCur) pending[cur] = Pending();
+                continue;
+            }
+            if (!haveCur) continue;
+            Pending& pd = pending[cur];
+            // complete final line w/o newline: valid, accepted
+            if (kw == "Kd") {
+                float rgb[3];
+                const char* r = ke;
+                // shipped Kd values are 0..1; 16 leaves room
+                // for an authored HDR tint while refusing
+                // absurd magnitudes
+                if (!RoomScanFloat(r, le, rgb[0], 16.0f) ||
+                    !RoomScanFloat(r, le, rgb[1], 16.0f) ||
+                    !RoomScanFloat(r, le, rgb[2], 16.0f) ||
+                    !RoomLineEndClean(r, le)) {
+                    pd.bad = true;
+                } else {
+                    pd.g.kd[0] = rgb[0]; pd.g.kd[1] = rgb[1];
+                    pd.g.kd[2] = rgb[2];
+                }
+            } else { // map_Kd / map_nor / map_arm
+                const char* r = ke;
+                while (r < le && (*r == ' ' || *r == '\t')) r++;
+                const char* pe = le;
+                while (pe > r && (pe[-1] == ' ' || pe[-1] == '\t')) pe--;
+                bool ok = r < pe && (size_t)(pe - r) <= kRoomMaxPathLen;
+                for (const char* s = r; ok && s < pe; s++)
+                    if ((unsigned char)*s < 0x20) ok = false;
+                if (!ok) { pd.bad = true; continue; }
+                string tp(r, pe);
+                if (kw == "map_Kd") pd.mapKd = tp;
+                else if (kw == "map_nor") pd.mapNor = tp;
+                else pd.mapArm = tp;
             }
         }
-        p = (nl < end) ? nl + 1 : end;
+        for (map<string, Pending>::iterator it = pending.begin();
+             it != pending.end(); ++it) {
+            if (it->second.bad) continue; // refused whole: no texture loads
+            RoomGroup g = it->second.g;
+            // the semantic is explicit - one loader serves all
+            // three map kinds; a corrupt map rejects to 0
+            // inside LoadBmpTexture and the group draws
+            // mapless, as before
+            if (!it->second.mapKd.empty())
+                g.tex = LoadBmpTexture(it->second.mapKd.c_str(), TEX_COLOUR);
+            if (!it->second.mapNor.empty())
+                g.texNor = LoadBmpTexture(it->second.mapNor.c_str(), TEX_NORMAL);
+            if (!it->second.mapArm.empty())
+                g.texArm = LoadBmpTexture(it->second.mapArm.c_str(), TEX_DATA);
+            mats[it->first] = g;
+        }
+        return true;
+    } catch (...) {
+        return false; // allocation failure: default materials
     }
-    return true;
 }
 
 static bool LoadRoomModel(const char* objPath, RoomModel& out) {
     out.ok = false;
-    FILE* f = fopen(objPath, "rb");
-    if (!f) return false;
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    if (sz < 0) { fclose(f); return false; }
-    vector<char> buf((size_t)sz + 1);
-    if (sz > 0 && fread(buf.data(), 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return false; }
-    fclose(f); buf[(size_t)sz] = '\0';
+    out.groups.clear();
+    vector<char> buf;
+    if (!RoomReadFileBounded(objPath, kRoomObjMaxFileBytes, buf))
+        return false;
     string mtlPath(objPath);
     if (mtlPath.size() > 4) mtlPath.replace(mtlPath.size() - 4, 4, ".mtl");
     map<string, RoomGroup> mats;
     ParseMtl(mtlPath, mats);
-    vector<array<float, 3> > vs, ns;
-    vector<array<float, 2> > ts;
-    struct Idx { int v, t, n; };
-    map<string, vector<array<Idx, 3> > > groupTris;
-    string curMat;
-    vs.reserve(60000); ns.reserve(60000);
-    const char* p = buf.data(); const char* end = p + sz;
-    while (p < end) {
-        if (p[0] == 'v' && p + 1 < end && p[1] == ' ') {
-            array<float, 3> a; p += 2;
-            p = ScanFloat(p, a[0]); p = ScanFloat(p, a[1]); p = ScanFloat(p, a[2]);
-            vs.push_back(a);
-        } else if (p[0] == 'v' && p + 2 < end && p[1] == 't' && p[2] == ' ') {
-            array<float, 2> a; p += 3;
-            p = ScanFloat(p, a[0]); p = ScanFloat(p, a[1]);
-            ts.push_back(a);
-        } else if (p[0] == 'v' && p + 2 < end && p[1] == 'n' && p[2] == ' ') {
-            array<float, 3> a; p += 3;
-            p = ScanFloat(p, a[0]); p = ScanFloat(p, a[1]); p = ScanFloat(p, a[2]);
-            ns.push_back(a);
-        } else if (p[0] == 'u' && p + 6 < end && strncmp(p, "usemtl ", 7) == 0) {
-            p += 7;
-            const char* s = p;
-            while (p < end && *p != '\n' && *p != '\r' && *p != ' ') p++;
-            curMat = string(s, p);
-        } else if (p[0] == 'f' && p + 1 < end && p[1] == ' ') {
-            p += 2;
-            Idx cs[16]; int nc = 0;
-            while (p < end && *p != '\n' && nc < 16) {
-                while (p < end && (*p == ' ' || *p == '\t')) p++;
-                if (p >= end || *p == '\n' || *p == '\r') break;
-                Idx c; c.t = -1; c.n = -1;
-                p = ScanInt(p, c.v); c.v--;
-                if (p < end && *p == '/') {
-                    p++;
-                    if (p < end && *p != '/') { p = ScanInt(p, c.t); c.t--; }
-                    if (p < end && *p == '/') { p++; p = ScanInt(p, c.n); c.n--; }
+    try {
+        vector<array<float, 3> > vs, ns;
+        vector<array<float, 2> > ts;
+        struct Idx { int v, t, n; };
+        map<string, vector<array<Idx, 3> > > groupTris;
+        std::set<string> badGroups;
+        string curMat;
+        bool curBad = false; // current usemtl line itself was malformed
+        size_t totalCorners = 0;
+        vs.reserve(60000); ns.reserve(60000);
+        size_t sz = buf.size() - 1;
+        const char* p = buf.data();
+        const char* end = p + sz;
+        while (p < end) {
+            const char* ls = p;
+            while (p < end && *p != '\n') p++;
+            const char* le = p;
+            if (p < end) p++;
+            if (le > ls && le[-1] == '\r') le--;
+            const char* q = ls;
+            while (q < le && (*q == ' ' || *q == '\t')) q++;
+            if (q >= le || *q == '#') continue;
+            enum { K_OTHER, K_V, K_VT, K_VN, K_F, K_USEMTL } kind = K_OTHER;
+            const char* after = q;
+            if (q + 1 < le && q[0] == 'v' && q[1] == 't' &&
+                (q + 2 == le || q[2] == ' ' || q[2] == '\t')) {
+                kind = K_VT; after = q + 2;
+            } else if (q + 1 < le && q[0] == 'v' && q[1] == 'n' &&
+                       (q + 2 == le || q[2] == ' ' || q[2] == '\t')) {
+                kind = K_VN; after = q + 2;
+            } else if (q[0] == 'v' &&
+                       (q + 1 == le || q[1] == ' ' || q[1] == '\t')) {
+                kind = K_V; after = q + 1;
+            } else if (q[0] == 'f' &&
+                       (q + 1 == le || q[1] == ' ' || q[1] == '\t')) {
+                kind = K_F; after = q + 1;
+            } else if (le - q >= 6 && strncmp(q, "usemtl", 6) == 0 &&
+                       (q + 6 == le || q[6] == ' ' || q[6] == '\t')) {
+                kind = K_USEMTL; after = q + 6;
+            }
+            if (kind == K_OTHER) continue;
+            // complete final line w/o newline: valid, accepted
+            if (kind == K_V || kind == K_VN || kind == K_VT) {
+                // shared lists: any corruption refuses the
+                // whole model - every group indexes them
+                if (kind == K_VT) {
+                    array<float, 2> a;
+                    const char* r = after;
+                    if (!RoomScanFloat(r, le, a[0], kRoomObjMaxCoord) ||
+                        !RoomScanFloat(r, le, a[1], kRoomObjMaxCoord))
+                        return false;
+                    if (!RoomLineEndClean(r, le)) {
+                        float wgt; // optional third vt component
+                        if (!RoomScanFloat(r, le, wgt, kRoomObjMaxCoord) ||
+                            !RoomLineEndClean(r, le)) return false;
+                    }
+                    if (ts.size() >= kRoomObjMaxListEntries) return false;
+                    ts.push_back(a);
+                } else {
+                    array<float, 3> a;
+                    const char* r = after;
+                    if (!RoomScanFloat(r, le, a[0], kRoomObjMaxCoord) ||
+                        !RoomScanFloat(r, le, a[1], kRoomObjMaxCoord) ||
+                        !RoomScanFloat(r, le, a[2], kRoomObjMaxCoord))
+                        return false;
+                    if (kind == K_V && !RoomLineEndClean(r, le)) {
+                        float wgt; // optional homogeneous w
+                        if (!RoomScanFloat(r, le, wgt, kRoomObjMaxCoord) ||
+                            wgt == 0.0f || !RoomLineEndClean(r, le))
+                            return false;
+                        a[0] /= wgt; a[1] /= wgt; a[2] /= wgt;
+                        // reapply the bound after division: tokens
+                        // can each satisfy it while the quotient
+                        // (1e6 / 1e-6 = 1e12) does not
+                        for (int k = 0; k < 3; k++)
+                            if (!std::isfinite(a[k]) ||
+                                a[k] > kRoomObjMaxCoord ||
+                                a[k] < -kRoomObjMaxCoord) return false;
+                    } else if (!RoomLineEndClean(r, le)) return false;
+                    vector<array<float, 3> >& dst =
+                        (kind == K_V) ? vs : ns;
+                    if (dst.size() >= kRoomObjMaxListEntries) return false;
+                    dst.push_back(a);
                 }
-                cs[nc++] = c;
-            }
-            for (int i = 1; i + 1 < nc; i++) {
-                array<Idx, 3> tri = {cs[0], cs[i], cs[i + 1]};
-                groupTris[curMat].push_back(tri);
+            } else if (kind == K_USEMTL) {
+                const char* r = after;
+                while (r < le && (*r == ' ' || *r == '\t')) r++;
+                const char* ne = r;
+                while (ne < le && *ne != ' ' && *ne != '\t') ne++;
+                bool ok = r < ne && (size_t)(ne - r) <= kRoomMaxNameLen &&
+                          RoomLineEndClean(ne, le) &&
+                          groupTris.size() + badGroups.size() <
+                              kRoomMaxMaterials;
+                if (ok) {
+                    curMat.assign(r, ne);
+                    curBad = badGroups.find(curMat) != badGroups.end();
+                } else {
+                    // a group we cannot name is a group we
+                    // skip: its faces parse into the void
+                    curMat.clear();
+                    curBad = true;
+                }
+            } else { // K_F: corruption refuses this group only
+                vector<Idx> cs;
+                bool faceOk = true;
+                const char* r = after;
+                while (faceOk) {
+                    while (r < le && (*r == ' ' || *r == '\t')) r++;
+                    if (r >= le) break;
+                    const char* tokS = r;
+                    while (r < le && *r != ' ' && *r != '\t') r++;
+                    const char* tokE = r;
+                    const char* sl1 = nullptr;
+                    const char* sl2 = nullptr;
+                    for (const char* s = tokS; s < tokE; s++) {
+                        if (*s != '/') continue;
+                        if (!sl1) sl1 = s;
+                        else if (!sl2) sl2 = s;
+                        else faceOk = false;
+                    }
+                    if (!faceOk) break;
+                    Idx c; c.t = -1; c.n = -1;
+                    long long iv;
+                    if (!RoomParseIndexField(tokS, sl1 ? sl1 : tokE, iv) ||
+                        !RoomResolveIndex(iv, vs.size(), c.v))
+                        faceOk = false;
+                    else if (sl1) {
+                        const char* tS = sl1 + 1;
+                        const char* tE = sl2 ? sl2 : tokE;
+                        if (tS < tE) {
+                            if (!RoomParseIndexField(tS, tE, iv) ||
+                                !RoomResolveIndex(iv, ts.size(), c.t))
+                                faceOk = false;
+                        } else if (!sl2) faceOk = false; // "v/"
+                    }
+                    if (faceOk && sl2) {
+                        if (!RoomParseIndexField(sl2 + 1, tokE, iv) ||
+                            !RoomResolveIndex(iv, ns.size(), c.n))
+                            faceOk = false;
+                    }
+                    if (!faceOk) break;
+                    cs.push_back(c);
+                    if (cs.size() > kRoomObjMaxCorners) return false;
+                }
+                if (faceOk && cs.size() < 3) faceOk = false;
+                if (!faceOk) {
+                    if (!curBad) {
+                        // refuse the group whole: its earlier
+                        // good faces go with it
+                        badGroups.insert(curMat);
+                        // discarded geometry stops consuming the
+                        // corner budget: keep the count equal to
+                        // retained corners
+                        totalCorners -= groupTris[curMat].size() * 3;
+                        groupTris.erase(curMat);
+                        curBad = true;
+                    }
+                    continue;
+                }
+                if (curBad) continue; // skipped group's faces
+                size_t add = (cs.size() - 2) * 3;
+                if (totalCorners + add > kRoomObjMaxCorners) return false;
+                totalCorners += add;
+                vector<array<Idx, 3> >& tris = groupTris[curMat];
+                for (size_t i = 1; i + 1 < cs.size(); i++) {
+                    array<Idx, 3> tri = {cs[0], cs[i], cs[i + 1]};
+                    tris.push_back(tri);
+                }
             }
         }
-        while (p < end && *p != '\n') p++;
-        if (p < end) p++;
-    }
-    if (vs.empty() || groupTris.empty()) return false;
-    float maxY = -1e9f, minY = 1e9f;
-    float minX = 1e9f, maxX = -1e9f, minZ = 1e9f, maxZ = -1e9f;
-    for (size_t i = 0; i < vs.size(); i++) {
-        if (vs[i][1] > maxY) maxY = vs[i][1];
-        if (vs[i][1] < minY) minY = vs[i][1];
-        if (vs[i][0] < minX) minX = vs[i][0];
-        if (vs[i][0] > maxX) maxX = vs[i][0];
-        if (vs[i][2] < minZ) minZ = vs[i][2];
-        if (vs[i][2] > maxZ) maxZ = vs[i][2];
-    }
-    out.h = maxY - minY;
-    out.minY = minY;
-    out.cx = (minX + maxX) * 0.5f;
-    out.cz = (minZ + maxZ) * 0.5f;
-    out.bc[0] = (minX + maxX) * 0.5f; // the local bounding sphere, from the same extents - it follows the asset if the asset is ever replaced
-    out.bc[1] = (minY + maxY) * 0.5f;
-    out.bc[2] = (minZ + maxZ) * 0.5f;
-    { float dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
-      out.br = 0.5f * sqrtf(dx * dx + dy * dy + dz * dz); }
-    for (map<string, vector<array<Idx, 3> > >::iterator it = groupTris.begin(); it != groupTris.end(); ++it) {
-        RoomGroup g; g.list = 0; g.tex = 0; g.texNor = 0; g.texArm = 0; g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
-        map<string, RoomGroup>::iterator mi = mats.find(it->first);
-        if (mi != mats.end()) g = mi->second;
-        GLuint list = glGenLists(1);
-        glNewList(list, GL_COMPILE);
-        glBegin(GL_TRIANGLES);
-        const vector<array<Idx, 3> >& tris = it->second;
-        for (size_t i = 0; i < tris.size(); i++) {
-            for (int k = 0; k < 3; k++) {
-                const Idx& c = tris[i][k];
-                if (c.v < 0 || c.v >= (int)vs.size()) continue;
-                float px = vs[c.v][0], py = vs[c.v][1], pz = vs[c.v][2];
-                float nx = 0, ny = 1, nz = 0;
-                if (c.n >= 0 && c.n < (int)ns.size()) { nx = ns[c.n][0]; ny = ns[c.n][1]; nz = ns[c.n][2]; }
-                float tu = 0, tv = 0;
-                if (c.t >= 0 && c.t < (int)ts.size()) { tu = ts[c.t][0]; tv = ts[c.t][1]; }
-                else { float uvMaxY = maxY > 0.001f ? maxY : 0.001f; tu = (atan2f(pz, px) / 6.28318f + 0.5f) * 3.0f; tv = (py / uvMaxY) * 1.5f; }
-                glNormal3f(nx, ny, nz);
-                glTexCoord2f(tu, tv);
-                glVertex3f(px, py, pz);
-            }
+        if (vs.empty() || groupTris.empty()) return false;
+        float maxY = -1e9f, minY = 1e9f;
+        float minX = 1e9f, maxX = -1e9f, minZ = 1e9f, maxZ = -1e9f;
+        for (size_t i = 0; i < vs.size(); i++) {
+            if (vs[i][1] > maxY) maxY = vs[i][1];
+            if (vs[i][1] < minY) minY = vs[i][1];
+            if (vs[i][0] < minX) minX = vs[i][0];
+            if (vs[i][0] > maxX) maxX = vs[i][0];
+            if (vs[i][2] < minZ) minZ = vs[i][2];
+            if (vs[i][2] > maxZ) maxZ = vs[i][2];
         }
-        glEnd();
-        glEndList();
-        g.list = list;
-        out.groups.push_back(g);
+        out.h = maxY - minY;
+        out.minY = minY;
+        out.cx = (minX + maxX) * 0.5f;
+        out.cz = (minZ + maxZ) * 0.5f;
+        out.bc[0] = (minX + maxX) * 0.5f; // the local bounding sphere, from the same extents - it follows the asset if the asset is ever replaced
+        out.bc[1] = (minY + maxY) * 0.5f;
+        out.bc[2] = (minZ + maxZ) * 0.5f;
+        { float dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
+          out.br = 0.5f * sqrtf(dx * dx + dy * dy + dz * dz); }
+        for (map<string, vector<array<Idx, 3> > >::iterator it =
+                 groupTris.begin(); it != groupTris.end(); ++it) {
+            RoomGroup g; g.list = 0; g.tex = 0; g.texNor = 0; g.texArm = 0;
+            g.kd[0] = g.kd[1] = g.kd[2] = 1.0f;
+            map<string, RoomGroup>::iterator mi = mats.find(it->first);
+            if (mi != mats.end()) g = mi->second;
+            GLuint list = glGenLists(1);
+            if (!list) continue; // no list, no group - never a 0 list drawn
+            glNewList(list, GL_COMPILE);
+            glBegin(GL_TRIANGLES);
+            const vector<array<Idx, 3> >& tris = it->second;
+            for (size_t i = 0; i < tris.size(); i++) {
+                for (int k = 0; k < 3; k++) {
+                    const Idx& c = tris[i][k]; // every index resolved and range-checked at parse time
+                    float px = vs[c.v][0], py = vs[c.v][1], pz = vs[c.v][2];
+                    float nx = 0, ny = 1, nz = 0;
+                    if (c.n >= 0) { nx = ns[c.n][0]; ny = ns[c.n][1]; nz = ns[c.n][2]; }
+                    float tu = 0, tv = 0;
+                    if (c.t >= 0) { tu = ts[c.t][0]; tv = ts[c.t][1]; }
+                    else { float uvMaxY = maxY > 0.001f ? maxY : 0.001f; tu = (atan2f(pz, px) / 6.28318f + 0.5f) * 3.0f; tv = (py / uvMaxY) * 1.5f; }
+                    glNormal3f(nx, ny, nz);
+                    glTexCoord2f(tu, tv);
+                    glVertex3f(px, py, pz);
+                }
+            }
+            glEnd();
+            glEndList();
+            g.list = list;
+            out.groups.push_back(g);
+        }
+        out.ok = !out.groups.empty();
+        if (!out.ok) out.groups.clear();
+        return out.ok;
+    } catch (...) {
+        // allocation failure: refuse the model, delete any
+        // lists already compiled, never crash
+        for (size_t i = 0; i < out.groups.size(); i++)
+            if (out.groups[i].list) glDeleteLists(out.groups[i].list, 1);
+        out.groups.clear();
+        out.ok = false;
+        return false;
     }
-    out.ok = !out.groups.empty();
-    return out.ok;
 }
 
 RoomModel rmTable, rmArmchair, rmShelf, rmLamp, rmBooks, rmFrame, rmClock, rmSideTable, rmVase;
@@ -211,6 +544,26 @@ void LoadRoomModels() {
     LoadRoomModel("models-room/ggrass.obj", rmGGrass);
     LoadRoomModel("models-room/grock.obj", rmGRock);
     LoadRoomModel("models-room/gfence.obj", rmGFence);
+    // one boot line so a corrupt/missing room asset is
+    // visible in the log as a count drop, never silent
+    // (audit-fix integration, 22 Dec 2026)
+    const RoomModel* all[] = {
+        &rmTable, &rmArmchair, &rmShelf, &rmLamp, &rmBooks, &rmFrame,
+        &rmClock, &rmSideTable, &rmVase, &rmChairMid, &rmChairCn,
+        &rmChairMod, &rmLampMod, &rmShelf01, &rmKLounge, &rmKChair,
+        &rmKShelf, &rmKTable, &rmKLamp, &rmKBooks, &rmKCeiling,
+        &rmKSideTable, &rmKPlant, &rmKSofa, &rmKDesk, &rmKDeskChair,
+        &rmKLaptop, &rmKRadio, &rmKTrash, &rmKCoffee, &rmKRug,
+        &rmGTree, &rmGTree2, &rmGBush, &rmGBushLg, &rmGFlower,
+        &rmGFlower2, &rmGFlower3, &rmGGrass, &rmGRock, &rmGFence,
+    };
+    int loaded = 0;
+    size_t groups = 0;
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++)
+        if (all[i]->ok) { loaded++; groups += all[i]->groups.size(); }
+    printf("[room] %d/%d room models loaded (%d groups)\n", loaded,
+           (int)(sizeof(all) / sizeof(all[0])), (int)groups);
+    fflush(stdout);
 }
 
 // when set, DrawRoomModel renders silhouettes only (display lists,
@@ -425,6 +778,9 @@ void DrawPieceAt(int code, int row, int col) {
 // ----------------------------- scenes -----------------------------
 // The board sits in a place now. Each scene brings its own light,
 // air (fog) and set dressing; Classic is the original empty white.
+// The name fields are the canonical English identifiers (bench
+// CSV, logs); player-facing display names localize through
+// UiSceneNameIn in ui_text.cpp (audit M2, 22 Dec 2026).
 const SceneDef SCENES[] = {
     {"Classic",   {1.00f, 1.00f, 1.00f}, {5.0f, 10.0f, 5.0f},  {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {1.00f, 1.00f, 1.00f}, 0.0f,   0},
     {"The Study", {0.10f, 0.07f, 0.05f}, {3.5f, 6.5f, 2.5f},   {1.00f, 0.85f, 0.62f}, {0.22f, 0.16f, 0.10f}, {0.10f, 0.07f, 0.05f}, 0.016f, 1},
@@ -2121,7 +2477,7 @@ void DrawScene() {
         bool useMap = StudyMapServes(); // the map serves the Study in both renderers (in Rich, unless the owner flips studyshadows=0 back to the stencil A/B path)
         if (useMap || PiecesCastIntoMap()) RenderSceneMap(CastStudy, useMap, CurrentShadowCfg()); // the map also renders when only the pieces need it (scene shadows off, Projected on) - dressing casters then stay out
         const float FY = -4.2f;          // the room floor
-        const float TT = -0.516f;        // the table top the board rests on
+        // (the table top the board rests on is y = -0.516)
         float lx = liveLightPos[0], ly = liveLightPos[1], lz = liveLightPos[2];
         GLuint floorTex = (boardTex != 0) ? boardTex : woodDarkTex;
         SceneFloorTex(-50, -50, 50, 50, FY, floorTex, 6.0f, 0.60f, 0.52f, 0.45f);
