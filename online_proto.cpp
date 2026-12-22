@@ -122,6 +122,7 @@ OnlineSession::~OnlineSession() {
 std::vector<uint8_t> OnlineSession::TakeOutbox() {
     std::vector<uint8_t> out;
     out.swap(outbox_);
+    takenTotal_ += out.size();  // proof-offset accounting (4.4.1.1)
     return out;
 }
 
@@ -174,22 +175,35 @@ bool OnlineSession::EmitFrame(uint8_t type, const std::vector<uint8_t>& body) {
 void OnlineSession::FailCrypto() {
     if (closed_) return;
     closed_ = true;
+    // Post-auth crypto failure: out of diagnostic scope (brief
+    // 4.4.2) - stage None, origin LocalCrypto.
+    diagStage_ = OnlineDiagStage::NoStage;
+    diagOrigin_ = OnlineDiagOrigin::LocalCrypto;
     OnlineEvent e; e.kind = OnlineEventKind::Closed; e.byeReason = OB_PROTOCOL;
+    e.diagStage = diagStage_; e.diagOrigin = diagOrigin_;
     events_.push_back(e);
     CryptoBurn(sendKey_, sizeof sendKey_);
     CryptoBurn(recvKey_, sizeof recvKey_);
 }
 
-void OnlineSession::FailHandshake() {
+void OnlineSession::FailHandshake(OnlineDiagStage stage,
+                                  OnlineDiagOrigin origin) {
     CryptoBurn(sendKey_, sizeof sendKey_);
     CryptoBurn(recvKey_, sizeof recvKey_);
     authenticated_ = false;
     closed_ = true;
+    diagStage_ = stage;
+    diagOrigin_ = origin;
+    // kind/byeReason keep their historical values for existing
+    // consumers; the provenance fields carry the truth and the
+    // manager maps from them, never from byeReason alone.
     OnlineEvent e; e.kind = OnlineEventKind::AuthFailed; e.byeReason = OB_AUTH;
+    e.diagStage = stage; e.diagOrigin = origin;
     events_.push_back(e);
 }
 
-void OnlineSession::Close(uint8_t byeReason, bool sendBye) {
+void OnlineSession::Close(uint8_t byeReason, bool sendBye,
+                          OnlineDiagOrigin origin) {
     if (closed_) return;
     if (sendBye) {
         if (authenticated_) {
@@ -203,7 +217,11 @@ void OnlineSession::Close(uint8_t byeReason, bool sendBye) {
         }
     }
     closed_ = true;
+    if (origin != OnlineDiagOrigin::NoOrigin) diagOrigin_ = origin;
     OnlineEvent e; e.kind = OnlineEventKind::Closed; e.byeReason = byeReason;
+    // Stamp the session's current stage at raise time so an
+    // InvalidData close is classifiable from the event alone.
+    e.diagStage = diagStage_; e.diagOrigin = diagOrigin_;
     events_.push_back(e);
     CryptoBurn(sendKey_, sizeof sendKey_);
     CryptoBurn(recvKey_, sizeof recvKey_);
@@ -274,8 +292,11 @@ bool OnlineSession::DeriveKeys() {
 void OnlineSession::BeginHost() {
     if (!isHost_ || begun_) return;
     begun_ = true;
+    diagStage_ = OnlineDiagStage::ChallengeGen;
     if (!rng_(hostNonce_, 32)) {
+        diagOrigin_ = OnlineDiagOrigin::LocalCrypto;
         OnlineEvent e; e.kind = OnlineEventKind::AuthFailed; e.byeReason = OB_AUTH;
+        e.diagStage = diagStage_; e.diagOrigin = diagOrigin_;
         events_.push_back(e);
         closed_ = true;
         return;
@@ -293,6 +314,7 @@ void OnlineSession::BeginHost() {
 void OnlineSession::BeginJoin() {
     if (isHost_ || begun_) return;
     begun_ = true;
+    diagStage_ = OnlineDiagStage::GreetingParse;
 }
 
 // ------------------------------------------------------------------
@@ -310,7 +332,18 @@ bool OnlineSession::Feed(const uint8_t* data, size_t len, uint64_t nowMs) {
         } else {
             uint32_t declared = Get32(rx_.data());
             size_t cap = authenticated_ ? kMaxFrameAuthed : kMaxFramePreAuth;
-            if (declared == 0 || declared > cap) { Close(OB_PROTOCOL, false); return false; }
+            if (declared == 0 || declared > cap) {
+                // Invalid data after a valid CHALLENGE is
+                // AwaitFinish, before one FrameParse (4.4.2).
+                if (!authenticated_)
+                    diagStage_ = challengeValid_
+                        ? OnlineDiagStage::AwaitFinish
+                        : OnlineDiagStage::FrameParse;
+                Close(OB_PROTOCOL, false,
+                      authenticated_ ? OnlineDiagOrigin::NoOrigin
+                                     : OnlineDiagOrigin::InvalidData);
+                return false;
+            }
             want = 4 + size_t(declared) - rx_.size();
         }
         size_t take = len - off;
@@ -328,16 +361,33 @@ bool OnlineSession::ConsumeOne(uint64_t nowMs) {
     if (rx_.size() < 4) return true;
     uint32_t payloadLen = Get32(rx_.data());
     size_t cap = authenticated_ ? kMaxFrameAuthed : kMaxFramePreAuth;
-    if (payloadLen == 0 || payloadLen > cap) { Close(OB_PROTOCOL, false); return false; }
+    if (payloadLen == 0 || payloadLen > cap) {
+        if (!authenticated_)
+            diagStage_ = challengeValid_ ? OnlineDiagStage::AwaitFinish
+                                         : OnlineDiagStage::FrameParse;
+        Close(OB_PROTOCOL, false,
+              authenticated_ ? OnlineDiagOrigin::NoOrigin
+                             : OnlineDiagOrigin::InvalidData);
+        return false;
+    }
     if (rx_.size() < 4 + payloadLen) return true;  // partial frame: wait
     std::vector<uint8_t> payload(rx_.begin() + 4, rx_.begin() + 4 + payloadLen);
     rx_.erase(rx_.begin(), rx_.begin() + 4 + payloadLen);
+    if (!authenticated_) anyFrameReceived_ = true;
 
     // rate limiting over a sliding 1000 ms window
     while (!rxTimes_.empty() && nowMs - rxTimes_.front() >= 1000)
         rxTimes_.erase(rxTimes_.begin());
     rxTimes_.push_back(nowMs);
-    if (rxTimes_.size() > kRateLimit) { Close(OB_PROTOCOL, false); return false; }
+    if (rxTimes_.size() > kRateLimit) {
+        if (!authenticated_)
+            diagStage_ = challengeValid_ ? OnlineDiagStage::AwaitFinish
+                                         : OnlineDiagStage::FrameParse;
+        Close(OB_PROTOCOL, false,
+              authenticated_ ? OnlineDiagOrigin::NoOrigin
+                             : OnlineDiagOrigin::InvalidData);
+        return false;
+    }
 
     if (!authenticated_) {
         if (payload.size() < 2 || payload[0] != OM_HELLO) {
@@ -345,11 +395,21 @@ bool OnlineSession::ConsumeOne(uint64_t nowMs) {
             if (payload.size() == 2 && payload[0] == OM_BYE) {
                 OnlineEvent e; e.kind = OnlineEventKind::Closed;
                 e.byeReason = payload[1];
+                // Provenance + the transmission latch: snapshot
+                // proofSent_ NOW, as of this BYE's processing;
+                // the channel tail flush after Feed returns
+                // cannot rewrite it (brief 4.4.1.1).
+                e.diagStage = diagStage_;
+                e.diagOrigin = OnlineDiagOrigin::PeerBye;
+                e.proofSentAtClose = proofSent_;
+                diagOrigin_ = OnlineDiagOrigin::PeerBye;
                 events_.push_back(e);
                 closed_ = true;
                 return false;
             }
-            Close(OB_PROTOCOL, false);
+            diagStage_ = challengeValid_ ? OnlineDiagStage::AwaitFinish
+                                         : OnlineDiagStage::FrameParse;
+            Close(OB_PROTOCOL, false, OnlineDiagOrigin::InvalidData);
             return false;
         }
         HandleHello(payload.data() + 1, payload.size() - 1);
@@ -381,6 +441,13 @@ bool OnlineSession::ConsumeOne(uint64_t nowMs) {
     if (type == OM_BYE) {
         OnlineEvent e; e.kind = OnlineEventKind::Closed;
         e.byeReason = bodyLen >= 1 ? body[0] : uint8_t(OB_PROTOCOL);
+        // Authenticated admission outcome (brief 4.2.4): the
+        // signed OM_BYE after a valid FINISH. proofSentAtClose
+        // is a pre-auth aid and is never consulted here.
+        e.diagStage = OnlineDiagStage::FinishAdmission;
+        e.diagOrigin = OnlineDiagOrigin::PeerBye;
+        diagStage_ = OnlineDiagStage::FinishAdmission;
+        diagOrigin_ = OnlineDiagOrigin::PeerBye;
         events_.push_back(e);
         closed_ = true;
         return false;
@@ -391,31 +458,65 @@ bool OnlineSession::ConsumeOne(uint64_t nowMs) {
 
 // ------------------------------------------------------------------
 void OnlineSession::HandleHello(const uint8_t* body, size_t len) {
-    if (len < 1) { Close(OB_PROTOCOL, false); return; }
+    if (len < 1) {
+        diagStage_ = challengeValid_ ? OnlineDiagStage::AwaitFinish
+                                     : OnlineDiagStage::FrameParse;
+        Close(OB_PROTOCOL, false, OnlineDiagOrigin::InvalidData);
+        return;
+    }
     uint8_t stage = body[0];
     if (isHost_) {
-        if (stage != OH_PROOF) { Close(OB_PROTOCOL, false); return; }
+        if (stage != OH_PROOF) {
+            diagStage_ = OnlineDiagStage::FrameParse;
+            Close(OB_PROTOCOL, false, OnlineDiagOrigin::InvalidData);
+            return;
+        }
         // stage || joinerNonce(32) || nameLen(1) || name ||
         // lastPly(4) || proof(32)
-        if (len < 1 + 32 + 1 + 4 + 32) { Close(OB_PROTOCOL, false); return; }
+        if (len < 1 + 32 + 1 + 4 + 32) {
+            diagStage_ = OnlineDiagStage::FrameParse;
+            Close(OB_PROTOCOL, false, OnlineDiagOrigin::InvalidData);
+            return;
+        }
         memcpy(joinerNonce_, body + 1, 32);
         haveJoinerNonce_ = true;
         size_t nameLen = body[33];
-        if (len != 1 + 32 + 1 + nameLen + 4 + 32) { Close(OB_PROTOCOL, false); return; }
+        if (len != 1 + 32 + 1 + nameLen + 4 + 32) {
+            diagStage_ = OnlineDiagStage::FrameParse;
+            Close(OB_PROTOCOL, false, OnlineDiagOrigin::InvalidData);
+            return;
+        }
         std::string name((const char*)body + 34, nameLen);
-        if (!OnlineValidateName(name)) { Close(OB_PROTOCOL, true); return; }
+        if (!OnlineValidateName(name)) {
+            diagStage_ = OnlineDiagStage::FrameParse;
+            Close(OB_PROTOCOL, true, OnlineDiagOrigin::InvalidData);
+            return;
+        }
         peerName_ = name;
         peerLastPly_ = Get32(body + 34 + nameLen);
         const uint8_t* proof = body + 34 + nameLen + 4;
+        // Split (brief 4.4.3, Q1): our HMAC computation failing
+        // is a local error and must not masquerade on the wire
+        // as a proof rejection - no BYE is sent. A genuine proof
+        // mismatch keeps sending OB_AUTH exactly as before.
+        diagStage_ = OnlineDiagStage::ProofVerify;
         uint8_t want[32];
-        bool ok = ComputeProof(false, want) && CryptoEqual(want, proof, 32);
+        if (!ComputeProof(false, want)) {
+            CryptoBurn(want, sizeof want);
+            FailHandshake(OnlineDiagStage::ProofVerify,
+                          OnlineDiagOrigin::LocalCrypto);
+            return;
+        }
+        bool ok = CryptoEqual(want, proof, 32);
         CryptoBurn(want, sizeof want);
         if (!ok) {
             std::vector<uint8_t> frame;
             frame.push_back(OM_BYE);
             frame.push_back(OB_AUTH);
             EmitHello(frame);
+            diagOrigin_ = OnlineDiagOrigin::ProofRejected;
             OnlineEvent e; e.kind = OnlineEventKind::AuthFailed; e.byeReason = OB_AUTH;
+            e.diagStage = diagStage_; e.diagOrigin = diagOrigin_;
             events_.push_back(e);
             closed_ = true;
             return;
@@ -427,8 +528,17 @@ void OnlineSession::HandleHello(const uint8_t* body, size_t len) {
         // host proof -> derive keys -> queue HELLO_FINISH -> only
         // then mark authenticated.
         uint8_t hostProof[32];
-        if (!ComputeProof(true, hostProof)) { FailHandshake(); return; }
-        if (!DeriveKeys()) { CryptoBurn(hostProof, sizeof hostProof); FailHandshake(); return; }
+        if (!ComputeProof(true, hostProof)) {
+            FailHandshake(OnlineDiagStage::HostProofGen,
+                          OnlineDiagOrigin::LocalCrypto);
+            return;
+        }
+        if (!DeriveKeys()) {
+            CryptoBurn(hostProof, sizeof hostProof);
+            FailHandshake(OnlineDiagStage::KeyDerive,
+                          OnlineDiagOrigin::LocalCrypto);
+            return;
+        }
         std::vector<uint8_t> fin;
         fin.push_back(OM_HELLO);
         fin.push_back(OH_FINISH);
@@ -440,21 +550,40 @@ void OnlineSession::HandleHello(const uint8_t* body, size_t len) {
         Put32(outbox_, uint32_t(fin.size()));
         PutRaw(outbox_, fin.data(), fin.size());
         authenticated_ = true;
+        diagStage_ = OnlineDiagStage::FinishAdmission;
         if (peerLastPly_ != 0xFFFFFFFFu && haveAuthState_) syncPending_ = true;
         OnlineEvent e; e.kind = OnlineEventKind::Authenticated;
         e.peerName = peerName_; e.peerLastPly = peerLastPly_;
+        e.diagStage = diagStage_;
         events_.push_back(e);
     } else {
+        if (stage == OH_CHALLENGE && challengeValid_) {
+            // Repeat CHALLENGE (brief 4.2.3): unexpected data
+            // while awaiting FINISH. It is never silently
+            // reprocessed (that regenerated the joiner nonce and
+            // queued a second proof); close without a BYE, like
+            // the unknown-stage close below.
+            diagStage_ = OnlineDiagStage::AwaitFinish;
+            Close(OB_PROTOCOL, false, OnlineDiagOrigin::InvalidData);
+            return;
+        }
         if (stage == OH_CHALLENGE) {
             // stage || sessionId(16) || hostNonce(32) || version(2)
-            if (len != 1 + 16 + 32 + 2) { Close(OB_PROTOCOL, false); return; }
+            if (len != 1 + 16 + 32 + 2) {
+                diagStage_ = OnlineDiagStage::GreetingParse;
+                Close(OB_PROTOCOL, false, OnlineDiagOrigin::InvalidData);
+                return;
+            }
             uint32_t ver = (uint32_t(body[49]) << 8) | body[50];
             if (ver != kProtocolVersion) {
                 std::vector<uint8_t> frame;
                 frame.push_back(OM_BYE);
                 frame.push_back(OB_VERSION);
                 EmitHello(frame);
+                diagStage_ = OnlineDiagStage::GreetingParse;
+                diagOrigin_ = OnlineDiagOrigin::VersionMismatch;
                 OnlineEvent e; e.kind = OnlineEventKind::AuthFailed; e.byeReason = OB_VERSION;
+                e.diagStage = diagStage_; e.diagOrigin = diagOrigin_;
                 events_.push_back(e);
                 closed_ = true;
                 return;
@@ -462,10 +591,19 @@ void OnlineSession::HandleHello(const uint8_t* body, size_t len) {
             memcpy(sessionId_, body + 1, 16);
             memcpy(hostNonce_, body + 17, 32);
             haveHostNonce_ = true;
-            // The local name is validated before it is ever put on
-            // the wire (the host validates it again on receipt).
-            if (!OnlineValidateName(localName_) || !rng_(joinerNonce_, 32)) {
-                FailHandshake();
+            challengeValid_ = true;  // a valid greeting arrived
+            // Split (brief 2.6.3): local name validation and RNG
+            // failure are different origins. The local name is
+            // validated before it is ever put on the wire (the
+            // host validates it again on receipt).
+            if (!OnlineValidateName(localName_)) {
+                FailHandshake(OnlineDiagStage::JoinerProofGen,
+                              OnlineDiagOrigin::LocalInput);
+                return;
+            }
+            if (!rng_(joinerNonce_, 32)) {
+                FailHandshake(OnlineDiagStage::JoinerProofGen,
+                              OnlineDiagOrigin::LocalCrypto);
                 return;
             }
             haveJoinerNonce_ = true;
@@ -478,27 +616,67 @@ void OnlineSession::HandleHello(const uint8_t* body, size_t len) {
             Put32(proof, localLastPly_);
             uint8_t jp[32];
             if (!ComputeProof(false, jp)) {
-                FailHandshake();
+                FailHandshake(OnlineDiagStage::JoinerProofGen,
+                              OnlineDiagOrigin::LocalCrypto);
                 return;
             }
             PutRaw(proof, jp, 32);
             CryptoBurn(jp, sizeof jp);
             EmitHello(proof);
+            // Queueing is not transmission (brief 4.4.1.1): the
+            // proof is in the outbox; proofSent_ is set only by
+            // NoteSent once the channel's send phase has handed
+            // the complete frame (ending at proofEndOffset_) to
+            // the socket.
+            proofQueued_ = true;
+            proofEndOffset_ = takenTotal_ + outbox_.size();
+            diagStage_ = OnlineDiagStage::AwaitFinish;
         } else if (stage == OH_FINISH) {
-            if (len != 1 + 32 || !haveJoinerNonce_) { Close(OB_PROTOCOL, false); return; }
+            // Stage 4 begins when the complete OH_FINISH frame
+            // is entered, before its proof is validated (4.2.4).
+            diagStage_ = OnlineDiagStage::FinishVerify;
+            if (len != 1 + 32 || !haveJoinerNonce_) {
+                // Malformed FINISH: no proof comparison was
+                // performed, so this is invalid data, never a
+                // host-proof mismatch and never a stall.
+                Close(OB_PROTOCOL, false, OnlineDiagOrigin::InvalidData);
+                return;
+            }
+            // Split (brief 2.6.2): local HMAC failure, host-proof
+            // mismatch and key-derivation failure are three
+            // different origins.
             uint8_t want[32];
-            bool ok = ComputeProof(true, want) && CryptoEqual(want, body + 1, 32);
+            if (!ComputeProof(true, want)) {
+                CryptoBurn(want, sizeof want);
+                FailHandshake(OnlineDiagStage::FinishVerify,
+                              OnlineDiagOrigin::LocalCrypto);
+                return;
+            }
+            bool ok = CryptoEqual(want, body + 1, 32);
             CryptoBurn(want, sizeof want);
-            if (!ok || !DeriveKeys()) {
-                FailHandshake();
+            if (!ok) {
+                FailHandshake(OnlineDiagStage::FinishVerify,
+                              OnlineDiagOrigin::HostProofRejected);
+                return;
+            }
+            if (!DeriveKeys()) {
+                FailHandshake(OnlineDiagStage::KeyDerive,
+                              OnlineDiagOrigin::LocalCrypto);
                 return;
             }
             authenticated_ = true;
+            diagStage_ = OnlineDiagStage::FinishAdmission;
             if (localLastPly_ != 0xFFFFFFFFu) awaitingSync_ = true;
             OnlineEvent e; e.kind = OnlineEventKind::Authenticated;
+            e.diagStage = diagStage_;
             events_.push_back(e);
         } else {
-            Close(OB_PROTOCOL, false);
+            // Unexpected HELLO stage: after a valid CHALLENGE it
+            // is invalid handshake data (AwaitFinish); before
+            // one it is an invalid greeting (FrameParse).
+            diagStage_ = challengeValid_ ? OnlineDiagStage::AwaitFinish
+                                         : OnlineDiagStage::FrameParse;
+            Close(OB_PROTOCOL, false, OnlineDiagOrigin::InvalidData);
         }
     }
 }

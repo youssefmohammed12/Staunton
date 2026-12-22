@@ -547,8 +547,16 @@ int main(int argc, char** argv) {
                     if (empty != ((OnlineStatus)s == OnlineStatus::Clear)) bad++;
                 }
                 gOnline.status = OnlineStatus::Connected; // ON_STATUS label source
+                // ON_ATTEMPT labels from a classified outcome
+                // (the row exists only then, brief 4.6).
+                gOnline.hostAttemptClass =
+                    OnlineHostAttemptClass::HostAttemptDied;
+                gOnline.hostAttemptsRecorded = 1;
                 for (int r = 0; r < ON_COUNT; r++)
                     if (OnlineRowLabelFor((OnRow)r).empty()) bad++;
+                gOnline.hostAttemptClass =
+                    OnlineHostAttemptClass::NoAttempt;
+                gOnline.hostAttemptsRecorded = 0;
             }
             Check(bad == 0, "L18: every OnlineStatus (except Clear) and every OnRow labels in EN+AR");
             // OnlinePhase is a state enum, not display: every
@@ -575,6 +583,189 @@ int main(int argc, char** argv) {
                 }
                 Check(bad == 0, "L18: every OnlinePhase x role x mode row list is non-empty, in capacity, actionable");
                 gOnline.role = savedRole; gOnline.phase = savedPhase; onlineMode = savedMode;
+            }
+            // ---- Join diagnostics UI (brief rev6 T-UI) ----
+            {
+                OnlineGameState savedOnline = gOnline;
+                int savedMode2 = onlineMode;
+                int savedPublic = onlinePublic;
+                auto hasRow = [](const std::vector<OnRow>& rows, OnRow r) {
+                    for (OnRow x : rows) if (x == r) return true;
+                    return false;
+                };
+                // T-UI-1: sweep above covers labels; explicit
+                // new-status/row presence in both languages.
+                bool ui1 = true;
+                for (int lang = 0; lang < 2; lang++) {
+                    PawnStateRef().lang = lang;
+                    gOnline = OnlineGameState{};
+                    gOnline.hostAttemptClass =
+                        OnlineHostAttemptClass::HostProofRejected;
+                    gOnline.hostAttemptsRecorded = 2;
+                    ui1 = ui1 && !OnlineRowLabelFor(ON_ATTEMPT).empty();
+                    for (OnlineStatus st : {
+                             OnlineStatus::NetUnavailable,
+                             OnlineStatus::BadCodeShort,
+                             OnlineStatus::BadCodeSecret,
+                             OnlineStatus::BadCodeAddr,
+                             OnlineStatus::TcpRefused,
+                             OnlineStatus::TcpReset,
+                             OnlineStatus::TcpTimeout,
+                             OnlineStatus::TcpUnreachable,
+                             OnlineStatus::TcpLocalError,
+                             OnlineStatus::NoHello,
+                             OnlineStatus::InvalidGreeting,
+                             OnlineStatus::VersionMismatch,
+                             OnlineStatus::PreProofClosed,
+                             OnlineStatus::ProofRefused,
+                             OnlineStatus::SlotBusy,
+                             OnlineStatus::InvalidHandshakeData,
+                             OnlineStatus::HelloStalled,
+                             OnlineStatus::HostProofInvalid,
+                             OnlineStatus::LocalSignInError}) {
+                        gOnline.status = st;
+                        ui1 = ui1 && !OnlineStatusText().empty();
+                    }
+                }
+                Check(ui1, "T-UI-1 every new OnlineStatus + ON_ATTEMPT labels EN+AR");
+                // T-UI-2/X8 attempt compositions exact, EN+AR
+                PawnStateRef().lang = 0;
+                gOnline = OnlineGameState{};
+                gOnline.status = OnlineStatus::Connecting;
+                gOnline.connectAttempt = 1; gOnline.connectAttempts = 3;
+                bool ui2 = OnlineStatusText() ==
+                           "Trying\xe2\x80\xa6 (attempt 1 of 3)";
+                gOnline.connectAttempt = 3;
+                ui2 = ui2 && OnlineStatusText() ==
+                           "Trying\xe2\x80\xa6 (attempt 3 of 3)";
+                gOnline.connectAttempt = 0;
+                ui2 = ui2 && OnlineStatusText() ==
+                           UiString(UIS_ON_CONNECTING_HANDSHAKE);
+                PawnStateRef().lang = 1;
+                gOnline.connectAttempt = 2;
+                string arTrying = OnlineStatusText();
+                ui2 = ui2 && arTrying.find("2") != string::npos &&
+                      arTrying.find("3") != string::npos &&
+                      arTrying.find("%d") == string::npos &&
+                      arTrying.size() == 39;  // byte audit (4.5.3)
+                Check(ui2, "T-UI-2/X8 TryingAttempt exact EN, composed AR 39 B, handshake sub-stage");
+                // T-LOC-1 rendered secret-part string (no
+                // character claim for the 44-char case)
+                PawnStateRef().lang = 0;
+                gOnline.status = OnlineStatus::BadCodeSecret;
+                Check(OnlineStatusText() ==
+                          UiString(UIS_ON_BAD_CODE_SECRET) &&
+                      OnlineStatusText().find("secret part") !=
+                          string::npos,
+                      "T-LOC-1 BadCodeSecret renders secret-part text");
+                // T-UI-3 attempt row appearance, both phases,
+                // incl. non-refusal first outcomes
+                PawnStateRef().lang = 0;
+                onlineMode = 0;
+                gOnline = OnlineGameState{};
+                gOnline.role = OnlineRole::Host;
+                gOnline.codeReady = true;
+                gOnline.phase = OnlinePhase::Hosting;
+                bool ui3 = !hasRow(OnlineRows(), ON_ATTEMPT);
+                for (OnlineHostAttemptClass cls : {
+                         OnlineHostAttemptClass::HostAttemptDied,
+                         OnlineHostAttemptClass::HostLocalCrypto,
+                         OnlineHostAttemptClass::HostProofRejected}) {
+                    gOnline.hostAttemptClass = cls;
+                    ui3 = ui3 && hasRow(OnlineRows(), ON_ATTEMPT);
+                    gOnline.phase = OnlinePhase::PeerWaiting;
+                    ui3 = ui3 && hasRow(OnlineRows(), ON_ATTEMPT);
+                    gOnline.phase = OnlinePhase::Hosting;
+                }
+                gOnline.hostAttemptClass =
+                    OnlineHostAttemptClass::NoAttempt;
+                gOnline.phase = OnlinePhase::PeerWaiting;
+                ui3 = ui3 && !hasRow(OnlineRows(), ON_ATTEMPT);
+                Check(ui3, "T-UI-3 attempt row absent before first outcome, present after (Hosting+PeerWaiting, incl. Died/LocalCrypto)");
+                // T-HOST-8 composed counter text EN+AR;
+                // T-HOST-12 content audit
+                gOnline = OnlineGameState{};
+                gOnline.hostAttemptClass =
+                    OnlineHostAttemptClass::HostAttemptDied;
+                gOnline.hostAttemptsRecorded = 1;
+                gOnline.connectCode = "1.2.3.4:51820#SECRETSECRET";
+                PawnStateRef().lang = 0;
+                string hostText = HostAttemptText();
+                bool host8 = hostText.find("attempts recorded: 1") !=
+                             string::npos;
+                PawnStateRef().lang = 1;
+                string hostTextAr = HostAttemptText();
+                host8 = host8 && hostTextAr.find("1") != string::npos &&
+                        hostTextAr.find("%d") == string::npos;
+                bool audit = hostText.find("SECRET") == string::npos &&
+                             hostText.find("1.2.3.4") == string::npos &&
+                             hostText.find("51820") == string::npos &&
+                             hostTextAr.find("SECRET") == string::npos;
+                Check(host8, "T-HOST-8 composed text reads attempts recorded: 1 EN+AR");
+                Check(audit, "T-HOST-12 host line contains no code/secret/IP");
+                // T-LOC-4 host setup status row renders
+                // NetUnavailable EN+AR
+                bool loc4 = true;
+                for (int lang = 0; lang < 2; lang++) {
+                    PawnStateRef().lang = lang;
+                    for (int pub = 0; pub < 2; pub++) {
+                        onlineMode = 0; onlinePublic = pub;
+                        gOnline = OnlineGameState{};
+                        gOnline.status = OnlineStatus::NetUnavailable;
+                        loc4 = loc4 && hasRow(OnlineRows(), ON_STATUS) &&
+                               OnlineRowLabelFor(ON_STATUS) ==
+                                   UiString(UIS_ON_NET_UNAVAILABLE);
+                    }
+                }
+                Check(loc4, "T-LOC-4 host setup ON_STATUS row renders NetUnavailable EN+AR");
+                // T-UI-4 HUD reason prepend + TryingAttempt
+                PawnStateRef().lang = 0;
+                bool ui4 = true;
+                for (OnlineStatus st : {
+                         OnlineStatus::TcpRefused,
+                         OnlineStatus::TcpReset,
+                         OnlineStatus::TcpTimeout,
+                         OnlineStatus::TcpUnreachable,
+                         OnlineStatus::TcpLocalError,
+                         OnlineStatus::NoHello,
+                         OnlineStatus::InvalidGreeting,
+                         OnlineStatus::VersionMismatch,
+                         OnlineStatus::PreProofClosed,
+                         OnlineStatus::ProofRefused,
+                         OnlineStatus::SlotBusy,
+                         OnlineStatus::InvalidHandshakeData,
+                         OnlineStatus::HelloStalled,
+                         OnlineStatus::HostProofInvalid,
+                         OnlineStatus::LocalSignInError}) {
+                    gOnline = OnlineGameState{};
+                    gOnline.role = OnlineRole::Joiner;
+                    gOnline.phase = OnlinePhase::PeerGone;
+                    gOnline.peerGone = true;
+                    gOnline.peerGoneSinceMs = 1000;
+                    gOnline.status = st;
+                    string want = OnlineStatusText();
+                    string hud = OnlinePeerGoneHudText(2000);
+                    ui4 = ui4 && hud.rfind(want, 0) == 0;
+                }
+                gOnline = OnlineGameState{};
+                gOnline.role = OnlineRole::Joiner;
+                gOnline.phase = OnlinePhase::PeerGone;
+                gOnline.peerGone = true;
+                gOnline.status = OnlineStatus::Reconnecting;
+                gOnline.reconnecting = true;
+                gOnline.connectAttempt = 2; gOnline.connectAttempts = 3;
+                ui4 = ui4 && OnlinePeerGoneHudText(2000) ==
+                                 "Trying\xe2\x80\xa6 (attempt 2 of 3)";
+                PawnStateRef().lang = 1;
+                gOnline.status = OnlineStatus::ProofRefused;
+                string hudAr = OnlinePeerGoneHudText(2000);
+                ui4 = ui4 && hudAr.rfind(
+                                 UiString(UIS_ON_PROOF_REFUSED), 0) == 0;
+                Check(ui4, "T-UI-4/X8 HUD prepends every diagnostic reason; TCP reconnect shows TryingAttempt EN+AR");
+                gOnline = savedOnline;
+                onlineMode = savedMode2;
+                onlinePublic = savedPublic;
+                PawnStateRef().lang = savedLang;
             }
             gOnline.status = savedStatus; gOnline.peerName = savedPeer; gOnline.connectCode = savedCode;
             PawnStateRef().lang = savedLang;
@@ -1933,7 +2124,7 @@ int main(int argc, char** argv) {
         joinCodeText.clear(); joinName = "Player";
         hoverAt(350, rowGy(3));
         OnKeyboard(13, 0, 0);
-        Check(gOnline.status == OnlineStatus::BadCode && onlineMode == 1,
+        Check(gOnline.status == OnlineStatus::BadCodeShort && onlineMode == 1,
               "3B-inter C5: hover-then-Enter activates Connect (bad code), nothing else");
         gOnline = OnlineGameState{};
 
@@ -2442,7 +2633,9 @@ int main(int argc, char** argv) {
             settings = saved;
         }
         // Online capacity: every phase x role x mode list fits,
-        // and the maximum is the host-setup-public list (8).
+        // and the maximum is the host-setup-public list (9 since
+        // join diagnostics added ON_STATUS there; the brief's
+        // 7->8 count missed ON_PUBIP - public was 8, LAN 7->8).
         {
             OnlineGameState savedOnline = gOnline;
             int savedMode = onlineMode, savedPublic = onlinePublic;
@@ -2464,18 +2657,23 @@ int main(int argc, char** argv) {
                 if (n > maxRows) maxRows = n;
                 if (n > (size_t)ONLINE_MAX_ROWS || n > (size_t)ShellLayout::ROW_CAPACITY) allFit = false;
             }
-            Check(allFit && maxRows == 8 && ONLINE_MAX_ROWS == 8 &&
+            Check(allFit && maxRows == 9 && ONLINE_MAX_ROWS == 9 &&
                   ShellLayout::ROW_CAPACITY >= ONLINE_MAX_ROWS,
-                  "4A H7: every Online phase/role/mode list fits derived capacity, max 8");
-            // Kind 3 geometry is byte-identical to kind 1's rows.
+                  "4A H7: every Online phase/role/mode list fits derived capacity, max 9");
+            // Kind 3 geometry: same panel and row formula as
+            // kind 1; the 9th (host-setup status) row continues
+            // the same 36s ladder inside the panel.
             onlineMode = 0; onlinePublic = 1; gOnline = OnlineGameState{};
             ShellLayout on = ComputeShellLayout(700, 700, 3);
             ShellLayout ng = ComputeShellLayout(700, 700, 1);
-            bool same = on.stops == (int)OnlineRows().size() && on.px0 == ng.px0 && on.px1 == ng.px1 &&
+            bool same = on.stops == (int)OnlineRows().size() && on.stops == 9 &&
+                        on.px0 == ng.px0 && on.px1 == ng.px1 &&
                         on.py0 == ng.py0 && on.py1 == ng.py1 && on.hintBase == ng.hintBase;
-            for (int i = 0; i < on.stops; i++) if (on.rowBase[i] != ng.rowBase[i]) same = false;
+            for (int i = 0; i < ng.stops; i++) if (on.rowBase[i] != ng.rowBase[i]) same = false;
+            same = same && on.rowBase[8] == on.top - (168 + 8 * 36) * on.s &&
+                   on.rowBase[8] > on.py0;
             Check(same && MenuShellKind() != 3, // menuPage is Main here
-                  "4A H7: Online shell kind 3 geometry identical to New Game rows");
+                  "4A H7: Online shell kind 3 geometry = New Game ladder + 9th row in panel");
             menuPage = MenuPage::Online;
             Check(MenuShellKind() == 3, "4A H7: Online page maps to shell kind 3");
             menuPage = MenuPage::Main;

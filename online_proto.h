@@ -97,6 +97,40 @@ enum class OnlineEventKind {
     Violation        // authenticated but state-invalid message; ignored
 };
 
+// Join-diagnostics provenance (brief rev6 section 4.4): every
+// terminal pre-auth outcome records the handshake stage it
+// reached and the origin of the failure, so the manager never
+// classifies from byeReason alone (a peer-supplied reason byte
+// proves nothing about this side's observations).
+enum class OnlineDiagStage : uint8_t {
+    NoStage,         // not a handshake diagnostic (not "None":
+                     // X11 defines that macro - see UpnpFailReason)
+    ChallengeGen,    // host: generating/sending CHALLENGE
+    GreetingParse,   // joiner: receiving/parsing CHALLENGE
+    ProofVerify,     // host: verifying HELLO_PROOF
+    HostProofGen,    // host: computing HELLO_FINISH proof
+    KeyDerive,       // either: HKDF after proof verification
+    FinishVerify,    // joiner: verifying HELLO_FINISH proof
+    FinishAdmission, // joiner: FINISH validated; host admission
+                     // decided (authenticated events only)
+    AwaitFinish,     // joiner: valid CHALLENGE processed, proof
+                     // queued/transmitted, awaiting HELLO_FINISH
+    JoinerProofGen,  // joiner: nonce generation + proof computation
+    FrameParse       // either: framing/rate/name validation pre-auth
+};
+enum class OnlineDiagOrigin : uint8_t {
+    NoOrigin,
+    ProofRejected,     // peer proof received and did not verify
+    HostProofRejected, // joiner: host proof did not verify
+    LocalCrypto,       // our RNG/HMAC/HKDF failed
+    LocalInput,        // our local input invalid (joiner name)
+    VersionMismatch,
+    InvalidData,       // peer sent invalid protocol data
+    PeerBye            // peer sent a BYE (pre-auth: byeReason is
+                       // peer-supplied; authenticated OM_BYE:
+                       // stage FinishAdmission)
+};
+
 struct OnlineEvent {
     OnlineEventKind kind;
     std::string peerName;
@@ -118,6 +152,15 @@ struct OnlineEvent {
                                      // 5 reserved, 6 legacy resignation, 7 flag
     // ClockSnapshot payload
     uint32_t correlation = 0;
+    // Join-diagnostics provenance (defaulted: existing
+    // constructions are untouched). proofSentAtClose snapshots
+    // the session's proof-transmission state at the moment a
+    // pre-auth BYE was processed (brief 4.4.1.1 latch); the
+    // channel's tail flush after that BYE cannot rewrite it.
+    // Authenticated Closed events never consult it.
+    OnlineDiagStage diagStage = OnlineDiagStage::NoStage;
+    OnlineDiagOrigin diagOrigin = OnlineDiagOrigin::NoOrigin;
+    bool proofSentAtClose = false;
 };
 
 class OnlineSession {
@@ -163,6 +206,26 @@ public:
     // valid PONG answering a locally issued PING, and of the
     // last authenticated inbound frame. Only the PONG proves
     // the return path; arbitrary inbound traffic does not.
+    // Join-diagnostics provenance accessors (read-only; they
+    // never influence protocol decisions). Transport deaths
+    // that raise no event are classified by the manager from
+    // these recorded fields.
+    OnlineDiagStage DiagStage() const { return diagStage_; }
+    OnlineDiagOrigin DiagOrigin() const { return diagOrigin_; }
+    bool ChallengeValid() const { return challengeValid_; }
+    bool ProofQueued() const { return proofQueued_; }
+    bool ProofSent() const { return proofSent_; }
+    bool AnyFrameReceived() const { return anyFrameReceived_; }
+    // Channel byte accounting (brief 4.4.1.1): called ONLY from
+    // OnlineChannel::Pump's send phase with the channel's
+    // cumulative handed-to-socket byte count. proofSent_
+    // becomes true once the complete HELLO_PROOF frame has
+    // been handed to the socket (kernel acceptance, not peer
+    // receipt - assumption A12).
+    void NoteSent(uint64_t totalSent) {
+        if (proofQueued_ && totalSent >= proofEndOffset_)
+            proofSent_ = true;
+    }
     uint64_t LastPongMs() const { return lastPongMs_; }
     uint64_t LastInboundMs() const { return lastInboundMs_; }
     bool PingOutstanding() const { return pingOutstanding_; }
@@ -231,12 +294,17 @@ private:
     bool EmitFrame(uint8_t type, const std::vector<uint8_t>& body);
     void FailCrypto();
     // Single handshake-failure cleanup: keys wiped, session
-    // unauthenticated and closed, AuthFailed reported. A session
-    // that failed any handshake step is never observable as
-    // authenticated (Round 4 review).
-    void FailHandshake();
+    // unauthenticated and closed, AuthFailed reported with its
+    // provenance stage/origin. A session that failed any
+    // handshake step is never observable as authenticated
+    // (Round 4 review).
+    void FailHandshake(OnlineDiagStage stage, OnlineDiagOrigin origin);
     void EmitHello(const std::vector<uint8_t>& body);  // pre-auth, no seq/MAC
-    void Close(uint8_t byeReason, bool sendBye);
+    // origin stamps the raised Closed event (and the session)
+    // for pre-auth invalid-data closes; the default keeps every
+    // existing post-auth call's behaviour and provenance None.
+    void Close(uint8_t byeReason, bool sendBye,
+               OnlineDiagOrigin origin = OnlineDiagOrigin::NoOrigin);
     void RaiseViolation();
     void HandleHello(const uint8_t* body, size_t len);
     void HandleAuthed(uint8_t type, const uint8_t* body, size_t len, uint64_t nowMs);
@@ -311,4 +379,17 @@ private:
 
     // rate limiting: timestamps (ms) of recent received messages
     std::vector<uint64_t> rxTimes_;
+
+    // Join-diagnostics provenance (brief 4.4.1). takenTotal_
+    // counts every byte TakeOutbox has returned, so
+    // proofEndOffset_ (= takenTotal_ + outbox size at queueing)
+    // is total over every outbox append path.
+    OnlineDiagStage diagStage_ = OnlineDiagStage::NoStage;
+    OnlineDiagOrigin diagOrigin_ = OnlineDiagOrigin::NoOrigin;
+    bool challengeValid_ = false;
+    bool proofQueued_ = false;
+    bool proofSent_ = false;
+    bool anyFrameReceived_ = false;
+    uint64_t takenTotal_ = 0;
+    uint64_t proofEndOffset_ = 0;
 };

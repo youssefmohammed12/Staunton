@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "online_net.h"  // OnlineConnectResult + OnlineEvent (diagnostics)
 
 // Online time controls (protocol START carries this index):
 //   0 = None, 1 = 10+0, 2 = 15+10, 3 = 30+0
@@ -41,8 +42,52 @@ enum class OnlineStatus {
     GameFinished,   // terminal, connected: Leave when ready (1D)
     HostGate,       // public hosting attempted, no usable code yet: the
                     // host screen explains and offers manual/LAN (fix round)
+    // Join diagnostics (brief rev6): observation-accurate
+    // stage landings, appended before Count. AuthFailed and
+    // ConnectFailed above are retained as deprecated fallbacks
+    // (Q4 ruling: no renumbering); no classified landing uses
+    // them any more.
+    NetUnavailable, // local networking initialisation failed
+    BadCodeShort,   // code cut off (Stage 0)
+    BadCodeSecret,  // secret part malformed (Stage 0)
+    BadCodeAddr,    // address part malformed (Stage 0)
+    TcpRefused, TcpReset, TcpTimeout, TcpUnreachable, TcpLocalError,
+    NoHello,            // TCP made, no valid greeting arrived
+    InvalidGreeting,    // greeting arrived but was not valid
+    VersionMismatch,    // own CHALLENGE version comparison
+    PreProofClosed,     // BYE before proof transmission
+    ProofRefused,       // BYE/OB_AUTH after proof transmission
+    SlotBusy,           // authenticated OB_REJECTED (Stage 4)
+    InvalidHandshakeData, // invalid sign-in data after greeting
+    HelloStalled,       // sign-in did not finish
+    HostProofInvalid,   // host's FINISH proof did not verify
+    LocalSignInError,   // local RNG/HMAC/HKDF/name failure
     Count           // Batch 4C (L18): enumeration sentinel - not a status
 };
+
+// Host last-attempt classification (brief 4.4.4): the class of
+// the most recent classified attempt outcome, shown on the
+// Hosting/PeerWaiting attempt row. None = no classified
+// outcome yet this hosting session (the row is absent;
+// brief's "None").
+enum class OnlineHostAttemptClass {
+    NoAttempt,  // not "None": X11 defines that macro
+    HostProofRejected,
+    HostVersion,
+    HostInvalidData,
+    HostAttemptDied,
+    HostRateLimited,
+    HostPendingCap,
+    HostSlotBusy,
+    HostLocalCrypto,
+    Count
+};
+
+// Diagnostic classification mappings (brief 4.2/4.4.4), exposed
+// so the suite can table-drive every provenance row. The
+// manager classifies from provenance, never byeReason alone.
+OnlineStatus OnlineJoinerDiagStatus(const OnlineEvent& e);
+OnlineHostAttemptClass OnlineHostDiagClass(const OnlineEvent& e);
 
 // Explicit peer-connection states (Batch 1C, D4): replacement
 // decisions read THIS, never sessionLive alone - a syncing
@@ -124,6 +169,14 @@ struct OnlineGameState {
                                // duplicate Reconnect is refused
     uint64_t peerGoneSinceMs = 0; // poll clock when PeerGone began
                                   // (0 = not gone); HUD elapsed (D6)
+    int connectAttempt = 0;    // join diagnostics: TCP attempt
+                               // in progress (1..3), 0 = not in
+                               // the TCP stage (handshake/idle)
+    int connectAttempts = 0;   // total attempts the machine runs (3)
+    OnlineHostAttemptClass hostAttemptClass =
+        OnlineHostAttemptClass::NoAttempt;  // last classified attempt
+    int hostAttemptsRecorded = 0;      // recorded attempts counter
+                                       // (local crypto excluded)
     bool remoteRetired = false; // 1D fix: intentional remote
                                   // Leave retired reconnectability
                                   // but local ownership/presentation
@@ -422,6 +475,7 @@ void OnlineClocksMs(uint32_t& whiteMs, uint32_t& blackMs);
 bool OnlineClipboardSet(const std::string& text);
 bool OnlineClipboardGet(std::string& out);
 
+#ifdef STAUNTON_ONLINE_TESTING
 // Test hook: skip UPnP (headless match driver).
 void OnlineTestDisableUpnp();
 
@@ -451,3 +505,36 @@ void OnlineTestInjectStaleEvent();
 // must discard it whole.
 void OnlineTestRetainPeerEvent();
 void OnlineTestDeliverRetainedPeerEvent();
+
+// Join-diagnostics test seams (brief section 6, S1/S2/S6).
+// S1: script the connect machine's per-attempt outcomes
+// (terminal class + completion delay in Poll time; a Pending
+// entry never completes, so the attempt deadline decides).
+// A scripted Connected materialises a real connection to the
+// join target, so the handshake proceeds over a real socket.
+// Clearing restores real sockets for every attempt.
+struct OnlineTestConnectStep {
+    OnlineConnectResult result;
+    uint64_t delayMs = 0;
+};
+void OnlineTestSetConnectScript(const std::vector<OnlineTestConnectStep>& steps);
+void OnlineTestClearConnectScript();
+int OnlineTestConnectScriptStarts();   // scripted attempts started
+bool OnlineTestConnectMachineActive();
+// S2: force the OUTCOME of network initialisation - OnlineInit
+// consults the override in place of OnlineNetInit's result,
+// so gNetReady becomes false through the real init path.
+void OnlineTestSetNetInitResult(bool ready);
+void OnlineTestClearNetInitResult();
+int OnlineTestNetInitCallCount();
+// S6: feed one caller-supplied span to the manager's joiner
+// session in exactly one Feed() call, then run the manager's
+// actual event drain + closed-session cleanup. Returns the
+// Feed call count (1, or 0 with no peer session).
+int OnlineTestFeedJoinerSpan(const std::vector<uint8_t>& bytes);
+// Extra seam (host/joiner RNG origins, T-HOST-2/T-JOIN-13):
+// make the manager's GameRng fail once, after the given number
+// of successful calls (host Begin consumes two for the session
+// parameters before BeginHost's challenge RNG).
+void OnlineTestFailGameRngAfter(int successes);
+#endif  // STAUNTON_ONLINE_TESTING

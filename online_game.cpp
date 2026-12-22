@@ -57,7 +57,20 @@ struct OnlineInternalMutation {
 };
 
 // ------------------------------------------------------------------
+#ifdef STAUNTON_ONLINE_TESTING
+static int gTestRngSuccessesLeft = -1;  // seam: fail once after N successes
+void OnlineTestFailGameRngAfter(int successes) {
+    gTestRngSuccessesLeft = successes;
+}
+#endif
 static bool GameRng(uint8_t* dst, size_t len) {
+#ifdef STAUNTON_ONLINE_TESTING
+    if (gTestRngSuccessesLeft == 0) {
+        gTestRngSuccessesLeft = -1;
+        return false;
+    }
+    if (gTestRngSuccessesLeft > 0) gTestRngSuccessesLeft--;
+#endif
 #ifdef _WIN32
     return BCRYPT_SUCCESS(BCryptGenRandom(nullptr, dst, ULONG(len),
                                           BCRYPT_USE_SYSTEM_PREFERRED_RNG));
@@ -113,7 +126,12 @@ static bool B64UrlDecode(const std::string& s, std::vector<uint8_t>& out) {
 }
 
 struct ParsedCode { std::string ip; int port; uint8_t secret[32]; };
-static bool ParseCode(const std::string& code, ParsedCode& out) {
+// Stage 0 damage classes (brief 4.2.1, D6): every failure
+// point maps to exactly one named class; validation itself is
+// unchanged. Local-only feedback, computed before any network
+// traffic and before the net-init check.
+static bool ParseCode(const std::string& code, ParsedCode& out,
+                      OnlineStatus& reason) {
     // Stranger pass (fix round): a code pasted with spaces
     // or line breaks joins exactly like the clean code -
     // whitespace is stripped here, at the manager boundary,
@@ -125,25 +143,56 @@ static bool ParseCode(const std::string& code, ParsedCode& out) {
     for (char ch : code)
         if (!isspace((unsigned char)ch)) c += ch;
     size_t hash = c.rfind('#');
+    if (hash == std::string::npos) {
+        reason = OnlineStatus::BadCodeShort;  // no secret separator
+        return false;
+    }
+    std::string secStr = c.substr(hash + 1);
+    if (secStr.size() < 43) {
+        reason = OnlineStatus::BadCodeShort;  // cut off
+        return false;
+    }
+    if (secStr.size() > 43) {
+        reason = OnlineStatus::BadCodeSecret;  // over-long secret part
+        return false;
+    }
     size_t colon = c.rfind(':');
-    if (hash == std::string::npos || colon == std::string::npos || colon > hash) return false;
+    if (colon == std::string::npos || colon > hash) {
+        reason = OnlineStatus::BadCodeAddr;
+        return false;
+    }
     out.ip = c.substr(0, colon);
     std::string portStr = c.substr(colon + 1, hash - colon - 1);
-    std::string secStr = c.substr(hash + 1);
-    if (out.ip.empty() || portStr.empty() || secStr.size() != 43) return false;
+    if (out.ip.empty() || portStr.empty()) {
+        reason = OnlineStatus::BadCodeAddr;
+        return false;
+    }
     unsigned octets[4];
-    if (!upnp::ParseIpv4Strict(out.ip, octets)) return false;
+    if (!upnp::ParseIpv4Strict(out.ip, octets)) {
+        reason = OnlineStatus::BadCodeAddr;
+        return false;
+    }
     long p = 0;
     for (char ch : portStr) {
-        if (!isdigit((unsigned char)ch)) return false;
+        if (!isdigit((unsigned char)ch)) {
+            reason = OnlineStatus::BadCodeAddr;
+            return false;
+        }
         p = p * 10 + (ch - '0');
-        if (p > 65535) return false;
+        if (p > 65535) {
+            reason = OnlineStatus::BadCodeAddr;
+            return false;
+        }
     }
-    if (p < 1024) return false;
+    if (p < 1024) {
+        reason = OnlineStatus::BadCodeAddr;
+        return false;
+    }
     out.port = int(p);
     std::vector<uint8_t> sec;
     if (!B64UrlDecode(secStr, sec) || sec.size() != 32) {
         if (!sec.empty()) CryptoBurn(sec.data(), sec.size());
+        reason = OnlineStatus::BadCodeSecret;  // invalid characters
         return false;
     }
     memcpy(out.secret, sec.data(), 32);
@@ -2311,6 +2360,8 @@ struct Pending {
     uint64_t gen;  // this connection's identity, stamped at
                    // accept time (1C): its events route to this
                    // record until promotion makes it current
+    bool classified = false;  // join diagnostics: host attempt
+                              // outcome recorded exactly once
 };
 
 // ---- Batch 1C peer-generation state ----
@@ -2437,15 +2488,385 @@ static void SetPhase(OnlinePhase ph, OnlineStatus st) {
     glutPostRedisplay();
 }
 
+// ------------------------------------------------------------------
+// Join diagnostics (brief rev6): classification mappings, host
+// attempt recording, and the asynchronous TCP connect machine.
+//
+// The manager classifies from provenance (stage + origin +
+// proofSentAtClose snapshot), never from byeReason alone: a
+// peer-supplied reason byte cannot establish proof rejection,
+// slot rejection, or a version difference (brief 4.2.2/4.4.4.1).
+OnlineStatus OnlineJoinerDiagStatus(const OnlineEvent& e) {
+    using S = OnlineStatus;
+    if (e.kind == OnlineEventKind::AuthFailed) {
+        switch (e.diagOrigin) {
+            case OnlineDiagOrigin::VersionMismatch:
+                return S::VersionMismatch;
+            case OnlineDiagOrigin::LocalCrypto:
+            case OnlineDiagOrigin::LocalInput:
+                return S::LocalSignInError;
+            case OnlineDiagOrigin::HostProofRejected:
+                return S::HostProofInvalid;
+            case OnlineDiagOrigin::ProofRejected:
+                return S::ProofRefused;
+            default:
+                return S::AuthFailed;  // deprecated fallback
+        }
+    }
+    if (e.kind == OnlineEventKind::Closed) {
+        if (e.diagOrigin == OnlineDiagOrigin::InvalidData) {
+            // Invalid data before a valid CHALLENGE is an
+            // invalid greeting; after one (AwaitFinish) or as a
+            // malformed FINISH (FinishVerify) it is invalid
+            // handshake data - never HostProofInvalid (no proof
+            // comparison happened) and never HelloStalled.
+            if (e.diagStage == OnlineDiagStage::AwaitFinish ||
+                e.diagStage == OnlineDiagStage::FinishVerify)
+                return S::InvalidHandshakeData;
+            return S::InvalidGreeting;
+        }
+        if (e.diagOrigin == OnlineDiagOrigin::PeerBye) {
+            if (e.diagStage == OnlineDiagStage::FinishAdmission) {
+                // Authenticated admission outcome (Stage 4);
+                // proofSentAtClose plays no part here.
+                return e.byeReason == OB_REJECTED ? S::SlotBusy
+                                                  : S::HostEnded;
+            }
+            if (!e.proofSentAtClose)
+                return S::PreProofClosed;  // any reason: the proof
+                // was never transmitted, so no BYE reason can
+                // establish refusal/slot/version outcomes
+            return e.byeReason == OB_AUTH ? S::ProofRefused
+                                          : S::HelloStalled;
+        }
+        if (e.diagOrigin == OnlineDiagOrigin::LocalCrypto)
+            return S::LocalSignInError;
+    }
+    return S::ConnectFailed;  // deprecated fallback
+}
+
+OnlineHostAttemptClass OnlineHostDiagClass(const OnlineEvent& e) {
+    using C = OnlineHostAttemptClass;
+    if (e.kind == OnlineEventKind::AuthFailed) {
+        switch (e.diagOrigin) {
+            case OnlineDiagOrigin::ProofRejected:
+                return C::HostProofRejected;
+            case OnlineDiagOrigin::LocalCrypto:
+            case OnlineDiagOrigin::LocalInput:
+                return C::HostLocalCrypto;
+            case OnlineDiagOrigin::VersionMismatch:
+                return C::HostVersion;
+            default:
+                return C::NoAttempt;
+        }
+    }
+    if (e.kind == OnlineEventKind::Closed) {
+        if (e.diagOrigin == OnlineDiagOrigin::InvalidData)
+            return C::HostInvalidData;
+        if (e.diagOrigin == OnlineDiagOrigin::LocalCrypto)
+            return C::HostLocalCrypto;
+        if (e.diagOrigin == OnlineDiagOrigin::PeerBye) {
+            // Exhaustive mapping (brief 4.4.4.1): the host
+            // classifies from what it observed, never from what
+            // the peer's reason claims.
+            if (e.byeReason == OB_VERSION) return C::HostVersion;
+            if (e.byeReason > OB_PROTOCOL) return C::HostInvalidData;
+            return C::HostAttemptDied;  // 0,2,3,4,5: ended pre-auth
+        }
+    }
+    return C::NoAttempt;
+}
+
+// Record one classified host attempt outcome, exactly once per
+// attempt (the latch). The counter counts recorded attempts
+// attributable to the connecting side; local crypto failures
+// update the line but are not counted (brief 4.4.4).
+static void RecordHostAttempt(OnlineHostAttemptClass cls, bool& latch) {
+    if (cls == OnlineHostAttemptClass::NoAttempt || latch) return;
+    latch = true;
+    gOnline.hostAttemptClass = cls;
+    if (cls != OnlineHostAttemptClass::HostLocalCrypto)
+        gOnline.hostAttemptsRecorded++;
+    glutPostRedisplay();
+}
+static void RecordHostAttemptUnlatched(OnlineHostAttemptClass cls) {
+    bool latch = false;
+    RecordHostAttempt(cls, latch);
+}
+// Promoted-session slot-busy latch, keyed by generation
+// (brief 4.4.4 recording point 2): recording happens at the
+// rejection decision, before SendBye, exactly once.
+static uint64_t gSlotBusyRecordedGen = 0;
+static void RecordHostSlotBusyForGen(uint64_t gen) {
+    if (gen != 0 && gen == gSlotBusyRecordedGen) return;
+    gSlotBusyRecordedGen = gen;
+    RecordHostAttemptUnlatched(OnlineHostAttemptClass::HostSlotBusy);
+}
+
+// Terminal joiner landing: initial join -> Failed with
+// preferences restored before the phase settles (1D amendment
+// moved to the landing, brief 4.3.4); reconnect -> PeerGone
+// preserving reconnectability and the held preferences.
+static void JoinDiagLanding(OnlineStatus st, uint64_t nowMs,
+                            bool reconnect) {
+    gAttemptStartMs = 0;
+    gOnline.connectAttempt = 0;
+    if (reconnect) {
+        EnterPeerGone(st, nowMs,
+                      gOnline.desynced ? OnlinePeerState::Failed
+                                       : OnlinePeerState::Gone);
+    } else {
+        RestorePreferences();
+        gOnline.peerState = OnlinePeerState::NoPeer;
+        SetPhase(OnlinePhase::Failed, st);
+    }
+}
+
+// ---- asynchronous TCP connect machine (brief 4.3.2) ----
+// 3 attempts (3 s / 4 s / 5 s, ~1 s gaps), fresh socket per
+// attempt, cancellable through teardown, serviced once per
+// OnlinePoll with a zero-timeout poll: the UI thread never
+// blocks in the connect path. Retry-eligible classes only;
+// LocalError is terminal immediately; Connected stops the
+// machine permanently (handshake stages own the outcome).
+enum class ConnectMachineState { Idle, TcpAttempt, TcpGap };
+static ConnectMachineState gConnectState = ConnectMachineState::Idle;
+static OnlineSock gConnectSock = OnlineInvalidSock();
+static int gConnectAttempt = 0;
+static uint64_t gConnectDeadlineMs = 0;
+static uint64_t gConnectGapUntilMs = 0;
+static bool gConnectForReconnect = false;
+static bool gConnectHasPendingResult = false;
+static OnlineConnectResult gConnectPendingResult =
+    OnlineConnectResult::LocalError;
+// Seam S1 script state (test builds only; production attempts
+// always take the real-socket path in StartConnectAttempt).
+#ifdef STAUNTON_ONLINE_TESTING
+static std::vector<OnlineTestConnectStep> gConnectScript;
+static size_t gConnectScriptIdx = 0;
+static int gConnectScriptStarts = 0;
+static bool gConnectScriptAttempt = false;
+static OnlineConnectResult gConnectScriptResult =
+    OnlineConnectResult::LocalError;
+static uint64_t gConnectScriptDoneMs = 0;
+#endif
+
+#ifdef STAUNTON_ONLINE_TESTING
+void OnlineTestSetConnectScript(
+        const std::vector<OnlineTestConnectStep>& steps) {
+    gConnectScript = steps;
+    gConnectScriptIdx = 0;
+    gConnectScriptStarts = 0;
+}
+void OnlineTestClearConnectScript() {
+    gConnectScript.clear();
+    gConnectScriptIdx = 0;
+}
+int OnlineTestConnectScriptStarts() { return gConnectScriptStarts; }
+bool OnlineTestConnectMachineActive() {
+    return gConnectState != ConnectMachineState::Idle;
+}
+#endif
+
+static void ClearConnectMachine() {
+    if (gConnectSock != OnlineInvalidSock()) {
+        OnlineCloseSock(gConnectSock);
+        gConnectSock = OnlineInvalidSock();
+    }
+    gConnectState = ConnectMachineState::Idle;
+    gConnectAttempt = 0;
+    gConnectHasPendingResult = false;
+#ifdef STAUNTON_ONLINE_TESTING
+    gConnectScriptAttempt = false;
+#endif
+    gOnline.connectAttempt = 0;
+}
+
+static OnlineStatus TcpStatusFor(OnlineConnectResult r) {
+    using S = OnlineStatus;
+    switch (r) {
+        case OnlineConnectResult::Refused: return S::TcpRefused;
+        case OnlineConnectResult::Reset: return S::TcpReset;
+        case OnlineConnectResult::Timeout: return S::TcpTimeout;
+        case OnlineConnectResult::Unreachable: return S::TcpUnreachable;
+        default: return S::TcpLocalError;
+    }
+}
+
+static void PromoteConnected(uint64_t nowMs) {
+    OnlineSock s = gConnectSock;
+    gConnectSock = OnlineInvalidSock();
+#ifdef STAUNTON_ONLINE_TESTING
+    if (gConnectScriptAttempt) {
+        // Scripted Connected materialises a real connection to
+        // the join target so the handshake proceeds for real.
+        s = OnlineConnect(gJoinIp.c_str(), uint16_t(gJoinPort), 3000);
+        if (s == OnlineInvalidSock()) {
+            gConnectState = ConnectMachineState::Idle;
+            JoinDiagLanding(OnlineStatus::TcpLocalError, nowMs,
+                            gConnectForReconnect);
+            return;
+        }
+    }
+    gConnectScriptAttempt = false;
+#endif
+    gConnectState = ConnectMachineState::Idle;
+    gOnline.connectAttempt = 0;
+    uint8_t zeroSid[16] = {};
+    gPeer = new OnlineSession(false, gSecret, zeroSid, GameRng, gJoinName);
+    gPeerGen = gNextGen++;  // this connection's identity (1C)
+    gOnline.peerState = OnlinePeerState::Authenticating;
+    gPeer->SetLastKnownPly(gRejoinPly);
+    gPeerChan = new OnlineChannel{s, gPeer};
+    gPeer->BeginJoin();
+    // Handshake re-anchor (brief 4.3.3): the 10 s handshake
+    // deadline and the 5 s greeting window run from TCP
+    // success, not from Begin.
+    gAttemptStartMs = nowMs;
+}
+
+static void ConnectAttemptTerminal(OnlineConnectResult r, uint64_t nowMs) {
+    gConnectHasPendingResult = false;
+    if (r == OnlineConnectResult::Connected) {
+        PromoteConnected(nowMs);
+        return;
+    }
+    if (gConnectSock != OnlineInvalidSock()) {
+        OnlineCloseSock(gConnectSock);  // fresh socket per attempt
+        gConnectSock = OnlineInvalidSock();
+    }
+#ifdef STAUNTON_ONLINE_TESTING
+    gConnectScriptAttempt = false;
+#endif
+    bool eligible = r == OnlineConnectResult::Refused ||
+                    r == OnlineConnectResult::Reset ||
+                    r == OnlineConnectResult::Timeout ||
+                    r == OnlineConnectResult::Unreachable;
+    if (eligible && gConnectAttempt < 3) {
+        gConnectState = ConnectMachineState::TcpGap;
+        gConnectGapUntilMs = nowMs + 1000;
+        return;
+    }
+    // Final message class = the final attempt's class.
+    gConnectState = ConnectMachineState::Idle;
+    JoinDiagLanding(TcpStatusFor(r), nowMs, gConnectForReconnect);
+}
+
+static void StartConnectAttempt(uint64_t nowMs) {
+    gConnectAttempt++;
+    gOnline.connectAttempt = gConnectAttempt;
+    gOnline.connectAttempts = 3;
+    uint64_t budget = gConnectAttempt == 1 ? 3000
+                    : gConnectAttempt == 2 ? 4000 : 5000;
+    gConnectDeadlineMs = nowMs + budget;
+    gConnectState = ConnectMachineState::TcpAttempt;
+#ifdef STAUNTON_ONLINE_TESTING
+    if (gConnectScriptIdx < gConnectScript.size()) {
+        OnlineTestConnectStep step = gConnectScript[gConnectScriptIdx++];
+        gConnectScriptStarts++;
+        gConnectScriptAttempt = true;
+        gConnectScriptResult = step.result;
+        gConnectScriptDoneMs = step.result == OnlineConnectResult::Pending
+            ? UINT64_MAX : nowMs + step.delayMs;
+        gConnectSock = OnlineInvalidSock();
+        return;
+    }
+    gConnectScriptAttempt = false;
+#endif
+    OnlineConnectResult r = OnlineConnectResult::LocalError;
+    gConnectSock = OnlineConnectStart(gJoinIp.c_str(),
+                                      uint16_t(gJoinPort), &r);
+    if (r != OnlineConnectResult::Pending) {
+        // Terminal (or Connected) already: processed at the
+        // next Poll service, so Begin's contract (attempt
+        // started, phase Connecting) holds uniformly and a
+        // cancel before that Poll still wins.
+        gConnectPendingResult = r;
+        gConnectHasPendingResult = true;
+    }
+}
+
+static void StartConnectMachine(uint64_t nowMs, bool forReconnect) {
+    gConnectAttempt = 0;
+    gConnectForReconnect = forReconnect;
+    StartConnectAttempt(nowMs);
+}
+
+// One zero-timeout service per Poll; bounded transition loop so
+// a synthetic-time jump settles deterministically in one Poll.
+static void ServiceConnectMachine(uint64_t nowMs) {
+    for (int guard = 0; guard < 16; guard++) {
+        if (gConnectState == ConnectMachineState::Idle) return;
+        if (gConnectState == ConnectMachineState::TcpGap) {
+            if (nowMs < gConnectGapUntilMs) return;
+            StartConnectAttempt(nowMs);
+            continue;
+        }
+        // TcpAttempt
+        if (gConnectHasPendingResult) {
+            ConnectAttemptTerminal(gConnectPendingResult, nowMs);
+            continue;
+        }
+#ifdef STAUNTON_ONLINE_TESTING
+        if (gConnectScriptAttempt) {
+            if (nowMs >= gConnectScriptDoneMs) {
+                ConnectAttemptTerminal(gConnectScriptResult, nowMs);
+                continue;
+            }
+            if (nowMs >= gConnectDeadlineMs) {
+                ConnectAttemptTerminal(OnlineConnectResult::Timeout, nowMs);
+                continue;
+            }
+            return;
+        }
+#endif
+        OnlineConnectResult r = OnlineConnectPollOnce(gConnectSock);
+        if (r == OnlineConnectResult::Pending) {
+            if (nowMs >= gConnectDeadlineMs) {
+                ConnectAttemptTerminal(OnlineConnectResult::Timeout, nowMs);
+                continue;
+            }
+            return;
+        }
+        ConnectAttemptTerminal(r, nowMs);
+    }
+}
+
+// Seam S2: forced initialisation outcome (see header).
+#ifdef STAUNTON_ONLINE_TESTING
+static bool gTestNetInitForced = false;
+static bool gTestNetInitValue = false;
+static int gTestNetInitCalls = 0;
+void OnlineTestSetNetInitResult(bool ready) {
+    gTestNetInitForced = true;
+    gTestNetInitValue = ready;
+}
+void OnlineTestClearNetInitResult() { gTestNetInitForced = false; }
+int OnlineTestNetInitCallCount() { return gTestNetInitCalls; }
+#endif
+
 void OnlineInit() {
+#ifdef STAUNTON_ONLINE_TESTING
+    if (gTestNetInitForced) {
+        gTestNetInitCalls++;
+        gNetReady = gTestNetInitValue;
+        return;
+    }
+#endif
     if (gNetReady) return;
+#ifdef STAUNTON_ONLINE_TESTING
+    gTestNetInitCalls++;
+#endif
     gNetReady = OnlineNetInit();
 }
+#ifdef STAUNTON_ONLINE_TESTING
 void OnlineTestDisableUpnp() { gUpnpEnabled = false; }
+#endif
 
 // Fix round test hook: force the UPnP attempt's outcome at
 // OnlineHostBegin (see header). Cleared by passing
 // mapped=false with reason None.
+#ifdef STAUNTON_ONLINE_TESTING
 static bool gTestUpnpForced = false;
 static bool gTestUpnpMapped = false;
 static std::string gTestUpnpExtIp;
@@ -2459,6 +2880,7 @@ void OnlineTestForceUpnp(bool mapped, const std::string& externalIp,
     gTestUpnpReason = reason;
     gTestUpnpFault = faultCode;
 }
+#endif
 
 void OnlineClocksMs(uint32_t& whiteMs, uint32_t& blackMs) {
     whiteMs = uint32_t(state.wc * 1000.0f);
@@ -2649,7 +3071,13 @@ bool OnlineHostBegin(int colourChoice, int tcIndexOnline, int port,
     if (tcIndexOnline < 0 || tcIndexOnline >= ONLINE_TC_COUNT) return false; // same accept/reject set as the old > 3 bound
     if (!manualIp.empty() && !OnlineValidIpv4(manualIp)) return false;
     OnlineInit();
-    if (!gNetReady) return false;
+    if (!gNetReady) {
+        // Honest local message, rendered by the host setup
+        // ON_STATUS row (brief 4.8). No teardown, no
+        // preference capture: a failed Begin holds nothing.
+        gOnline.status = OnlineStatus::NetUnavailable;
+        return false;
+    }
     OnlineShutdown();  // full teardown of any prior role (M1);
                        // restores any prior snapshot first
     CapturePreferences();  // 1D: before anything can overwrite
@@ -2688,12 +3116,15 @@ bool OnlineHostBegin(int colourChoice, int tcIndexOnline, int port,
             snprintf(hex, sizeof hex, "%02x", gSid[i]);
             marker += hex;
         }
+#ifdef STAUNTON_ONLINE_TESTING
         if (gTestUpnpForced) {
             mapped = gTestUpnpMapped;
             extIp = gTestUpnpExtIp;
             reason = gTestUpnpReason;
             fault = gTestUpnpFault;
-        } else {
+        } else
+#endif
+        {
             mapped = upnp::AddMappingEx(int(bound), extIp, owned, marker,
                                         reason, fault);
         }
@@ -2816,6 +3247,11 @@ static void WipeString(std::string& s) {
 // invitation secret dies with the session (Round 4 review):
 // it must not linger in the manager's globals.
 static void OnlineTeardown() {
+    // Connect machine first: during the TCP stage there is a
+    // socket but no peer, so DestroyPeer alone is insufficient
+    // (brief 4.3.4). Idempotent; a Poll after teardown no-ops.
+    ClearConnectMachine();
+    gSlotBusyRecordedGen = 0;
     if (gPeer) { gPeer->SendBye(OB_HOST_EXIT); if (gPeerChan) gPeerChan->Flush(0, 300); }
     DestroyPeer();
     for (auto& p : gPending) DestroyPending(p);
@@ -2907,25 +3343,26 @@ void OnlineHostRejectPeer() {
 }
 
 // ------------------------------------------------------------------
-static bool JoinConnect(uint32_t lastPly) {
-    OnlineSock s = OnlineConnect(gJoinIp.c_str(), uint16_t(gJoinPort), 3000);
-    if (s == OnlineInvalidSock()) return false;
-    uint8_t zeroSid[16] = {};
-    gPeer = new OnlineSession(false, gSecret, zeroSid, GameRng, gJoinName);
-    gPeerGen = gNextGen++;  // this connection's identity (1C)
-    gOnline.peerState = OnlinePeerState::Authenticating;
-    gPeer->SetLastKnownPly(lastPly);
-    gPeerChan = new OnlineChannel{s, gPeer};
-    gPeer->BeginJoin();
-    return true;
-}
-
 bool OnlineJoinBegin(const std::string& code, const std::string& name) {
-    OnlineInit();
-    if (!gNetReady) return false;
+    // Double-press guard: while the connect machine runs, a
+    // second Begin is refused with no state change (the UI
+    // offers no Connect row during Connecting, but the manager
+    // does not rely on the UI).
+    if (gConnectState != ConnectMachineState::Idle) return false;
+    // Stage 0 before the net-init check (brief 4.2.1): a
+    // damaged code reports its damage even on a machine whose
+    // network stack failed to initialise. Neither failure
+    // tears down a prior role or captures preferences.
     ParsedCode pc;
-    if (!ParseCode(code, pc)) {
-        gOnline.status = OnlineStatus::BadCode;
+    OnlineStatus reason = OnlineStatus::BadCode;
+    if (!ParseCode(code, pc, reason)) {
+        gOnline.status = reason;
+        return false;
+    }
+    OnlineInit();
+    if (!gNetReady) {
+        CryptoBurn(pc.secret, sizeof pc.secret);
+        gOnline.status = OnlineStatus::NetUnavailable;
         return false;
     }
     OnlineShutdown();  // full teardown of any prior role (M1)
@@ -2939,17 +3376,13 @@ bool OnlineJoinBegin(const std::string& code, const std::string& name) {
     gOnline = OnlineGameState{};
     gOnline.role = OnlineRole::Joiner;
     gOnline.port = pc.port;
-    gAttemptStartMs = gNowMs ? gNowMs : uint64_t(glutGet(GLUT_ELAPSED_TIME));
-    if (!JoinConnect(gRejoinPly)) {
-        // The session never owned the game: restore now rather
-        // than holding the snapshot in the Failed presentation
-        // (1D amendment). Its later Leave teardown then has no
-        // snapshot and overwrites nothing.
-        RestorePreferences();
-        SetPhase(OnlinePhase::Failed, OnlineStatus::ConnectFailed);
-        return false;
-    }
     SetPhase(OnlinePhase::Connecting, OnlineStatus::Connecting);
+    // Returns true when the attempt has STARTED (brief 4.3.4):
+    // the manager owns the secret copy from here, so the UI
+    // wipes its copy at attempt start. Terminal landings (and
+    // the preference restore) happen in OnlinePoll.
+    uint64_t now = gNowMs ? gNowMs : uint64_t(glutGet(GLUT_ELAPSED_TIME));
+    StartConnectMachine(now, false);
     return true;
 }
 
@@ -2973,20 +3406,16 @@ void OnlineReconnect() {
     // terminal semantics fail closed without SYNC_ACK and must
     // not invite repeated reconnects against the same peer.
     if (gOnline.reconnecting) return;  // one attempt at a time (D2):
-    // a second press during the attempt (incl. its SYNC cycle)
-    // is refused, never a parallel connection
+    // a second press during the attempt (incl. its SYNC cycle
+    // and its TCP retries) is refused, never parallel
     DestroyPeer();
     gRejoinPly = uint32_t(moveLog.size());
-    gAttemptStartMs = gNowMs ? gNowMs : uint64_t(glutGet(GLUT_ELAPSED_TIME));
-    gOnline.reconnecting = true;
-    if (!JoinConnect(gRejoinPly)) {
-        EnterPeerGone(OnlineStatus::ConnectFailed, gAttemptStartMs,
-                      gOnline.desynced ? OnlinePeerState::Failed
-                                       : OnlinePeerState::Gone);
-        return;
-    }
+    uint64_t now = gNowMs ? gNowMs : uint64_t(glutGet(GLUT_ELAPSED_TIME));
+    gOnline.reconnecting = true;  // covers the machine's whole run;
+    // cleared by the landing funnels / authentication as today
     gOnline.status = OnlineStatus::Reconnecting;
     glutPostRedisplay();
+    StartConnectMachine(now, true);
 }
 
 void OnlineShutdown() { OnlineTeardown(); }
@@ -3174,6 +3603,7 @@ static void FailLegacyTerminal(OnlineSession* sess, uint64_t nowMs) {
 // full OnlineTeardown here would reset the presentation and
 // restore early, so it is deliberately not called.
 static void RetireAfterRemoteLeave(OnlineStatus st, uint64_t nowMs) {
+    ClearConnectMachine();
     DestroyPeer();
     for (auto& pd : gPending) DestroyPending(pd);
     gPending.clear();
@@ -3267,9 +3697,16 @@ static void HandlePeerEvent(OnlineSession* sess, uint64_t gen,
                 HostSendSync(sess, nowMs);
                 glutPostRedisplay();
             } else {
+                // Automatic admission rejection (brief 4.4.4
+                // recording point 2): record HostSlotBusy at
+                // the decision, BEFORE SendBye, exactly once
+                // per generation. The manual Reject action
+                // records nothing.
+                RecordHostSlotBusyForGen(gen);
                 sess->SendBye(OB_REJECTED);  // a second fresh joiner mid-game
             }
         } else {
+            gAttemptStartMs = 0;  // handshake complete
             if (gOnline.phase == OnlinePhase::Connecting) {
                 gOnline.peerState = OnlinePeerState::Syncing;
                 // No START deadline (owner directive, 13 Dec
@@ -3297,17 +3734,17 @@ static void HandlePeerEvent(OnlineSession* sess, uint64_t gen,
         }
         break;
     case OnlineEventKind::AuthFailed:
+        // Mapped by provenance (brief 4.2.4): version ->
+        // VersionMismatch, local crypto/input ->
+        // LocalSignInError, host-proof mismatch ->
+        // HostProofInvalid. Never the generic AuthFailed.
         if (gOnline.role == OnlineRole::Joiner &&
             gOnline.phase == OnlinePhase::Connecting)
-            SetPhase(OnlinePhase::Failed, OnlineStatus::AuthFailed);
+            JoinDiagLanding(OnlineJoinerDiagStatus(e), nowMs, false);
         else if (gOnline.role == OnlineRole::Joiner &&
                  (gOnline.phase == OnlinePhase::PeerGone ||
                   gOnline.phase == OnlinePhase::Finished))
-            // Stale secret / host restarted: honest failure,
-            // Reconnect + Leave still offered, never a hang.
-            EnterPeerGone(OnlineStatus::AuthFailed, nowMs,
-                          gOnline.desynced ? OnlinePeerState::Failed
-                                           : OnlinePeerState::Gone);
+            JoinDiagLanding(OnlineJoinerDiagStatus(e), nowMs, true);
         break;
     case OnlineEventKind::StartReceived:
         gOnline.tcIndex = e.tcIndex;
@@ -3577,7 +4014,27 @@ static void HandlePeerEvent(OnlineSession* sess, uint64_t gen,
         glutPostRedisplay();
         break;
     case OnlineEventKind::Closed:
-        if (e.byeReason == OB_HOST_EXIT &&
+        if (gOnline.role == OnlineRole::Joiner &&
+            gOnline.phase == OnlinePhase::Connecting) {
+            // Masking-bug fix (brief 2.1/4.2.3): a pre-auth
+            // BYE during Connecting is honoured by stage -
+            // PreProofClosed before proof transmission,
+            // ProofRefused for OB_AUTH after it, HelloStalled
+            // otherwise, InvalidHandshakeData/InvalidGreeting
+            // for invalid data - never relabelled ConnectFailed
+            // by the channel cleanup.
+            JoinDiagLanding(OnlineJoinerDiagStatus(e), nowMs, false);
+        } else if (gOnline.role == OnlineRole::Joiner &&
+                   (gOnline.phase == OnlinePhase::PeerGone ||
+                    gOnline.phase == OnlinePhase::Finished) &&
+                   gOnline.peerState == OnlinePeerState::Authenticating) {
+            // Reconnect handshake ended pre-auth: same stage
+            // mapping, reconnectable landing. (An authenticated
+            // OB_REJECTED here cannot occur - authentication
+            // moves peerState to Syncing first, and that path
+            // keeps the Rejected landing below.)
+            JoinDiagLanding(OnlineJoinerDiagStatus(e), nowMs, true);
+        } else if (e.byeReason == OB_HOST_EXIT &&
             (gOnline.phase == OnlinePhase::InGame ||
              gOnline.phase == OnlinePhase::PeerGone ||
              gOnline.phase == OnlinePhase::Finished)) {
@@ -3621,10 +4078,22 @@ static void HandlePeerEvent(OnlineSession* sess, uint64_t gen,
             gOnline.peerState = OnlinePeerState::NoPeer;
             SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
         } else if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::WaitingStart) {
-            if (e.byeReason == OB_HOST_EXIT)
+            if (e.byeReason == OB_HOST_EXIT &&
+                e.diagStage == OnlineDiagStage::FinishAdmission)
                 RetireAfterRemoteLeave(OnlineStatus::HostEnded, nowMs);
+            else if (e.byeReason == OB_REJECTED &&
+                     e.diagStage == OnlineDiagStage::FinishAdmission)
+                // Stage 4 admission rejection (brief 4.2.4):
+                // authenticated signed OB_REJECTED after a
+                // valid FINISH. The manual-reject boundary is
+                // stated there: the wire signal is identical,
+                // and the wording points at the host's screen.
+                JoinDiagLanding(OnlineStatus::SlotBusy, nowMs, false);
             else
-                SetPhase(OnlinePhase::Failed, OnlineStatus::HostEnded);
+                JoinDiagLanding(gOnline.desynced
+                                    ? OnlineStatus::Desync
+                                    : OnlineStatus::HostEnded,
+                                nowMs, false);
         }
         break;
     default:
@@ -3661,6 +4130,73 @@ static bool PeerStale(uint64_t nowMs) {
 // (1C fix round): a valid PONG (or SYNC_ACK) already waiting
 // in the receive buffer must be read before the threshold
 // that would destroy the peer for not having sent it.
+// Drain the peer session's events and run closed-session
+// cleanup. Factored so seam S6 (deterministic single-Feed
+// injection) runs exactly this code after its Feed.
+static void DrainPeerEventsAndCleanup(OnlineSession* sess, uint64_t gen,
+                                      bool alive, uint64_t nowMs) {
+    // Capture handshake stage before any handler/destroy: a
+    // transport death with no event is classified from the
+    // session's recorded stage (brief 4.2.3).
+    bool challengeValid = sess->ChallengeValid();
+    for (auto& e : sess->DrainEvents()) HandlePeerEvent(sess, gen, e, nowMs);
+    if (gPeer != sess) {
+        // an event handler replaced the peer; skip cleanup
+        // for the new session
+        return;
+    }
+    if (alive && !sess->IsClosed()) return;
+    DestroyPeer();
+    if (gOnline.role == OnlineRole::Joiner &&
+        gOnline.phase == OnlinePhase::Connecting) {
+        // No handler landing happened (a handler landing moves
+        // the phase to Failed, so it is preserved above):
+        // transport death before a valid greeting is NoHello,
+        // after one HelloStalled. Never ConnectFailed.
+        JoinDiagLanding(challengeValid ? OnlineStatus::HelloStalled
+                                       : OnlineStatus::NoHello,
+                        nowMs, false);
+    } else if (gOnline.role == OnlineRole::Joiner &&
+               (gOnline.phase == OnlinePhase::PeerGone ||
+                gOnline.phase == OnlinePhase::Finished) &&
+               gOnline.peerState == OnlinePeerState::Authenticating &&
+               gOnline.status == OnlineStatus::Reconnecting) {
+        // Reconnect handshake transport death, same stage rule.
+        // A handler-set diagnostic status (status already
+        // changed from Reconnecting) is preserved below instead.
+        JoinDiagLanding(challengeValid ? OnlineStatus::HelloStalled
+                                       : OnlineStatus::NoHello,
+                        nowMs, true);
+    } else if (gOnline.phase == OnlinePhase::InGame ||
+               gOnline.phase == OnlinePhase::PeerGone ||
+               gOnline.phase == OnlinePhase::Finished) {
+        // Preserve the specific status the event handler
+        // set (Desync/Legacy/diagnostic/HostEnded/
+        // PeerLeft/...); a bare transport drop is plain
+        // PeerGone. Finished stays Finished (1D).
+        OnlineStatus st = gOnline.status;
+        if (st == OnlineStatus::Connected ||
+            st == OnlineStatus::Syncing ||
+            st == OnlineStatus::Reconnecting ||
+            st == OnlineStatus::GameFinished)
+            st = OnlineStatus::PeerGone;
+        EnterPeerGone(st, nowMs,
+                      gOnline.desynced ? OnlinePeerState::Failed
+                                       : OnlinePeerState::Gone);
+    } else if (gOnline.role == OnlineRole::Host && gOnline.phase == OnlinePhase::PeerWaiting) {
+        gOnline.peerState = OnlinePeerState::NoPeer;
+        SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
+    } else if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::WaitingStart) {
+        // Handler-set SlotBusy/HostEnded landings already moved
+        // the phase to Failed and are preserved; this is the
+        // bare transport-death path only (brief 4.2.4
+        // same-batch ordering).
+        JoinDiagLanding(gOnline.desynced ? OnlineStatus::Desync
+                                         : OnlineStatus::HostEnded,
+                        nowMs, false);
+    }
+}
+
 static void ServicePeerChannel(uint64_t nowMs) {
     if (gPeer && gPeerChan) {
         OnlineSession* sess = gPeer;
@@ -3670,44 +4206,14 @@ static void ServicePeerChannel(uint64_t nowMs) {
              gOnline.phase == OnlinePhase::Finished))
             sess->SetClockSnapshot(uint32_t(state.wc * 1000.0f), uint32_t(state.bc * 1000.0f));
         bool alive = gPeerChan->Pump(nowMs, 0);
-        for (auto& e : sess->DrainEvents()) HandlePeerEvent(sess, gen, e, nowMs);
-        if (gPeer != sess) {
-            // an event handler replaced the peer; skip cleanup
-            // for the new session
-        } else if (!alive || sess->IsClosed()) {
-            DestroyPeer();
-            if (gOnline.phase == OnlinePhase::InGame ||
-                gOnline.phase == OnlinePhase::PeerGone ||
-                gOnline.phase == OnlinePhase::Finished) {
-                // Preserve the specific status the event handler
-                // set (Desync/Legacy/AuthFailed/HostEnded/
-                // PeerLeft/...); a bare transport drop is plain
-                // PeerGone. Finished stays Finished (1D).
-                OnlineStatus st = gOnline.status;
-                if (st == OnlineStatus::Connected ||
-                    st == OnlineStatus::Syncing ||
-                    st == OnlineStatus::Reconnecting ||
-                    st == OnlineStatus::GameFinished)
-                    st = OnlineStatus::PeerGone;
-                EnterPeerGone(st, nowMs,
-                              gOnline.desynced ? OnlinePeerState::Failed
-                                               : OnlinePeerState::Gone);
-            } else if (gOnline.role == OnlineRole::Host && gOnline.phase == OnlinePhase::PeerWaiting) {
-                gOnline.peerState = OnlinePeerState::NoPeer;
-                SetPhase(OnlinePhase::Hosting, OnlineStatus::HostingWait);
-            } else if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::WaitingStart) {
-                SetPhase(OnlinePhase::Failed,
-                         gOnline.desynced ? OnlineStatus::Desync
-                                          : OnlineStatus::HostEnded);
-            } else if (gOnline.role == OnlineRole::Joiner && gOnline.phase == OnlinePhase::Connecting) {
-                SetPhase(OnlinePhase::Failed, OnlineStatus::ConnectFailed);
-            }
-        } else if ((gOnline.phase == OnlinePhase::InGame ||
-                    gOnline.phase == OnlinePhase::Finished ||
-                    gOnline.phase == OnlinePhase::PeerWaiting ||
-                    gOnline.phase == OnlinePhase::WaitingStart ||
-                    gOnline.peerState == OnlinePeerState::Syncing) &&
-                   nowMs - gLastPingMs >= kPingCadenceMs) {
+        DrainPeerEventsAndCleanup(sess, gen, alive, nowMs);
+        if (gPeer == sess && alive && !sess->IsClosed() &&
+            (gOnline.phase == OnlinePhase::InGame ||
+             gOnline.phase == OnlinePhase::Finished ||
+             gOnline.phase == OnlinePhase::PeerWaiting ||
+             gOnline.phase == OnlinePhase::WaitingStart ||
+             gOnline.peerState == OnlinePeerState::Syncing) &&
+            nowMs - gLastPingMs >= kPingCadenceMs) {
             // PINGs also flow while waiting for Start (13 Dec
             // 2026): the pre-game wait is heartbeat-guarded on
             // both sides, so the host must ping too - its
@@ -3718,6 +4224,18 @@ static void ServicePeerChannel(uint64_t nowMs) {
         }
     }
 }
+
+#ifdef STAUNTON_ONLINE_TESTING
+// Seam S6 (brief section 6): deterministic receive injection.
+int OnlineTestFeedJoinerSpan(const std::vector<uint8_t>& bytes) {
+    if (!gPeer) return 0;
+    OnlineSession* sess = gPeer;
+    uint64_t gen = gPeerGen;
+    bool alive = sess->Feed(bytes, gNowMs);  // exactly one Feed()
+    DrainPeerEventsAndCleanup(sess, gen, alive, gNowMs);
+    return 1;
+}
+#endif
 
 void OnlinePoll(uint64_t nowMs) {
     if (!gNetReady) return;
@@ -3742,6 +4260,10 @@ void OnlinePoll(uint64_t nowMs) {
             gOnline.phase == OnlinePhase::PeerWaiting)
             SetPhase(gOnline.phase, OnlineStatus::UpnpFailed);
     }
+    // Connect machine before the peer channel (brief 4.3.2):
+    // a completing attempt creates the peer whose buffered
+    // bytes this same poll then services.
+    ServiceConnectMachine(nowMs);
     // Current peer first (1C fix round): its buffered PONG /
     // ACK is evidence in every decision below - replacement
     // eligibility, handshake/SYNC deadlines, heartbeat stale.
@@ -3781,18 +4303,47 @@ void OnlinePoll(uint64_t nowMs) {
             gAttempts.push_back({ip, nowMs});
             int recent = 0;
             for (auto& a : gAttempts) if (a.ip == ip && nowMs - a.ms < 60000) recent++;
-            if ((int)gPending.size() >= 4 || recent > 5) { OnlineCloseSock(c); continue; }
+            // Split classified drops (brief 4.7): rate limit
+            // 10/min/IP (the 11th in the rolling window) and
+            // the 4-pending cap are named separately; if both
+            // bind, the rate limit is the actionable one. Both
+            // stay silent on the wire (no BYE to floods).
+            if (recent > 10) {
+                RecordHostAttemptUnlatched(
+                    OnlineHostAttemptClass::HostRateLimited);
+                OnlineCloseSock(c);
+                continue;
+            }
+            if ((int)gPending.size() >= 4) {
+                RecordHostAttemptUnlatched(
+                    OnlineHostAttemptClass::HostPendingCap);
+                OnlineCloseSock(c);
+                continue;
+            }
             auto* sess = new OnlineSession(true, gSecret, gSid, GameRng, "Host");
             auto* chan = new OnlineChannel{c, sess};
             sess->BeginHost();
-            gPending.push_back({c, sess, chan, nowMs, ip, gNextGen++});
+            gPending.push_back({c, sess, chan, nowMs, ip, gNextGen++, false});
         }
         for (size_t i = 0; i < gPending.size();) {
             Pending& p = gPending[i];
             bool alive = p.chan->Pump(nowMs, 0);
             bool promoted = false;
+            // Drain ALL events (brief 4.4.4): classify the
+            // first terminal outcome exactly once (latch), then
+            // the existing promotion/destruction logic runs
+            // unchanged. Classification happens before
+            // DestroyPending in the same iteration, so a
+            // BeginHost RNG failure queued before the pending
+            // record was pushed is still captured.
             for (auto& e : p.sess->DrainEvents()) {
-                if (e.kind != OnlineEventKind::Authenticated) continue;
+                if (e.kind != OnlineEventKind::Authenticated) {
+                    if (e.kind == OnlineEventKind::AuthFailed ||
+                        e.kind == OnlineEventKind::Closed)
+                        RecordHostAttempt(OnlineHostDiagClass(e),
+                                          p.classified);
+                    continue;
+                }
                 // Replacement state machine (1C D4). The first
                 // eligible candidate promoted for SYNC wins; a
                 // syncing/authenticating peer is never displaced,
@@ -3822,14 +4373,29 @@ void OnlinePoll(uint64_t nowMs) {
                     promoted = true;
                     HandlePeerEvent(gPeer, gPeerGen, e, nowMs);
                 } else {
+                    // Automatic admission rejection (brief
+                    // 4.4.4 recording point 1): record
+                    // HostSlotBusy against this pending record's
+                    // latch at the decision, BEFORE SendBye /
+                    // flush / destruction - the session's local
+                    // Closed event may never be drained.
+                    RecordHostAttempt(
+                        OnlineHostAttemptClass::HostSlotBusy,
+                        p.classified);
                     p.sess->SendBye(OB_REJECTED);
                     if (p.chan) p.chan->Flush(nowMs, 100);
                 }
-                break;
+                break;  // promotion semantics (brief 8.8): one
+                        // Authenticated decision per pending/poll
             }
             if (promoted) continue;
             bool expired = nowMs - p.acceptedMs > kHandshakeTimeoutMs;
             if (!alive || expired || p.sess->IsClosed()) {
+                // Manager-side outcome: expiry or transport
+                // death with no terminal event classified yet.
+                RecordHostAttempt(
+                    OnlineHostAttemptClass::HostAttemptDied,
+                    p.classified);
                 DestroyPending(p);
                 gPending.erase(gPending.begin() + i);
                 continue;
@@ -3846,18 +4412,25 @@ void OnlinePoll(uint64_t nowMs) {
     // sides to a reconnectable state - never a half-live game.
     if (gPeer && gOnline.role == OnlineRole::Joiner &&
         gAttemptStartMs != 0 && nowMs > gAttemptStartMs &&
-        nowMs - gAttemptStartMs > kHandshakeTimeoutMs &&
         gOnline.peerState == OnlinePeerState::Authenticating) {
-        bool wasReconnect = gOnline.phase == OnlinePhase::PeerGone ||
-                            gOnline.phase == OnlinePhase::Finished;
-        DestroyPeer();
-        gAttemptStartMs = 0;
-        if (wasReconnect)
-            EnterPeerGone(OnlineStatus::ConnectFailed, nowMs,
-                          gOnline.desynced ? OnlinePeerState::Failed
-                                           : OnlinePeerState::Gone);
-        else
-            SetPhase(OnlinePhase::Failed, OnlineStatus::ConnectFailed);
+        // Stage deadlines from TCP success (brief 4.2.2/4.3.3):
+        // 5 s for a valid CHALLENGE to be processed (silence or
+        // a partial frame at expiry is NoHello), then the
+        // remainder of the 10 s handshake deadline governs the
+        // queued/transmitted-proof interval (HelloStalled).
+        uint64_t elapsed = nowMs - gAttemptStartMs;
+        bool greetingExpired = !gPeer->ChallengeValid() &&
+                               elapsed >= 5000;
+        bool handshakeExpired = elapsed >= kHandshakeTimeoutMs;
+        if (greetingExpired || handshakeExpired) {
+            bool wasReconnect = gOnline.phase == OnlinePhase::PeerGone ||
+                                gOnline.phase == OnlinePhase::Finished;
+            OnlineStatus st = gPeer->ChallengeValid()
+                ? OnlineStatus::HelloStalled
+                : OnlineStatus::NoHello;
+            DestroyPeer();
+            JoinDiagLanding(st, nowMs, wasReconnect);
+        }
     }
     if (gPeer && gSyncDeadlineMs != 0 && nowMs > gSyncDeadlineMs &&
         gOnline.peerState == OnlinePeerState::Syncing) {
@@ -3939,6 +4512,7 @@ bool OnlineClipboardGet(std::string& out) {
 #endif
 }
 
+#ifdef STAUNTON_ONLINE_TESTING
 void OnlineTestDropConnection() {
     if (gPeerChan) OnlineCloseSock(gPeerChan->sock);
     DestroyPeer();
@@ -3985,3 +4559,4 @@ void OnlineTestDeliverRetainedPeerEvent() {
     gRetainedHeld = false;
     gRetainedGen = 0;
 }
+#endif  // STAUNTON_ONLINE_TESTING

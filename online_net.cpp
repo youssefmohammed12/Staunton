@@ -34,13 +34,107 @@ OnlineSock OnlineInvalidSock() {
 
 static bool SockValid(OnlineSock s) { return s != OnlineInvalidSock(); }
 
-static void SetNonBlocking(OnlineSock s, bool on) {
+// Checked nonblocking setup (brief 4.3.1, A16): the syscall
+// results are verified, never discarded. Seam S4 can force a
+// failure of the enable direction.
+#ifdef STAUNTON_ONLINE_TESTING
+static OnlineTestConnectFaultMode gTestFault =
+    OnlineTestConnectFaultMode::NoFault;
+static int gTestFaultErr = 0;
+static int gTestConnectCalls = 0;
+static int gTestStartClosed = 0;
+static int gTestSendCap = 0;
+
+void OnlineTestConnectFault(OnlineTestConnectFaultMode mode, int err) {
+    gTestFault = mode;
+    gTestFaultErr = err;
+    gTestConnectCalls = 0;
+    gTestStartClosed = 0;
+}
+int OnlineTestConnectCallCount() { return gTestConnectCalls; }
+int OnlineTestConnectStartClosedCount() { return gTestStartClosed; }
+void OnlineTestLimitSendBytes(int n) { gTestSendCap = n; }
+
+// Seam S7 state: armed receive-injection span + counters.
+static std::vector<uint8_t> gTestInjectSpan;
+static bool gTestInjectArmed = false;
+static int gTestInjectedFeeds = 0;
+static int gTestTailFlushBytes = 0;
+void OnlineTestInjectChannelRecv(const std::vector<uint8_t>& span) {
+    gTestInjectSpan = span;
+    gTestInjectArmed = true;
+    gTestInjectedFeeds = 0;
+    gTestTailFlushBytes = 0;
+}
+int OnlineTestInjectedFeedCount() { return gTestInjectedFeeds; }
+int OnlineTestTailFlushBytes() { return gTestTailFlushBytes; }
+#endif  // STAUNTON_ONLINE_TESTING
+
+#ifdef STAUNTON_ONLINE_TESTING
+static bool ConsumeFault(OnlineTestConnectFaultMode mode) {
+    if (gTestFault != mode) return false;
+    gTestFault = OnlineTestConnectFaultMode::NoFault;
+    return true;
+}
+#endif  // STAUNTON_ONLINE_TESTING
+
+static bool SetNonBlockingChecked(OnlineSock s, bool on) {
+#ifdef STAUNTON_ONLINE_TESTING
+    if (on && ConsumeFault(OnlineTestConnectFaultMode::SetNonBlockingFail))
+        return false;
+#endif
 #ifdef _WIN32
     u_long mode = on ? 1 : 0;
-    ioctlsocket(s, FIONBIO, &mode);
+    return ioctlsocket(s, FIONBIO, &mode) == 0;
 #else
     int flags = fcntl(s, F_GETFL, 0);
-    fcntl(s, F_SETFL, on ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK));
+    if (flags == -1) return false;
+    return fcntl(s, F_SETFL,
+                 on ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK)) != -1;
+#endif
+}
+
+OnlineConnectResult OnlineClassifyConnectError(int err, bool windowsCodes) {
+    if (windowsCodes) {
+        // Documented Winsock numeric values (A10), spelled out
+        // so the Windows table is testable on the Linux harness.
+        switch (err) {
+            case 10061: return OnlineConnectResult::Refused;      // WSAECONNREFUSED
+            case 10054: return OnlineConnectResult::Reset;        // WSAECONNRESET
+            case 10060: return OnlineConnectResult::Timeout;      // WSAETIMEDOUT
+            case 10065: return OnlineConnectResult::Unreachable;  // WSAEHOSTUNREACH
+            case 10051: return OnlineConnectResult::Unreachable;  // WSAENETUNREACH
+            default:    return OnlineConnectResult::LocalError;
+        }
+    }
+#ifdef _WIN32
+    (void)err;  // POSIX table is the Linux harness's; Winsock
+                // codes take the windowsCodes branch above
+    return OnlineConnectResult::LocalError;
+#else
+    switch (err) {
+        case ECONNREFUSED: return OnlineConnectResult::Refused;
+        case ECONNRESET:   return OnlineConnectResult::Reset;
+        case ETIMEDOUT:    return OnlineConnectResult::Timeout;
+        case EHOSTUNREACH: return OnlineConnectResult::Unreachable;
+        case ENETUNREACH:  return OnlineConnectResult::Unreachable;
+        default:           return OnlineConnectResult::LocalError;
+    }
+#endif
+}
+
+static int LastSockError() {
+#ifdef _WIN32
+    return WSAGetLastError();
+#else
+    return errno;
+#endif
+}
+static bool PlatformWindowsCodes() {
+#ifdef _WIN32
+    return true;
+#else
+    return false;
 #endif
 }
 
@@ -102,51 +196,159 @@ OnlineSock OnlineAccept(OnlineSock listener, int timeoutMs) {
     return c;
 }
 
-OnlineSock OnlineConnect(const char* ipv4, uint16_t port, int timeoutMs) {
+OnlineSock OnlineConnectStart(const char* ipv4, uint16_t port,
+                              OnlineConnectResult* result) {
+    auto fail = [&](OnlineSock s, OnlineConnectResult r) {
+        if (SockValid(s)) { OnlineCloseSock(s);
+#ifdef STAUNTON_ONLINE_TESTING
+            gTestStartClosed++;
+#endif
+        }
+        if (result) *result = r;
+        return OnlineInvalidSock();
+    };
     OnlineSock s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (!SockValid(s)) return OnlineInvalidSock();
+    if (!SockValid(s)) {
+        if (result) *result = OnlineConnectResult::LocalError;
+        return OnlineInvalidSock();
+    }
+    // Verified nonblocking setup FIRST: if it cannot be
+    // established, connect() is never attempted (brief 4.3.1).
+    if (!SetNonBlockingChecked(s, true))
+        return fail(s, OnlineConnectResult::LocalError);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    if (inet_pton(AF_INET, ipv4, &addr.sin_addr) != 1) {
-        OnlineCloseSock(s);
-        return OnlineInvalidSock();
-    }
-    SetNonBlocking(s, true);
-    int rc = connect(s, (sockaddr*)&addr, sizeof addr);
-#ifdef _WIN32
-    if (rc != 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
-        OnlineCloseSock(s);
-        return OnlineInvalidSock();
-    }
-#else
-    if (rc != 0 && errno != EINPROGRESS) {
-        OnlineCloseSock(s);
-        return OnlineInvalidSock();
-    }
+    if (inet_pton(AF_INET, ipv4, &addr.sin_addr) != 1)
+        return fail(s, OnlineConnectResult::LocalError);
+#ifdef STAUNTON_ONLINE_TESTING
+    gTestConnectCalls++;
 #endif
-    if (rc != 0) {
-        fd_set wf;
-        FD_ZERO(&wf);
-        FD_SET(s, &wf);
-        timeval tv{timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-        if (select(int(s) + 1, nullptr, &wf, nullptr, &tv) <= 0) {
-            OnlineCloseSock(s);
-            return OnlineInvalidSock();
-        }
-        int err = 0;
+#ifdef STAUNTON_ONLINE_TESTING
+    if (ConsumeFault(OnlineTestConnectFaultMode::ConnectEintrOnce)) {
+        // Unexpected initial-connect interruption (A14/A15):
+        // not an in-progress signal on a nonblocking socket.
+        // The connection state is unknowable, so the socket is
+        // closed and never polled - no later SO_ERROR == 0 can
+        // be misread as Connected on an unconnected socket.
+        return fail(s, OnlineConnectResult::LocalError);
+    }
+#endif  // STAUNTON_ONLINE_TESTING
+    int rc = connect(s, (sockaddr*)&addr, sizeof addr);
+    if (rc == 0) {
+        // Immediate completion: restore blocking (checked)
+        // before handing the socket to the channel layer.
+        if (!SetNonBlockingChecked(s, false))
+            return fail(s, OnlineConnectResult::LocalError);
+        if (result) *result = OnlineConnectResult::Connected;
+        return s;
+    }
+    int err = LastSockError();
+#ifdef _WIN32
+    bool pending = err == WSAEWOULDBLOCK;
+#else
+    bool pending = err == EINPROGRESS;
+#endif
+    if (pending) {
+        if (result) *result = OnlineConnectResult::Pending;
+        return s;
+    }
+    // Any other immediate failure - including unexpected
+    // EINTR/WSAEINTR, which the mapper leaves unmapped -
+    // closes the socket and lands its class (LocalError for
+    // interruption: terminal, never retried, never Connected).
+    return fail(s, OnlineClassifyConnectError(err, PlatformWindowsCodes()));
+}
+
+OnlineConnectResult OnlineConnectPollOnce(OnlineSock s) {
+    if (!SockValid(s)) return OnlineConnectResult::LocalError;
+#ifdef STAUNTON_ONLINE_TESTING
+    if (ConsumeFault(OnlineTestConnectFaultMode::SelectEintrOnce))
+        return OnlineConnectResult::Pending;  // interrupted: re-poll
+    if (ConsumeFault(OnlineTestConnectFaultMode::SelectFail))
+        return OnlineConnectResult::LocalError;
+#endif
+    fd_set wf, ef;
+    FD_ZERO(&wf);
+    FD_ZERO(&ef);
+    FD_SET(s, &wf);
+    FD_SET(s, &ef);  // Winsock reports failed connects here (A1)
+    timeval tv{0, 0};
+    int n = select(int(s) + 1, nullptr, &wf, &ef, &tv);
+    if (n == 0) return OnlineConnectResult::Pending;  // never timeout:
+    // timeout is the state machine's deadline decision.
+    if (n < 0) {
+        int err = LastSockError();
+#ifdef _WIN32
+        if (err == WSAEINTR) return OnlineConnectResult::Pending;
+#else
+        if (err == EINTR) return OnlineConnectResult::Pending;
+#endif
+        return OnlineConnectResult::LocalError;
+    }
+    int err = 0;
+#ifdef STAUNTON_ONLINE_TESTING
+    if (gTestFault == OnlineTestConnectFaultMode::SoErrorValue) {
+        err = gTestFaultErr;
+        gTestFault = OnlineTestConnectFaultMode::NoFault;
+    } else if (ConsumeFault(OnlineTestConnectFaultMode::GetsockoptFail)) {
+        return OnlineConnectResult::LocalError;
+    } else
+#endif
+    {
 #ifdef _WIN32
         int el = sizeof err;
 #else
         socklen_t el = sizeof err;
 #endif
-        if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &el) != 0 || err != 0) {
-            OnlineCloseSock(s);
-            return OnlineInvalidSock();
-        }
+        if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &el) != 0)
+            return OnlineConnectResult::LocalError;
     }
-    SetNonBlocking(s, false);
-    return s;
+    if (err == 0) {
+        // Promotion-time restore to blocking, checked: failure
+        // lands LocalError rather than handing Pump a socket
+        // whose mode is unknown (the caller closes it).
+        if (!SetNonBlockingChecked(s, false))
+            return OnlineConnectResult::LocalError;
+        return OnlineConnectResult::Connected;
+    }
+    return OnlineClassifyConnectError(err, PlatformWindowsCodes());
+}
+
+OnlineSock OnlineConnect(const char* ipv4, uint16_t port, int timeoutMs) {
+    // Blocking wrapper over the classifier (UPnP probe + tests):
+    // same observable contract as before, with the exceptfds
+    // correction benefiting this path too.
+    OnlineConnectResult r = OnlineConnectResult::LocalError;
+    OnlineSock s = OnlineConnectStart(ipv4, port, &r);
+    if (!SockValid(s)) return OnlineInvalidSock();
+    if (r == OnlineConnectResult::Connected) return s;
+    int waited = 0;
+    while (waited < timeoutMs) {
+        r = OnlineConnectPollOnce(s);
+        if (r == OnlineConnectResult::Connected) return s;
+        if (r != OnlineConnectResult::Pending) break;
+        fd_set wf, ef;
+        FD_ZERO(&wf);
+        FD_ZERO(&ef);
+        FD_SET(s, &wf);
+        FD_SET(s, &ef);
+        int step = timeoutMs - waited;
+        if (step > 100) step = 100;
+        timeval tv{step / 1000, (step % 1000) * 1000};
+        int n = select(int(s) + 1, nullptr, &wf, &ef, &tv);
+        if (n < 0) {
+            int err = LastSockError();
+#ifdef _WIN32
+            if (err != WSAEINTR) break;
+#else
+            if (err != EINTR) break;
+#endif
+        }
+        waited += step;
+    }
+    OnlineCloseSock(s);
+    return OnlineInvalidSock();
 }
 
 void OnlineCloseSock(OnlineSock s) {
@@ -184,8 +386,13 @@ bool OnlineChannel::Pump(uint64_t nowMs, int timeoutMs) {
     if (n < 0) { dead = true; return false; }
 
     if (n > 0 && FD_ISSET(sock, &wf) && !pendingOut.empty()) {
+        size_t want = pendingOut.size();
+#ifdef STAUNTON_ONLINE_TESTING
+        if (gTestSendCap > 0 && want > size_t(gTestSendCap))
+            want = size_t(gTestSendCap);  // seam S5 (send phase only)
+#endif
         int sent = send(sock, (const char*)pendingOut.data(),
-                        int(pendingOut.size()), 0);
+                        int(want), 0);
         if (sent < 0) {
 #ifdef _WIN32
             if (WSAGetLastError() != WSAEWOULDBLOCK) { dead = true; return false; }
@@ -193,11 +400,39 @@ bool OnlineChannel::Pump(uint64_t nowMs, int timeoutMs) {
             if (errno != EAGAIN && errno != EWOULDBLOCK) { dead = true; return false; }
 #endif
         } else if (sent > 0) {
+            totalSent += uint64_t(sent);
             pendingOut.erase(pendingOut.begin(), pendingOut.begin() + sent);
         }
+        // Proof-transmission accounting (brief 4.4.1.1):
+        // NoteSent is called ONLY here, immediately after the
+        // send phase - never after Feed and never for the tail
+        // flush below.
+        session->NoteSent(totalSent);
     }
+    // Receive input for the ONE shared Feed() below: bytes
+    // recv()ed from the socket, or - test builds only, seam
+    // S7 - the armed injected span, which becomes the receive
+    // input in place of a socket read (after the send phase
+    // above, so proof-transmission accounting is unchanged).
+    // Both sources funnel through the same Feed() call and
+    // the same fatal-Feed handling; there is no second copy.
+    uint8_t buf[8192];
+    const uint8_t* recvData = nullptr;
+    size_t recvLen = 0;
+    bool haveRecv = false;
+#ifdef STAUNTON_ONLINE_TESTING
+    std::vector<uint8_t> injected;
+    bool fromInjection = false;
+    if (gTestInjectArmed) {
+        gTestInjectArmed = false;
+        injected = gTestInjectSpan;
+        recvData = injected.data();
+        recvLen = injected.size();
+        haveRecv = true;
+        fromInjection = true;
+    } else
+#endif
     if (n > 0 && FD_ISSET(sock, &rf)) {
-        uint8_t buf[8192];
         int got = recv(sock, (char*)buf, sizeof buf, 0);
         if (got == 0) { dead = true; return false; }  // peer closed
         if (got < 0) {
@@ -207,14 +442,31 @@ bool OnlineChannel::Pump(uint64_t nowMs, int timeoutMs) {
             if (errno != EAGAIN && errno != EWOULDBLOCK) { dead = true; return false; }
 #endif
         } else {
-            if (!session->Feed(buf, size_t(got), nowMs)) {
-                // session closed; still flush a queued BYE if any
-                std::vector<uint8_t> tail = session->TakeOutbox();
-                if (!tail.empty())
-                    send(sock, (const char*)tail.data(), int(tail.size()), 0);
-                dead = true;
-                return false;
+            recvData = buf;
+            recvLen = size_t(got);
+            haveRecv = true;
+        }
+    }
+    if (haveRecv) {
+#ifdef STAUNTON_ONLINE_TESTING
+        if (fromInjection) gTestInjectedFeeds++;
+#endif
+        if (!session->Feed(recvData, recvLen, nowMs)) {
+            // Fatal Feed (either source): session closed;
+            // still flush a queued BYE if any. The tail send
+            // is never NoteSent-accounted (brief 4.4.1.1).
+            std::vector<uint8_t> tail = session->TakeOutbox();
+            if (!tail.empty()) {
+                int sentTail = send(sock, (const char*)tail.data(),
+                                    int(tail.size()), 0);
+#ifdef STAUNTON_ONLINE_TESTING
+                if (sentTail > 0) gTestTailFlushBytes += sentTail;
+#else
+                (void)sentTail;
+#endif
             }
+            dead = true;
+            return false;
         }
     }
     return !session->IsClosed();

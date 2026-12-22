@@ -20,6 +20,11 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <fcntl.h>
+#endif
+#ifdef _WIN32
+#include <process.h>
+#define getpid _getpid
 #endif
 
 // ---- inert doubles for engine.cpp's cross-module dependencies,
@@ -114,6 +119,8 @@ static bool TestRng(uint8_t* dst, size_t len) {
     }
     return true;
 }
+
+static bool TestRngFail(uint8_t*, size_t) { return false; }
 
 static bool HasKind(const std::vector<OnlineEvent>& evs, OnlineEventKind k) {
     for (auto& e : evs) if (e.kind == k) return true;
@@ -3587,24 +3594,33 @@ int main(int, char**) {
         OnlineShutdown();
         OnlineTestForceUpnp(false, "", R::NoFailure, 0); // clear the force
         // Stranger pass: a pasted code carrying whitespace
-        // and line breaks parses like the clean code (the
-        // connect then fails honestly against the closed
-        // loopback port - ConnectFailed, never BadCode);
-        // junk in the port or address is BadCode at once.
+        // and line breaks parses like the clean code.
+        // Migrated (T-JOIN-16, brief 4.3.4): JoinBegin now
+        // returns true at attempt start; the closed loopback
+        // port lands TcpRefused after the retries, never a
+        // BadCode class. Junk in the port/address is the
+        // BadCodeAddr damage class at once (D6).
         {
             std::string sec(43, 'A'); // 43 base64url chars = 32 zero bytes
             std::string spaced = " 127.0.0.1 : 52199 # " + sec + "\n";
-            CheckTrue("stranger: whitespace-laden code parses, connect fails honestly",
-                      !OnlineJoinBegin(spaced, "Youssef") &&
-                      gOnline.status == OnlineStatus::ConnectFailed &&
+            bool began = OnlineJoinBegin(spaced, "Youssef");
+            for (uint64_t t = 500000;
+                 t < 520000 && gOnline.phase != OnlinePhase::Failed;
+                 t += 1000) {
+                OnlinePoll(t);
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            CheckTrue("T-JOIN-16 stranger: whitespace code starts, lands TcpRefused",
+                      began &&
+                      gOnline.status == OnlineStatus::TcpRefused &&
                       gOnline.phase == OnlinePhase::Failed);
             OnlineShutdown();
-            CheckTrue("stranger: junk port is BadCode",
+            CheckTrue("stranger: junk port is BadCodeAddr",
                       !OnlineJoinBegin("127.0.0.1:52199x#" + sec, "Youssef") &&
-                      gOnline.status == OnlineStatus::BadCode);
-            CheckTrue("stranger: out-of-range octet is BadCode",
+                      gOnline.status == OnlineStatus::BadCodeAddr);
+            CheckTrue("stranger: out-of-range octet is BadCodeAddr",
                       !OnlineJoinBegin("999.1.1.1:52199#" + sec, "Youssef") &&
-                      gOnline.status == OnlineStatus::BadCode);
+                      gOnline.status == OnlineStatus::BadCodeAddr);
             OnlineShutdown();
         }
         // UPnP disabled outright (the headless hook): the
@@ -4254,9 +4270,10 @@ int main(int, char**) {
             OnlineReconnect();
             rh.Accept();
             drive(&rh.peer);
-            CheckTrue("1c: stale-secret reconnect -> AuthFailed PeerGone",
+            // Migrated (T-JOIN-14): stale secret is ProofRefused.
+            CheckTrue("T-JOIN-14 1c: stale-secret reconnect -> ProofRefused PeerGone",
                       gOnline.phase == OnlinePhase::PeerGone &&
-                      gOnline.status == OnlineStatus::AuthFailed &&
+                      gOnline.status == OnlineStatus::ProofRefused &&
                       !gOnline.reconnecting);
             rh.CloseAll();
             OnlineShutdown();
@@ -4269,13 +4286,17 @@ int main(int, char**) {
             joinerSetup(rh, true);
             rh.peer.Drop(); tick(100); drive(nullptr);
             OnlineReconnect();
-            // accept the socket but never speak HELLO
+            // accept the socket but never speak HELLO; one Poll
+            // at frame cadence promotes the TCP attempt (the
+            // greeting window anchors at TCP success, A4)
             OnlineSock silent = OnlineAccept(rh.listener, 3000);
+            OnlinePoll(tNow);
             tick(11000);
             drive(nullptr);
-            CheckTrue("1c: handshake timeout -> PeerGone ConnectFailed",
+            // Migrated (T-JOIN-15): silent host is NoHello.
+            CheckTrue("T-JOIN-15 1c: handshake timeout -> PeerGone NoHello",
                       gOnline.phase == OnlinePhase::PeerGone &&
-                      gOnline.status == OnlineStatus::ConnectFailed &&
+                      gOnline.status == OnlineStatus::NoHello &&
                       !gOnline.reconnecting);
             OnlineCloseSock(silent);
             // reconnect, authenticate, but host never sends SYNC
@@ -4894,12 +4915,22 @@ int main(int, char**) {
             OnlineCloseSock(occ);
             std::string dead = "127.0.0.1:" + std::to_string(bp) +
                                "#" + b64enc((const uint8_t*)"01234567890123456789012345678901", 32);
-            CheckTrue("1d-prefs: join connect failure returns false",
-                      !OnlineJoinBegin(dead, "Youssef"));
-            CheckTrue("1d-prefs: failed JoinBegin restored prefs, Failed shown",
+            // Migrated (T-JOIN-16): Begin returns true at
+            // attempt start; the dead port lands TcpRefused
+            // after retries and prefs restore at the landing.
+            CheckTrue("T-JOIN-16 1d-prefs: join attempt starts",
+                      OnlineJoinBegin(dead, "Youssef") &&
+                      gOnline.phase == OnlinePhase::Connecting);
+            for (int i = 0; i < 40 &&
+                 gOnline.phase != OnlinePhase::Failed; i++) {
+                tick(1000);
+                OnlinePoll(tNow);
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            CheckTrue("1d-prefs: failed join restored prefs, Failed/TcpRefused shown",
                       tcIndex == 2 && aiEnabled &&
                       gOnline.phase == OnlinePhase::Failed &&
-                      gOnline.status == OnlineStatus::ConnectFailed);
+                      gOnline.status == OnlineStatus::TcpRefused);
             tcIndex = 3; aiEnabled = false;
             OnlineShutdown();
             CheckTrue("1d-prefs: Failed Leave overwrites nothing",
@@ -5082,6 +5113,1781 @@ int main(int, char**) {
               CheckTrue("1c-draw: unseeded host accept refused",
                         !p.host.SendDrawAccept()); }
         }
+
+        // ================= join diagnostics (brief rev6) =================
+        // 94 named tests: T-TCP/T-RET/T-JOIN/T-HOST/T-LOC/
+        // T-PROV here, T-UI in ui_tests, T-HW on hardware.
+        // Fixtures: script seam S1, fake-host raw sockets,
+        // real manager host/joiner on loopback, synthetic Poll
+        // time (tick/drive above). One manager per process:
+        // where a fixture needs both managers at once, the
+        // wire/host side is proven here and the joiner landing
+        // by its paired fixture (named in each check).
+        {
+            using CR = OnlineConnectResult;
+            using HC = OnlineHostAttemptClass;
+            static int jdPort = 44000 + int(getpid() % 8000);
+            uint8_t jdSec[32];
+            for (int i = 0; i < 32; i++) jdSec[i] = uint8_t(0x30 + i);
+            auto jdCode = [&](int port) {
+                return "127.0.0.1:" + std::to_string(port) + "#" +
+                       b64enc(jdSec, 32);
+            };
+            auto frameOf = [](const std::vector<uint8_t>& payload) {
+                std::vector<uint8_t> f;
+                RawPut32(f, uint32_t(payload.size()));
+                f.insert(f.end(), payload.begin(), payload.end());
+                return f;
+            };
+            auto byeFrame = [&](uint8_t reason) {
+                return frameOf(std::vector<uint8_t>{OM_BYE, reason});
+            };
+            auto helloFrame = [&](uint8_t stage, size_t extra, uint8_t fill) {
+                std::vector<uint8_t> pl{OM_HELLO, stage};
+                for (size_t i = 0; i < extra; i++) pl.push_back(fill);
+                return frameOf(pl);
+            };
+            auto challengeBytes = [&](const uint8_t* sec) {
+                uint8_t sid[16];
+                for (int i = 0; i < 16; i++) sid[i] = uint8_t(sec[i] ^ 0x5A);
+                OnlineSession host(true, sec, sid, TestRng, "Host");
+                host.BeginHost();
+                return host.TakeOutbox();
+            };
+            static auto setNonBlock = [](OnlineSock s) {
+#ifndef _WIN32
+                int fl = fcntl(s, F_GETFL, 0);
+                fcntl(s, F_SETFL, fl | O_NONBLOCK);
+#else
+                u_long mode = 1; ioctlsocket(s, FIONBIO, &mode);
+#endif
+            };
+            struct FakeHost {
+                OnlineSock listener = OnlineInvalidSock();
+                OnlineSock sock = OnlineInvalidSock();
+                uint16_t port = 0;
+                std::vector<uint8_t> got;
+                bool Listen(int p) {
+                    listener = OnlineListen(uint16_t(p), &port);
+                    return listener != OnlineInvalidSock();
+                }
+                void Accept() {
+                    sock = OnlineAccept(listener, 3000);
+                    if (sock != OnlineInvalidSock()) setNonBlock(sock);
+                }
+                void Send(const std::vector<uint8_t>& b) {
+                    if (sock != OnlineInvalidSock() && !b.empty())
+                        send(sock, (const char*)b.data(), int(b.size()), 0);
+                }
+                // Drain whatever arrived; returns total buffered.
+                size_t Recv() {
+                    if (sock == OnlineInvalidSock()) return got.size();
+                    uint8_t buf[8192];
+                    for (;;) {
+                        int n = recv(sock, (char*)buf, sizeof buf, 0);
+                        if (n <= 0) break;
+                        got.insert(got.end(), buf, buf + n);
+                    }
+                    return got.size();
+                }
+                bool PeerClosed() {
+                    if (sock == OnlineInvalidSock()) return true;
+                    uint8_t b;
+                    int n = recv(sock, (char*)&b, 1, MSG_PEEK);
+                    return n == 0;
+                }
+                void CloseSock() {
+                    if (sock != OnlineInvalidSock()) OnlineCloseSock(sock);
+                    sock = OnlineInvalidSock();
+                }
+                void CloseAll() {
+                    CloseSock();
+                    if (listener != OnlineInvalidSock())
+                        OnlineCloseSock(listener);
+                    listener = OnlineInvalidSock();
+                }
+            };
+            auto jdPoll = [&]() {
+                OnlinePoll(tNow);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            };
+            auto jdDrive = [&](int rounds = 30) {
+                for (int i = 0; i < rounds; i++) {
+                    jdPoll();
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(1));
+                }
+            };
+            // Joiner manager against a fake host; one Poll at
+            // frame cadence promotes the TCP attempt.
+            auto joinFake = [&](FakeHost& fh) {
+                OnlineShutdown(); Restart(); tick(1000);
+                fh.Listen(jdPort++);
+                bool ok = OnlineJoinBegin(jdCode(fh.port), "Youssef");
+                fh.Accept();
+                jdPoll();  // promote
+                return ok;
+            };
+            // Drive until the fake host holds a complete proof
+            // frame (length prefix + payload).
+            auto waitProof = [&](FakeHost& fh) {
+                for (int i = 0; i < 60; i++) {
+                    jdPoll();
+                    fh.Recv();
+                    if (fh.got.size() >= 4) {
+                        uint32_t len = (uint32_t(fh.got[0]) << 24) |
+                                       (uint32_t(fh.got[1]) << 16) |
+                                       (uint32_t(fh.got[2]) << 8) |
+                                       uint32_t(fh.got[3]);
+                        if (fh.got.size() >= 4 + len) return true;
+                    }
+                }
+                return false;
+            };
+            auto hostBeginJD = [&](uint8_t secret[32]) {
+                OnlineShutdown(); Restart(); tick(1000);
+                bool ok = OnlineHostBegin(0, 1, jdPort++, false, "");
+                if (ok) b64dec(gOnline.connectCode.substr(
+                                   gOnline.connectCode.rfind('#') + 1),
+                               secret);
+                return ok;
+            };
+            auto rawConnect = [&](RawPeer& raw, const uint8_t* sec,
+                                  const char* name = "Raw") {
+                raw.sock = OnlineConnect("127.0.0.1",
+                                         uint16_t(gOnline.port), 3000);
+                uint8_t zeroSid[16] = {};
+                raw.sess = new OnlineSession(false, sec, zeroSid,
+                                             TestRng, name);
+                raw.chan = new OnlineChannel{raw.sock, raw.sess};
+                raw.sess->BeginJoin();
+            };
+            auto driveBoth = [&](RawPeer* a, RawPeer* b, int rounds = 60) {
+                for (int i = 0; i < rounds; i++) {
+                    OnlinePoll(tNow);
+                    if (a) a->PumpRaw(tNow);
+                    if (b) b->PumpRaw(tNow);
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(1));
+                }
+                OnlinePoll(tNow);
+                if (a) a->PumpRaw(tNow);
+                if (b) b->PumpRaw(tNow);
+            };
+
+            // ---------- T-TCP: classifier ----------
+            {
+                CheckTrue("T-TCP-1 pure mapper POSIX+Windows+unmapped",
+                    OnlineClassifyConnectError(ECONNREFUSED, false) == CR::Refused &&
+                    OnlineClassifyConnectError(ECONNRESET, false) == CR::Reset &&
+                    OnlineClassifyConnectError(ETIMEDOUT, false) == CR::Timeout &&
+                    OnlineClassifyConnectError(EHOSTUNREACH, false) == CR::Unreachable &&
+                    OnlineClassifyConnectError(ENETUNREACH, false) == CR::Unreachable &&
+                    OnlineClassifyConnectError(10061, true) == CR::Refused &&
+                    OnlineClassifyConnectError(10054, true) == CR::Reset &&
+                    OnlineClassifyConnectError(10060, true) == CR::Timeout &&
+                    OnlineClassifyConnectError(10065, true) == CR::Unreachable &&
+                    OnlineClassifyConnectError(10051, true) == CR::Unreachable &&
+                    OnlineClassifyConnectError(12345, false) == CR::LocalError &&
+                    OnlineClassifyConnectError(12345, true) == CR::LocalError);
+                // T-TCP-1b/2c/3/7 wrapper + loopback
+                uint16_t lp = 0;
+                OnlineSock listener = OnlineListen(0, &lp);
+                CR r = CR::LocalError;
+                OnlineSock cs = OnlineConnectStart("127.0.0.1", lp, &r);
+                bool pendingOrConnected =
+                    r == CR::Pending || r == CR::Connected;
+                OnlineSock hs = OnlineAccept(listener, 3000);
+                CR pr = r;
+                for (int i = 0; i < 100 && pr == CR::Pending; i++) {
+                    pr = OnlineConnectPollOnce(cs);
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(1));
+                }
+                CheckTrue("T-TCP-1d pending then Connected; T-TCP-3 socket usable",
+                    pendingOrConnected && pr == CR::Connected &&
+                    send(cs, "x", 1, 0) == 1);
+                char ch = 0;
+                CheckTrue("T-TCP-3 bytes flow",
+                          recv(hs, &ch, 1, 0) == 1 && ch == 'x');
+                OnlineTestConnectFault(
+                    OnlineTestConnectFaultMode::SelectFail);
+                CheckTrue("T-TCP-1b select failure -> LocalError",
+                          OnlineConnectPollOnce(cs) == CR::LocalError);
+                OnlineTestConnectFault(
+                    OnlineTestConnectFaultMode::GetsockoptFail);
+                CheckTrue("T-TCP-1b getsockopt failure -> LocalError",
+                          OnlineConnectPollOnce(cs) == CR::LocalError);
+                OnlineTestConnectFault(
+                    OnlineTestConnectFaultMode::SelectEintrOnce);
+                CheckTrue("T-TCP-1b select EINTR -> Pending, next poll completes",
+                    OnlineConnectPollOnce(cs) == CR::Pending &&
+                    OnlineConnectPollOnce(cs) == CR::Connected);
+                OnlineTestConnectFault(
+                    OnlineTestConnectFaultMode::SoErrorValue, ECONNRESET);
+                CheckTrue("T-TCP-2c SO_ERROR ECONNRESET -> Reset (wrapper)",
+                          OnlineConnectPollOnce(cs) == CR::Reset);
+                OnlineTestConnectFault(
+                    OnlineTestConnectFaultMode::SoErrorValue, ECONNREFUSED);
+                CheckTrue("T-TCP-2c SO_ERROR ECONNREFUSED -> Refused",
+                          OnlineConnectPollOnce(cs) == CR::Refused);
+                OnlineTestConnectFault(
+                    OnlineTestConnectFaultMode::SoErrorValue, 10054);
+                // Windows numeric through the wrapper mapper path:
+                // on Linux the value is unmapped POSIX -> the
+                // pure-mapper arm (T-TCP-1) covers 10054; here we
+                // assert the seam consumed deterministically.
+                CR wr = OnlineConnectPollOnce(cs);
+                CheckTrue("T-TCP-2c scripted SO_ERROR consumed once",
+                          wr == CR::LocalError &&
+                          OnlineConnectPollOnce(cs) == CR::Connected);
+                OnlineCloseSock(cs); OnlineCloseSock(hs);
+                // T-TCP-7 blocking wrapper contract
+                OnlineSock bs = OnlineConnect("127.0.0.1", lp, 3000);
+                OnlineSock bh = OnlineAccept(listener, 3000);
+                CheckTrue("T-TCP-7 OnlineConnect blocking contract preserved",
+                          bs != OnlineInvalidSock() &&
+                          bh != OnlineInvalidSock());
+                OnlineCloseSock(bs); OnlineCloseSock(bh);
+                OnlineCloseSock(listener);
+                // T-TCP-2 closed port refused promptly
+                uint16_t cp = 0;
+                OnlineSock tmp = OnlineListen(0, &cp);
+                OnlineCloseSock(tmp);
+                r = CR::LocalError;
+                OnlineSock rs = OnlineConnectStart("127.0.0.1", cp, &r);
+                int polls = 0;
+                while (r == CR::Pending && polls < 100) {
+                    r = OnlineConnectPollOnce(rs);
+                    polls++;
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(1));
+                }
+                CheckTrue("T-TCP-2 closed port -> Refused promptly",
+                          r == CR::Refused && polls < 100);
+                if (rs != OnlineInvalidSock()) OnlineCloseSock(rs);
+                CheckTrue("T-TCP-7 OnlineConnect closed port invalid",
+                    OnlineConnect("127.0.0.1", cp, 3000) ==
+                        OnlineInvalidSock());
+                // T-TCP-1c initial-connect EINTR
+                uint16_t lp2 = 0;
+                OnlineSock lis2 = OnlineListen(0, &lp2);
+                OnlineTestConnectFault(
+                    OnlineTestConnectFaultMode::ConnectEintrOnce);
+                r = CR::Pending;
+                OnlineSock es = OnlineConnectStart("127.0.0.1", lp2, &r);
+                CheckTrue("T-TCP-1c connect EINTR -> invalid LocalError, socket closed",
+                    es == OnlineInvalidSock() && r == CR::LocalError &&
+                    OnlineTestConnectStartClosedCount() == 1 &&
+                    OnlineTestConnectCallCount() == 1);
+                OnlineTestConnectFault(
+                    OnlineTestConnectFaultMode::SoErrorValue, 0);
+                CheckTrue("T-TCP-1c bait SO_ERROR==0 never polled, no false Connected",
+                          r == CR::LocalError);
+                OnlineTestConnectFault(OnlineTestConnectFaultMode::NoFault);
+                // manager lands TcpLocalError after one attempt
+                OnlineShutdown(); Restart(); tick(1000);
+                OnlineTestConnectFault(
+                    OnlineTestConnectFaultMode::ConnectEintrOnce);
+                OnlineJoinBegin(jdCode(lp2), "Youssef");
+                jdDrive(5);
+                CheckTrue("T-TCP-1c machine lands TcpLocalError, one attempt",
+                    gOnline.phase == OnlinePhase::Failed &&
+                    gOnline.status == OnlineStatus::TcpLocalError &&
+                    !OnlineTestConnectMachineActive());
+                OnlineShutdown();
+                // T-TCP-1e checked nonblocking setup
+                OnlineTestConnectFault(
+                    OnlineTestConnectFaultMode::SetNonBlockingFail);
+                r = CR::Pending;
+                OnlineSock ns = OnlineConnectStart("127.0.0.1", lp2, &r);
+                CheckTrue("T-TCP-1e SetNonBlocking fail -> LocalError, connect never attempted",
+                    ns == OnlineInvalidSock() && r == CR::LocalError &&
+                    OnlineTestConnectCallCount() == 0 &&
+                    OnlineTestConnectStartClosedCount() == 1);
+                OnlineShutdown(); Restart(); tick(1000);
+                OnlineTestConnectFault(
+                    OnlineTestConnectFaultMode::SetNonBlockingFail);
+                OnlineJoinBegin(jdCode(lp2), "Youssef");
+                jdDrive(5);
+                CheckTrue("T-TCP-1e machine lands TcpLocalError",
+                    gOnline.status == OnlineStatus::TcpLocalError &&
+                    gOnline.phase == OnlinePhase::Failed);
+                OnlineShutdown();
+                OnlineCloseSock(lis2);
+            }
+            // T-TCP-5 scripted never-completes -> deadline Timeout
+            {
+                OnlineShutdown(); Restart(); tick(1000);
+                OnlineTestSetConnectScript({{CR::Pending, 0},
+                                            {CR::Refused, 0},
+                                            {CR::Refused, 0}});
+                jdPoll();  // sync manager clock to tNow
+                OnlineJoinBegin(jdCode(jdPort++), "Youssef");
+                jdPoll();
+                tick(2999); jdPoll();
+                bool beforeDeadline =
+                    gOnline.phase == OnlinePhase::Connecting &&
+                    gOnline.connectAttempt == 1;
+                tick(1); jdPoll();  // deadline: Timeout -> gap
+                bool inGap = gOnline.phase == OnlinePhase::Connecting &&
+                             gOnline.connectAttempt == 1 &&
+                             OnlineTestConnectMachineActive();
+                tick(999); jdPoll();
+                bool gapHeld = gOnline.connectAttempt == 1;
+                tick(1); jdPoll();  // attempt 2 starts + completes
+                CheckTrue("T-TCP-5 timeout exactly at attempt deadline, socket closed, gap then retry",
+                    beforeDeadline && inGap && gapHeld &&
+                    gOnline.connectAttempt == 2);
+                OnlineShutdown();
+                OnlineTestClearConnectScript();
+            }
+            // T-TCP-6 LocalError terminal after one attempt
+            {
+                OnlineShutdown(); Restart(); tick(1000);
+                OnlineTestSetConnectScript({{CR::LocalError, 0},
+                                            {CR::Connected, 0}});
+                OnlineJoinBegin(jdCode(jdPort++), "Youssef");
+                jdDrive(5);
+                CheckTrue("T-TCP-6 LocalError lands TcpLocalError after one attempt",
+                    gOnline.phase == OnlinePhase::Failed &&
+                    gOnline.status == OnlineStatus::TcpLocalError &&
+                    OnlineTestConnectScriptStarts() == 1);
+                OnlineShutdown();
+                OnlineTestClearConnectScript();
+            }
+            // T-TCP-2b scripted Reset landing (RST timing is
+            // nondeterministic on loopback; brief allows S1)
+            {
+                OnlineShutdown(); Restart(); tick(1000);
+                OnlineTestSetConnectScript({{CR::Reset, 0},
+                                            {CR::Reset, 0},
+                                            {CR::Reset, 0}});
+                OnlineJoinBegin(jdCode(jdPort++), "Youssef");
+                for (int i = 0; i < 10 &&
+                     gOnline.phase != OnlinePhase::Failed; i++) {
+                    jdPoll(); tick(1000);
+                }
+                CheckTrue("T-TCP-2b Reset retries land TcpReset, never TcpRefused",
+                    gOnline.status == OnlineStatus::TcpReset &&
+                    gOnline.phase == OnlinePhase::Failed);
+                OnlineShutdown();
+                OnlineTestClearConnectScript();
+            }
+
+            // ---------- T-RET: retry lifecycle ----------
+            {
+                // T-RET-1 Timeout, Timeout, Connected (real host)
+                RawHost rh;
+                OnlineShutdown(); Restart(); tick(1000);
+                rh.Listen(jdPort++, jdSec);
+                OnlineTestSetConnectScript({{CR::Timeout, 0},
+                                            {CR::Timeout, 0},
+                                            {CR::Connected, 0}});
+                CheckTrue("T-RET-1 join begins",
+                          OnlineJoinBegin(jdCode(rh.port), "Youssef"));
+                jdPoll();  // attempt 1 timeout -> gap
+                bool a1 = gOnline.connectAttempt == 1;
+                tick(1000); jdPoll();  // attempt 2 -> gap
+                bool a2 = gOnline.connectAttempt == 2;
+                tick(1000); jdPoll();  // attempt 3 connected
+                rh.Accept();
+                driveBoth(&rh.peer, nullptr);
+                CheckTrue("T-RET-1 attempts 1-2-3, session on 3rd, handshake proceeds",
+                    a1 && a2 && OnlineTestConnectScriptStarts() == 3 &&
+                    gOnline.phase == OnlinePhase::WaitingStart);
+                rh.CloseAll(); OnlineShutdown();
+                OnlineTestClearConnectScript();
+            }
+            {
+                // T-RET-2 Refused x3, prefs restored at landing
+                OnlineShutdown(); Restart(); tick(1000);
+                tcIndex = 2; aiEnabled = true;
+                OnlineTestSetConnectScript({{CR::Refused, 0},
+                                            {CR::Refused, 0},
+                                            {CR::Refused, 0}});
+                OnlineJoinBegin(jdCode(jdPort++), "Youssef");
+                for (int i = 0; i < 12 &&
+                     gOnline.phase != OnlinePhase::Failed; i++) {
+                    jdPoll(); tick(1000);
+                }
+                CheckTrue("T-RET-2 all-refused lands TcpRefused, prefs restored",
+                    gOnline.phase == OnlinePhase::Failed &&
+                    gOnline.status == OnlineStatus::TcpRefused &&
+                    tcIndex == 2 && aiEnabled);
+                OnlineShutdown();
+                OnlineTestClearConnectScript();
+                // T-RET-3 final attempt's class
+                OnlineShutdown(); Restart(); tick(1000);
+                OnlineTestSetConnectScript({{CR::Refused, 0},
+                                            {CR::Timeout, 0},
+                                            {CR::Unreachable, 0}});
+                OnlineJoinBegin(jdCode(jdPort++), "Youssef");
+                for (int i = 0; i < 12 &&
+                     gOnline.phase != OnlinePhase::Failed; i++) {
+                    jdPoll(); tick(1000);
+                }
+                CheckTrue("T-RET-3 landing is final attempt class TcpUnreachable",
+                    gOnline.status == OnlineStatus::TcpUnreachable);
+                OnlineShutdown();
+                OnlineTestClearConnectScript();
+            }
+            {
+                // T-RET-4 cancel mid-attempt; T-RET-7 double
+                // Begin; X4 double activation
+                OnlineShutdown(); Restart(); tick(1000);
+                OnlineTestSetConnectScript({{CR::Pending, 0}});
+                OnlineJoinBegin(jdCode(jdPort++), "Youssef");
+                jdPoll();
+                bool secondRefused =
+                    !OnlineJoinBegin(jdCode(jdPort), "Youssef") &&
+                    gOnline.connectAttempt == 1 &&
+                    gOnline.phase == OnlinePhase::Connecting;
+                OnlineJoinCancel();
+                tick(20000); jdDrive(5);
+                CheckTrue("T-RET-4/X4 cancel mid-attempt: Idle, no session, no landing, no resurrection",
+                    gOnline.role == OnlineRole::Off &&
+                    gOnline.phase == OnlinePhase::Idle &&
+                    !OnlineTestConnectMachineActive());
+                CheckTrue("T-RET-7/X4 double JoinBegin refused, state unchanged",
+                          secondRefused);
+                OnlineShutdown();
+                OnlineTestClearConnectScript();
+                // T-RET-5 cancel in gap
+                OnlineShutdown(); Restart(); tick(1000);
+                OnlineTestSetConnectScript({{CR::Refused, 0},
+                                            {CR::Connected, 0}});
+                OnlineJoinBegin(jdCode(jdPort++), "Youssef");
+                jdPoll();  // refused -> gap
+                OnlineJoinCancel();
+                tick(5000); jdDrive(5);
+                CheckTrue("T-RET-5 cancel in gap: no second attempt",
+                    OnlineTestConnectScriptStarts() == 1 &&
+                    gOnline.role == OnlineRole::Off);
+                OnlineShutdown();
+                OnlineTestClearConnectScript();
+                // T-RET-8 cancel at the completing Poll
+                OnlineShutdown(); Restart(); tick(1000);
+                OnlineTestSetConnectScript({{CR::Connected, 1000}});
+                OnlineJoinBegin(jdCode(jdPort++), "Youssef");
+                tick(1000);
+                OnlineJoinCancel();  // cancel processed first
+                jdDrive(5);
+                CheckTrue("T-RET-8 cancel before completing Poll: no session",
+                    gOnline.role == OnlineRole::Off &&
+                    gOnline.phase == OnlinePhase::Idle);
+                OnlineShutdown();
+                OnlineTestClearConnectScript();
+            }
+            {
+                // T-RET-6 Connected then proof refusal: no retry
+                FakeHost fh;
+                OnlineShutdown(); Restart(); tick(1000);
+                fh.Listen(jdPort++);
+                OnlineTestSetConnectScript({{CR::Connected, 0}});
+                OnlineJoinBegin(jdCode(fh.port), "Youssef");
+                jdPoll();  // scripted Connected materialises
+                fh.Accept();
+                fh.Send(challengeBytes(jdSec));
+                bool proof = waitProof(fh);
+                fh.Send(byeFrame(OB_AUTH));
+                jdDrive(10);
+                CheckTrue("T-RET-6 proof refusal lands ProofRefused, connect starts == 1",
+                    proof && gOnline.status == OnlineStatus::ProofRefused &&
+                    OnlineTestConnectScriptStarts() == 1);
+                fh.CloseAll(); OnlineShutdown();
+                OnlineTestClearConnectScript();
+            }
+            // Reconnect fixtures (T-RET-9/10, X5): join to a
+            // started game, drop, reconnect through the machine.
+            auto jdJoinGame = [&](RawHost& rh) {
+                OnlineShutdown(); Restart(); tick(1000);
+                rh.Listen(jdPort++, jdSec);
+                OnlineJoinBegin(jdCode(rh.port), "Youssef");
+                rh.Accept();
+                driveBoth(&rh.peer, nullptr);
+                uint8_t id0[32], h0[32];
+                std::vector<uint8_t> none;
+                computeId(none, id0, h0);
+                rh.peer.sess->SetAuthoritativeState(0, id0);
+                rh.peer.sess->SendStart(true, 1, id0, 600000, 600000);
+                driveBoth(&rh.peer, nullptr);
+                return gOnline.phase == OnlinePhase::InGame;
+            };
+            {
+                RawHost rh;
+                bool inGame = jdJoinGame(rh);
+                rh.peer.Drop(); tick(100); jdDrive(10);
+                bool gone = gOnline.phase == OnlinePhase::PeerGone;
+                OnlineTestSetConnectScript({{CR::Timeout, 0},
+                                            {CR::Connected, 0}});
+                OnlineReconnect();
+                bool guard = gOnline.reconnecting;
+                OnlineReconnect();  // X5: during TCP retries
+                jdPoll();           // timeout -> gap
+                tick(1000); jdPoll();  // connected
+                rh.Accept();
+                uint8_t id0[32], h0[32];
+                std::vector<uint8_t> none;
+                computeId(none, id0, h0);
+                rh.peer.sess->SetAuthoritativeState(0, id0);
+                driveBoth(&rh.peer, nullptr);
+                bool syncing = gOnline.status == OnlineStatus::Syncing;
+                rh.peer.sess->SetExpectedSyncAck(0, id0, h0);
+                rh.peer.sess->SendSync(none, 600000, 600000, true,
+                                       0, 0, 0, id0);
+                driveBoth(&rh.peer, nullptr);
+                CheckTrue("T-RET-9/X5 reconnect Timeout->Connected, SYNC proceeds, reconnecting cleared",
+                    inGame && gone && guard && syncing &&
+                    gOnline.phase == OnlinePhase::InGame &&
+                    !gOnline.reconnecting);
+                rh.CloseAll(); OnlineShutdown();
+                OnlineTestClearConnectScript();
+            }
+            {
+                RawHost rh;
+                jdJoinGame(rh);
+                rh.peer.Drop(); tick(100); jdDrive(10);
+                int tcBefore = tcIndex;
+                OnlineTestSetConnectScript({{CR::Refused, 0},
+                                            {CR::Refused, 0},
+                                            {CR::Refused, 0}});
+                OnlineReconnect();
+                for (int i = 0; i < 12 && gOnline.reconnecting; i++) {
+                    jdPoll(); tick(1000);
+                }
+                bool landed = gOnline.phase == OnlinePhase::PeerGone &&
+                              gOnline.status == OnlineStatus::TcpRefused &&
+                              !gOnline.reconnecting &&
+                              tcIndex == tcBefore && !aiEnabled;
+                // Reconnect still offered
+                OnlineTestSetConnectScript({{CR::Pending, 0}});
+                OnlineReconnect();
+                bool offered = gOnline.reconnecting &&
+                               OnlineTestConnectMachineActive();
+                CheckTrue("T-RET-10 reconnect all-fail: PeerGone TcpRefused, prefs held, Reconnect offered",
+                    landed && offered);
+                rh.CloseAll(); OnlineShutdown();
+                OnlineTestClearConnectScript();
+            }
+
+            // ---------- T-JOIN: stage reporting ----------
+            {
+                FakeHost fh;  // T-JOIN-1 silent listener
+                joinFake(fh);
+                tick(4999); jdPoll();
+                bool still = gOnline.phase == OnlinePhase::Connecting;
+                tick(1); jdPoll();
+                CheckTrue("T-JOIN-1 silent host: NoHello at 5 s greeting window",
+                    still && gOnline.phase == OnlinePhase::Failed &&
+                    gOnline.status == OnlineStatus::NoHello);
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                FakeHost fh;  // T-JOIN-2 garbage complete frame
+                joinFake(fh);
+                fh.Send(frameOf(std::vector<uint8_t>{0x55, 0x01, 0x02}));
+                jdDrive(5);
+                CheckTrue("T-JOIN-2 garbage frame: InvalidGreeting promptly",
+                    gOnline.status == OnlineStatus::InvalidGreeting &&
+                    gOnline.phase == OnlinePhase::Failed);
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                FakeHost fh;  // T-JOIN-3 / T-TCP-4 accept-then-close
+                joinFake(fh);
+                bool tcpOk = gOnline.phase == OnlinePhase::Connecting &&
+                             gOnline.connectAttempt == 0;
+                fh.CloseSock();
+                jdDrive(10);
+                CheckTrue("T-TCP-4/T-JOIN-3 TCP success then close: NoHello (X2 no deadline wait)",
+                    tcpOk && gOnline.status == OnlineStatus::NoHello &&
+                    gOnline.phase == OnlinePhase::Failed);
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                FakeHost fh;  // T-JOIN-4 partial CHALLENGE
+                joinFake(fh);
+                auto ch = challengeBytes(jdSec);
+                fh.Send(std::vector<uint8_t>(ch.begin(), ch.begin() + 10));
+                tick(5000); jdPoll();
+                CheckTrue("T-JOIN-4 partial greeting at 5 s: NoHello",
+                    gOnline.status == OnlineStatus::NoHello);
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                FakeHost fh;  // T-JOIN-5 version 99
+                joinFake(fh);
+                std::vector<uint8_t> pl{OM_HELLO, OH_CHALLENGE};
+                for (int i = 0; i < 48; i++) pl.push_back(0x11);
+                pl.push_back(0); pl.push_back(99);
+                fh.Send(frameOf(pl));
+                jdDrive(10);
+                fh.Recv();
+                auto wantBye = byeFrame(OB_VERSION);
+                CheckTrue("T-JOIN-5 version 99: VersionMismatch, BYE/OB_VERSION on wire",
+                    gOnline.status == OnlineStatus::VersionMismatch &&
+                    fh.got == wantBye);
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                FakeHost fh;  // T-JOIN-6/24 proof then OB_AUTH
+                joinFake(fh);
+                fh.Send(challengeBytes(jdSec));
+                bool proof = waitProof(fh);
+                fh.Send(byeFrame(OB_AUTH));
+                jdDrive(10);
+                CheckTrue("T-JOIN-6/T-JOIN-24 complete proof then OB_AUTH: ProofRefused, never ConnectFailed",
+                    proof && gOnline.status == OnlineStatus::ProofRefused &&
+                    gOnline.phase == OnlinePhase::Failed);
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                FakeHost fh;  // T-JOIN-8 drop after proof
+                joinFake(fh);
+                fh.Send(challengeBytes(jdSec));
+                bool proof = waitProof(fh);
+                fh.CloseSock();
+                jdDrive(10);
+                CheckTrue("T-JOIN-8/X2 drop after proof: HelloStalled promptly",
+                    proof && gOnline.status == OnlineStatus::HelloStalled);
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                FakeHost fh;  // T-JOIN-9 stall to handshake deadline
+                joinFake(fh);
+                uint64_t t0 = tNow;
+                fh.Send(challengeBytes(jdSec));
+                waitProof(fh);
+                tick(t0 + 9999 - tNow); jdPoll();
+                bool still = gOnline.phase == OnlinePhase::Connecting;
+                tick(1); jdPoll();
+                CheckTrue("T-JOIN-9 proof read, silence: HelloStalled at 10 s deadline",
+                    still && gOnline.status == OnlineStatus::HelloStalled);
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                FakeHost fh;  // T-JOIN-10 wrong FINISH proof
+                joinFake(fh);
+                fh.Send(challengeBytes(jdSec));
+                waitProof(fh);
+                fh.Send(helloFrame(OH_FINISH, 32, 0));
+                jdDrive(10);
+                CheckTrue("T-JOIN-10 wrong host proof: HostProofInvalid",
+                    gOnline.status == OnlineStatus::HostProofInvalid);
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                // T-JOIN-17..20 pre-proof BYE, every reason
+                struct { uint8_t reason; const char* name; } cases[] = {
+                    {OB_AUTH, "T-JOIN-17 pre-proof OB_AUTH: PreProofClosed, never ProofRefused"},
+                    {OB_REJECTED, "T-JOIN-18 pre-proof OB_REJECTED: PreProofClosed, never SlotBusy"},
+                    {OB_VERSION, "T-JOIN-19 pre-proof OB_VERSION: PreProofClosed, never VersionMismatch"},
+                    {OB_PROTOCOL, "T-JOIN-20 pre-proof OB_PROTOCOL: PreProofClosed"},
+                    {200, "T-JOIN-20 pre-proof undefined reason: PreProofClosed"},
+                };
+                for (auto& c : cases) {
+                    FakeHost fh;
+                    joinFake(fh);
+                    fh.Send(byeFrame(c.reason));
+                    jdDrive(10);
+                    CheckTrue(c.name,
+                        gOnline.status == OnlineStatus::PreProofClosed &&
+                        gOnline.phase == OnlinePhase::Failed);
+                    fh.CloseAll(); OnlineShutdown();
+                }
+            }
+            {
+                FakeHost fh;  // T-JOIN-21 post-proof OB_VERSION
+                joinFake(fh);
+                fh.Send(challengeBytes(jdSec));
+                waitProof(fh);
+                fh.Send(byeFrame(OB_VERSION));
+                jdDrive(10);
+                CheckTrue("T-JOIN-21 post-proof OB_VERSION: HelloStalled, never VersionMismatch",
+                    gOnline.status == OnlineStatus::HelloStalled);
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                FakeHost fh;  // T-JOIN-25 post-proof pre-auth OB_REJECTED
+                joinFake(fh);
+                fh.Send(challengeBytes(jdSec));
+                waitProof(fh);
+                fh.Send(byeFrame(OB_REJECTED));
+                jdDrive(10);
+                CheckTrue("T-JOIN-25 pre-auth OB_REJECTED post-proof: HelloStalled, never SlotBusy",
+                    gOnline.status == OnlineStatus::HelloStalled);
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                FakeHost fh;  // T-JOIN-22 CHALLENGE+BYE, seam S7
+                joinFake(fh);
+                fh.Recv();
+                bool zeroProofBefore = fh.got.empty();
+                auto span = challengeBytes(jdSec);
+                auto bye = byeFrame(OB_AUTH);
+                span.insert(span.end(), bye.begin(), bye.end());
+                // Deterministic: span becomes Pump's receive
+                // input after the send phase and funnels
+                // through the one shared Feed() + fatal-Feed/
+                // tail-flush path socket bytes use (delta-2).
+                OnlineTestInjectChannelRecv(span);
+                jdPoll();
+                int feeds = OnlineTestInjectedFeedCount();
+                int tailBytes = OnlineTestTailFlushBytes();
+                jdDrive(5);  // drain/cleanup must not overwrite
+                CheckTrue("T-JOIN-22 CHALLENGE+BYE one injected Feed: PreProofClosed, tail flush ran, latch survives",
+                    zeroProofBefore && feeds == 1 && tailBytes > 0 &&
+                    gOnline.status == OnlineStatus::PreProofClosed);
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                // T-JOIN-23 Pump A/B/C with S5 cap 10
+                FakeHost fh;
+                joinFake(fh);
+                OnlineTestLimitSendBytes(10);
+                fh.Send(challengeBytes(jdSec));
+                jdPoll();  // Pump A: queues proof, sends zero
+                fh.Recv();
+                size_t afterA = fh.got.size();
+                jdPoll();  // Pump B: send phase <= 10 B
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                fh.Recv();
+                size_t afterB = fh.got.size();
+                fh.Send(byeFrame(OB_AUTH));
+                jdPoll();  // Pump C: <=10 more, BYE, tail flush 0
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                fh.Recv();
+                size_t afterC = fh.got.size();
+                jdDrive(5);
+                OnlineTestLimitSendBytes(0);
+                // Complete HELLO_PROOF frame: 4 B length +
+                // 1 B stage + 32 B proof + name/reconnect tail
+                // (> 37 B); partial means 0 < sent < frame.
+                CheckTrue("T-JOIN-23 Pump A/B/C partial proof (0<sent<=20 B<frame): PreProofClosed",
+                    afterA == 0 && afterB > 0 && afterB <= 10 &&
+                    afterC > afterB && afterC <= 20 && afterC < 37 &&
+                    gOnline.status == OnlineStatus::PreProofClosed);
+                fh.CloseAll(); OnlineShutdown();
+                // contrast arm: cap lifted, complete proof
+                FakeHost fh2;
+                joinFake(fh2);
+                fh2.Send(challengeBytes(jdSec));
+                bool proof = waitProof(fh2);
+                fh2.Send(byeFrame(OB_AUTH));
+                jdDrive(10);
+                CheckTrue("T-JOIN-23 contrast complete proof: ProofRefused",
+                    proof && gOnline.status == OnlineStatus::ProofRefused);
+                fh2.CloseAll(); OnlineShutdown();
+            }
+            {
+                // T-JOIN-26 S6 deterministic FINISH+BYE one Feed
+                RawHost rh;
+                OnlineShutdown(); Restart(); tick(1000);
+                rh.Listen(jdPort++, jdSec);
+                OnlineJoinBegin(jdCode(rh.port), "Youssef");
+                rh.Accept();
+                jdPoll();              // promote
+                rh.peer.PumpRaw(tNow); // challenge out
+                jdPoll();              // joiner queues proof
+                jdPoll();              // joiner sends proof
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                rh.peer.PumpRaw(tNow); // host authenticates, FINISH queued
+                bool hostAuthed = rh.peer.sess->IsAuthenticated();
+                rh.peer.sess->SendBye(OB_REJECTED);
+                std::vector<uint8_t> span = rh.peer.sess->TakeOutbox();
+                int feeds = OnlineTestFeedJoinerSpan(span);
+                CheckTrue("T-JOIN-26 S6 FINISH+BYE one Feed: SlotBusy, cleanup preserves it",
+                    hostAuthed && feeds == 1 &&
+                    gOnline.phase == OnlinePhase::Failed &&
+                    gOnline.status == OnlineStatus::SlotBusy);
+                rh.CloseAll(); OnlineShutdown();
+            }
+            {
+                // T-JOIN-27 malformed FINISH length
+                FakeHost fh;
+                joinFake(fh);
+                fh.Send(challengeBytes(jdSec));
+                waitProof(fh);
+                fh.Send(helloFrame(OH_FINISH, 16, 0x22));
+                jdDrive(10);
+                CheckTrue("T-JOIN-27 malformed FINISH: InvalidHandshakeData, never HostProofInvalid/HelloStalled",
+                    gOnline.status == OnlineStatus::InvalidHandshakeData);
+                fh.CloseAll(); OnlineShutdown();
+                // session arm provenance
+                uint8_t sid[16] = {};
+                OnlineSession js(false, jdSec, sid, TestRng, "Youssef");
+                js.BeginJoin();
+                js.Feed(challengeBytes(jdSec), 1000);
+                js.TakeOutbox();
+                js.Feed(helloFrame(OH_FINISH, 16, 0x22), 1100);
+                auto ev = js.DrainEvents();
+                const OnlineEvent* cl = FindKind(ev, OnlineEventKind::Closed);
+                CheckTrue("T-JOIN-27 session provenance FinishVerify/InvalidData",
+                    cl && cl->diagStage == OnlineDiagStage::FinishVerify &&
+                    cl->diagOrigin == OnlineDiagOrigin::InvalidData);
+            }
+            {
+                // T-JOIN-28 FINISH first, no joiner nonce
+                FakeHost fh;
+                joinFake(fh);
+                fh.Send(helloFrame(OH_FINISH, 32, 0x33));
+                jdDrive(10);
+                CheckTrue("T-JOIN-28 FINISH without nonce: InvalidHandshakeData",
+                    gOnline.status == OnlineStatus::InvalidHandshakeData);
+                fh.CloseAll(); OnlineShutdown();
+                uint8_t sid[16] = {};
+                OnlineSession js(false, jdSec, sid, TestRng, "Youssef");
+                js.BeginJoin();
+                js.Feed(helloFrame(OH_FINISH, 32, 0x33), 1000);
+                auto ev = js.DrainEvents();
+                const OnlineEvent* cl = FindKind(ev, OnlineEventKind::Closed);
+                CheckTrue("T-JOIN-28 session provenance FinishVerify/InvalidData",
+                    cl && cl->diagStage == OnlineDiagStage::FinishVerify &&
+                    cl->diagOrigin == OnlineDiagOrigin::InvalidData);
+            }
+            {
+                // T-JOIN-29 unexpected HELLO stage arms
+                struct { std::vector<uint8_t> bytes; const char* name; }
+                arms[3];
+                arms[0] = {helloFrame(OH_PROOF, 40, 0x44),
+                           "T-JOIN-29 OH_PROOF to joiner: InvalidHandshakeData"};
+                arms[1] = {helloFrame(99, 4, 0x44),
+                           "T-JOIN-29 undefined stage: InvalidHandshakeData"};
+                arms[2] = {challengeBytes(jdSec),
+                           "T-JOIN-29 repeat CHALLENGE: InvalidHandshakeData, no second proof"};
+                for (int a = 0; a < 3; a++) {
+                    FakeHost fh;
+                    joinFake(fh);
+                    fh.Send(challengeBytes(jdSec));
+                    waitProof(fh);
+                    size_t proofBytes = fh.got.size();
+                    fh.Send(arms[a].bytes);
+                    jdDrive(10);
+                    fh.Recv();
+                    bool ok = gOnline.status ==
+                                  OnlineStatus::InvalidHandshakeData;
+                    if (a == 2) ok = ok && fh.got.size() == proofBytes;
+                    CheckTrue(arms[a].name, ok);
+                    fh.CloseAll(); OnlineShutdown();
+                }
+                uint8_t sid[16] = {};
+                OnlineSession js(false, jdSec, sid, TestRng, "Youssef");
+                js.BeginJoin();
+                js.Feed(challengeBytes(jdSec), 1000);
+                js.TakeOutbox();
+                js.Feed(helloFrame(OH_PROOF, 40, 0x44), 1100);
+                auto ev = js.DrainEvents();
+                const OnlineEvent* cl = FindKind(ev, OnlineEventKind::Closed);
+                CheckTrue("T-JOIN-29 session provenance AwaitFinish/InvalidData",
+                    cl && cl->diagStage == OnlineDiagStage::AwaitFinish &&
+                    cl->diagOrigin == OnlineDiagOrigin::InvalidData);
+            }
+            {
+                // T-JOIN-13 joiner RNG failure (session arm;
+                // manager LocalSignInError landing in T-PROV-4d)
+                uint8_t sid[16] = {};
+                OnlineSession js(false, jdSec, sid, TestRngFail, "Youssef");
+                js.BeginJoin();
+                js.Feed(challengeBytes(jdSec), 1000);
+                auto ev = js.DrainEvents();
+                const OnlineEvent* af =
+                    FindKind(ev, OnlineEventKind::AuthFailed);
+                CheckTrue("T-JOIN-13 joiner RNG fail: JoinerProofGen/LocalCrypto, no PROOF sent",
+                    af && af->diagStage == OnlineDiagStage::JoinerProofGen &&
+                    af->diagOrigin == OnlineDiagOrigin::LocalCrypto &&
+                    js.TakeOutbox().empty() &&
+                    OnlineJoinerDiagStatus(*af) ==
+                        OnlineStatus::LocalSignInError);
+            }
+
+            // ---------- T-HOST: host classification ----------
+            {
+                // T-HOST-1 wrong secret
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                std::string codeBefore = gOnline.connectCode;
+                uint8_t wrong[32]; memcpy(wrong, secret, 32); wrong[0] ^= 1;
+                RawPeer raw; rawConnect(raw, wrong);
+                driveBoth(&raw, nullptr);
+                const OnlineEvent* cl =
+                    FindKind(raw.ev, OnlineEventKind::Closed);
+                CheckTrue("T-HOST-1 wrong secret: HostProofRejected counter 1, joiner OB_AUTH, still Hosting",
+                    gOnline.hostAttemptClass == HC::HostProofRejected &&
+                    gOnline.hostAttemptsRecorded == 1 &&
+                    cl && cl->byeReason == OB_AUTH &&
+                    gOnline.phase == OnlinePhase::Hosting &&
+                    gOnline.connectCode == codeBefore);
+                raw.Drop(); OnlineShutdown();
+            }
+            {
+                // T-HOST-2 host RNG failure (manager, extra seam)
+                OnlineShutdown(); Restart(); tick(1000);
+                OnlineTestFailGameRngAfter(2);  // session params ok,
+                // BeginHost challenge RNG fails
+                bool ok = OnlineHostBegin(0, 1, jdPort++, false, "");
+                OnlineSock c = OnlineConnect("127.0.0.1",
+                                             uint16_t(gOnline.port), 3000);
+                jdDrive(10);
+                setNonBlock(c);
+                uint8_t b; int n = recv(c, (char*)&b, 1, 0);
+                CheckTrue("T-HOST-2 host RNG fail: HostLocalCrypto counter 0, no greeting/BYE bytes (joiner NoHello per T-JOIN-3)",
+                    ok && gOnline.hostAttemptClass == HC::HostLocalCrypto &&
+                    gOnline.hostAttemptsRecorded == 0 && n <= 0);
+                OnlineCloseSock(c); OnlineShutdown();
+            }
+            {
+                // T-HOST-3 peer BYE/OB_VERSION; 8b/8c/8d/8e mapping
+                struct { uint8_t reason; HC cls; const char* name; }
+                cases[] = {
+                    {OB_VERSION, HC::HostVersion,
+                     "T-HOST-3 BYE/OB_VERSION: HostVersion counter 1"},
+                    {OB_AUTH, HC::HostAttemptDied,
+                     "T-HOST-8b BYE/OB_AUTH: HostAttemptDied, never HostProofRejected"},
+                    {OB_REJECTED, HC::HostAttemptDied,
+                     "T-HOST-8c BYE/OB_REJECTED: HostAttemptDied, never HostSlotBusy"},
+                    {OB_PROTOCOL, HC::HostAttemptDied,
+                     "T-HOST-8d BYE/OB_PROTOCOL: HostAttemptDied"},
+                    {OB_GAME_OVER, HC::HostAttemptDied,
+                     "T-HOST-8d BYE/OB_GAME_OVER: HostAttemptDied"},
+                    {OB_HOST_EXIT, HC::HostAttemptDied,
+                     "T-HOST-8d BYE/OB_HOST_EXIT: HostAttemptDied"},
+                    {200, HC::HostInvalidData,
+                     "T-HOST-8e BYE undefined reason: HostInvalidData counter 1"},
+                };
+                for (auto& c : cases) {
+                    uint8_t secret[32];
+                    hostBeginJD(secret);
+                    OnlineSock s = OnlineConnect(
+                        "127.0.0.1", uint16_t(gOnline.port), 3000);
+                    jdPoll();  // accept + challenge
+                    auto bye = byeFrame(c.reason);
+                    send(s, (const char*)bye.data(), int(bye.size()), 0);
+                    jdDrive(10);
+                    CheckTrue(c.name,
+                        gOnline.hostAttemptClass == c.cls &&
+                        gOnline.hostAttemptsRecorded == 1);
+                    OnlineCloseSock(s); OnlineShutdown();
+                }
+            }
+            {
+                // T-HOST-4 garbage / oversized / flood
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                auto garbageConn = [&](const std::vector<uint8_t>& bytes) {
+                    OnlineSock s = OnlineConnect(
+                        "127.0.0.1", uint16_t(gOnline.port), 3000);
+                    jdPoll();
+                    if (!bytes.empty())
+                        send(s, (const char*)bytes.data(),
+                             int(bytes.size()), 0);
+                    jdDrive(10);
+                    OnlineCloseSock(s);
+                    jdDrive(3);
+                };
+                garbageConn(frameOf(std::vector<uint8_t>{0x55, 1, 2}));
+                bool g1 = gOnline.hostAttemptClass == HC::HostInvalidData &&
+                          gOnline.hostAttemptsRecorded == 1;
+                std::vector<uint8_t> over;
+                RawPut32(over, 9999); over.push_back(0x55);
+                garbageConn(over);
+                bool g2 = gOnline.hostAttemptsRecorded == 2;
+                std::vector<uint8_t> flood;
+                for (int i = 0; i < 31; i++) {
+                    auto f = frameOf(std::vector<uint8_t>{0x55, 1});
+                    flood.insert(flood.end(), f.begin(), f.end());
+                }
+                garbageConn(flood);
+                CheckTrue("T-HOST-4 garbage/oversized/flood: HostInvalidData per connection",
+                    g1 && g2 && gOnline.hostAttemptsRecorded == 3 &&
+                    gOnline.hostAttemptClass == HC::HostInvalidData &&
+                    gOnline.phase == OnlinePhase::Hosting);
+                OnlineShutdown();
+            }
+            {
+                // T-HOST-5/T-JOIN-12 pending cap
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                OnlineSock held[4];
+                for (int i = 0; i < 4; i++) {
+                    held[i] = OnlineConnect("127.0.0.1",
+                                            uint16_t(gOnline.port), 3000);
+                    jdPoll();
+                }
+                int counterBefore5 = gOnline.hostAttemptsRecorded;
+                OnlineSock fifth = OnlineConnect(
+                    "127.0.0.1", uint16_t(gOnline.port), 3000);
+                jdDrive(10);
+                setNonBlock(fifth);
+                // drain any challenge bytes (there must be none:
+                // silent close) then confirm closure
+                uint8_t buf[256]; int total = 0, n;
+                while ((n = recv(fifth, (char*)buf, sizeof buf, 0)) > 0)
+                    total += n;
+                CheckTrue("T-HOST-5/T-JOIN-12 pending cap: HostPendingCap exactly once, silent close, no greeting (joiner NoHello)",
+                    gOnline.hostAttemptClass == HC::HostPendingCap &&
+                    gOnline.hostAttemptsRecorded == counterBefore5 + 1 &&
+                    total == 0);
+                for (auto s : held) OnlineCloseSock(s);
+                OnlineCloseSock(fifth);
+                jdDrive(5);
+                OnlineShutdown();
+            }
+            {
+                // T-HOST-8 silent pending expiry
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                OnlineSock s = OnlineConnect("127.0.0.1",
+                                             uint16_t(gOnline.port), 3000);
+                jdPoll();
+                tick(10001); jdDrive(5);
+                setNonBlock(s);
+                uint8_t buf[256];
+                while (recv(s, (char*)buf, sizeof buf, 0) > 0) {}
+                uint8_t b; int n = recv(s, (char*)&b, 1, MSG_PEEK);
+                CheckTrue("T-HOST-8 silent pending 10 s: HostAttemptDied counter 1, pending destroyed",
+                    gOnline.hostAttemptClass == HC::HostAttemptDied &&
+                    gOnline.hostAttemptsRecorded == 1 && n == 0);
+                OnlineCloseSock(s); OnlineShutdown();
+            }
+            {
+                // T-HOST-7/T-JOIN-11 rate limit 11th; window slide
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                for (int i = 0; i < 10; i++) {
+                    OnlineSock s = OnlineConnect(
+                        "127.0.0.1", uint16_t(gOnline.port), 3000);
+                    jdPoll();
+                    OnlineCloseSock(s);
+                    jdDrive(3);
+                }
+                int counterBefore7 = gOnline.hostAttemptsRecorded;
+                OnlineSock eleventh = OnlineConnect(
+                    "127.0.0.1", uint16_t(gOnline.port), 3000);
+                jdDrive(10);
+                setNonBlock(eleventh);
+                uint8_t buf[256]; int total = 0, n;
+                while ((n = recv(eleventh, (char*)buf, sizeof buf, 0)) > 0)
+                    total += n;
+                bool limited =
+                    gOnline.hostAttemptClass == HC::HostRateLimited &&
+                    gOnline.hostAttemptsRecorded == counterBefore7 + 1 &&
+                    total == 0;
+                OnlineCloseSock(eleventh);
+                tick(61000); jdDrive(3);
+                RawPeer raw; rawConnect(raw, secret);
+                driveBoth(&raw, nullptr);
+                CheckTrue("T-HOST-7/T-JOIN-11 11th rate-limited exactly once, silent (joiner NoHello); after window valid promotes",
+                    limited &&
+                    gOnline.phase == OnlinePhase::PeerWaiting);
+                raw.Drop(); OnlineShutdown();
+            }
+            {
+                // T-HOST-6 refusals never poison the slot
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                uint8_t wrong[32]; memcpy(wrong, secret, 32); wrong[0] ^= 1;
+                RawPeer bad; rawConnect(bad, wrong);
+                driveBoth(&bad, nullptr);
+                bad.Drop();
+                OnlineSock g = OnlineConnect("127.0.0.1",
+                                             uint16_t(gOnline.port), 3000);
+                jdPoll();
+                auto junk = frameOf(std::vector<uint8_t>{0x55, 1});
+                send(g, (const char*)junk.data(), int(junk.size()), 0);
+                jdDrive(10);
+                OnlineCloseSock(g);
+                for (int i = 0; i < 8; i++) {  // trip the limiter
+                    OnlineSock s = OnlineConnect(
+                        "127.0.0.1", uint16_t(gOnline.port), 3000);
+                    jdPoll(); OnlineCloseSock(s); jdDrive(3);
+                }
+                OnlineSock over = OnlineConnect(
+                    "127.0.0.1", uint16_t(gOnline.port), 3000);
+                jdDrive(10);
+                bool tripped =
+                    gOnline.hostAttemptClass == HC::HostRateLimited;
+                OnlineCloseSock(over);
+                tick(61000); jdDrive(3);
+                RawPeer raw; rawConnect(raw, secret);
+                driveBoth(&raw, nullptr);
+                CheckTrue("T-HOST-6 bad proof+garbage+rate trip, then valid joiner promotes",
+                    tripped &&
+                    gOnline.phase == OnlinePhase::PeerWaiting);
+                raw.Drop(); OnlineShutdown();
+            }
+            {
+                // T-HOST-9/T-JOIN-7 slot occupied, exactly once
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                RawPeer raw1; rawConnect(raw1, secret);
+                driveBoth(&raw1, nullptr);
+                bool waiting = gOnline.phase == OnlinePhase::PeerWaiting;
+                RawPeer raw2; rawConnect(raw2, secret, "Second");
+                driveBoth(&raw1, &raw2);
+                const OnlineEvent* cl =
+                    FindKind(raw2.ev, OnlineEventKind::Closed);
+                bool authedFirst =
+                    HasKind(raw2.ev, OnlineEventKind::Authenticated);
+                int counterAfter = gOnline.hostAttemptsRecorded;
+                jdDrive(10);  // further polls: no second recording
+                CheckTrue("T-HOST-9/T-JOIN-7 slot busy: signed OB_REJECTED, HostSlotBusy exactly once (joiner SlotBusy per T-JOIN-26)",
+                    waiting && authedFirst && cl &&
+                    cl->byeReason == OB_REJECTED &&
+                    cl->diagStage == OnlineDiagStage::FinishAdmission &&
+                    gOnline.hostAttemptClass == HC::HostSlotBusy &&
+                    counterAfter == 1 &&
+                    gOnline.hostAttemptsRecorded == 1);
+                raw1.Drop(); raw2.Drop(); OnlineShutdown();
+            }
+            {
+                // T-HOST-10 manual Reject records nothing;
+                // T-HOST-11 line persists through promotion
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                uint8_t wrong[32]; memcpy(wrong, secret, 32); wrong[0] ^= 1;
+                RawPeer bad; rawConnect(bad, wrong);
+                driveBoth(&bad, nullptr);
+                bad.Drop();
+                RawPeer raw; rawConnect(raw, secret);
+                driveBoth(&raw, nullptr);
+                bool persists =
+                    gOnline.phase == OnlinePhase::PeerWaiting &&
+                    gOnline.hostAttemptClass == HC::HostProofRejected &&
+                    gOnline.hostAttemptsRecorded == 1;
+                OnlineHostRejectPeer();
+                jdDrive(5);
+                CheckTrue("T-HOST-11 attempt line persists into PeerWaiting",
+                          persists);
+                CheckTrue("T-HOST-10 manual Reject: attempt line unchanged",
+                    gOnline.hostAttemptClass == HC::HostProofRejected &&
+                    gOnline.hostAttemptsRecorded == 1 &&
+                    gOnline.phase == OnlinePhase::Hosting);
+                raw.Drop(); OnlineShutdown();
+            }
+            {
+                // T-HOST-13 concurrent pendings
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                uint8_t wrong[32]; memcpy(wrong, secret, 32); wrong[0] ^= 1;
+                RawPeer raw1; rawConnect(raw1, secret);
+                RawPeer raw2; rawConnect(raw2, wrong, "Second");
+                driveBoth(&raw1, &raw2);
+                CheckTrue("T-HOST-13 concurrent pendings: first promotes, second HostProofRejected",
+                    gOnline.phase == OnlinePhase::PeerWaiting &&
+                    gOnline.hostAttemptClass == HC::HostProofRejected);
+                raw1.Drop(); raw2.Drop(); OnlineShutdown();
+            }
+            {
+                // T-HOST-14 stop + re-host resets attempt state
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                OnlineSock s = OnlineConnect("127.0.0.1",
+                                             uint16_t(gOnline.port), 3000);
+                jdPoll();
+                auto junk = frameOf(std::vector<uint8_t>{0x55, 1});
+                send(s, (const char*)junk.data(), int(junk.size()), 0);
+                jdDrive(10);
+                OnlineCloseSock(s);
+                bool recorded = gOnline.hostAttemptsRecorded == 1;
+                OnlineHostCancel();
+                bool ok = OnlineHostBegin(0, 1, jdPort++, false, "");
+                CheckTrue("T-HOST-14 re-host: attempt class/counter reset",
+                    recorded && ok &&
+                    gOnline.hostAttemptClass == HC::NoAttempt &&
+                    gOnline.hostAttemptsRecorded == 0);
+                OnlineShutdown();
+            }
+            {
+                // T-HOST-15 second fresh joiner mid-game, no peer
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                RawPeer raw1; rawConnect(raw1, secret);
+                driveBoth(&raw1, nullptr);
+                OnlineHostStartGame();
+                driveBoth(&raw1, nullptr);
+                const OnlineEvent* st =
+                    FindKind(raw1.ev, OnlineEventKind::StartReceived);
+                if (st) raw1.sess->SendStartAck(0, st->positionId);
+                driveBoth(&raw1, nullptr);
+                // Departure by transport drop: gPeer cleared,
+                // listener stays live, phase PeerGone (a signed
+                // Leave would retire the session and listener).
+                raw1.Drop();
+                jdDrive(10);
+                int counterBefore = gOnline.hostAttemptsRecorded;
+                RawPeer raw2; rawConnect(raw2, secret, "Fresh");
+                driveBoth(&raw2, nullptr);
+                const OnlineEvent* cl =
+                    FindKind(raw2.ev, OnlineEventKind::Closed);
+                jdDrive(10);
+                CheckTrue("T-HOST-15 second-fresh-joiner site records HostSlotBusy exactly once",
+                    cl && cl->byeReason == OB_REJECTED &&
+                    gOnline.hostAttemptClass == HC::HostSlotBusy &&
+                    gOnline.hostAttemptsRecorded == counterBefore + 1);
+                raw2.Drop(); OnlineShutdown();
+            }
+            {
+                // T-HOST-8f counter semantics: local crypto
+                // +0 and silent-death +1 in isolated sessions
+                // (cap/rate exactly-once asserted in
+                // T-HOST-5/T-HOST-7 themselves)
+                int deltas = 0;
+                {   // local crypto +0 (T-HOST-2 fixture shape)
+                    OnlineShutdown(); Restart(); tick(1000);
+                    OnlineTestFailGameRngAfter(2);
+                    OnlineHostBegin(0, 1, jdPort++, false, "");
+                    OnlineSock c = OnlineConnect(
+                        "127.0.0.1", uint16_t(gOnline.port), 3000);
+                    jdDrive(10);
+                    deltas += gOnline.hostAttemptsRecorded;
+                    OnlineCloseSock(c); OnlineShutdown();
+                }
+                {   // died +1
+                    uint8_t secret[32]; hostBeginJD(secret);
+                    OnlineSock s = OnlineConnect(
+                        "127.0.0.1", uint16_t(gOnline.port), 3000);
+                    jdPoll(); tick(10001); jdDrive(5);
+                    deltas += gOnline.hostAttemptsRecorded;
+                    OnlineCloseSock(s); OnlineShutdown();
+                }
+                CheckTrue("T-HOST-8f counter excludes local crypto, counts died (cap/rate deltas in T-HOST-5/7)",
+                    deltas == 1);
+            }
+            {
+                // X6 gated host: LAN attempt recorded while
+                // gated; right code promotes defensively.
+                // (UPnP disabled earlier in the suite: public
+                // hosting gates as NoGateway, listener live.)
+                OnlineShutdown(); Restart(); tick(1000);
+                bool ok = OnlineHostBegin(0, 1, jdPort++, true, "");
+                bool gated = ok && !gOnline.codeReady &&
+                             gOnline.status == OnlineStatus::HostGate;
+                uint8_t secret[32];
+                // secret is not shared while gated; a wrong-code
+                // LAN joiner still classifies from its proof
+                uint8_t wrong[32] = {};
+                RawPeer bad; rawConnect(bad, wrong);
+                driveBoth(&bad, nullptr);
+                bool recorded =
+                    gOnline.hostAttemptClass == HC::HostProofRejected &&
+                    !gOnline.codeReady;
+                bad.Drop();
+                // right code: choose LAN exit to learn the code,
+                // then a valid joiner promotes (defensive path
+                // itself is covered by existing gate tests)
+                OnlineHostChooseLan();
+                b64dec(gOnline.connectCode.substr(
+                           gOnline.connectCode.rfind('#') + 1), secret);
+                RawPeer raw; rawConnect(raw, secret);
+                driveBoth(&raw, nullptr);
+                CheckTrue("X6 gated host records attempt; valid joiner then promotes",
+                    gated && recorded &&
+                    gOnline.phase == OnlinePhase::PeerWaiting &&
+                    gOnline.hostAttemptClass == HC::HostProofRejected);
+                raw.Drop(); OnlineShutdown();
+            }
+            {
+                // X7 scanner: 20 rapid garbage connections
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                for (int i = 0; i < 20; i++) {
+                    OnlineSock s = OnlineConnect(
+                        "127.0.0.1", uint16_t(gOnline.port), 3000);
+                    jdPoll();
+                    auto junk = frameOf(std::vector<uint8_t>{0x55, 1});
+                    send(s, (const char*)junk.data(),
+                         int(junk.size()), 0);
+                    jdDrive(3);
+                    OnlineCloseSock(s);
+                    jdDrive(2);
+                }
+                bool scanned = gOnline.phase == OnlinePhase::Hosting &&
+                               gOnline.hostAttemptsRecorded == 20;
+                tick(61000); jdDrive(3);
+                RawPeer raw; rawConnect(raw, secret);
+                driveBoth(&raw, nullptr);
+                CheckTrue("X7 scanner x20: counter per connection, host Hosting, valid joiner promotes",
+                    scanned &&
+                    gOnline.phase == OnlinePhase::PeerWaiting);
+                raw.Drop(); OnlineShutdown();
+            }
+
+            // ---------- T-LOC: Stage 0 + local failures ----------
+            {
+                std::string sec43(43, 'A');
+                struct { std::string code; OnlineStatus want;
+                         const char* name; } cases[] = {
+                    {"127.0.0.1:51820#" + std::string(42, 'A'),
+                     OnlineStatus::BadCodeShort,
+                     "T-LOC-1 truncated secret: BadCodeShort"},
+                    {"127.0.0.1:51820#" + std::string(44, 'A'),
+                     OnlineStatus::BadCodeSecret,
+                     "T-LOC-1 44-char valid-char secret: BadCodeSecret"},
+                    {"127.0.0.1:51820#" + std::string(42, 'A') + "!",
+                     OnlineStatus::BadCodeSecret,
+                     "T-LOC-1 invalid secret char: BadCodeSecret"},
+                    {"999.1.1.1:51820#" + sec43,
+                     OnlineStatus::BadCodeAddr,
+                     "T-LOC-1 bad octet: BadCodeAddr"},
+                    {"127.0.0.1:52199x#" + sec43,
+                     OnlineStatus::BadCodeAddr,
+                     "T-LOC-1 junk port: BadCodeAddr"},
+                    {"127.0.0.1:80#" + sec43,
+                     OnlineStatus::BadCodeAddr,
+                     "T-LOC-1 port 80: BadCodeAddr"},
+                    {"127.0.0.1:99999#" + sec43,
+                     OnlineStatus::BadCodeAddr,
+                     "T-LOC-1 port 99999: BadCodeAddr"},
+                    {"127.0.0.1:51820" + sec43,
+                     OnlineStatus::BadCodeShort,
+                     "T-LOC-1 missing #: BadCodeShort"},
+                    {"127.0.0.151820#" + sec43,
+                     OnlineStatus::BadCodeAddr,
+                     "T-LOC-1 missing colon: BadCodeAddr"},
+                };
+                for (auto& c : cases) {
+                    OnlineShutdown(); Restart(); tick(1000);
+                    bool began = OnlineJoinBegin(c.code, "Youssef");
+                    CheckTrue(c.name, !began && gOnline.status == c.want);
+                }
+                OnlineShutdown(); Restart(); tick(1000);
+                OnlineTestSetConnectScript({{CR::Refused, 0},
+                                            {CR::Refused, 0},
+                                            {CR::Refused, 0}});
+                bool padded = OnlineJoinBegin(
+                    " 127.0.0.1 : 51820 # " + sec43 + "\n", "Youssef");
+                CheckTrue("T-LOC-1 whitespace-padded valid code parses, attempt starts",
+                          padded &&
+                          gOnline.phase == OnlinePhase::Connecting);
+                OnlineShutdown();
+                OnlineTestClearConnectScript();
+            }
+            {
+                // T-LOC-2/3/4 net-init failure surface (S2)
+                OnlineShutdown(); Restart(); tick(1000);
+                tcIndex = 2; aiEnabled = true;
+                OnlineTestSetNetInitResult(false);
+                bool began = OnlineJoinBegin(jdCode(jdPort), "Youssef");
+                CheckTrue("T-LOC-2 net-init fail join: false, NetUnavailable, Idle, prefs untouched",
+                    !began &&
+                    gOnline.status == OnlineStatus::NetUnavailable &&
+                    gOnline.phase == OnlinePhase::Idle &&
+                    tcIndex == 2 && aiEnabled);
+                int calls = OnlineTestNetInitCallCount();
+                bool began2 = OnlineJoinBegin("junk", "Youssef");
+                CheckTrue("T-LOC-3 damaged code beats net check, init not run",
+                    !began2 &&
+                    gOnline.status == OnlineStatus::BadCodeShort &&
+                    OnlineTestNetInitCallCount() == calls);
+                bool hostBegan =
+                    OnlineHostBegin(0, 1, jdPort++, false, "");
+                CheckTrue("T-LOC-4 net-init fail host: false, NetUnavailable, no session, prefs untouched",
+                    !hostBegan &&
+                    gOnline.status == OnlineStatus::NetUnavailable &&
+                    !OnlineSessionActive() &&
+                    tcIndex == 2 && aiEnabled);
+                OnlineTestClearNetInitResult();
+                OnlineInit();  // restore real readiness
+                OnlineShutdown();
+            }
+
+            // ---------- T-PROV: provenance + wire ----------
+            {
+                // T-PROV-2 mapping totality
+                bool ok = true;
+                for (int reason = 0; reason <= 5; reason++) {
+                    OnlineEvent e; e.kind = OnlineEventKind::Closed;
+                    e.diagOrigin = OnlineDiagOrigin::PeerBye;
+                    e.byeReason = uint8_t(reason);
+                    e.proofSentAtClose = false;
+                    ok = ok && OnlineJoinerDiagStatus(e) ==
+                                   OnlineStatus::PreProofClosed;
+                    e.proofSentAtClose = true;
+                    OnlineStatus want = reason == OB_AUTH
+                        ? OnlineStatus::ProofRefused
+                        : OnlineStatus::HelloStalled;
+                    ok = ok && OnlineJoinerDiagStatus(e) == want;
+                    HC hwant = reason == OB_VERSION ? HC::HostVersion
+                                                     : HC::HostAttemptDied;
+                    ok = ok && OnlineHostDiagClass(e) == hwant;
+                }
+                for (int reason : {6, 200, 255}) {
+                    OnlineEvent e; e.kind = OnlineEventKind::Closed;
+                    e.diagOrigin = OnlineDiagOrigin::PeerBye;
+                    e.byeReason = uint8_t(reason);
+                    ok = ok && OnlineHostDiagClass(e) ==
+                                   HC::HostInvalidData;
+                    e.proofSentAtClose = false;
+                    ok = ok && OnlineJoinerDiagStatus(e) ==
+                                   OnlineStatus::PreProofClosed;
+                }
+                {
+                    OnlineEvent e; e.kind = OnlineEventKind::Closed;
+                    e.diagOrigin = OnlineDiagOrigin::PeerBye;
+                    e.diagStage = OnlineDiagStage::FinishAdmission;
+                    e.byeReason = OB_REJECTED;
+                    ok = ok && OnlineJoinerDiagStatus(e) ==
+                                   OnlineStatus::SlotBusy;
+                    e.diagOrigin = OnlineDiagOrigin::InvalidData;
+                    e.diagStage = OnlineDiagStage::FrameParse;
+                    ok = ok && OnlineJoinerDiagStatus(e) ==
+                                   OnlineStatus::InvalidGreeting;
+                    e.diagStage = OnlineDiagStage::AwaitFinish;
+                    ok = ok && OnlineJoinerDiagStatus(e) ==
+                                   OnlineStatus::InvalidHandshakeData;
+                    e.diagStage = OnlineDiagStage::FinishVerify;
+                    ok = ok && OnlineJoinerDiagStatus(e) ==
+                                   OnlineStatus::InvalidHandshakeData;
+                    OnlineEvent a; a.kind = OnlineEventKind::AuthFailed;
+                    a.diagOrigin = OnlineDiagOrigin::VersionMismatch;
+                    ok = ok && OnlineJoinerDiagStatus(a) ==
+                                   OnlineStatus::VersionMismatch;
+                    a.diagOrigin = OnlineDiagOrigin::LocalCrypto;
+                    ok = ok && OnlineJoinerDiagStatus(a) ==
+                                   OnlineStatus::LocalSignInError;
+                    a.diagOrigin = OnlineDiagOrigin::HostProofRejected;
+                    ok = ok && OnlineJoinerDiagStatus(a) ==
+                                   OnlineStatus::HostProofInvalid;
+                    a.diagOrigin = OnlineDiagOrigin::ProofRejected;
+                    ok = ok && OnlineHostDiagClass(a) ==
+                                   HC::HostProofRejected;
+                }
+                CheckTrue("T-PROV-2 mapping totality: PeerBye/invalid/auth rows, SlotBusy only FinishAdmission",
+                          ok);
+            }
+            {
+                // T-PROV-1 producer rows (session level) +
+                // T-PROV-3 wire preservation
+                uint8_t sid[16] = {};
+                OnlineSession hostRng(true, jdSec, sid, TestRngFail, "Host");
+                hostRng.BeginHost();
+                auto ev1 = hostRng.DrainEvents();
+                const OnlineEvent* a1 =
+                    FindKind(ev1, OnlineEventKind::AuthFailed);
+                bool rngRow = a1 &&
+                    a1->diagStage == OnlineDiagStage::ChallengeGen &&
+                    a1->diagOrigin == OnlineDiagOrigin::LocalCrypto &&
+                    hostRng.TakeOutbox().empty();
+                // bad proof: exact BYE frame on the wire
+                uint8_t wrong[32]; memcpy(wrong, jdSec, 32); wrong[0] ^= 1;
+                Pair p(jdSec, "Mallory");
+                OnlineSession badJoiner(false, wrong, Pair::DummySid(jdSec),
+                                        TestRng, "Mallory");
+                p.host.BeginHost(); badJoiner.BeginJoin();
+                uint64_t now = 1000;
+                auto ch = p.host.TakeOutbox();
+                bool challengeShape = ch.size() == 4 + 52 &&
+                                      ch[4] == OM_HELLO &&
+                                      ch[5] == OH_CHALLENGE;
+                badJoiner.Feed(ch, now);
+                auto proof = badJoiner.TakeOutbox();
+                p.host.Feed(proof, now);
+                auto hev = p.host.DrainEvents();
+                const OnlineEvent* a2 =
+                    FindKind(hev, OnlineEventKind::AuthFailed);
+                auto bye = p.host.TakeOutbox();
+                CheckTrue("T-PROV-1/T-PROV-3 producer rows + BYE/OB_AUTH frame byte-identical",
+                    rngRow && challengeShape && a2 &&
+                    a2->diagStage == OnlineDiagStage::ProofVerify &&
+                    a2->diagOrigin == OnlineDiagOrigin::ProofRejected &&
+                    bye == byeFrame(OB_AUTH));
+                // invalid joiner name at host: FrameParse/InvalidData
+                OnlineSession host2(true, jdSec, Pair::DummySid(jdSec),
+                                    TestRng, "Host");
+                host2.BeginHost();
+                host2.TakeOutbox();
+                std::vector<uint8_t> pl{OM_HELLO, OH_PROOF};
+                for (int i = 0; i < 32; i++) pl.push_back(0x11);
+                pl.push_back(1); pl.push_back(0x01);  // control char name
+                for (int i = 0; i < 4 + 32; i++) pl.push_back(0x22);
+                host2.Feed(frameOf(pl), now);
+                auto ev2 = host2.DrainEvents();
+                const OnlineEvent* cl2 =
+                    FindKind(ev2, OnlineEventKind::Closed);
+                CheckTrue("T-PROV-1 host invalid name: FrameParse/InvalidData, BYE sent",
+                    cl2 && cl2->diagStage == OnlineDiagStage::FrameParse &&
+                    cl2->diagOrigin == OnlineDiagOrigin::InvalidData &&
+                    host2.TakeOutbox() == byeFrame(OB_PROTOCOL));
+            }
+            {
+                // T-PROV-4a host verify HMAC failure: suppression
+                Pair p(jdSec, "Youssef");
+                p.host.BeginHost(); p.joiner.BeginJoin();
+                uint64_t now = 1000;
+                p.joiner.Feed(p.host.TakeOutbox(), now);
+                auto proof = p.joiner.TakeOutbox();
+                OnlineTestFailNextHmac();
+                p.host.Feed(proof, now);
+                auto hev = p.host.DrainEvents();
+                const OnlineEvent* a =
+                    FindKind(hev, OnlineEventKind::AuthFailed);
+                CheckTrue("T-PROV-4a host verify HMAC fail: ProofVerify/LocalCrypto, NO BYE emitted",
+                    a && a->diagStage == OnlineDiagStage::ProofVerify &&
+                    a->diagOrigin == OnlineDiagOrigin::LocalCrypto &&
+                    p.host.TakeOutbox().empty());
+                // manager host arm: line + counter
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                RawPeer raw; rawConnect(raw, secret);
+                jdPoll();              // accept + challenge
+                raw.PumpRaw(tNow);     // raw queues proof
+                OnlineTestFailNextHmac();
+                raw.PumpRaw(tNow);     // raw sends proof
+                jdDrive(10);           // host verify HMAC fails
+                CheckTrue("T-PROV-4a manager host: HostLocalCrypto, counter unchanged (joiner HelloStalled per T-JOIN-8)",
+                    gOnline.hostAttemptClass == HC::HostLocalCrypto &&
+                    gOnline.hostAttemptsRecorded == 0);
+                raw.Drop(); OnlineShutdown();
+            }
+            {
+                // T-PROV-4b host proof-gen failure
+                Pair p(jdSec, "Youssef");
+                p.host.BeginHost(); p.joiner.BeginJoin();
+                uint64_t now = 1000;
+                p.joiner.Feed(p.host.TakeOutbox(), now);
+                auto proof = p.joiner.TakeOutbox();
+                OnlineTestFailHmacAfter(1);  // verify ok, gen fails
+                p.host.Feed(proof, now);
+                auto hev = p.host.DrainEvents();
+                const OnlineEvent* a =
+                    FindKind(hev, OnlineEventKind::AuthFailed);
+                CheckTrue("T-PROV-4b host proof-gen fail: HostProofGen/LocalCrypto",
+                    a && a->diagStage == OnlineDiagStage::HostProofGen &&
+                    a->diagOrigin == OnlineDiagOrigin::LocalCrypto &&
+                    OnlineHostDiagClass(*a) == HC::HostLocalCrypto);
+                // T-PROV-4c host derive failure
+                Pair q(jdSec, "Youssef");
+                q.host.BeginHost(); q.joiner.BeginJoin();
+                q.joiner.Feed(q.host.TakeOutbox(), now);
+                auto proof2 = q.joiner.TakeOutbox();
+                OnlineTestFailNextDerive();
+                q.host.Feed(proof2, now);
+                auto hev2 = q.host.DrainEvents();
+                const OnlineEvent* a2 =
+                    FindKind(hev2, OnlineEventKind::AuthFailed);
+                CheckTrue("T-PROV-4c host derive fail: KeyDerive/LocalCrypto",
+                    a2 && a2->diagStage == OnlineDiagStage::KeyDerive &&
+                    a2->diagOrigin == OnlineDiagOrigin::LocalCrypto);
+                // manager joiner arm for 4b/4c observation:
+                // RawHost session fails proof-gen; joiner stalls
+                RawHost rh;
+                OnlineShutdown(); Restart(); tick(1000);
+                rh.Listen(jdPort++, jdSec);
+                OnlineJoinBegin(jdCode(rh.port), "Youssef");
+                rh.Accept();
+                jdPoll();
+                rh.peer.PumpRaw(tNow);
+                jdPoll(); jdPoll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                OnlineTestFailHmacAfter(1);
+                rh.peer.PumpRaw(tNow);  // host proof-gen fails
+                rh.peer.Drop();         // transport ends
+                jdDrive(10);
+                CheckTrue("T-PROV-4b manager joiner: HelloStalled",
+                    gOnline.status == OnlineStatus::HelloStalled);
+                rh.CloseAll(); OnlineShutdown();
+            }
+            {
+                // T-PROV-4d joiner proof-gen failure (manager)
+                FakeHost fh;
+                joinFake(fh);
+                OnlineTestFailNextHmac();
+                fh.Send(challengeBytes(jdSec));
+                jdDrive(10);
+                fh.Recv();
+                CheckTrue("T-PROV-4d joiner proof-gen fail: LocalSignInError, no PROOF emitted",
+                    gOnline.status == OnlineStatus::LocalSignInError &&
+                    fh.got.empty());
+                fh.CloseAll(); OnlineShutdown();
+            }
+            {
+                // T-PROV-4e FINISH mismatch origin (session;
+                // manager landing T-JOIN-10)
+                Pair p(jdSec, "Youssef");
+                p.host.BeginHost(); p.joiner.BeginJoin();
+                uint64_t now = 1000;
+                p.joiner.Feed(p.host.TakeOutbox(), now);
+                p.host.Feed(p.joiner.TakeOutbox(), now);
+                auto fin = p.host.TakeOutbox();
+                fin[10] ^= 0xFF;  // corrupt host proof
+                p.joiner.Feed(fin, now);
+                auto jev = p.joiner.DrainEvents();
+                const OnlineEvent* a =
+                    FindKind(jev, OnlineEventKind::AuthFailed);
+                CheckTrue("T-PROV-4e FINISH mismatch: FinishVerify/HostProofRejected",
+                    a && a->diagStage == OnlineDiagStage::FinishVerify &&
+                    a->diagOrigin == OnlineDiagOrigin::HostProofRejected);
+            }
+            {
+                // T-PROV-4f joiner FINISH local HMAC + derive
+                for (int arm = 0; arm < 2; arm++) {
+                    RawHost rh;
+                    OnlineShutdown(); Restart(); tick(1000);
+                    rh.Listen(jdPort++, jdSec);
+                    OnlineJoinBegin(jdCode(rh.port), "Youssef");
+                    rh.Accept();
+                    jdPoll();
+                    rh.peer.PumpRaw(tNow);
+                    jdPoll(); jdPoll();
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(2));
+                    rh.peer.PumpRaw(tNow);  // FINISH queued
+                    if (arm == 0) OnlineTestFailNextHmac();
+                    else OnlineTestFailNextDerive();
+                    rh.peer.PumpRaw(tNow);  // FINISH sent
+                    jdDrive(10);
+                    CheckTrue(arm == 0
+                        ? "T-PROV-4f joiner FINISH HMAC fail: LocalSignInError, never HostProofInvalid"
+                        : "T-PROV-4f joiner derive fail: LocalSignInError, never HostProofInvalid",
+                        gOnline.status ==
+                            OnlineStatus::LocalSignInError);
+                    rh.CloseAll(); OnlineShutdown();
+                }
+                // session provenance for both arms
+                for (int arm = 0; arm < 2; arm++) {
+                    Pair p(jdSec, "Youssef");
+                    p.host.BeginHost(); p.joiner.BeginJoin();
+                    uint64_t now = 1000;
+                    p.joiner.Feed(p.host.TakeOutbox(), now);
+                    p.host.Feed(p.joiner.TakeOutbox(), now);
+                    auto fin = p.host.TakeOutbox();
+                    if (arm == 0) OnlineTestFailNextHmac();
+                    else OnlineTestFailNextDerive();
+                    p.joiner.Feed(fin, now);
+                    auto jev = p.joiner.DrainEvents();
+                    const OnlineEvent* a =
+                        FindKind(jev, OnlineEventKind::AuthFailed);
+                    CheckTrue(arm == 0
+                        ? "T-PROV-4f session FinishVerify/LocalCrypto"
+                        : "T-PROV-4f session KeyDerive/LocalCrypto",
+                        a && a->diagOrigin ==
+                                 OnlineDiagOrigin::LocalCrypto &&
+                        a->diagStage == (arm == 0
+                            ? OnlineDiagStage::FinishVerify
+                            : OnlineDiagStage::KeyDerive));
+                }
+            }
+            {
+                // T-PROV-5 post-auth crypto failure: no diagnostic
+                Pair p(jdSec, "Youssef");
+                p.Handshake();
+                OnlineTestFailNextHmac();
+                p.host.SendPing(42);
+                auto hev = p.host.DrainEvents();
+                const OnlineEvent* cl =
+                    FindKind(hev, OnlineEventKind::Closed);
+                bool sessionArm = cl &&
+                    cl->diagStage == OnlineDiagStage::NoStage &&
+                    cl->diagOrigin == OnlineDiagOrigin::LocalCrypto;
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                RawPeer raw; rawConnect(raw, secret);
+                driveBoth(&raw, nullptr);
+                OnlineTestFailNextHmac();
+                tick(3000); jdDrive(10);  // host PING emit fails
+                CheckTrue("T-PROV-5 post-auth FailCrypto: no host attempt diagnostic recorded",
+                    sessionArm &&
+                    gOnline.hostAttemptClass == HC::NoAttempt &&
+                    gOnline.hostAttemptsRecorded == 0);
+                raw.Drop(); OnlineShutdown();
+            }
+            {
+                // T-PROV-6 proof accounting at unit level
+                uint16_t lp = 0;
+                OnlineSock listener = OnlineListen(0, &lp);
+                OnlineSock cs = OnlineConnect("127.0.0.1", lp, 3000);
+                OnlineSock hs = OnlineAccept(listener, 3000);
+                setNonBlock(hs);
+                uint8_t sid[16] = {};
+                OnlineSession js(false, jdSec, sid, TestRng, "Youssef");
+                OnlineChannel chan{cs, &js};
+                js.BeginJoin();
+                js.Feed(challengeBytes(jdSec), 1000);
+                bool queuedNotSent = js.ProofQueued() && !js.ProofSent();
+                OnlineTestLimitSendBytes(10);
+                chan.Pump(1000, 0);  // collects + partial send
+                bool partialNotSent = !js.ProofSent();
+                OnlineTestLimitSendBytes(0);
+                for (int i = 0; i < 20 && !js.ProofSent(); i++) {
+                    chan.Pump(1000, 0);
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(1));
+                }
+                CheckTrue("T-PROV-6 queued!=sent, partial!=sent, complete frame handed over == sent",
+                    queuedNotSent && partialNotSent && js.ProofSent());
+                OnlineCloseSock(cs); OnlineCloseSock(hs);
+                OnlineCloseSock(listener);
+                // one-span CHALLENGE+BYE latch
+                uint16_t lp2 = 0;
+                OnlineSock lis2 = OnlineListen(0, &lp2);
+                OnlineSock cs2 = OnlineConnect("127.0.0.1", lp2, 3000);
+                OnlineSock hs2 = OnlineAccept(lis2, 3000);
+                OnlineSession js2(false, jdSec, sid, TestRng, "Youssef");
+                OnlineChannel chan2{cs2, &js2};
+                js2.BeginJoin();
+                auto span = challengeBytes(jdSec);
+                auto bye = byeFrame(OB_AUTH);
+                span.insert(span.end(), bye.begin(), bye.end());
+                // Seam S7: span is Pump's receive input after
+                // the send phase; the one shared Feed() +
+                // fatal-Feed/tail-flush path runs (queued
+                // proof transmits in the tail, snapshot must
+                // stay false).
+                OnlineTestInjectChannelRecv(span);
+                chan2.Pump(1000, 0);
+                int feeds6 = OnlineTestInjectedFeedCount();
+                int tail6 = OnlineTestTailFlushBytes();
+                auto ev = js2.DrainEvents();
+                const OnlineEvent* cl =
+                    FindKind(ev, OnlineEventKind::Closed);
+                CheckTrue("T-PROV-6 one injected Feed latch: proofSentAtClose false after tail flush+drain",
+                    feeds6 == 1 && tail6 > 0 && js2.IsClosed() &&
+                    cl && !cl->proofSentAtClose &&
+                    cl->diagOrigin == OnlineDiagOrigin::PeerBye);
+                OnlineCloseSock(cs2); OnlineCloseSock(hs2);
+                OnlineCloseSock(lis2);
+            }
+            {
+                // X1 Leave during handshake; X3 teardown route
+                // during TcpAttempt closes the connect socket
+                FakeHost fh;
+                joinFake(fh);
+                fh.Send(challengeBytes(jdSec));
+                jdPoll();  // proof queued, handshake in flight
+                OnlineJoinCancel();
+                tick(20000); jdDrive(5);
+                CheckTrue("X1 Leave during handshake: teardown clean, no landing overwrites",
+                    gOnline.role == OnlineRole::Off &&
+                    gOnline.phase == OnlinePhase::Idle);
+                fh.CloseAll(); OnlineShutdown();
+                // host side of X1: silent pending dies classified
+                uint8_t secret[32];
+                hostBeginJD(secret);
+                OnlineSock s = OnlineConnect("127.0.0.1",
+                                             uint16_t(gOnline.port), 3000);
+                jdPoll();
+                OnlineCloseSock(s);
+                jdDrive(10);
+                CheckTrue("X1 host sees HostAttemptDied for mid-handshake leave",
+                    gOnline.hostAttemptClass == HC::HostAttemptDied);
+                OnlineShutdown();
+                // X3 real socket teardown
+                FakeHost fh3;
+                OnlineShutdown(); Restart(); tick(1000);
+                fh3.Listen(jdPort++);
+                OnlineJoinBegin(jdCode(fh3.port), "Youssef");
+                fh3.Accept();
+                OnlineShutdown();  // window-close route
+                jdDrive(5);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                CheckTrue("X3 teardown during TcpAttempt: socket closed, machine Idle",
+                    !OnlineTestConnectMachineActive() &&
+                    fh3.PeerClosed());
+                fh3.CloseAll(); OnlineShutdown();
+            }
+        }
+
         OnlineShutdown();
         Restart();
     }

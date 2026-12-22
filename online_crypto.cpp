@@ -106,8 +106,37 @@ bool Sha256(const uint8_t* data, size_t len, uint8_t out[32]) {
     return Sha256Init(c) && Sha256Update(c, data, len) && Sha256Final(c, out);
 }
 
+
+#ifdef STAUNTON_ONLINE_TESTING
+// Seam S3 counters (see online_crypto.h).
+static int gTestFailHmac = 0;
+static int gTestHmacSuccessesLeft = -1;
+static int gTestFailDerive = 0;
+void OnlineTestFailNextHmac() { gTestFailHmac++; }
+void OnlineTestFailHmacAfter(int successes) {
+    gTestHmacSuccessesLeft = successes;
+}
+void OnlineTestFailNextDerive() { gTestFailDerive++; }
+static bool TestFailHmac() {
+    if (gTestHmacSuccessesLeft == 0) {
+        gTestHmacSuccessesLeft = -1;
+        return true;
+    }
+    if (gTestHmacSuccessesLeft > 0) gTestHmacSuccessesLeft--;
+    if (gTestFailHmac <= 0) return false;
+    gTestFailHmac--; return true;
+}
+static bool TestFailDerive() {
+    if (gTestFailDerive <= 0) return false;
+    gTestFailDerive--; return true;
+}
+#endif
+
 bool HmacSha256(const uint8_t* key, size_t keyLen,
                 const uint8_t* data, size_t dataLen, uint8_t out[32]) {
+#ifdef STAUNTON_ONLINE_TESTING
+    if (TestFailHmac()) { memset(out, 0, 32); return false; }
+#endif
     uint8_t keyBlock[64];
     memset(keyBlock, 0, sizeof keyBlock);
     if (keyLen > 64) {
@@ -140,6 +169,9 @@ bool HkdfSha256(const uint8_t* salt, size_t saltLen,
                 const uint8_t* ikm, size_t ikmLen,
                 const uint8_t* info, size_t infoLen,
                 uint8_t* okm, size_t okmLen) {
+#ifdef STAUNTON_ONLINE_TESTING
+    if (TestFailDerive()) { memset(okm, 0, okmLen); return false; }
+#endif
     if (okmLen > 255 * 32) { memset(okm, 0, okmLen); return false; }
     uint8_t zeroSalt[32];
     if (!salt) {

@@ -50,6 +50,16 @@ bool HkdfSha256(const uint8_t* salt, size_t saltLen,
                 const uint8_t* info, size_t infoLen,
                 uint8_t* okm, size_t okmLen);
 
+#ifdef STAUNTON_ONLINE_TESTING
+// Test seam S3 (join-diagnostics brief section 6): make the
+// next HMAC / HKDF call fail (output zeroed), so each
+// local-crypto provenance origin is reachable in the suite.
+// Exists only in test builds; the game binary carries none.
+void OnlineTestFailNextHmac();
+void OnlineTestFailHmacAfter(int successes);  // fail the (n+1)th HMAC
+void OnlineTestFailNextDerive();
+#endif
+
 // Constant-time equality for MAC/proof comparison. Returns true iff
 // the two buffers are identical.
 bool CryptoEqual(const uint8_t* a, const uint8_t* b, size_t len);

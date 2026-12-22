@@ -131,8 +131,37 @@ bool Sha256(const uint8_t* data, size_t len, uint8_t out[32]) {
     return HashObject(data, len, out, nullptr, 0);
 }
 
+
+#ifdef STAUNTON_ONLINE_TESTING
+// Seam S3 counters (see online_crypto.h).
+static int gTestFailHmac = 0;
+static int gTestHmacSuccessesLeft = -1;
+static int gTestFailDerive = 0;
+void OnlineTestFailNextHmac() { gTestFailHmac++; }
+void OnlineTestFailHmacAfter(int successes) {
+    gTestHmacSuccessesLeft = successes;
+}
+void OnlineTestFailNextDerive() { gTestFailDerive++; }
+static bool TestFailHmac() {
+    if (gTestHmacSuccessesLeft == 0) {
+        gTestHmacSuccessesLeft = -1;
+        return true;
+    }
+    if (gTestHmacSuccessesLeft > 0) gTestHmacSuccessesLeft--;
+    if (gTestFailHmac <= 0) return false;
+    gTestFailHmac--; return true;
+}
+static bool TestFailDerive() {
+    if (gTestFailDerive <= 0) return false;
+    gTestFailDerive--; return true;
+}
+#endif
+
 bool HmacSha256(const uint8_t* key, size_t keyLen,
                 const uint8_t* data, size_t dataLen, uint8_t out[32]) {
+#ifdef STAUNTON_ONLINE_TESTING
+    if (TestFailHmac()) { SecureZeroMemory(out, 32); return false; }
+#endif
     return HashObject(data, dataLen, out, key, keyLen);
 }
 
@@ -140,6 +169,9 @@ bool HkdfSha256(const uint8_t* salt, size_t saltLen,
                 const uint8_t* ikm, size_t ikmLen,
                 const uint8_t* info, size_t infoLen,
                 uint8_t* okm, size_t okmLen) {
+#ifdef STAUNTON_ONLINE_TESTING
+    if (TestFailDerive()) { SecureZeroMemory(okm, okmLen); return false; }
+#endif
     // RFC 5869 built on CNG HMAC, mirroring the reference backend.
     // Every failure zeroes the whole output before returning.
     if (okmLen > 255 * 32) { SecureZeroMemory(okm, okmLen); return false; }

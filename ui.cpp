@@ -1260,6 +1260,7 @@ static string OnlineLeaveLabel() {
 // the host was previously told to choose Reconnect). The
 // elapsed buffer is sized for the Arabic payload (byte-length
 // audit: format + "59:59" << 256).
+static string OnlineStatusText();  // defined with the online rows below
 string OnlinePeerGoneHudText(uint64_t nowMs) {
     auto waitingElapsed = [&]() -> string {
         uint64_t goneMs = gOnline.peerGoneSinceMs
@@ -1273,8 +1274,21 @@ string OnlinePeerGoneHudText(uint64_t nowMs) {
     };
     if (gOnline.status == OnlineStatus::Syncing)
         return UiString(UIS_ON_SYNCING);
-    if (gOnline.status == OnlineStatus::Reconnecting)
+    if (gOnline.status == OnlineStatus::Reconnecting) {
+        // TCP-stage reconnect shows the attempt number (4.5.3).
+        if (gOnline.connectAttempt > 0) {
+            string t = UiString(UIS_ON_TRYING_ATTEMPT);
+            size_t p1 = t.find("%d");
+            if (p1 != string::npos)
+                t.replace(p1, 2, std::to_string(gOnline.connectAttempt));
+            size_t p2 = t.find("%d");
+            if (p2 != string::npos)
+                t.replace(p2, 2, std::to_string(
+                    gOnline.connectAttempts > 0 ? gOnline.connectAttempts : 3));
+            return t;
+        }
         return UiString(UIS_ON_RECONNECTING);
+    }
     if (gOnline.status == OnlineStatus::LegacySession)
         return UiString(UIS_ON_LEGACY);
     if (gOnline.status == OnlineStatus::HostEnded)
@@ -1297,13 +1311,36 @@ string OnlinePeerGoneHudText(uint64_t nowMs) {
         // 1D): AuthFailed/ConnectFailed/Rejected prepended to
         // the Reconnect instruction; a clean disconnect keeps
         // the generic text.
-        const char* reason = nullptr;
-        if (gOnline.status == OnlineStatus::AuthFailed)
-            reason = UiString(UIS_ON_AUTH_FAILED);
-        else if (gOnline.status == OnlineStatus::ConnectFailed)
-            reason = UiString(UIS_ON_CONNECT_FAILED);
-        else if (gOnline.status == OnlineStatus::Rejected)
-            reason = UiString(UIS_ON_REJECTED);
+        // Every diagnostic status prepends the same string the
+        // Failed screen would show (brief 4.5.3), composed
+        // with std::string - localized payloads are byte-sized.
+        string reasonText;
+        switch (gOnline.status) {
+            case OnlineStatus::AuthFailed:
+            case OnlineStatus::ConnectFailed:
+            case OnlineStatus::Rejected:
+            case OnlineStatus::TcpRefused:
+            case OnlineStatus::TcpReset:
+            case OnlineStatus::TcpTimeout:
+            case OnlineStatus::TcpUnreachable:
+            case OnlineStatus::TcpLocalError:
+            case OnlineStatus::NoHello:
+            case OnlineStatus::InvalidGreeting:
+            case OnlineStatus::VersionMismatch:
+            case OnlineStatus::PreProofClosed:
+            case OnlineStatus::ProofRefused:
+            case OnlineStatus::SlotBusy:
+            case OnlineStatus::InvalidHandshakeData:
+            case OnlineStatus::HelloStalled:
+            case OnlineStatus::HostProofInvalid:
+            case OnlineStatus::LocalSignInError:
+                reasonText = OnlineStatusText();
+                break;
+            default:
+                break;
+        }
+        const char* reason = reasonText.empty() ? nullptr
+                                                : reasonText.c_str();
         if (reason)
             return finPrefix + reason + " - " +
                    UiString(UIS_ON_PEER_GONE_JOINER);
@@ -1531,6 +1568,7 @@ enum OnRow { ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP,
              ON_STATUS, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL,
              ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_RECONNECT, ON_LEAVE, ON_BACK,
              ON_GATE_MSG, ON_GATE_MANUAL, ON_GATE_LAN, ON_GATE_DETAIL,
+             ON_ATTEMPT,  // host last-attempt diagnostic line (4.6)
              ON_COUNT }; // Batch 4C (L18): enumeration sentinel - not a row
 
 // Batch 4A (H7/D4): the row lists are named compile-time
@@ -1541,14 +1579,19 @@ enum OnRow { ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP,
 // capacity) with it; the phase x role test enumerates every
 // combination against the capacity.
 static constexpr OnRow kOnlineHostHostingRows[] = {ON_MODE, ON_CODE, ON_STATUS, ON_CANCEL};
+static constexpr OnRow kOnlineHostHostingWithAttemptRows[] = {ON_MODE, ON_CODE, ON_STATUS, ON_ATTEMPT, ON_CANCEL};
 static constexpr OnRow kOnlineHostGateRows[] = {ON_MODE, ON_GATE_MSG, ON_GATE_MANUAL, ON_GATE_LAN, ON_CANCEL};
 static constexpr OnRow kOnlineHostGateDetailRows[] = {ON_MODE, ON_GATE_MSG, ON_GATE_MANUAL, ON_GATE_LAN, ON_GATE_DETAIL, ON_CANCEL};
 static constexpr OnRow kOnlineHostPeerWaitingRows[] = {ON_MODE, ON_CODE, ON_PEER, ON_START_GAME, ON_REJECT, ON_CANCEL};
+static constexpr OnRow kOnlineHostPeerWaitingWithAttemptRows[] = {ON_MODE, ON_CODE, ON_PEER, ON_ATTEMPT, ON_START_GAME, ON_REJECT, ON_CANCEL};
 static constexpr OnRow kOnlineModeStatusCancelRows[] = {ON_MODE, ON_STATUS, ON_CANCEL};
 static constexpr OnRow kOnlineModeStatusLeaveRows[] = {ON_MODE, ON_STATUS, ON_LEAVE};
 static constexpr OnRow kOnlineModeStatusReconnectLeaveRows[] = {ON_MODE, ON_STATUS, ON_RECONNECT, ON_LEAVE};
-static constexpr OnRow kOnlineHostSetupPublicRows[] = {ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_PUBIP, ON_START_HOSTING, ON_BACK};
-static constexpr OnRow kOnlineHostSetupLanRows[] = {ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_START_HOSTING, ON_BACK};
+// Host setup lists carry ON_STATUS (brief 4.8, Q5): the idle
+// status in the normal flow, NetUnavailable when local
+// networking initialisation failed - never set-but-unrendered.
+static constexpr OnRow kOnlineHostSetupPublicRows[] = {ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_STATUS, ON_PUBIP, ON_START_HOSTING, ON_BACK};
+static constexpr OnRow kOnlineHostSetupLanRows[] = {ON_MODE, ON_COLOUR, ON_TC, ON_PORT, ON_CONN, ON_STATUS, ON_START_HOSTING, ON_BACK};
 static constexpr OnRow kOnlineJoinSetupRows[] = {ON_MODE, ON_NAME, ON_CODE_EDIT, ON_CONNECT, ON_STATUS, ON_BACK};
 
 template <size_t N>
@@ -1558,8 +1601,8 @@ static std::vector<OnRow> OnlineRowList(const OnRow (&rows)[N]) {
 
 constexpr int OnlineMaxOf(int a, int b) { return a > b ? a : b; }
 constexpr int ONLINE_MAX_ROWS = OnlineMaxOf(
-    OnlineMaxOf((int)(sizeof(kOnlineHostHostingRows) / sizeof(OnRow)),
-                (int)(sizeof(kOnlineHostPeerWaitingRows) / sizeof(OnRow))),
+    OnlineMaxOf((int)(sizeof(kOnlineHostHostingWithAttemptRows) / sizeof(OnRow)),
+                (int)(sizeof(kOnlineHostPeerWaitingWithAttemptRows) / sizeof(OnRow))),
     OnlineMaxOf(
         OnlineMaxOf((int)(sizeof(kOnlineModeStatusCancelRows) / sizeof(OnRow)),
                     (int)(sizeof(kOnlineModeStatusLeaveRows) / sizeof(OnRow))),
@@ -1594,8 +1637,19 @@ static std::vector<OnRow> OnlineRows() {
                             return OnlineRowList(kOnlineHostGateDetailRows);
                         return OnlineRowList(kOnlineHostGateRows);
                     }
+                    // Attempt line appears after the first
+                    // classified attempt outcome and persists
+                    // for the hosting session (D4). While gated
+                    // it is recorded but not visible (4.6.3).
+                    if (gOnline.hostAttemptClass !=
+                            OnlineHostAttemptClass::NoAttempt)
+                        return OnlineRowList(kOnlineHostHostingWithAttemptRows);
                     return OnlineRowList(kOnlineHostHostingRows);
-                case P::PeerWaiting: return OnlineRowList(kOnlineHostPeerWaitingRows);
+                case P::PeerWaiting:
+                    if (gOnline.hostAttemptClass !=
+                            OnlineHostAttemptClass::NoAttempt)
+                        return OnlineRowList(kOnlineHostPeerWaitingWithAttemptRows);
+                    return OnlineRowList(kOnlineHostPeerWaitingRows);
                 case P::PeerGone: return OnlineRowList(kOnlineModeStatusCancelRows);
                 case P::InGame: return OnlineRowList(kOnlineModeStatusLeaveRows);
                 case P::Finished: return OnlineRowList(kOnlineModeStatusLeaveRows);
@@ -1643,7 +1697,7 @@ static std::vector<OnRow> OnlineRows() {
 // silently become Leave).
 static bool OnlineRowActionable(OnRow r) {
     if (r == ON_STATUS || r == ON_PEER || r == ON_GATE_MSG ||
-        r == ON_GATE_DETAIL) return false;
+        r == ON_GATE_DETAIL || r == ON_ATTEMPT) return false;
     if (r == ON_RECONNECT && gOnline.reconnecting) return false;
     return true;
 }
@@ -1769,6 +1823,50 @@ static string GateMessageText() {
     return msg;
 }
 
+// Formatted diagnostic strings are composed with std::string
+// (string surgery, never a fixed buffer): localized payloads
+// are a byte constraint, not a width constraint (brief 4.5.3
+// byte audit: longest joiner AR 210 B, longest host
+// composition 193 B, TryingAttempt composed 39 B).
+static string FormatTwoIntString(UiStrId id, int a, int b) {
+    string s = UiString(id);
+    size_t p = s.find("%d");
+    if (p != string::npos) s.replace(p, 2, std::to_string(a));
+    p = s.find("%d");
+    if (p != string::npos) s.replace(p, 2, std::to_string(b));
+    return s;
+}
+static string TryingAttemptText() {
+    return FormatTwoIntString(UIS_ON_TRYING_ATTEMPT,
+        gOnline.connectAttempt > 0 ? gOnline.connectAttempt : 1,
+        gOnline.connectAttempts > 0 ? gOnline.connectAttempts : 3);
+}
+// Host last-attempt line (brief 4.6): class string plus the
+// recorded-count suffix when the counter is non-zero. Never
+// displays code, secret, proof, peer IP or peer name.
+static string HostAttemptText() {
+    using C = OnlineHostAttemptClass;
+    UiStrId id;
+    switch (gOnline.hostAttemptClass) {
+        case C::HostProofRejected: id = UIS_ON_HOST_PROOF_REJECTED; break;
+        case C::HostVersion: id = UIS_ON_HOST_VERSION; break;
+        case C::HostInvalidData: id = UIS_ON_HOST_INVALID_DATA; break;
+        case C::HostAttemptDied: id = UIS_ON_HOST_ATTEMPT_DIED; break;
+        case C::HostRateLimited: id = UIS_ON_HOST_RATE_LIMITED; break;
+        case C::HostPendingCap: id = UIS_ON_HOST_PENDING_CAP; break;
+        case C::HostSlotBusy: id = UIS_ON_HOST_SLOT_BUSY; break;
+        case C::HostLocalCrypto: id = UIS_ON_HOST_LOCAL_CRYPTO; break;
+        case C::NoAttempt:
+        case C::Count:
+        default: return "";
+    }
+    string text = UiString(id);
+    if (gOnline.hostAttemptsRecorded > 0)
+        text += FormatIntString(UIS_ON_HOST_RECORDED_COUNT,
+                                gOnline.hostAttemptsRecorded);
+    return text;
+}
+
 static string OnlineStatusText() {
     using S = OnlineStatus;
     switch (gOnline.status) {
@@ -1779,10 +1877,20 @@ static string OnlineStatusText() {
         case S::AddrMismatch: return UiString(UIS_ON_ADDR_MISMATCH);
         case S::CgnatWarning: return UiString(UIS_ON_CGNAT);
         case S::PeerWaiting: return UiString(UIS_ON_WAITING_PEER);
-        case S::Connecting: case S::WaitingStart: return UiString(UIS_ON_WAITING_START);
+        case S::Connecting:
+            // Sub-stage text (brief 4.5.3): attempt number
+            // during TCP, signing-in during the handshake.
+            // WaitingStart alone keeps the waiting string.
+            return gOnline.connectAttempt > 0
+                ? TryingAttemptText()
+                : string(UiString(UIS_ON_CONNECTING_HANDSHAKE));
+        case S::WaitingStart: return UiString(UIS_ON_WAITING_START);
         case S::Connected: return UiString(UIS_ON_CONNECTED);
         case S::PeerGone: return UiString(UIS_ON_PEER_GONE);
-        case S::Reconnecting: return UiString(UIS_ON_RECONNECTING);
+        case S::Reconnecting:
+            return gOnline.connectAttempt > 0
+                ? TryingAttemptText()
+                : string(UiString(UIS_ON_RECONNECTING));
         case S::Syncing: return UiString(UIS_ON_SYNCING);
         case S::LegacySession: return UiString(UIS_ON_LEGACY);
         case S::BadCode: return UiString(UIS_ON_BAD_CODE);
@@ -1793,6 +1901,25 @@ static string OnlineStatusText() {
         case S::GameFinished: return UiString(UIS_ON_FINISHED_LEAVE);
         case S::Desync: return UiString(UIS_ON_DESYNC);
         case S::HostEnded: return UiString(UIS_ON_HOST_ENDED);
+        case S::NetUnavailable: return UiString(UIS_ON_NET_UNAVAILABLE);
+        case S::BadCodeShort: return UiString(UIS_ON_BAD_CODE_SHORT);
+        case S::BadCodeSecret: return UiString(UIS_ON_BAD_CODE_SECRET);
+        case S::BadCodeAddr: return UiString(UIS_ON_BAD_CODE_ADDR);
+        case S::TcpRefused: return UiString(UIS_ON_TCP_REFUSED);
+        case S::TcpReset: return UiString(UIS_ON_TCP_RESET);
+        case S::TcpTimeout: return UiString(UIS_ON_TCP_TIMEOUT);
+        case S::TcpUnreachable: return UiString(UIS_ON_TCP_UNREACHABLE);
+        case S::TcpLocalError: return UiString(UIS_ON_TCP_LOCAL_ERROR);
+        case S::NoHello: return UiString(UIS_ON_NO_HELLO);
+        case S::InvalidGreeting: return UiString(UIS_ON_INVALID_GREETING);
+        case S::VersionMismatch: return UiString(UIS_ON_VERSION_MISMATCH);
+        case S::PreProofClosed: return UiString(UIS_ON_PRE_PROOF_CLOSED);
+        case S::ProofRefused: return UiString(UIS_ON_PROOF_REFUSED);
+        case S::SlotBusy: return UiString(UIS_ON_SLOT_BUSY);
+        case S::InvalidHandshakeData: return UiString(UIS_ON_INVALID_HANDSHAKE_DATA);
+        case S::HelloStalled: return UiString(UIS_ON_HELLO_STALLED);
+        case S::HostProofInvalid: return UiString(UIS_ON_HOST_PROOF_INVALID);
+        case S::LocalSignInError: return UiString(UIS_ON_LOCAL_SIGNIN_ERROR);
         case S::Clear: return ""; // the one legitimately empty status
         case S::Count: return ""; // sentinel, never a status
         default: return "";
@@ -1834,6 +1961,7 @@ static string OnlineRowLabelFor(OnRow row) {
             : string(UiString(UIS_ON_GATE_MANUAL));
         case ON_GATE_LAN: return UiString(UIS_ON_GATE_LAN);
         case ON_GATE_DETAIL: return FormatIntString(UIS_ON_GATE_DETAIL, gOnline.upnpFaultCode);
+        case ON_ATTEMPT: return HostAttemptText();
         case ON_COUNT: return ""; // sentinel, never a row
     }
     return "";
@@ -2081,7 +2209,7 @@ void OnlineActivate() {
             OnlineUiWipeSecrets(); break;
         case ON_GATE_MANUAL: OnlineOpenEdit(3, onlineManualIp); break;
         case ON_GATE_LAN: OnlineHostChooseLan(); break;
-        case ON_STATUS: case ON_PEER: case ON_GATE_MSG: case ON_GATE_DETAIL: break;
+        case ON_STATUS: case ON_PEER: case ON_GATE_MSG: case ON_GATE_DETAIL: case ON_ATTEMPT: break;
         case ON_COUNT: break; // sentinel, never a row
         case ON_BACK: menuPage = MenuPage::Main; break;
     }
