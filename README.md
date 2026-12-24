@@ -87,7 +87,7 @@ since 16 Dec 2026. The 69 tracked pre-release audit findings closed
 at v3.0; since then the waiting-for-start heartbeat, the 17-18 Dec
 fix round (`92424370`), the join diagnostics (`a0e94db4`), the
 completeness audit-fix (`ffb74790`) and the clock/settings-merge
-round (`9d731d9e`) have landed. See [DEVLOG.md](DEVLOG.md) for the
+round (`9d731d9e`) have landed. Windows acceptance of the current tree and release packaging remain open — see ROADMAP.md for the open gates. See [DEVLOG.md](DEVLOG.md) for the
 batch history.
 
 ## Features
