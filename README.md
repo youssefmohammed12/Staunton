@@ -1,8 +1,78 @@
-# Staunton
+# Staunton — 3D Chess
 
-A complete 3D chess game in C++ with OpenGL/GLUT — full rules, a built-in
-engine opponent, two-player local play, host-and-join online play, an
-English/Arabic interface, and real Staunton piece models in four lit scenes.
+A complete 3D chess game built from scratch in **C++17 and OpenGL** — no
+game engine, no chess library. Full rules, a built-in engine opponent,
+two-player local play, host-and-join online play, an English/Arabic
+interface, and real Staunton piece models in four lit scenes. Every
+system, from move legality to shadow mapping, was written by hand and
+verified with a tiered automated test harness (2,800+ checks across the
+engine, UI, settings, audio, pawn and online suites).
+
+![Staunton — The Study, Rich renderer, Very High graphics](screenshots/study-rich.png)
+
+*The Study — Rich renderer at the Very High preset (1920×1080). All
+screenshots in this README are from the current v3.1 build at the
+highest graphics settings.*
+
+## Highlights
+
+- **Full chess engine** — legal move generation for every piece,
+  castling, en passant, promotion, check/checkmate/stalemate, draw
+  rules, game clocks, move review, PGN save/load, and a built-in AI
+  opponent with three difficulty levels.
+- **Real-time 3D rendering** — two renderers (Classic fixed-function
+  and Rich GLSL with GGX-prefiltered environment lighting and cascaded
+  soft shadow maps), PBR piece materials, MSAA/FXAA, and graphics
+  presets from Low to Very High.
+- **Living scenes** — Classic, a lamplit Study, a Garden and Midnight,
+  with animated light (a swaying lamp, an arcing sun, a circling moon,
+  flickering braziers, drifting dust) and shadows that follow it.
+- **Online play** — host-and-join between two players, no server or
+  accounts; authenticated join codes, reconnect/resync, and clocks
+  that can pause while either player is in a menu.
+- **The Guider** — a pawn character who teaches the interface through
+  staged, interruptible dialogue that reacts to what the player
+  actually does, including out-of-order actions.
+- **Arabic localization** — full right-to-left UI with shaped Arabic
+  text rendering, switchable with English at any time.
+- **Engineering discipline** — content-addressed incremental builds,
+  pixel-truth visual validation (rendered silhouettes checked against
+  the framebuffer itself), measured legibility gates for piece
+  contrast, and structured code review of every change before release.
+
+![Staunton — The Garden, Rich renderer, Very High graphics](screenshots/garden-rich.png)
+
+*The Garden.*
+
+![Staunton — Midnight, Rich renderer, Very High graphics](screenshots/midnight-rich.png)
+
+*Midnight.*
+
+![Staunton — Classic scene, Rich renderer, Very High graphics](screenshots/classic-rich.png)
+
+*Classic.*
+
+## Technology
+
+| Area | Implementation |
+|---|---|
+| Language | C++17 (MinGW-w64 / GCC) |
+| Graphics | OpenGL via FreeGLUT, custom shaders, shadow mapping, PBR materials |
+| Engine | Hand-written move generation, evaluation, and AI search |
+| Testing | Custom harness: engine suites, geometry/pixel validation, capture-based visual gates |
+| Platforms | Windows (primary), Linux (development/testing) |
+
+## About
+
+Staunton is a personal project by **Youssef Mohamed Hassan El-Soufy**,
+an IT student and software developer from Fayoum, Egypt. It began as a
+way to learn real-time graphics deeply — by building the whole stack,
+measuring everything, and refusing to ship what the measurements
+didn't support.
+
+- Portfolio: https://youssefmohammed12.github.io/my-portfolio-website/
+- GitHub: https://github.com/youssefmohammed12
+- LinkedIn: https://www.linkedin.com/in/youssef1g-mohamed
 
 Personal project by Youssef Mohammed. The game's own code (the
 owner-authored C/C++ sources and test suites) is licensed under the
@@ -15,10 +85,10 @@ documentation. Third-party material keeps its own terms — see
 Current version: `v3.1` (Dec 2026). The repository has been public
 since 16 Dec 2026. The 69 tracked pre-release audit findings closed
 at v3.0; since then the waiting-for-start heartbeat, the 17-18 Dec
-fix round (`92424370`) and the join diagnostics (`a0e94db4`) have
-landed. Windows acceptance of the current tree and release
-packaging remain open. See [DEVLOG.md](DEVLOG.md) for the batch
-history.
+fix round (`92424370`), the join diagnostics (`a0e94db4`), the
+completeness audit-fix (`ffb74790`) and the clock/settings-merge
+round (`9d731d9e`) have landed. See [DEVLOG.md](DEVLOG.md) for the
+batch history.
 
 ## Features
 
