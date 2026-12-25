@@ -3089,10 +3089,16 @@ void InitGraphics(int argc, char** argv) {
     EnsurePieceTexturesForSettings();
     boardTex = LoadBmpTexture("textures/planks.bmp");
     // Room dressing only when the starting scene draws it (or a
-    // bench run will cycle scenes); otherwise DrawScene loads it
-    // on first need - Classic startup no longer pays for 41
-    // furniture models and their maps (load-speed fix).
-    if (SCENES[ClampedSceneIndex()].kind != 0 || settings.bench) LoadRoomModels();
+    // bench run will cycle scenes); otherwise DrawScene loads
+    // the needed set on first need - Classic/Midnight startup
+    // pays for no furniture, Study/Garden only their own set
+    // (scene-specific loading, 25 Dec perf hunt).
+    // benchActive, not settings.bench: BenchConsume() above has
+    // already cleared the one-shot settings flag, so testing it
+    // here skipped the preload whenever the saved scene was
+    // Classic/Midnight and the first bench transition into
+    // Study paid the load inside warm-up (25 Dec review).
+    if (benchActive || RoomLoadPending()) LoadRoomModels();
     InitRichRenderer();
     UITextInit(); //the font backend initialises after Rich - window and context exist, capability is known; any failure degrades to bitmap/GLUT text and never blocks startup
     MakeWoodTexture(grainTex, 512, 0.96f, 0.96f, 0.96f, 0.83f, 0.83f, 0.83f); // the grain grows to 512 (the grain maps build on it)

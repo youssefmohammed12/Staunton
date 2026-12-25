@@ -541,7 +541,8 @@ extern RoomModel rmKChair;
 extern RoomModel rmKShelf;
 extern RoomModel rmKTable;
 extern RoomModel rmKLamp;
-extern bool roomLoaded;
+extern bool roomStudyLoaded;
+extern bool roomGardenLoaded;
 extern bool baseLoaded;
 extern bool hiLoaded;
 extern bool loLoaded;
@@ -1005,7 +1006,20 @@ bool LoadObjAsList(const char* path, GLuint list);
 bool LoadObjList(const char* path, GLuint list); // parse/cache/compile an OBJ into a display list (render.cpp)
 bool MarkersGetCapturedMatrices(GLdouble mv[16], GLdouble proj[16], GLint vp[4]);
 void LoadRoomModels();
-bool RoomLoadPending(); // scenes.cpp: current scene draws room dressing that has not loaded yet (first dressed-scene transition)
+bool RoomLoadPending(); // scenes.cpp: current scene/solo stage draws room dressing that has not loaded yet (first dressed-scene transition)
+int RoomLoadSetMask(int kind); // scenes.cpp: room set bits a scene kind draws (Study/Garden; Classic/Midnight none)
+// Room-asset table shape, for the ui suite's permanent
+// table-validation test (25 Dec review): counts by set, how
+// many assets each STAUNTON_SOLO index resolves to, and which
+// solo indices are diagnostic-only (no normal-scene set).
+struct RoomAssetTableStats {
+    int total = 0, study = 0, garden = 0, diagnosticOnly = 0;
+    int soloCount[24] = {};
+    unsigned diagnosticSoloMask = 0; // bit i: solo i has no scene set
+    unsigned studySoloMask = 0;      // bit i: solo i resolves to a Study asset
+    unsigned gardenSoloMask = 0;     // bit i: solo i resolves to a Garden asset
+};
+RoomAssetTableStats RoomAssetTableStatistics(); // scenes.cpp
 void DrawRoomModel(const RoomModel& m);
 void LoadTierBase();
 void LoadTierHi();

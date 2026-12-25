@@ -504,96 +504,172 @@ RoomModel rmChairMid, rmChairCn, rmChairMod, rmLampMod, rmShelf01; // judging ca
 RoomModel rmKLounge, rmKChair, rmKShelf, rmKTable, rmKLamp; // Kenney stylised kit
 RoomModel rmKBooks, rmKCeiling, rmKSideTable, rmKPlant, rmKSofa, rmKDesk, rmKDeskChair, rmKLaptop, rmKRadio, rmKTrash, rmKCoffee, rmKRug; // the rest of the stylised Study
 RoomModel rmGTree, rmGTree2, rmGBush, rmGBushLg, rmGFlower, rmGFlower2, rmGFlower3, rmGGrass, rmGRock, rmGFence; // the Garden candidates (Kenney Nature Kit, CC0)
-bool roomLoaded = false;
+// Scene-specific room loading (25 Dec perf hunt): the old
+// loader pulled all 41 room models - including 14 legacy
+// models whose MTLs upload 59 BMP maps (~103 MB on disk,
+// ~131 MiB estimated mip payload) - for ANY dressed scene,
+// although the Study draws 17 Kenney models, the Garden 10,
+// Midnight none, and STAUNTON_SOLO one. Assets now load by
+// set, only on first need, and stay loaded (retained) for
+// the session, so scene switches never reload. The six
+// legacy models no scene or SOLO index selects (dining
+// table, books, frame, clock, side table, vase) are not in
+// the load table at all.
+enum RoomSet { ROOM_SET_STUDY = 1, ROOM_SET_GARDEN = 2 };
+struct RoomAsset {
+    const char* path;
+    RoomModel* model;
+    int set;  // RoomSet bit, 0 = diagnostic-only (SOLO)
+    int solo; // STAUNTON_SOLO index, -1 = not a solo stage
+    bool tried;
+};
+static RoomAsset roomAssets[] = {
+    // legacy candidates: SOLO stages 0-7 only, never a scene
+    {"models-room/armchair.obj", &rmArmchair, 0, 0, false},
+    {"models-room/chairmid.obj", &rmChairMid, 0, 1, false},
+    {"models-room/chaircn.obj", &rmChairCn, 0, 2, false},
+    {"models-room/chairmod.obj", &rmChairMod, 0, 3, false},
+    {"models-room/lamp.obj", &rmLamp, 0, 4, false},
+    {"models-room/lampmod.obj", &rmLampMod, 0, 5, false},
+    {"models-room/bookshelf.obj", &rmShelf, 0, 6, false},
+    {"models-room/shelf01.obj", &rmShelf01, 0, 7, false},
+    // the Study's 17 Kenney models
+    {"models-room/klounge.obj", &rmKLounge, ROOM_SET_STUDY, 8, false},
+    {"models-room/kchair.obj", &rmKChair, ROOM_SET_STUDY, 9, false},
+    {"models-room/kshelf.obj", &rmKShelf, ROOM_SET_STUDY, 10, false},
+    {"models-room/ktable.obj", &rmKTable, ROOM_SET_STUDY, 11, false},
+    {"models-room/klamp.obj", &rmKLamp, ROOM_SET_STUDY, 12, false},
+    {"models-room/ksofa.obj", &rmKSofa, ROOM_SET_STUDY, 13, false},
+    {"models-room/kdesk.obj", &rmKDesk, ROOM_SET_STUDY, 14, false},
+    {"models-room/kdeskchair.obj", &rmKDeskChair, ROOM_SET_STUDY, 15, false},
+    {"models-room/kceiling.obj", &rmKCeiling, ROOM_SET_STUDY, 16, false},
+    {"models-room/kbooks.obj", &rmKBooks, ROOM_SET_STUDY, -1, false},
+    {"models-room/ksidetable.obj", &rmKSideTable, ROOM_SET_STUDY, -1, false},
+    {"models-room/kplant.obj", &rmKPlant, ROOM_SET_STUDY, -1, false},
+    {"models-room/klaptop.obj", &rmKLaptop, ROOM_SET_STUDY, -1, false},
+    {"models-room/kradio.obj", &rmKRadio, ROOM_SET_STUDY, -1, false},
+    {"models-room/ktrash.obj", &rmKTrash, ROOM_SET_STUDY, -1, false},
+    {"models-room/kcoffee.obj", &rmKCoffee, ROOM_SET_STUDY, -1, false},
+    {"models-room/krug.obj", &rmKRug, ROOM_SET_STUDY, -1, false},
+    // the Garden's 10 Kenney Nature models
+    {"models-room/gtree.obj", &rmGTree, ROOM_SET_GARDEN, 17, false},
+    {"models-room/gtree2.obj", &rmGTree2, ROOM_SET_GARDEN, 18, false},
+    {"models-room/gbush.obj", &rmGBush, ROOM_SET_GARDEN, 19, false},
+    {"models-room/gflower.obj", &rmGFlower, ROOM_SET_GARDEN, 20, false},
+    {"models-room/grock.obj", &rmGRock, ROOM_SET_GARDEN, 21, false},
+    {"models-room/gfence.obj", &rmGFence, ROOM_SET_GARDEN, 22, false},
+    {"models-room/gbushlg.obj", &rmGBushLg, ROOM_SET_GARDEN, 23, false},
+    {"models-room/gflower2.obj", &rmGFlower2, ROOM_SET_GARDEN, -1, false},
+    {"models-room/gflower3.obj", &rmGFlower3, ROOM_SET_GARDEN, -1, false},
+    {"models-room/ggrass.obj", &rmGGrass, ROOM_SET_GARDEN, -1, false},
+};
+bool roomStudyLoaded = false;
+bool roomGardenLoaded = false;
 
-// Whether the current scene needs room dressing that has not
-// loaded yet. DisplayAll (main.cpp) asks before OnDisplay so
-// the first dressed-scene transition presents a loading frame
-// BEFORE the synchronous load, instead of freezing the
-// previous frame for its whole duration (owner decision,
-// 25 Dec 2026). DrawScene keeps its own guard as the fallback
-// for direct OnDisplay callers (diagnostics/captures).
+RoomAssetTableStats RoomAssetTableStatistics() {
+    RoomAssetTableStats s;
+    for (size_t i = 0; i < sizeof(roomAssets) / sizeof(roomAssets[0]); i++) {
+        const RoomAsset& a = roomAssets[i];
+        s.total++;
+        if (a.set & ROOM_SET_STUDY) s.study++;
+        if (a.set & ROOM_SET_GARDEN) s.garden++;
+        if (a.set == 0) {
+            s.diagnosticOnly++;
+            if (a.solo >= 0 && a.solo < 24)
+                s.diagnosticSoloMask |= 1u << a.solo;
+        }
+        if (a.solo >= 0 && a.solo < 24) {
+            s.soloCount[a.solo]++;
+            if (a.set & ROOM_SET_STUDY) s.studySoloMask |= 1u << a.solo;
+            if (a.set & ROOM_SET_GARDEN) s.gardenSoloMask |= 1u << a.solo;
+        }
+    }
+    return s;
+}
+
+// The solo index in force: the latched global once main.cpp
+// has parsed STAUNTON_SOLO, else the env itself - the
+// startup room load runs before that parse, and a solo
+// launch must not first pay for the saved scene's set.
+static int EffectiveSoloIdx() {
+    if (soloIdx >= 0) return soloIdx;
+    const char* e = getenv("STAUNTON_SOLO");
+    return e ? atoi(e) : -1;
+}
+static RoomAsset* SoloAsset(int idx) {
+    for (size_t i = 0; i < sizeof(roomAssets) / sizeof(roomAssets[0]); i++)
+        if (roomAssets[i].solo == idx) return &roomAssets[i];
+    return nullptr;
+}
+
+// Which room sets a scene kind draws: Study 1, Garden 2,
+// Classic and Midnight none (Midnight's temple is primitive
+// geometry - it never needed the 41-model load).
+int RoomLoadSetMask(int kind) {
+    return kind == 1 ? ROOM_SET_STUDY : kind == 2 ? ROOM_SET_GARDEN : 0;
+}
+
 int ClampedSceneIndex() {
     return settings.scene < 0 ? 0
          : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene);
 }
 
+// Whether the current scene (or solo stage) needs room
+// dressing that has not loaded yet. DisplayAll (main.cpp)
+// asks before OnDisplay so the first transition into a
+// dressed scene presents a loading frame BEFORE the
+// synchronous load, instead of freezing the previous frame
+// for its whole duration (owner decision, 25 Dec 2026).
+// DrawScene keeps its own guard as the fallback for direct
+// OnDisplay callers (diagnostics/captures).
 bool RoomLoadPending() {
-    return SCENES[ClampedSceneIndex()].kind != 0 && !roomLoaded;
+    int solo = EffectiveSoloIdx();
+    if (solo >= 0) {
+        RoomAsset* a = SoloAsset(solo);
+        return a && !a->tried;
+    }
+    int mask = RoomLoadSetMask(SCENES[ClampedSceneIndex()].kind);
+    return (mask & ROOM_SET_STUDY) && !roomStudyLoaded
+        || (mask & ROOM_SET_GARDEN) && !roomGardenLoaded;
 }
 
+// Load exactly what the current context draws, retaining
+// everything already loaded: the solo asset alone in solo
+// mode, the current scene's set otherwise, and both sets
+// for a bench run (it cycles every scene and must not pay
+// a load mid-measurement). Idempotent per asset - a failed
+// model is not retried, matching the old loader.
 void LoadRoomModels() {
-    if (roomLoaded) return;
-    roomLoaded = true;
-    // First scene transition away from Classic pays this whole
-    // load synchronously (deferred since 23 Dec); DisplayAll
-    // presents the loading frame first, so the wait reads as
-    // loading, not a hang. Log its cost so the hitch stays
-    // measured, not guessed (25 Dec hunt). Startup into a
-    // dressed scene pays it behind the startup loading frame.
-    auto roomLoadT0 = std::chrono::steady_clock::now();
-    LoadRoomModel("models-room/diningtable.obj", rmTable);
-    LoadRoomModel("models-room/armchair.obj", rmArmchair);
-    LoadRoomModel("models-room/bookshelf.obj", rmShelf);
-    LoadRoomModel("models-room/lamp.obj", rmLamp);
-    LoadRoomModel("models-room/books.obj", rmBooks);
-    LoadRoomModel("models-room/frame.obj", rmFrame);
-    LoadRoomModel("models-room/clock.obj", rmClock);
-    LoadRoomModel("models-room/sidetable.obj", rmSideTable);
-    LoadRoomModel("models-room/vase.obj", rmVase);
-    LoadRoomModel("models-room/chairmid.obj", rmChairMid);
-    LoadRoomModel("models-room/chaircn.obj", rmChairCn);
-    LoadRoomModel("models-room/chairmod.obj", rmChairMod);
-    LoadRoomModel("models-room/lampmod.obj", rmLampMod);
-    LoadRoomModel("models-room/shelf01.obj", rmShelf01);
-    LoadRoomModel("models-room/klounge.obj", rmKLounge);
-    LoadRoomModel("models-room/kchair.obj", rmKChair);
-    LoadRoomModel("models-room/kshelf.obj", rmKShelf);
-    LoadRoomModel("models-room/ktable.obj", rmKTable);
-    LoadRoomModel("models-room/klamp.obj", rmKLamp);
-    LoadRoomModel("models-room/kbooks.obj", rmKBooks);
-    LoadRoomModel("models-room/kceiling.obj", rmKCeiling);
-    LoadRoomModel("models-room/ksidetable.obj", rmKSideTable);
-    LoadRoomModel("models-room/kplant.obj", rmKPlant);
-    LoadRoomModel("models-room/ksofa.obj", rmKSofa);
-    LoadRoomModel("models-room/kdesk.obj", rmKDesk);
-    LoadRoomModel("models-room/kdeskchair.obj", rmKDeskChair);
-    LoadRoomModel("models-room/klaptop.obj", rmKLaptop);
-    LoadRoomModel("models-room/kradio.obj", rmKRadio);
-    LoadRoomModel("models-room/ktrash.obj", rmKTrash);
-    LoadRoomModel("models-room/kcoffee.obj", rmKCoffee);
-    LoadRoomModel("models-room/krug.obj", rmKRug);
-    LoadRoomModel("models-room/gtree.obj", rmGTree);
-    LoadRoomModel("models-room/gtree2.obj", rmGTree2);
-    LoadRoomModel("models-room/gbush.obj", rmGBush);
-    LoadRoomModel("models-room/gbushlg.obj", rmGBushLg);
-    LoadRoomModel("models-room/gflower.obj", rmGFlower);
-    LoadRoomModel("models-room/gflower2.obj", rmGFlower2);
-    LoadRoomModel("models-room/gflower3.obj", rmGFlower3);
-    LoadRoomModel("models-room/ggrass.obj", rmGGrass);
-    LoadRoomModel("models-room/grock.obj", rmGRock);
-    LoadRoomModel("models-room/gfence.obj", rmGFence);
-    // one boot line so a corrupt/missing room asset is
-    // visible in the log as a count drop, never silent
-    // (audit-fix integration, 22 Dec 2026)
-    const RoomModel* all[] = {
-        &rmTable, &rmArmchair, &rmShelf, &rmLamp, &rmBooks, &rmFrame,
-        &rmClock, &rmSideTable, &rmVase, &rmChairMid, &rmChairCn,
-        &rmChairMod, &rmLampMod, &rmShelf01, &rmKLounge, &rmKChair,
-        &rmKShelf, &rmKTable, &rmKLamp, &rmKBooks, &rmKCeiling,
-        &rmKSideTable, &rmKPlant, &rmKSofa, &rmKDesk, &rmKDeskChair,
-        &rmKLaptop, &rmKRadio, &rmKTrash, &rmKCoffee, &rmKRug,
-        &rmGTree, &rmGTree2, &rmGBush, &rmGBushLg, &rmGFlower,
-        &rmGFlower2, &rmGFlower3, &rmGGrass, &rmGRock, &rmGFence,
-    };
-    int loaded = 0;
+    int solo = EffectiveSoloIdx();
+    int mask = benchActive ? (ROOM_SET_STUDY | ROOM_SET_GARDEN)
+             : solo >= 0 ? 0
+             : RoomLoadSetMask(SCENES[ClampedSceneIndex()].kind);
+    auto t0 = std::chrono::steady_clock::now();
+    int wanted = 0, loaded = 0;
     size_t groups = 0;
-    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++)
-        if (all[i]->ok) { loaded++; groups += all[i]->groups.size(); }
-    long long roomLoadMs = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - roomLoadT0).count();
-    printf("[room] %d/%d room models loaded (%d groups) in %lld ms\n", loaded,
-           (int)(sizeof(all) / sizeof(all[0])), (int)groups, roomLoadMs);
+    for (size_t i = 0; i < sizeof(roomAssets) / sizeof(roomAssets[0]); i++) {
+        RoomAsset& a = roomAssets[i];
+        if (!((a.set & mask) || (solo >= 0 && a.solo == solo))) continue;
+        wanted++;
+        if (!a.tried) {
+            a.tried = true;
+            LoadRoomModel(a.path, *a.model);
+        }
+        if (a.model->ok) { loaded++; groups += a.model->groups.size(); }
+    }
+    if (mask & ROOM_SET_STUDY) roomStudyLoaded = true;
+    if (mask & ROOM_SET_GARDEN) roomGardenLoaded = true;
+    if (!wanted) return;
+    long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    // one log line per load so a corrupt/missing asset is
+    // visible as a count drop, never silent; the set name
+    // says what this transition actually paid for
+    const char* what = solo >= 0 && !benchActive ? "solo"
+                     : mask == (ROOM_SET_STUDY | ROOM_SET_GARDEN) ? "study+garden"
+                     : mask == ROOM_SET_STUDY ? "study" : "garden";
+    printf("[room] %s: %d/%d room models loaded (%d groups) in %lld ms\n", what,
+           loaded, wanted, (int)groups, ms);
     fflush(stdout);
 }
 
@@ -2562,13 +2638,13 @@ static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, fl
 void DrawScene() {
     g_swayT = SceneAnimSeconds(); // one sway time for the whole frame, read through the scene-animation clock (frozen at phase 0 in benchmark mode)
     const SceneDef& sc = SCENES[ClampedSceneIndex()];
-    // Room dressing loads on first need (load-speed fix, 23 Dec
-    // 2026): all 41 models + their maps used to load before the
-    // first frame even for the Classic scene, which draws none
-    // of them. Every scene-switch path (menu, B key, bench,
-    // diagnostics) reaches the dressing through here, so this
-    // one guard covers them all; LoadRoomModels is idempotent.
-    if (sc.kind != 0 && !roomLoaded) LoadRoomModels();
+    // Room dressing loads on first need, per scene (25 Dec
+    // perf hunt): Study its 17, Garden its 10, Midnight and
+    // Classic none, solo its one asset. Every scene-switch
+    // path (menu, B key, bench, diagnostics) reaches the
+    // dressing through here, so this one guard covers them
+    // all; LoadRoomModels is idempotent and retains sets.
+    if (RoomLoadPending()) LoadRoomModels();
     if (sc.kind == 0) { // no dressing to cast - but Rich piece shadows still need their board-only map (row 0 of the table)
         if (PiecesCastIntoMap()) RenderSceneMap(nullptr, false, CurrentShadowCfg(), true); // the one cacheable caller - scene 0's map is pieces-only under a static light
         return;

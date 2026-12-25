@@ -3138,25 +3138,80 @@ int main(int argc, char** argv) {
         clocksOn = true; reviewing = true;
         Check(!ClocksTickNow(), "pauseclocks: review freezes");
         reviewing = false;
-        // First dressed-scene transition predicate: only a
-        // dressed scene with dressing unloaded is pending.
+        // Scene-specific room loading (25 Dec perf hunt):
+        // Study/Garden pending only until their own set
+        // loads (retained independently), Classic/Midnight
+        // never, solo only its one asset.
         {
-            int savedScene = settings.scene; bool savedRoom = roomLoaded;
-            settings.scene = 0; roomLoaded = false;
+            int savedScene = settings.scene;
+            bool savedStudy = roomStudyLoaded, savedGarden = roomGardenLoaded;
+            int savedSolo = soloIdx;
+            soloIdx = -1;
+            roomStudyLoaded = roomGardenLoaded = false;
+            settings.scene = 0;
             Check(!RoomLoadPending(), "roomload: Classic never pending");
+            settings.scene = 3;
+            Check(!RoomLoadPending(), "roomload: Midnight never pending (no room models)");
             settings.scene = 1;
-            Check(RoomLoadPending(), "roomload: Study pending before dressing loads");
-            roomLoaded = true;
-            Check(!RoomLoadPending(), "roomload: Study clear once dressing loaded");
-            settings.scene = 99; roomLoaded = false;
-            Check(RoomLoadPending(), "roomload: out-of-range scene clamps to dressed scene");
+            Check(RoomLoadPending(), "roomload: Study pending before its set loads");
+            roomStudyLoaded = true;
+            Check(!RoomLoadPending(), "roomload: Study clear once its set loaded");
+            settings.scene = 2;
+            Check(RoomLoadPending(), "roomload: Garden still pending after Study loaded (sets retained independently)");
+            roomGardenLoaded = true;
+            Check(!RoomLoadPending(), "roomload: Garden clear once its set loaded");
+            Check(RoomLoadSetMask(0) == 0 && RoomLoadSetMask(3) == 0 &&
+                  RoomLoadSetMask(1) != 0 && RoomLoadSetMask(2) != 0 &&
+                  RoomLoadSetMask(1) != RoomLoadSetMask(2),
+                  "roomload: set mask is per-scene, Classic/Midnight none");
+            // Permanent table validation (25 Dec review): the
+            // asset selection itself, not just the predicates -
+            // 35 entries, Study 17, Garden 10, the 8 legacy
+            // diagnostics in no normal-scene set, and every
+            // SOLO index 0-23 resolving exactly once.
+            {
+                RoomAssetTableStats ts = RoomAssetTableStatistics();
+                Check(ts.total == 35, "roomtable: exactly 35 entries");
+                Check(ts.study == 17, "roomtable: Study set has exactly 17 assets");
+                Check(ts.garden == 10, "roomtable: Garden set has exactly 10 assets");
+                Check(ts.diagnosticOnly == 8 &&
+                      ts.diagnosticSoloMask == 0xFFu,
+                      "roomtable: 8 diagnostic-only assets, solo 0-7, no scene set");
+                bool soloOnce = true;
+                for (int i = 0; i < 24; i++)
+                    if (ts.soloCount[i] != 1) soloOnce = false;
+                Check(soloOnce, "roomtable: every SOLO index 0-23 resolves exactly once");
+                // SOLO-to-set mapping (25 Dec review): resolving
+                // once is not enough - 8-16 must be Study assets
+                // and 17-23 Garden assets, so a table edit that
+                // swaps an association cannot pass silently.
+                Check(ts.studySoloMask == 0x1FF00u,
+                      "roomtable: SOLO 8-16 resolve to Study assets");
+                Check(ts.gardenSoloMask == 0xFE0000u,
+                      "roomtable: SOLO 17-23 resolve to Garden assets");
+                Check((ts.diagnosticSoloMask & ts.studySoloMask) == 0 &&
+                      (ts.diagnosticSoloMask & ts.gardenSoloMask) == 0 &&
+                      (ts.studySoloMask & ts.gardenSoloMask) == 0 &&
+                      (ts.diagnosticSoloMask | ts.studySoloMask |
+                       ts.gardenSoloMask) == 0xFFFFFFu,
+                      "roomtable: SOLO masks disjoint and cover 0-23");
+            }
+            // Solo: pending for its asset even with both scene
+            // sets loaded, and an unknown index never pending.
+            soloIdx = 0;
+            Check(RoomLoadPending(), "roomload: solo stage pending for its one asset");
+            soloIdx = 99;
+            Check(!RoomLoadPending(), "roomload: unknown solo index never pending");
+            soloIdx = -1;
             // One clamp rule for every SCENES[] access (25 Dec
             // hunt): RoomLoadPending clamped while DrawScene /
             // ComputeLiveScene / OnDisplay indexed raw, so an
             // invalid value could pass the loading check and
             // then read outside the array in the draw path.
-            Check(ClampedSceneIndex() == SCENE_COUNT - 1,
-                  "sceneclamp: above-range clamps to last scene");
+            roomStudyLoaded = roomGardenLoaded = false;
+            settings.scene = 99;
+            Check(ClampedSceneIndex() == SCENE_COUNT - 1 && !RoomLoadPending(),
+                  "sceneclamp: above-range clamps to Midnight, never pending");
             settings.scene = -7;
             Check(ClampedSceneIndex() == 0 && !RoomLoadPending(),
                   "sceneclamp: below-range clamps to Classic, never pending");
@@ -3173,7 +3228,9 @@ int main(int argc, char** argv) {
                   ls.bg[1] == SCENES[SCENE_COUNT - 1].bg[1] &&
                   ls.bg[2] == SCENES[SCENE_COUNT - 1].bg[2],
                   "sceneclamp: draw-path scene read uses clamped scene");
-            settings.scene = savedScene; roomLoaded = savedRoom;
+            settings.scene = savedScene;
+            roomStudyLoaded = savedStudy; roomGardenLoaded = savedGarden;
+            soloIdx = savedSolo;
         }
         // Game-window identity (25 Dec hunt): selection is
         // process + creating-thread + title, never title
