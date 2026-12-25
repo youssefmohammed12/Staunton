@@ -62,6 +62,8 @@
 #include <fstream>
 #include <sstream>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <algorithm>
 #include <cstdlib>
 #include <cstdio>
@@ -544,6 +546,7 @@ extern bool baseLoaded;
 extern bool hiLoaded;
 extern bool loLoaded;
 extern const SceneDef SCENES[SCENE_COUNT];
+int ClampedSceneIndex(); // scenes.cpp: settings.scene clamped to [0, SCENE_COUNT) - the ONE scene-index rule every SCENES[] access uses (25 Dec hunt)
 extern float liveLightPos[3];
 extern int soloIdx;
 // Batch 4A (D2): row counts are shared compile-time extents,
@@ -1329,6 +1332,29 @@ void OnMouse(int button, int state_, int x, int y);
 void OnPassiveMotion(int x, int y);
 void OnMotion(int x, int y);
 void OnKeyboard(unsigned char key, int, int);
+// Game-window identity selection (25 Dec hunt): the HWND
+// lookup used to FindWindowA by title alone, so a second
+// Staunton instance could be picked, and the cached handle
+// was never revalidated across window recreation. The
+// selection rule is platform-neutral so it is testable
+// headless: a candidate counts only when it is alive, owned
+// by THIS process and the window-creating thread, and
+// carries the game title; a still-valid cached handle wins
+// over any other candidate, a stale one falls through to
+// the first valid candidate (the recreated window), and no
+// valid candidate yields 0 - never another instance's
+// window. main.cpp feeds it EnumThreadWindows candidates.
+struct WindowCandidate {
+    uintptr_t handle;
+    unsigned long processId;
+    unsigned long threadId;
+    bool alive;
+    bool titleMatches;
+};
+uintptr_t SelectGameWindowHandle(const WindowCandidate* candidates, size_t count,
+                                 uintptr_t cached,
+                                 unsigned long processId,
+                                 unsigned long threadId);
 #ifdef _WIN32
 // Bug C delta: install the event-driven scan-code WndProc
 // subclass (ui.cpp) on the game window. Called once after

@@ -513,10 +513,13 @@ bool roomLoaded = false;
 // previous frame for its whole duration (owner decision,
 // 25 Dec 2026). DrawScene keeps its own guard as the fallback
 // for direct OnDisplay callers (diagnostics/captures).
+int ClampedSceneIndex() {
+    return settings.scene < 0 ? 0
+         : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene);
+}
+
 bool RoomLoadPending() {
-    int sc = settings.scene < 0 ? 0
-           : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene);
-    return SCENES[sc].kind != 0 && !roomLoaded;
+    return SCENES[ClampedSceneIndex()].kind != 0 && !roomLoaded;
 }
 
 void LoadRoomModels() {
@@ -1773,7 +1776,7 @@ static_assert((int)(sizeof(SHADOW_CFG) / sizeof(SHADOW_CFG[0])) == SCENE_COUNT, 
 // scene value; the persisted setting itself is never modified,
 // and every valid scene reads exactly as before.
 const ShadowConfig& CurrentShadowCfg() {
-    int sc = settings.scene < 0 ? 0 : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene);
+    int sc = ClampedSceneIndex();
     return SHADOW_CFG[sc];
 }
 
@@ -2558,7 +2561,7 @@ static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, fl
 
 void DrawScene() {
     g_swayT = SceneAnimSeconds(); // one sway time for the whole frame, read through the scene-animation clock (frozen at phase 0 in benchmark mode)
-    const SceneDef& sc = SCENES[settings.scene];
+    const SceneDef& sc = SCENES[ClampedSceneIndex()];
     // Room dressing loads on first need (load-speed fix, 23 Dec
     // 2026): all 41 models + their maps used to load before the
     // first frame even for the Classic scene, which draws none

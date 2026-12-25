@@ -787,7 +787,7 @@ float CamFactor() { return settings.camSpeed == 0 ? 0.6f : settings.camSpeed == 
 bool fullscreenOn = false;
 int savedWinX = 80, savedWinY = 80, savedWinW = 700, savedWinH = 700;
 
-static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton " STAUNTON_VERSION; // the window title, shared by glutCreateWindow and the focus guard's window lookup (GameHwnd finds the window by it)
+static const char* STAUNTON_WINDOW_TITLE = "Chess - Staunton " STAUNTON_VERSION; // the window title, shared by glutCreateWindow and the process/thread-scoped window lookup (GameHwnd matches it only among this process's own thread windows)
 
 // ============================ resolution ============================
 // The ceiling is the monitor's PREFERRED physical mode (DisplayConfig),
@@ -823,6 +823,29 @@ void RestoreAllDisplayModes(); // defined below; the atexit registration inside 
 
 static void ResWindowedSizeFor(int& w, int& h); // below, after the monitor helpers
 
+// The window-identity rule (declared in Staunton.h):
+// alive + this process + the creating thread + game title,
+// a still-valid cache wins, a stale cache falls through to
+// the recreated window, and nothing valid means 0 - a
+// second Staunton instance's window can never be selected,
+// because its process id differs by construction.
+uintptr_t SelectGameWindowHandle(const WindowCandidate* candidates, size_t count,
+                                 uintptr_t cached,
+                                 unsigned long processId,
+                                 unsigned long threadId) {
+    auto valid = [&](const WindowCandidate& c) {
+        return c.handle != 0 && c.alive && c.titleMatches &&
+               c.processId == processId && c.threadId == threadId;
+    };
+    if (cached != 0)
+        for (size_t i = 0; i < count; i++)
+            if (candidates[i].handle == cached && valid(candidates[i]))
+                return cached;
+    for (size_t i = 0; i < count; i++)
+        if (valid(candidates[i])) return candidates[i].handle;
+    return 0;
+}
+
 #ifdef _WIN32
 // A retained display mode: the full DEVMODEA buffer - the public struct
 // PLUS up to 8192 bytes of driver-private data (dmDriverExtra). The
@@ -840,7 +863,112 @@ static map<string, ModeBuf> gOrigModes; // device name -> the mode that device r
 static string gFsDevice;                // the device carrying Staunton's applied fullscreen mode, when one is applied
 static bool gFsModeApplied = false;
 
-static HWND GameHwnd() { static HWND h = NULL; if (!h) h = FindWindowA(NULL, STAUNTON_WINDOW_TITLE); return h; }
+// The game window, identified by process + creating thread
+// + title - never by title alone (25 Dec hunt): FindWindowA
+// searches every top-level window on the desktop, so with
+// two Staunton instances running this process could adopt
+// the OTHER instance's window for icon assignment, cleanup,
+// monitor resolution and the scan-key subclass, and the old
+// cached handle was never revalidated if the window was
+// recreated. Now: InitGraphics snapshots this thread's
+// windows before glutCreateWindow and captures the NEW
+// window after it; every GameHwnd() call re-enumerates the
+// creating thread's windows and revalidates the cache
+// through SelectGameWindowHandle, so a destroyed handle is
+// dropped and a recreated window is found, while another
+// instance (different process) is unselectable.
+static HWND g_gameHwnd = NULL;
+static DWORD g_gameThreadId = 0; // the thread that created the window; 0 until capture
+static vector<uintptr_t> g_preCreateWindows; // this thread's windows before glutCreateWindow
+
+static BOOL CALLBACK CollectThreadWindow(HWND hwnd, LPARAM param) {
+    auto* out = (vector<WindowCandidate>*)param;
+    DWORD pid = 0;
+    DWORD tid = GetWindowThreadProcessId(hwnd, &pid);
+    char title[128];
+    int n = GetWindowTextA(hwnd, title, (int)sizeof(title));
+    WindowCandidate c;
+    c.handle = (uintptr_t)hwnd;
+    c.processId = (unsigned long)pid;
+    c.threadId = (unsigned long)tid;
+    c.alive = IsWindow(hwnd) != 0;
+    c.titleMatches = n > 0 && strcmp(title, STAUNTON_WINDOW_TITLE) == 0;
+    out->push_back(c);
+    return TRUE;
+}
+static vector<WindowCandidate> ThreadWindowCandidates(DWORD tid) {
+    vector<WindowCandidate> out;
+    EnumThreadWindows(tid, CollectThreadWindow, (LPARAM)&out);
+    return out;
+}
+
+static HWND GameHwnd() {
+    DWORD tid = g_gameThreadId ? g_gameThreadId : GetCurrentThreadId();
+    vector<WindowCandidate> cands = ThreadWindowCandidates(tid);
+    uintptr_t picked = SelectGameWindowHandle(
+        cands.data(), cands.size(), (uintptr_t)g_gameHwnd,
+        (unsigned long)GetCurrentProcessId(), (unsigned long)tid);
+    g_gameHwnd = (HWND)picked; // 0 when stale/none - never a dead or foreign handle
+    if (picked && !g_gameThreadId) g_gameThreadId = tid;
+    return g_gameHwnd;
+}
+
+// Called in InitGraphics around glutCreateWindow: snapshot
+// first, then capture the window that creation added, so a
+// second InitGraphics (or a same-title window this process
+// already had) cannot leave the cache pointing at the old
+// window. Falls back to the plain selection when no new
+// window is distinguishable.
+static void NoteWindowsBeforeCreate() {
+    g_preCreateWindows.clear();
+    for (const auto& c : ThreadWindowCandidates(GetCurrentThreadId()))
+        g_preCreateWindows.push_back(c.handle);
+}
+static void CaptureGameWindow() {
+    g_gameThreadId = GetCurrentThreadId();
+    vector<WindowCandidate> cands = ThreadWindowCandidates(g_gameThreadId);
+    uintptr_t fresh = 0;
+    for (const auto& c : cands) {
+        bool existed = false;
+        for (uintptr_t h : g_preCreateWindows)
+            if (h == c.handle) { existed = true; break; }
+        if (!existed && c.alive && c.titleMatches &&
+            c.processId == (unsigned long)GetCurrentProcessId() &&
+            c.threadId == (unsigned long)g_gameThreadId) { fresh = c.handle; break; }
+    }
+    g_preCreateWindows.clear();
+    g_gameHwnd = (HWND)(fresh ? fresh
+        : SelectGameWindowHandle(cands.data(), cands.size(), 0,
+              (unsigned long)GetCurrentProcessId(),
+              (unsigned long)g_gameThreadId));
+}
+// Shutdown drops the identity entirely: no stale handle or
+// thread id survives into a later InitGraphics.
+static void ForgetGameWindow() {
+    g_gameHwnd = NULL;
+    g_gameThreadId = 0;
+    g_preCreateWindows.clear();
+}
+
+// Window/taskbar icons loaded in InitGraphics (25 Dec hunt):
+// LoadImageA without LR_SHARED returns handles WE own, so
+// they are retained here for the process lifetime and
+// released in ShutdownGame after the window/class references
+// are removed - never destroyed while assigned, never leaked
+// as unowned locals.
+static HICON g_iconBig = nullptr;
+static HICON g_iconSmall = nullptr;
+static void ReleaseWindowIcons() {
+    if (!g_iconBig && !g_iconSmall) return;
+    if (HWND hwnd = GameHwnd(); hwnd && IsWindow(hwnd)) {
+        SendMessageA(hwnd, WM_SETICON, ICON_BIG, 0);
+        SendMessageA(hwnd, WM_SETICON, ICON_SMALL, 0);
+        SetClassLongPtrA(hwnd, GCLP_HICON, 0);
+        SetClassLongPtrA(hwnd, GCLP_HICONSM, 0);
+    }
+    if (g_iconBig) { DestroyIcon(g_iconBig); g_iconBig = nullptr; }
+    if (g_iconSmall) { DestroyIcon(g_iconSmall); g_iconSmall = nullptr; }
+}
 
 static bool ResCaptureCurrent(const string& dev, ModeBuf& out) {
     out.reset();
@@ -1545,6 +1673,8 @@ void ShutdownGame() {
     AIThinkShutdown();
 #ifdef _WIN32
     if (g_heartbeatTimerId) { KillTimer(nullptr, g_heartbeatTimerId); g_heartbeatTimerId = 0; }
+    ReleaseWindowIcons(); // unassign window/class icons, then destroy the owned handles
+    ForgetGameWindow(); // no stale HWND/thread identity survives shutdown
 #endif
     if (gQuad) { gluDeleteQuadric(gQuad); gQuad = nullptr; }
 }
@@ -1922,7 +2052,7 @@ void OnDisplay() {
     PerfTimerFrameBegin(); //harvests a previous frame's timer queries (a no-op unless perftiming=1)
     glDisable(GL_TEXTURE_2D);
     if (settings.quality >= 1) glEnable(GL_MULTISAMPLE); else glDisable(GL_MULTISAMPLE);
-    const SceneDef& sc = SCENES[settings.scene];
+    const SceneDef& sc = SCENES[ClampedSceneIndex()];
     LiveScene LS;
     ComputeLiveScene(LS);
     bool postBound = PostBeginWorld(); //binds the HDR world target when Post is on (Rich only, never in solo mode); false = the direct path, exactly as before. It must be decided before the clear - the target has to be bound when the clear lands
@@ -2672,7 +2802,7 @@ static bool BenchConsume() {
 // no AI, the standard camera locked, and the run's context recorded.
 static void BenchSetup() {
 #ifdef _WIN32
-    benchHwnd = FindWindowA(NULL, STAUNTON_WINDOW_TITLE); // for the focus-loss guard
+    benchHwnd = GameHwnd(); // for the focus-loss guard - this instance's window, process/thread-scoped
     if (!benchHwnd) BenchInvalidate("focus guard unavailable (game window not found)"); //fail closed - a valid run must mean the focus check was available and passed
 #endif
     ui = UI_GAME;
@@ -2887,30 +3017,39 @@ void InitGraphics(int argc, char** argv) {
     if (!settings.bench) ResInitialWindowSize(initW, initH); // the loaded preference, work-area capped; Native scales by UiScale(), and a bench run always starts 700x700
     glutInitWindowSize(initW, initH);
     glutInitWindowPosition(100, 100);
+#ifdef _WIN32
+    NoteWindowsBeforeCreate(); // identity capture: snapshot, create, capture the new window
+#endif
     glutCreateWindow(STAUNTON_WINDOW_TITLE);
+#ifdef _WIN32
+    CaptureGameWindow();
+#endif
 #ifdef _WIN32
     // Window/taskbar icon: freeglut registers its window class with
     // no icon, so the embedded .exe icon (staunton.rc, resource 1)
     // shows in Explorer but not on the open window or taskbar.
     // Load that same embedded icon and set it on the window
     // (WM_SETICON, big + small) and the class, so title bar,
-    // Alt-Tab and taskbar all carry it. A missing resource (a
+    // Alt-Tab and taskbar all carry it. The loaded handles are
+    // retained in g_iconBig/g_iconSmall and released in
+    // ShutdownGame (ReleaseWindowIcons). A missing resource (a
     // build without the .rc) leaves the default icon, no failure.
     if (HWND hwnd = GameHwnd()) {
+        ReleaseWindowIcons(); // a second InitGraphics must not leak the first pair
         HINSTANCE inst = GetModuleHandleA(nullptr);
-        HICON iconBig = (HICON)LoadImageA(inst, MAKEINTRESOURCEA(1), IMAGE_ICON,
+        g_iconBig = (HICON)LoadImageA(inst, MAKEINTRESOURCEA(1), IMAGE_ICON,
                                           GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
                                           LR_DEFAULTCOLOR);
-        HICON iconSmall = (HICON)LoadImageA(inst, MAKEINTRESOURCEA(1), IMAGE_ICON,
+        g_iconSmall = (HICON)LoadImageA(inst, MAKEINTRESOURCEA(1), IMAGE_ICON,
                                             GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
                                             LR_DEFAULTCOLOR);
-        if (iconBig) {
-            SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)iconBig);
-            SetClassLongPtrA(hwnd, GCLP_HICON, (LONG_PTR)iconBig);
+        if (g_iconBig) {
+            SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_iconBig);
+            SetClassLongPtrA(hwnd, GCLP_HICON, (LONG_PTR)g_iconBig);
         }
-        if (iconSmall) {
-            SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)iconSmall);
-            SetClassLongPtrA(hwnd, GCLP_HICONSM, (LONG_PTR)iconSmall);
+        if (g_iconSmall) {
+            SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_iconSmall);
+            SetClassLongPtrA(hwnd, GCLP_HICONSM, (LONG_PTR)g_iconSmall);
         }
     }
 #endif
@@ -2953,7 +3092,7 @@ void InitGraphics(int argc, char** argv) {
     // bench run will cycle scenes); otherwise DrawScene loads it
     // on first need - Classic startup no longer pays for 41
     // furniture models and their maps (load-speed fix).
-    if (settings.scene != 0 || settings.bench) LoadRoomModels();
+    if (SCENES[ClampedSceneIndex()].kind != 0 || settings.bench) LoadRoomModels();
     InitRichRenderer();
     UITextInit(); //the font backend initialises after Rich - window and context exist, capability is known; any failure degrades to bitmap/GLUT text and never blocks startup
     MakeWoodTexture(grainTex, 512, 0.96f, 0.96f, 0.96f, 0.83f, 0.83f, 0.83f); // the grain grows to 512 (the grain maps build on it)

@@ -43,7 +43,13 @@
 Settings settings;
 void Snd(int) {}
 void PawnNoteMove(int, bool, bool) {}
-void PawnNoteGameEntered() {} // Press-me cue seam (pawn.cpp) inert here
+// Press-me cue seam (pawn.cpp): counted, not inert (25 Dec
+// hunt). The pawn suite proves the real function retires the
+// cue; this counter proves the online entry transitions in
+// online_game.cpp actually invoke it - host start and joiner
+// START-received each exactly once per entry.
+static int g_pawnGameEnteredCalls = 0;
+void PawnNoteGameEntered() { g_pawnGameEnteredCalls++; }
 void PawnNoteHintDisplayed() {}
 void PawnNoteGameFinished() {}
 void PawnNoteGameResigned(bool, int) {}
@@ -3961,8 +3967,11 @@ int main(int, char**) {
             drive(&raw);
             CheckTrue("1c: raw joiner authenticated, PeerWaiting",
                       gOnline.phase == OnlinePhase::PeerWaiting);
+            int enteredBefore = g_pawnGameEnteredCalls;
             OnlineHostStartGame();
             drive(&raw);
+            CheckTrue("press-me: host game entry retires cue exactly once",
+                      g_pawnGameEnteredCalls == enteredBefore + 1);
             const OnlineEvent* st = raw.Find(OnlineEventKind::StartReceived);
             CheckTrue("1c: raw got START", st != nullptr);
             if (st) raw.sess->SendStartAck(0, st->positionId);
@@ -4383,9 +4392,12 @@ int main(int, char**) {
             std::vector<uint8_t> none;
             computeId(none, id0, h0);
             rh.peer.sess->SetAuthoritativeState(0, id0);
+            int enteredBefore = g_pawnGameEnteredCalls;
             rh.peer.sess->SendStart(hostWhite, 1, id0, 600000, 600000);
             drive(&rh.peer);
             CheckTrue("1c: joiner in game", gOnline.phase == OnlinePhase::InGame);
+            CheckTrue("press-me: joiner game entry retires cue exactly once",
+                      g_pawnGameEnteredCalls == enteredBefore + 1);
             rh.peer.Clear();
         };
 

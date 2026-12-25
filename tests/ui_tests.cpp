@@ -3150,7 +3150,65 @@ int main(int argc, char** argv) {
             Check(!RoomLoadPending(), "roomload: Study clear once dressing loaded");
             settings.scene = 99; roomLoaded = false;
             Check(RoomLoadPending(), "roomload: out-of-range scene clamps to dressed scene");
+            // One clamp rule for every SCENES[] access (25 Dec
+            // hunt): RoomLoadPending clamped while DrawScene /
+            // ComputeLiveScene / OnDisplay indexed raw, so an
+            // invalid value could pass the loading check and
+            // then read outside the array in the draw path.
+            Check(ClampedSceneIndex() == SCENE_COUNT - 1,
+                  "sceneclamp: above-range clamps to last scene");
+            settings.scene = -7;
+            Check(ClampedSceneIndex() == 0 && !RoomLoadPending(),
+                  "sceneclamp: below-range clamps to Classic, never pending");
+            settings.scene = 2;
+            Check(ClampedSceneIndex() == 2,
+                  "sceneclamp: in-range value passes through");
+            // The draw path's first scene read (ComputeLiveScene,
+            // called by OnDisplay before DrawScene) under an
+            // out-of-range value resolves to the clamped scene,
+            // never outside SCENES.
+            settings.scene = 99;
+            LiveScene ls; ComputeLiveScene(ls);
+            Check(ls.bg[0] == SCENES[SCENE_COUNT - 1].bg[0] &&
+                  ls.bg[1] == SCENES[SCENE_COUNT - 1].bg[1] &&
+                  ls.bg[2] == SCENES[SCENE_COUNT - 1].bg[2],
+                  "sceneclamp: draw-path scene read uses clamped scene");
             settings.scene = savedScene; roomLoaded = savedRoom;
+        }
+        // Game-window identity (25 Dec hunt): selection is
+        // process + creating-thread + title, never title
+        // alone, so a second Staunton instance's window is
+        // unselectable and a stale cached handle falls
+        // through to the recreated window.
+        {
+            auto cand = [](uintptr_t h, unsigned long pid, unsigned long tid,
+                           bool alive, bool title) {
+                WindowCandidate c; c.handle = h; c.processId = pid;
+                c.threadId = tid; c.alive = alive; c.titleMatches = title;
+                return c;
+            };
+            const unsigned long PID = 4242, TID = 77;
+            WindowCandidate foreign[] = { cand(0xA1, 9999, TID, true, true) };
+            Check(SelectGameWindowHandle(foreign, 1, 0, PID, TID) == 0,
+                  "hwnd: another instance's same-title window is never selected");
+            WindowCandidate mixed[] = { cand(0xA1, 9999, TID, true, true),
+                                        cand(0xB2, PID, TID, true, true) };
+            Check(SelectGameWindowHandle(mixed, 2, 0, PID, TID) == 0xB2,
+                  "hwnd: own window wins over a foreign same-title window");
+            Check(SelectGameWindowHandle(mixed, 2, 0xB2, PID, TID) == 0xB2,
+                  "hwnd: still-valid cached handle is kept");
+            WindowCandidate recreated[] = { cand(0xB2, PID, TID, false, true),
+                                            cand(0xC3, PID, TID, true, true) };
+            Check(SelectGameWindowHandle(recreated, 2, 0xB2, PID, TID) == 0xC3,
+                  "hwnd: stale cached handle falls through to recreated window");
+            WindowCandidate wrongThread[] = { cand(0xD4, PID, 78, true, true) };
+            Check(SelectGameWindowHandle(wrongThread, 1, 0, PID, TID) == 0,
+                  "hwnd: same process, wrong thread is not the game window");
+            WindowCandidate wrongTitle[] = { cand(0xE5, PID, TID, true, false) };
+            Check(SelectGameWindowHandle(wrongTitle, 1, 0, PID, TID) == 0,
+                  "hwnd: own thread window without the game title is skipped");
+            Check(SelectGameWindowHandle(nullptr, 0, 0xB2, PID, TID) == 0,
+                  "hwnd: no candidates means no handle, cache not trusted blind");
         }
         // Host setup row exists, toggles, labels in both states.
         gOnline = OnlineGameState{}; onlineMode = 0; onlinePauseClocks = 1;

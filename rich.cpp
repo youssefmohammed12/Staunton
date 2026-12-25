@@ -1036,7 +1036,7 @@ void RichBegin(bool fogOn, float lampX, float lampY, float lampZ) {
         // light - an intimate lamp pools, a moon stays faint, a sun carries
         static const float attenByScene[] = {0.030f, 0.045f, 0.010f, 0.055f};
         static_assert((int)(sizeof(attenByScene) / sizeof(attenByScene[0])) == SCENE_COUNT, "one attenuation value per scene");
-        int sc = settings.scene < 0 ? 0 : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene);
+        int sc = ClampedSceneIndex();
         pUniform1f(uLocAtten, attenByScene[sc]);
         // diffuse IBL gain per scene, calibrated on the frozen
         // four-scene means (probe method: the ambient cut 1.15 ->
@@ -1150,7 +1150,7 @@ void RichRimBegin() {
     pUniform3f(uLocRimPos, ex, ey, ez);
     pUniform3f(uLocRimCol, 1.0f, 0.90f, 0.76f); // warm white, linear
     pUniform1f(uLocRim, RICH_RIM_STRENGTH);
-    { int sc = settings.scene < 0 ? 0 : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene); pUniform1f(uLocPieceGain, RICH_PIECE_GAIN_BY_SCENE[sc]); }
+    { int sc = ClampedSceneIndex(); pUniform1f(uLocPieceGain, RICH_PIECE_GAIN_BY_SCENE[sc]); }
 }
 void RichRimEnd() { if (!RichActive()) return; if (uLocRim >= 0) pUniform1f(uLocRim, 0.0f); if (uLocPieceGain >= 0) pUniform1f(uLocPieceGain, 1.0f); }
 
@@ -1873,7 +1873,7 @@ void PostComposite() {
         static const float bloomKneeByScene[][2] = {
             {1.00f, 1.60f}, {0.42f, 0.85f}, {0.80f, 1.30f}, {0.30f, 0.70f}};
         static_assert((int)(sizeof(bloomKneeByScene) / sizeof(bloomKneeByScene[0])) == SCENE_COUNT, "one bloom knee per scene");
-        int sc = settings.scene < 0 ? 0 : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene);
+        int sc = ClampedSceneIndex();
         pUniform2f(pbrLocKnee, bloomKneeByScene[sc][0], bloomKneeByScene[sc][1]);
     }
     glBindTexture(GL_TEXTURE_2D, postTex);

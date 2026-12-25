@@ -2106,7 +2106,7 @@ float liveLightPos[3] = {5.0f, 10.0f, 5.0f};
 
 
 void ComputeLiveScene(LiveScene& L) {
-    const SceneDef& sc = SCENES[settings.scene];
+    const SceneDef& sc = SCENES[ClampedSceneIndex()];
     for (int i = 0; i < 3; i++) {
         L.lightPos[i] = sc.lightPos[i];
         L.lightCol[i] = sc.lightCol[i];
@@ -2291,7 +2291,7 @@ static float gPieceGainL0[12];
 static bool gPieceGainArmed = false;
 void PieceRimBegin() {
     float gain = 1.0f;
-    if (!RichActive()) { int sc = settings.scene < 0 ? 0 : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene); gain = CLASSIC_PIECE_GAIN_BY_SCENE[sc]; }
+    if (!RichActive()) { int sc = ClampedSceneIndex(); gain = CLASSIC_PIECE_GAIN_BY_SCENE[sc]; }
     glLightfv(GL_LIGHT2, GL_POSITION, PIECE_RIM_POS);
     { float spec[4] = {0.8f * gain, 0.77f * gain, 0.72f * gain, 1.0f}; glLightfv(GL_LIGHT2, GL_SPECULAR, spec); } // warm white
     { float z[4] = {0.0f, 0.0f, 0.0f, 1.0f}; glLightfv(GL_LIGHT2, GL_DIFFUSE, z); glLightfv(GL_LIGHT2, GL_AMBIENT, z); }
