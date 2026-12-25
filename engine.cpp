@@ -7,6 +7,7 @@
 #include <condition_variable> // the test synchronization hooks
 #include <chrono>
 #include <random>
+#include <unordered_map>
 #include <cerrno>
 #ifndef _WIN32
 #include <unistd.h>
@@ -136,10 +137,17 @@ bool paused = false;
 // reports to the peer, so both sides judge "in menu" by the
 // same definition. Controls counts only from the pause stack
 // (paused stays set there); from the main menu it is not a
-// mid-game menu at all. Defined here, beside ui/paused,
-// because online_game.cpp (which reports it) links into
-// suites that do not carry ui.cpp.
+// mid-game menu at all. The promotion picker counts too
+// (owner decision, 25 Dec 2026): reported through the same
+// menu state, so under "Pause clocks in menus: On" BOTH
+// players' pickers freeze the clocks - before this, the
+// host's picker froze the authoritative clock while the
+// joiner's was charged by the host, who never learned of it.
+// Defined here, beside ui/paused, because online_game.cpp
+// (which reports it) links into suites that do not carry
+// ui.cpp.
 bool LocalMenuOpen() {
+    if (promoPending) return true;
     if (ui == UI_SETTINGS || ui == UI_GRAPHICS) return true;
     if (paused && (ui == UI_GAME || ui == UI_CONTROLS)) return true;
     return false;
@@ -237,34 +245,39 @@ int TraySlotIndex(int capturedCode, const int miss[7], int total) {
     return idx;
 }
 
+// The en-passant target that belongs to a position's identity:
+// the recorded target only when a pawn of the side to move can
+// LEGALLY capture it. An unusable target grants no extra move, so
+// positions differing only by it are the same position for
+// repetition. Shared by PositionKey (game adjudication) and
+// SearchKey (AI/hint search) so both use one identity rule
+// (fresh hunt, 25 Dec: SearchKey hashed the raw target).
+static int EffectiveEp(const GameState& s) {
+    if (s.ep < 0) return -1;
+    int ef = s.ep % 8, pawnRow = s.wt ? s.ep / 8 + 1 : s.ep / 8 - 1;
+    int pawnCode = s.wt ? PAWN : -PAWN;
+    if (pawnRow < 0 || pawnRow >= 8) return -1;
+    for (int df = -1; df <= 1; df += 2) {
+        int f = ef + df;
+        if (f < 0 || f >= 8 || s.b[pawnRow * 8 + f] != pawnCode) continue;
+        // presence is not enough - the capture must be legal.
+        // The rare pinned case (both pawns leaving the rank/file
+        // exposes the king) grants no extra move, so the capture
+        // is played on a scratch copy and the king tested
+        Move m; m.from = pawnRow * 8 + f; m.to = s.ep; m.promo = 0;
+        m.isEP = true; m.isCastleK = false; m.isCastleQ = false;
+        GameState child = s; Apply(child, m);
+        if (!InCheck(child, s.wt)) return s.ep;
+    }
+    return -1;
+}
+
 string PositionKey(const GameState& s) {
     string k;
     for (int i = 0; i < 64; i++) { k += char('a' + (s.b[i] + 6)); }
     k += s.wt ? 'w' : 'b';
     k += char('0' + s.castling);
-    // the en-passant target belongs to the position's identity only
-    // when a pawn of the side to move actually stands to capture it - an
-    // unusable target grants no extra move, so positions differing only
-    // by it are the same position for repetition
-    int epKey = -1;
-    if (s.ep >= 0) {
-        int ef = s.ep % 8, pawnRow = s.wt ? s.ep / 8 + 1 : s.ep / 8 - 1;
-        int pawnCode = s.wt ? PAWN : -PAWN;
-        if (pawnRow >= 0 && pawnRow < 8)
-            for (int df = -1; df <= 1; df += 2) {
-                int f = ef + df;
-                if (f < 0 || f >= 8 || s.b[pawnRow * 8 + f] != pawnCode) continue;
-                // presence is not enough - the capture must be legal.
-                // The rare pinned case (both pawns leaving the rank/file
-                // exposes the king) grants no extra move, so the capture
-                // is played on a scratch copy and the king tested
-                Move m; m.from = pawnRow * 8 + f; m.to = s.ep; m.promo = 0;
-                m.isEP = true; m.isCastleK = false; m.isCastleQ = false;
-                GameState child = s; Apply(child, m);
-                if (!InCheck(child, s.wt)) { epKey = s.ep; break; }
-            }
-    }
-    k += to_string(epKey);
+    k += to_string(EffectiveEp(s));
     return k;
 }
 
@@ -1185,6 +1198,10 @@ PgnLoadResult ParseFEN(const string& fen, GameSetup& setup) {
     }
     int fullmove = 1;
     if (!ParseBoundedInt(f[4], 0, 1000, s.half)) return PgnLoadResult::SetupInvalid;
+    // an en-passant target means the previous move was a pawn
+    // double-push, which resets the halfmove clock - a nonzero
+    // clock beside a target is contradictory (fresh hunt, 25 Dec)
+    if (s.ep >= 0 && s.half != 0) return PgnLoadResult::SetupInvalid;
     if (!ParseBoundedInt(f[5], 1, 100000, fullmove)) return PgnLoadResult::SetupInvalid;
     // legality: one king per side, no pawns on rank 1/8, kings
     // not adjacent, side not to move not in check, castling
@@ -2251,18 +2268,94 @@ void SearchTick() {
 // - Quiescence also honours the fifty-move rule (Search's depth-0
 //   nodes land here), scores stalemate as the draw it is, and tests
 //   terminal positions before the ply cap.
-static unsigned long long SearchKey(const GameState& s) {
+static unsigned long long SearchKeyFields(const int b[64], bool wt, int castling, int ep) {
     unsigned long long h = 1469598103934665603ULL; // FNV-1a
-    for (int i = 0; i < 64; i++) { h ^= (unsigned long long)(s.b[i] + 16); h *= 1099511628211ULL; }
-    h ^= s.wt ? 0x9e3779b9ULL : 0x0ULL; h *= 1099511628211ULL;
-    h ^= (unsigned long long)(s.castling + 1); h *= 1099511628211ULL;
-    h ^= (unsigned long long)(s.ep + 2); h *= 1099511628211ULL;
+    for (int i = 0; i < 64; i++) { h ^= (unsigned long long)(b[i] + 16); h *= 1099511628211ULL; }
+    h ^= wt ? 0x9e3779b9ULL : 0x0ULL; h *= 1099511628211ULL;
+    h ^= (unsigned long long)(castling + 1); h *= 1099511628211ULL;
+    h ^= (unsigned long long)(ep + 2); h *= 1099511628211ULL;
     return h;
 }
+static unsigned long long SearchKey(const GameState& s) {
+    // EffectiveEp, not the raw target: the same identity rule
+    // PositionKey adjudicates the live game by (fresh hunt)
+    return SearchKeyFields(s.b, s.wt, s.castling, EffectiveEp(s));
+}
+// The live game's repetition history, snapshotted into the
+// search (fresh hunt, 25 Dec): counts per position identity,
+// built from positionHistory's PositionKey strings. A search
+// node returning to a position the game has already seen TWICE
+// completes a threefold repetition and scores as the draw it
+// is; seen once, the return is only the second occurrence and
+// play continues. SearchRepetitionDraw counts history and
+// search-path occurrences together. Set by RootIteration /
+// HintSearchRun under searchMutex, like g_searchPath.
+static std::unordered_map<unsigned long long, int> g_searchHistoryCounts;
+static bool SearchKeyFromPositionKey(const string& k, unsigned long long& out) {
+    // PositionKey format: 64 board chars ('a'+code+6), side,
+    // castling digit, effective-ep decimal (-1 or square)
+    if (k.size() < 68) return false;
+    int b[64];
+    for (int i = 0; i < 64; i++) b[i] = (k[i] - 'a') - 6;
+    bool wt = k[64] == 'w';
+    int castling = k[65] - '0';
+    int ep = atoi(k.c_str() + 66);
+    out = SearchKeyFields(b, wt, castling, ep);
+    return true;
+}
+static void SeedSearchHistory(const vector<string>& history) {
+    g_searchHistoryCounts.clear();
+    for (size_t i = 0; i < history.size(); i++) {
+        unsigned long long key;
+        if (SearchKeyFromPositionKey(history[i], key))
+            g_searchHistoryCounts[key]++;
+    }
+}
 static vector<unsigned long long> g_searchPath;
-static bool SearchPathHas(unsigned long long key) {
-    for (size_t i = 0; i < g_searchPath.size(); i++) if (g_searchPath[i] == key) return true;
-    return false;
+static unsigned long long g_searchRootKey = 0;
+static void SeedSearchPath(const GameState& root) {
+    g_searchPath.clear(); // seed the search path with the root position
+    g_searchRootKey = SearchKey(root);
+    g_searchPath.push_back(g_searchRootKey);
+}
+static bool SearchRepetitionDraw(unsigned long long key) {
+    // Count EVERY prior occurrence of this identity, game and
+    // hypothetical together (25 Dec hunt): the node being scored
+    // is a new occurrence, so it completes a threefold repetition
+    // only when two prior occurrences stand. A single repeat
+    // inside the search line is the SECOND occurrence, not a
+    // draw - the old SearchPathHas shortcut scored it 0 anyway.
+    // The path seed and the history both contain the root game
+    // position - the same occurrence counted twice - so the
+    // root identity de-duplicates one, but ONLY when the
+    // history actually contains the root. The no-history
+    // RootIteration overload seeds an empty history: there the
+    // root stands in the path alone, and de-duplicating would
+    // undercount it, deferring the draw to the fourth
+    // occurrence (25 Dec review NIT).
+    int prior = 0;
+    std::unordered_map<unsigned long long, int>::const_iterator it =
+        g_searchHistoryCounts.find(key);
+    if (it != g_searchHistoryCounts.end()) prior += it->second;
+    for (size_t i = 0; i < g_searchPath.size(); i++)
+        if (g_searchPath[i] == key) prior++;
+    if (key == g_searchRootKey &&
+        g_searchHistoryCounts.find(g_searchRootKey) != g_searchHistoryCounts.end())
+        prior--; // seed == history's root entry
+    return prior >= 2;
+}
+// Test seam (existing TestHook precedent, inert in game):
+// seed history + path exactly as RootIteration does, then ask
+// whether `node` scores as a repetition draw. Lets the suite
+// pin occurrence counting (0/1/2 prior) directly - a forced
+// perpetual fixture cannot separate second from third
+// occurrence by root score alone.
+bool TestSearchRepetitionDraw(const GameState& root, const vector<string>& history,
+                              const vector<GameState>& ancestors, const GameState& node) {
+    SeedSearchHistory(history);
+    SeedSearchPath(root);
+    for (size_t i = 0; i < ancestors.size(); i++) g_searchPath.push_back(SearchKey(ancestors[i]));
+    return SearchRepetitionDraw(SearchKey(node));
 }
 static const int QSEARCH_MAX_PLY = 48;
 // one mate convention for both searches: -MATE_SCORE + ply, ply
@@ -2276,7 +2369,7 @@ int Quiescence(GameState& s, int alpha, int beta, int ply) {
     if (searchAborted) return 0;
     SearchTick();
     unsigned long long key = SearchKey(s);
-    if (SearchPathHas(key)) return 0;          // repetition on the path: draw
+    if (SearchRepetitionDraw(key)) return 0; // repetition (search line or game history): draw
     if (InsufficientMaterial(s)) return 0;     // dead material: draw
     bool inChk = InCheck(s, s.wt);
     // the terminal block. In check the full legal list is needed
@@ -2360,7 +2453,7 @@ int Search(GameState& s, int depth, int alpha, int beta, int ply) {
     }
     if (s.half >= 100) return 0;
     unsigned long long key = SearchKey(s);
-    if (SearchPathHas(key)) return 0;          // repetition on the path is a draw
+    if (SearchRepetitionDraw(key)) return 0; // repetition (search line or game history) is a draw
     if (InsufficientMaterial(s)) return 0;     // dead material is a draw
     g_searchPath.push_back(key);
     OrderMoves(s, mv);
@@ -2389,7 +2482,8 @@ const char* BOOK_LINES[] = {
     "e2e4 e7e5 f2f4 e5f4 g1f3 g7g5 f1c4"
 };
 
-bool TryBookMove(const GameState& pos, const string& hist, Move& out) {
+bool TryBookMove(const GameState& pos, const string& hist, Move& out, bool standardStart) {
+    if (!standardStart) return false; // a set-up game searches its own position
     vector<string> nextMoves;
     int nLines = sizeof(BOOK_LINES) / sizeof(BOOK_LINES[0]);
     for (int li = 0; li < nLines; li++) {
@@ -2417,11 +2511,16 @@ bool TryBookMove(const GameState& pos, const string& hist, Move& out) {
 
 // ----------------------------- AI & hint -----------------------------
 bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, int& outScore) {
+    static const vector<string> noHistory;
+    return RootIteration(root, depth, tolerance, out, outScore, noHistory);
+}
+bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, int& outScore,
+                   const vector<string>& gameHistory) {
     vector<Move> mv = LegalMoves(root, root.wt);
     if (mv.empty()) return false;
     OrderMoves(root, mv);
-    g_searchPath.clear(); // seed the search path with the root position
-    g_searchPath.push_back(SearchKey(root));
+    SeedSearchHistory(gameHistory);
+    SeedSearchPath(root);
     int bestScore = -2000000;
     vector<pair<Move, int> > scored;
     for (size_t i = 0; i < mv.size(); i++) {
@@ -2506,14 +2605,15 @@ static void TestHookHoldHint() { // the hint worker's hold point - called with s
     g_testHook.hintHeld = false; g_testHook.hintArm = false; g_testHook.hintRelease = false;
 }
 
-static bool ComputeAIMove(const GameState& pos, const string& hist, int level, Move& out, int& msOut) {
+static bool ComputeAIMove(const GameState& pos, const string& hist, int level, Move& out, int& msOut,
+                          bool standardStart, const vector<string>& gameHistory) {
     std::lock_guard<std::mutex> searchLock(searchMutex);
     SearchActivityGuard activity(aiSearching); // held for the whole computation, every return path included
     TestHookHoldAI(); // the deterministic tests may latch the AI here, provably holding searchMutex
     long long t0 = NowMs(); // the budget clock starts AFTER the mutex is held - time spent queued behind a hint search is not thinking time
     searchAborted = false; // reset once, here - a shutdown arriving mid-search is never undone by an iteration
     Move bookMove;
-    if (TryBookMove(pos, hist, bookMove)) { out = bookMove; msOut = (int)(NowMs() - t0); return true; }
+    if (TryBookMove(pos, hist, bookMove, standardStart)) { out = bookMove; msOut = (int)(NowMs() - t0); return true; }
     vector<Move> mv = LegalMoves(pos, pos.wt);
     if (mv.empty()) return false;
     if (level == 0 && mv.size() > 1 && aiRng() % 8 == 0) {
@@ -2530,7 +2630,7 @@ static bool ComputeAIMove(const GameState& pos, const string& hist, int level, M
     bool have = false;
     for (int d = 1; d <= maxDepth; d++) {
         Move cand; int candScore = 0;
-        if (RootIteration(pos, d, tolerance, cand, candScore)) {
+        if (RootIteration(pos, d, tolerance, cand, candScore, gameHistory)) {
             chosen = cand;
             have = true;
             if (candScore > MATE_SCORE - 10000) break; // forced mate - stop thinking
@@ -2575,13 +2675,15 @@ void AIThinkStart() {
     if (aiThread.joinable()) aiThread.join();
     GameState pos = state;
     string hist = CoordHistoryText();
+    bool standardStart = !gameSetup.fromFen; // book only from a genuine standard start
+    vector<string> gameHistory = positionHistory; // repetition snapshot for the search
     int level = aiLevel, epoch = aiEpoch;
     aiDone = false;
     aiBusy = true;
     try {
-        aiThread = std::thread([pos, hist, level, epoch]() {
+        aiThread = std::thread([pos, hist, level, epoch, standardStart, gameHistory]() {
             Move m; int ms = 0;
-            if (ComputeAIMove(pos, hist, level, m, ms)) {
+            if (ComputeAIMove(pos, hist, level, m, ms, standardStart, gameHistory)) {
                 aiFoundMove = m; aiFoundMs = ms; aiFoundEpoch = epoch;
             } else aiFoundEpoch = -1;
             aiDone = true;
@@ -2589,7 +2691,7 @@ void AIThinkStart() {
     } catch (...) {
         // the platform refused a thread: think on the spot rather than never
         Move m; int ms = 0;
-        if (ComputeAIMove(pos, hist, level, m, ms) && epoch == aiEpoch) {
+        if (ComputeAIMove(pos, hist, level, m, ms, standardStart, gameHistory) && epoch == aiEpoch) {
             aiHeldMove = m; aiHeldMs = ms; aiHeld = true;
         }
         aiBusy = false;
@@ -2639,7 +2741,7 @@ void HintInvalidate() {
     hintUntilMs = 0;
 }
 
-static void HintSearchRun(const GameState& pos, int epoch) {
+static void HintSearchRun(const GameState& pos, int epoch, const vector<string>& gameHistory) {
     // searchMutex is HELD by the caller for the whole search. The
     // 600 ms budget starts here - after the mutex.
     SearchActivityGuard activity(hintSearching); // observable for the deterministic contention tests
@@ -2648,8 +2750,8 @@ static void HintSearchRun(const GameState& pos, int epoch) {
     searchNodes = 0;
     searchDeadlineMs = NowMs() + 600;
     TestHookHoldHint(); // the deterministic tests may latch the hint here - after its deadline is set, before any root move is searched
-    g_searchPath.clear(); // seed the search path with the root position
-    g_searchPath.push_back(SearchKey(pos));
+    SeedSearchHistory(gameHistory);
+    SeedSearchPath(pos);
     vector<Move> mv = LegalMoves(pos, pos.wt);
     if (!mv.empty()) {
         OrderMoves(pos, mv);
@@ -2673,7 +2775,7 @@ static void HintSearchRun(const GameState& pos, int epoch) {
     tlHintEpoch = -1;
 }
 
-static void HintThreadMain(GameState pos, int epoch) {
+static void HintThreadMain(GameState pos, int epoch, vector<string> gameHistory) {
     { std::lock_guard<std::mutex> lk(g_testHook.m); g_testHook.hintWaiting = true; g_testHook.cv.notify_all(); } // the deterministic tests observe the queueing here - while the AI is latched this worker cannot proceed past the next line's lock
     {
         std::lock_guard<std::mutex> searchLock(searchMutex); // blocks HERE, on the worker - never on the GLUT thread
@@ -2681,7 +2783,7 @@ static void HintThreadMain(GameState pos, int epoch) {
         // Re-check shutdown and staleness AFTER acquiring the mutex,
         // BEFORE touching any shared search state: a stale queued
         // request simply exits.
-        if (!searchCancel && epoch == hintEpoch.load()) HintSearchRun(pos, epoch);
+        if (!searchCancel && epoch == hintEpoch.load()) HintSearchRun(pos, epoch, gameHistory);
     }
     hintDone = true;
 }
@@ -2694,13 +2796,14 @@ void ShowHint() {
     if (mv.empty()) return;
     if (hintThread.joinable()) hintThread.join(); // reap a finished worker the service has not collected yet - it is done, so this does not block
     GameState pos = state;
+    vector<string> gameHistory = positionHistory;
     int epoch = hintEpoch.load();
     hintWorkerEpoch = epoch;
     hintFoundFrom = -1; hintFoundTo = -1; hintFoundSan.clear();
     hintDone = false;
     hintBusy = true;
     try {
-        hintThread = std::thread(HintThreadMain, pos, epoch);
+        hintThread = std::thread(HintThreadMain, pos, epoch, gameHistory);
     } catch (...) {
         hintBusy = false; // NO synchronous fallback - the hint is simply unavailable; the freeze never returns to the GLUT thread
     }

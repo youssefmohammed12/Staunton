@@ -879,6 +879,11 @@ static bool g_FlowLineUp = false;     // the step's line is (or was) on screen; 
 static bool g_StepSpoken = false;     // the step's line has been presented
 static bool g_StepInterrupted = false; // the step's line was cut MID-delivery by leaving the Main page
 static bool g_StepWasComplete = false; // the step's line had COMPLETED delivery when the player left (no-repeat rule)
+static bool g_PressMeDone = false; // first-launch cue consumed: he was pressed, or a game started (25 Dec 2026)
+bool PawnPressMeCueVisible() {
+    return !g_PressMeDone && g_Pawn.consent == 0 && g_Flow == FLOW_GREET &&
+           ui == UI_MENU && menuPage == MenuPage::Main;
+}
 
 int PawnFlowStep() { return g_Flow; }
 
@@ -1711,7 +1716,7 @@ static void PawnTourRuntimeReset() {
 
 static bool PawnTourStateOn() { return g_Pawn.consent == 1 && g_Pawn.enabled != 0 && g_Pawn.tour == 1 && !PawnBeatFlag(PAWN_BEAT_FLAG_SUSPENDED); } // §5.3.2.1: the EFFECTIVE running predicate - In progress, not suspended, consent/enabled standing. The single behavioural gate; the §8.8 audit table says which raw-record readers re-point here and which stay raw
 static bool PawnTourGate() { // the strict in-game gate: all seven conditions, or he is not there
-    return PawnTourStateOn() && ui == UI_GAME && !paused && !gameOver && !reviewing;
+    return PawnTourStateOn() && ui == UI_GAME && !paused && !gameOver && !reviewing && !boardFromOnline; // never in an online game (25 Dec 2026)
 }
 
 static void PawnTourOnSilence() {
@@ -2103,7 +2108,17 @@ static void PawnTourService(int nowMs, bool onMain) {
 // ----------------------------- the tour's event seam -----------------------------
 // The notes the rest of the game reports through. Each checks
 // the tour state first, so a note outside the tour is free.
+// Cue consumption is separate from tutorial progression
+// (25 Dec hunt): EVERY successful transition into a game -
+// new, Continue, menu/keyboard PGN load, online - retires the
+// first-launch cue, without completing tutorial beat 0. The
+// Load-PGN paths deliberately never call PawnNoteGameStarted
+// (a loaded game is not the tour's first game), which used to
+// let the cue reappear on the next Main visit.
+void PawnNoteGameEntered() { g_PressMeDone = true; }
+
 void PawnNoteGameStarted() {
+    g_PressMeDone = true; // starting a game retires the first-launch cue, tour or not
     if (!PawnTourStateOn()) return;
     g_TourInGame = true;
     g_TourGameEnded = false;
@@ -2124,6 +2139,7 @@ void PawnNoteGameStarted() {
 // StartGame: the game it asked for is the one being
 // resumed, and no fresh game may ever come to complete it.
 void PawnNoteGameResumed() {
+    g_PressMeDone = true; // Continue entered a game: cue retired, beat 0 untouched
     if (!PawnTourStateOn()) return;
     g_TourInGame = true;
     g_TourGameEnded = false;
@@ -2134,10 +2150,14 @@ void PawnNoteGameResumed() {
         SaveSettings(); // memory-first, as everywhere: a failed save risks only a replayed resume line after a restart
     }
     g_TourContextId++;
-    if (PawnBeatCursor() == 0) PawnTourAdvance();
+    // Beat 0 completes ONLY on a totally new game (StartGame).
+    // Continue never starts the tutorial (owner, 25 Dec 2026):
+    // a resumed game at beat 0 leaves it owed for the next
+    // genuine New Game.
 }
 
 void PawnNoteMove(int source, bool promotion, bool givesCheck) {
+    if (boardFromOnline) return; // online moves never advance the tutorial
     if (!PawnTourStateOn()) return;
     int cursor = PawnBeatCursor();
     if (cursor >= 5) return; // the core is complete: the floating beats retired with it
@@ -4992,6 +5012,7 @@ static void PawnRuntimeClear() {
     PawnLangNoteClear(); // an owed language note is runtime like the rest of him - the Reset's restore speaks for itself
     PawnDialogueStop();
     g_Flow = FLOW_NONE;
+    g_PressMeDone = false; // a reset is a first launch again - the cue returns with the greeting
     g_FlowLineUp = false;
     g_StepSpoken = false;
     g_StepInterrupted = false;
@@ -6408,6 +6429,38 @@ void PawnDrawPass() {
     bool chipsStep = PawnChipsVisible();
     if (g_Dlg.active || chipsStep) PawnDrawBubble(L, chipsStep);
     else { g_BubShownValid = false; g_ChipCount = 0; }
+    // First-launch discoverability (owner, 25 Dec 2026: friends
+    // did not know to press him): while the greeting stands
+    // unpressed, a gold pulse rings his cell and a "Press me"
+    // badge sits on its top edge. Gone the moment he is pressed
+    // or a game starts (PawnPressMeCueVisible); the pulse is UI
+    // motion and freezes with animations off.
+    if (PawnPressMeCueVisible()) {
+        int now = glutGet(GLUT_ELAPSED_TIME);
+        float pulse = settings.uianim ? 0.55f + 0.45f * (0.5f + 0.5f * sinf(now * 0.006f)) : 1.0f;
+        GLint entryMode = GL_MODELVIEW;
+        glGetIntegerv(GL_MATRIX_MODE, &entryMode);
+        glPushAttrib(GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT | GL_CURRENT_BIT | GL_VIEWPORT_BIT |
+                     GL_SCISSOR_BIT | GL_TEXTURE_BIT | GL_DEPTH_BUFFER_BIT | GL_LIGHTING_BIT);
+        BeginOverlay();
+        static const float kOutsets[3] = { 2.0f, 3.4f, 4.8f };
+        for (int pp = 0; pp < 3; pp++) {
+            float o = kOutsets[pp] * L.s;
+            PawnRoundBorder(L.cellX0 + 14 * L.s - o, L.cellY0 + 4 * L.s - o,
+                            L.cellX1 - 14 * L.s + o, L.cellY1 - 4 * L.s + o,
+                            10.0f * L.s, 0.85f, 0.68f, 0.35f, pulse);
+        }
+        const char* label = g_Pawn.lang == 1 ? u8"\u0627\u0636\u063a\u0637 \u0639\u0644\u064a\u0651" : "Press me";
+        float lw = UITextWidth(label, 13, 1);
+        float pcx = (L.cellX0 + L.cellX1) * 0.5f;
+        float px0 = pcx - lw * 0.5f - 12 * L.s, px1 = pcx + lw * 0.5f + 12 * L.s;
+        float py1 = L.cellY1 + 2 * L.s, py0 = py1 - 24 * L.s;
+        PawnRoundFill(px0, py0, px1, py1, 8.0f * L.s, 0.85f, 0.68f, 0.35f, 0.92f * pulse + 0.08f);
+        UITextDrawCentered(pcx, py0 + 8 * L.s, 13, 1, 0.08f, 0.07f, 0.05f, 1.0f, label);
+        EndOverlay();
+        glMatrixMode((GLenum)entryMode);
+        glPopAttrib();
+    }
 }
 
 // ----------------------------- his hit regions -----------------------------
@@ -6539,6 +6592,7 @@ bool PawnClickAt(float mx, float gy) {
     bool onBubble = g_BubShownValid && mx >= g_BubShown[0] && mx <= g_BubShown[2] && gy >= g_BubShown[1] && gy <= g_BubShown[3];
     bool onPawn = mx >= L.cellX0 && mx <= L.cellX1 && gy >= L.cellY0 && gy <= L.cellY1;
     if (!onBubble && !onPawn) return false;
+    g_PressMeDone = true; // he was found and pressed - the cue has done its job
     if (g_Dlg.active) {
         if (!g_Dlg.complete) PawnCompleteLine(now);
         else PawnDismissLine(now);

@@ -2,6 +2,7 @@
 #include "Staunton.h"
 #include <cmath>
 #include <set>
+#include <chrono> // first-transition room-load timing log
 
 // -------------------- room models --------------------
 // Each usemtl group becomes a display list. Its .mtl may name
@@ -79,8 +80,13 @@ static bool RoomParseIndexField(const char* s, const char* e,
     long long acc = 0;
     for (const char* q = s; q < e; q++) {
         if (*q < '0' || *q > '9') return false;
+        // cap checked BEFORE the multiply (25 Dec hunt): the
+        // post-check was already overflow-safe - acc entering an
+        // iteration is <= 1e8, so acc*10+digit <= 1000000009 -
+        // but the bound now holds by construction, not by that
+        // argument. Same contract: magnitude <= 100000000.
+        if (acc > (100000000LL - (*q - '0')) / 10) return false;
         acc = acc * 10 + (*q - '0');
-        if (acc > 100000000LL) return false;
     }
     out = neg ? -acc : acc;
     return true;
@@ -500,9 +506,29 @@ RoomModel rmKBooks, rmKCeiling, rmKSideTable, rmKPlant, rmKSofa, rmKDesk, rmKDes
 RoomModel rmGTree, rmGTree2, rmGBush, rmGBushLg, rmGFlower, rmGFlower2, rmGFlower3, rmGGrass, rmGRock, rmGFence; // the Garden candidates (Kenney Nature Kit, CC0)
 bool roomLoaded = false;
 
+// Whether the current scene needs room dressing that has not
+// loaded yet. DisplayAll (main.cpp) asks before OnDisplay so
+// the first dressed-scene transition presents a loading frame
+// BEFORE the synchronous load, instead of freezing the
+// previous frame for its whole duration (owner decision,
+// 25 Dec 2026). DrawScene keeps its own guard as the fallback
+// for direct OnDisplay callers (diagnostics/captures).
+bool RoomLoadPending() {
+    int sc = settings.scene < 0 ? 0
+           : (settings.scene > SCENE_COUNT - 1 ? SCENE_COUNT - 1 : settings.scene);
+    return SCENES[sc].kind != 0 && !roomLoaded;
+}
+
 void LoadRoomModels() {
     if (roomLoaded) return;
     roomLoaded = true;
+    // First scene transition away from Classic pays this whole
+    // load synchronously (deferred since 23 Dec); DisplayAll
+    // presents the loading frame first, so the wait reads as
+    // loading, not a hang. Log its cost so the hitch stays
+    // measured, not guessed (25 Dec hunt). Startup into a
+    // dressed scene pays it behind the startup loading frame.
+    auto roomLoadT0 = std::chrono::steady_clock::now();
     LoadRoomModel("models-room/diningtable.obj", rmTable);
     LoadRoomModel("models-room/armchair.obj", rmArmchair);
     LoadRoomModel("models-room/bookshelf.obj", rmShelf);
@@ -561,8 +587,10 @@ void LoadRoomModels() {
     size_t groups = 0;
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++)
         if (all[i]->ok) { loaded++; groups += all[i]->groups.size(); }
-    printf("[room] %d/%d room models loaded (%d groups)\n", loaded,
-           (int)(sizeof(all) / sizeof(all[0])), (int)groups);
+    long long roomLoadMs = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - roomLoadT0).count();
+    printf("[room] %d/%d room models loaded (%d groups) in %lld ms\n", loaded,
+           (int)(sizeof(all) / sizeof(all[0])), (int)groups, roomLoadMs);
     fflush(stdout);
 }
 
@@ -677,6 +705,68 @@ void LoadModels() {
     EnsureTiersForSettings();
 }
 
+// Piece textures, loaded only for the tier/presentation the
+// current settings can actually bind (load-speed fix, 23 Dec
+// 2026): startup used to load all 48 maps - hi and lo, canonical
+// and Classic derivatives - before the first frame, although a
+// given session binds at most 12 of them (one tier, one
+// presentation) and Low binds none. The missing set tops up on
+// demand: EnsurePieceTexturesForSettings runs at startup, after
+// a Graphics quality/renderer change (ui.cpp, beside
+// EnsureTiersForSettings), and as a cheap guard in DrawShapeOnly
+// so diagnostic/bench overrides that flip quality or rich
+// mid-session are covered by construction. A missing map stays
+// a LOUD diagnostic, never silent: the piece falls back to the
+// procedural wood and the log line says so (D-T6).
+static bool pieceTexClassicTried[2] = {false, false};
+static bool pieceTexCanonTried[2][7] = {};
+static void LoadPieceTexClassicTier(int tier) {
+    if (pieceTexClassicTried[tier]) return;
+    pieceTexClassicTried[tier] = true;
+    const char* pn[7] = {"", "pawn", "knight", "bishop", "rook", "queen", "king"};
+    const char* tn = tier == 0 ? "hi" : "lo";
+    for (int t = 1; t <= 6; t++) {
+        char pathBuf[80];
+        snprintf(pathBuf, sizeof(pathBuf), "textures/%s/classic_light_%s.bmp", tn, pn[t]);
+        pieceTexLightClassic[tier][t] = LoadBmpTexture(pathBuf);
+        snprintf(pathBuf, sizeof(pathBuf), "textures/%s/classic_dark_%s.bmp", tn, pn[t]);
+        pieceTexDarkClassic[tier][t] = LoadBmpTexture(pathBuf);
+        printf("[textures] %s %s classic: light %s, dark %s\n", tn, pn[t],
+               pieceTexLightClassic[tier][t] ? "loaded" : "ABSENT (canonical used)",
+               pieceTexDarkClassic[tier][t] ? "loaded" : "ABSENT (canonical used)");
+        fflush(stdout);
+    }
+}
+static void LoadPieceTexCanonSlot(int tier, int t) {
+    if (pieceTexCanonTried[tier][t]) return;
+    pieceTexCanonTried[tier][t] = true;
+    const char* pn[7] = {"", "pawn", "knight", "bishop", "rook", "queen", "king"};
+    const char* tn = tier == 0 ? "hi" : "lo";
+    char pathBuf[80];
+    snprintf(pathBuf, sizeof(pathBuf), "textures/%s/light_%s.bmp", tn, pn[t]);
+    pieceTexLight[tier][t] = LoadBmpTexture(pathBuf);
+    snprintf(pathBuf, sizeof(pathBuf), "textures/%s/dark_%s.bmp", tn, pn[t]);
+    pieceTexDark[tier][t] = LoadBmpTexture(pathBuf);
+    printf("[textures] %s %s: light %s, dark %s\n", tn, pn[t],
+           pieceTexLight[tier][t] ? "loaded" : "ABSENT (procedural fallback)",
+           pieceTexDark[tier][t] ? "loaded" : "ABSENT (procedural fallback)");
+    fflush(stdout);
+}
+void EnsurePieceTexturesForSettings() {
+    if (settings.quality < 1) return; // Low binds no piece maps
+    int tier = settings.quality == 2 ? 0 : 1;
+    if (!settings.rich) {
+        LoadPieceTexClassicTier(tier);
+        // Classic falls back to the canonical map per missing
+        // derivative slot - load exactly those, no more
+        for (int t = 1; t <= 6; t++)
+            if (!pieceTexLightClassic[tier][t] || !pieceTexDarkClassic[tier][t])
+                LoadPieceTexCanonSlot(tier, t);
+    } else {
+        for (int t = 1; t <= 6; t++) LoadPieceTexCanonSlot(tier, t);
+    }
+}
+
 GLuint ActivePieceList(int t) {
     static int forceFB = -1; // diagnostic: STAUNTON_FORCE_FALLBACK=1 makes every piece take the procedural path, so the fallback hull point sets are what the A/B gate exercises
     if (forceFB < 0) { const char* e = getenv("STAUNTON_FORCE_FALLBACK"); forceFB = (e && e[0] == '1') ? 1 : 0; }
@@ -692,6 +782,7 @@ bool UsingNewSet(int t) {
 }
 
 void DrawShapeOnly(int code) {
+    EnsurePieceTexturesForSettings(); // cheap flag check once loaded; covers mid-session quality/rich flips from any path
     SetPieceMaterial(code);
     int t = abs(code);
     GLuint lst = ActivePieceList(t);
@@ -2468,6 +2559,13 @@ static void PlaceTreeSway(const RoomModel& m, float x, float z, float yawDeg, fl
 void DrawScene() {
     g_swayT = SceneAnimSeconds(); // one sway time for the whole frame, read through the scene-animation clock (frozen at phase 0 in benchmark mode)
     const SceneDef& sc = SCENES[settings.scene];
+    // Room dressing loads on first need (load-speed fix, 23 Dec
+    // 2026): all 41 models + their maps used to load before the
+    // first frame even for the Classic scene, which draws none
+    // of them. Every scene-switch path (menu, B key, bench,
+    // diagnostics) reaches the dressing through here, so this
+    // one guard covers them all; LoadRoomModels is idempotent.
+    if (sc.kind != 0 && !roomLoaded) LoadRoomModels();
     if (sc.kind == 0) { // no dressing to cast - but Rich piece shadows still need their board-only map (row 0 of the table)
         if (PiecesCastIntoMap()) RenderSceneMap(nullptr, false, CurrentShadowCfg(), true); // the one cacheable caller - scene 0's map is pieces-only under a static light
         return;

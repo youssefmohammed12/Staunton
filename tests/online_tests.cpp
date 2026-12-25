@@ -43,6 +43,7 @@
 Settings settings;
 void Snd(int) {}
 void PawnNoteMove(int, bool, bool) {}
+void PawnNoteGameEntered() {} // Press-me cue seam (pawn.cpp) inert here
 void PawnNoteHintDisplayed() {}
 void PawnNoteGameFinished() {}
 void PawnNoteGameResigned(bool, int) {}
@@ -3757,12 +3758,20 @@ int main(int, char**) {
         {
             std::string sec(43, 'A'); // 43 base64url chars = 32 zero bytes
             std::string spaced = " 127.0.0.1 : 52199 # " + sec + "\n";
+            // Sync the manager clock BEFORE Begin (attempt
+            // deadlines are measured from it), then advance
+            // synthetic time at real-time rate: a refused
+            // loopback connect takes ~2 s to report on
+            // Windows, and synthetic time racing ahead hits
+            // the attempt deadlines first, landing TcpTimeout
+            // instead of TcpRefused (bug hunt, 25 Dec 2026).
+            OnlinePoll(500000);
             bool began = OnlineJoinBegin(spaced, "Youssef");
             for (uint64_t t = 500000;
-                 t < 520000 && gOnline.phase != OnlinePhase::Failed;
-                 t += 1000) {
+                 t < 540000 && gOnline.phase != OnlinePhase::Failed;
+                 t += 25) {
                 OnlinePoll(t);
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
             CheckTrue("T-JOIN-16 stranger: whitespace code starts, lands TcpRefused",
                       began &&
@@ -4043,6 +4052,7 @@ int main(int, char**) {
                 return std::pair<int,bool>(n, last);
             };
             UiState savedUi = ui; bool savedPaused = paused;
+            bool savedPromo = promoPending; promoPending = false;
             ui = UI_GAME; paused = false;
             raw.Clear(); drive(&raw);
             CheckTrue("menustate mgr: no resend while state unchanged",
@@ -4056,6 +4066,19 @@ int main(int, char**) {
             ui = UI_GAME; drive(&raw);
             CheckTrue("menustate mgr: leaving menu sends once (out)",
                       menuEvents().first == 2 && !menuEvents().second);
+            // Promotion picker rides the same menu state
+            // (owner decision 25 Dec): opening it reports
+            // in-menu once, closing reports out once, so the
+            // peer's clock freezes/resumes with the picker.
+            promoPending = true; drive(&raw);
+            CheckTrue("menustate mgr: promotion picker sends once (in-menu)",
+                      menuEvents().first == 3 && menuEvents().second);
+            drive(&raw);
+            CheckTrue("menustate mgr: picker open, no repeat send",
+                      menuEvents().first == 3);
+            promoPending = false; drive(&raw);
+            CheckTrue("menustate mgr: picker close sends once (out)",
+                      menuEvents().first == 4 && !menuEvents().second);
             // receiving side: raw reports, manager stores it
             CheckTrue("menustate mgr: peerInMenu starts false",
                       !gOnline.peerInMenu);
@@ -4070,7 +4093,7 @@ int main(int, char**) {
             // though it never changed during the outage
             ui = UI_SETTINGS; drive(&raw);
             CheckTrue("menustate mgr: in-menu sent before drop",
-                      menuEvents().first == 3 && menuEvents().second);
+                      menuEvents().first == 5 && menuEvents().second);
             raw.Drop(); tick(100); drive(nullptr);
             CheckTrue("menustate mgr: PeerGone after drop",
                       gOnline.phase == OnlinePhase::PeerGone);
@@ -4091,7 +4114,7 @@ int main(int, char**) {
             drive(&raw);
             CheckTrue("menustate mgr: no repeat after resend",
                       menuEvents().first == 1);
-            ui = savedUi; paused = savedPaused;
+            ui = savedUi; paused = savedPaused; promoPending = savedPromo;
             raw.Drop();
             OnlineShutdown();
         }
@@ -5196,11 +5219,15 @@ int main(int, char**) {
             CheckTrue("T-JOIN-16 1d-prefs: join attempt starts",
                       OnlineJoinBegin(dead, "Youssef") &&
                       gOnline.phase == OnlinePhase::Connecting);
-            for (int i = 0; i < 40 &&
+            // Synthetic time at real-time rate (see T-JOIN-16
+            // stranger above): Windows needs ~2 s real per
+            // refused attempt; tick(1000) per 2 ms real
+            // expired every attempt deadline first.
+            for (int i = 0; i < 1600 &&
                  gOnline.phase != OnlinePhase::Failed; i++) {
-                tick(1000);
+                tick(25);
                 OnlinePoll(tNow);
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
             CheckTrue("1d-prefs: failed join restored prefs, Failed/TcpRefused shown",
                       tcIndex == 2 && aiEnabled &&
@@ -5552,12 +5579,21 @@ int main(int, char**) {
 
             // ---------- T-TCP: classifier ----------
             {
+                // POSIX arm only off Windows: there the mapper's
+                // POSIX table is compiled out (MinGW's ECONN*
+                // values, 107/108, are not Winsock codes) and
+                // windowsCodes=false maps everything to
+                // LocalError by design (bug hunt, 25 Dec 2026).
                 CheckTrue("T-TCP-1 pure mapper POSIX+Windows+unmapped",
+#ifndef _WIN32
                     OnlineClassifyConnectError(ECONNREFUSED, false) == CR::Refused &&
                     OnlineClassifyConnectError(ECONNRESET, false) == CR::Reset &&
                     OnlineClassifyConnectError(ETIMEDOUT, false) == CR::Timeout &&
                     OnlineClassifyConnectError(EHOSTUNREACH, false) == CR::Unreachable &&
                     OnlineClassifyConnectError(ENETUNREACH, false) == CR::Unreachable &&
+#else
+                    OnlineClassifyConnectError(ECONNREFUSED, false) == CR::LocalError &&
+#endif
                     OnlineClassifyConnectError(10061, true) == CR::Refused &&
                     OnlineClassifyConnectError(10054, true) == CR::Reset &&
                     OnlineClassifyConnectError(10060, true) == CR::Timeout &&
@@ -5598,23 +5634,35 @@ int main(int, char**) {
                 CheckTrue("T-TCP-1b select EINTR -> Pending, next poll completes",
                     OnlineConnectPollOnce(cs) == CR::Pending &&
                     OnlineConnectPollOnce(cs) == CR::Connected);
+                // Inject the platform's own SO_ERROR values:
+                // Winsock reports 10054/10061, never MinGW's
+                // ECONNRESET/ECONNREFUSED (108/107).
+#ifdef _WIN32
+                const int kSoReset = 10054, kSoRefused = 10061;
+#else
+                const int kSoReset = ECONNRESET, kSoRefused = ECONNREFUSED;
+#endif
                 OnlineTestConnectFault(
-                    OnlineTestConnectFaultMode::SoErrorValue, ECONNRESET);
+                    OnlineTestConnectFaultMode::SoErrorValue, kSoReset);
                 CheckTrue("T-TCP-2c SO_ERROR ECONNRESET -> Reset (wrapper)",
                           OnlineConnectPollOnce(cs) == CR::Reset);
                 OnlineTestConnectFault(
-                    OnlineTestConnectFaultMode::SoErrorValue, ECONNREFUSED);
+                    OnlineTestConnectFaultMode::SoErrorValue, kSoRefused);
                 CheckTrue("T-TCP-2c SO_ERROR ECONNREFUSED -> Refused",
                           OnlineConnectPollOnce(cs) == CR::Refused);
                 OnlineTestConnectFault(
                     OnlineTestConnectFaultMode::SoErrorValue, 10054);
                 // Windows numeric through the wrapper mapper path:
-                // on Linux the value is unmapped POSIX -> the
-                // pure-mapper arm (T-TCP-1) covers 10054; here we
-                // assert the seam consumed deterministically.
+                // Reset on Windows, unmapped POSIX on Linux (the
+                // pure-mapper arm, T-TCP-1, covers both tables);
+                // either way the seam is consumed exactly once.
                 CR wr = OnlineConnectPollOnce(cs);
                 CheckTrue("T-TCP-2c scripted SO_ERROR consumed once",
+#ifdef _WIN32
+                          wr == CR::Reset &&
+#else
                           wr == CR::LocalError &&
+#endif
                           OnlineConnectPollOnce(cs) == CR::Connected);
                 OnlineCloseSock(cs); OnlineCloseSock(hs);
                 // T-TCP-7 blocking wrapper contract
@@ -5631,15 +5679,19 @@ int main(int, char**) {
                 OnlineCloseSock(tmp);
                 r = CR::LocalError;
                 OnlineSock rs = OnlineConnectStart("127.0.0.1", cp, &r);
+                // "Promptly" is platform-real: refused loopback
+                // reports in ~ms on Linux but ~2 s on Windows
+                // (measured 2.03 s, bug hunt 25 Dec 2026), so
+                // the bound is 5 s of 1 ms polls, not 100 ms.
                 int polls = 0;
-                while (r == CR::Pending && polls < 100) {
+                while (r == CR::Pending && polls < 5000) {
                     r = OnlineConnectPollOnce(rs);
                     polls++;
                     std::this_thread::sleep_for(
                         std::chrono::milliseconds(1));
                 }
                 CheckTrue("T-TCP-2 closed port -> Refused promptly",
-                          r == CR::Refused && polls < 100);
+                          r == CR::Refused && polls < 5000);
                 if (rs != OnlineInvalidSock()) OnlineCloseSock(rs);
                 CheckTrue("T-TCP-7 OnlineConnect closed port invalid",
                     OnlineConnect("127.0.0.1", cp, 3000) ==

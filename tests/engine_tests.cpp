@@ -37,7 +37,8 @@
 // inert versions and stay truly windowless.
 Settings settings;
 void Snd(int) {}
-void PawnNoteMove(int, bool, bool) {} // the Guider's tutorial notes (pawn.cpp) are inert here - the pawn suite covers them against the real pawn.cpp
+void PawnNoteMove(int, bool, bool) {}
+void PawnNoteGameEntered() {} // Press-me cue seam (pawn.cpp) inert here // the Guider's tutorial notes (pawn.cpp) are inert here - the pawn suite covers them against the real pawn.cpp
 void PawnNoteHintDisplayed() {}
 void PawnNoteGameFinished() {} // Stage 3's recorder notes (pawn.cpp) are inert here for the same reason - the pawn suite covers them against the real pawn.cpp, through the real engine
 void PawnNoteGameResigned(bool, int) {}
@@ -682,6 +683,104 @@ int main(int, char**) {
         Check(Search(rootPos, 3, -200000, 200000, 0) == -100000 + 4,
               "v1.84.2: the engine SELECTS the delaying defence over the fast mate");
     }
+    // ---------- fresh hunt 25 Dec: book gating + search repetition history ----------
+    {
+        // a custom FEN position where a book first move (e2e4)
+        // happens to be legal: the book must not be consulted
+        const char* custom[8] = {
+            "....k...", "........", "........", "........",
+            "........", "........", "....P...", "....K..R"
+        };
+        GameState cp = Pos(custom, true, 0, -1);
+        Move bm; bool bookHit = false;
+        for (int i = 0; i < 20; i++)
+            if (TryBookMove(cp, "", bm, false)) bookHit = true;
+        Check(!bookHit, "fresh hunt: book never consulted for a set-up game (empty history is not the opening)");
+        Check(TryBookMove(InitialState(), "", bm, true),
+              "fresh hunt: book still answers from the genuine standard start");
+        // integration: AI to move in an imported custom FEN
+        // searches and returns a legal move (book bypassed)
+        aiEnabled = true; aiPlaysWhite = true; humanPlaysWhite = false; aiLevel = 2;
+        Check(ParsePGN("[SetUp \"1\"]\n[FEN \"4k3/8/8/8/8/8/4P3/4K2R w - - 0 1\"]\n\n") == PgnLoadResult::Loaded &&
+              gameSetup.fromFen && aiPending,
+              "fresh hunt: custom FEN import re-arms the AI to move");
+        AIThinkStart();
+        Move aiMv; int aiMs = 0; bool aiGot = false;
+        for (int i = 0; i < 500 && !aiGot; i++) {
+            AIThinkService();
+            if (AIPendingMove(aiMv, aiMs)) aiGot = true;
+            else std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        bool aiLegal = false;
+        vector<Move> legalNow = LegalMoves(state, state.wt);
+        for (size_t i = 0; i < legalNow.size(); i++)
+            if (legalNow[i].from == aiMv.from && legalNow[i].to == aiMv.to) aiLegal = true;
+        Check(aiGot && aiLegal, "fresh hunt: AI searches the custom FEN and returns a legal move");
+        AIPendingConsume(); aiEnabled = false; aiPending = false;
+        // repetition history: every child position already seen
+        // twice in the game -> returning completes threefold,
+        // every root move scores the draw; seen once -> second
+        // occurrence only, the queen-up score stands
+        const char* kq[8] = {
+            "....k...", "........", "........", "........",
+            "........", "........", "........", "...QK..."
+        };
+        GameState root = Pos(kq, true, 0, -1);
+        vector<Move> rootMoves = LegalMoves(root, true);
+        vector<string> histTwice, histOnce;
+        for (size_t i = 0; i < rootMoves.size(); i++) {
+            GameState child = root; Apply(child, rootMoves[i]);
+            histOnce.push_back(PositionKey(child));
+            histTwice.push_back(PositionKey(child));
+            histTwice.push_back(PositionKey(child));
+        }
+        Move out; int score = -1;
+        Check(RootIteration(root, 1, 0, out, score) && score > 300,
+              "fresh hunt: no history - queen-up root scores winning");
+        Check(RootIteration(root, 1, 0, out, score, histOnce) && score > 300,
+              "fresh hunt: children seen once - second occurrence is not yet a draw");
+        Check(RootIteration(root, 1, 0, out, score, histTwice) && score == 0,
+              "fresh hunt: children seen twice - returning completes threefold, root scores draw");
+        // identity rule: an unusable en-passant target does not
+        // make a different position (PositionKey/SearchKey agree)
+        GameState epVar = root; epVar.ep = SQ(0, 3);
+        Check(PositionKey(epVar) == PositionKey(root),
+              "fresh hunt: unusable ep target keeps the same position identity");
+        // occurrence counting (25 Dec hunt): a repeat inside the
+        // search line is the SECOND occurrence, not a draw; only
+        // two prior occurrences (history + path together, root
+        // de-duplicated) complete the threefold
+        {
+            GameState child = root; Apply(child, rootMoves[0]);
+            vector<GameState> anc; anc.push_back(child);
+            vector<string> h0, hRoot1, hRoot2, hChild1;
+            hRoot1.push_back(PositionKey(root));
+            hRoot2.push_back(PositionKey(root)); hRoot2.push_back(PositionKey(root));
+            hChild1.push_back(PositionKey(child));
+            Check(!TestSearchRepetitionDraw(root, h0, anc, root),
+                  "rep count: cycle to root, no prior game occurrence - second, not draw");
+            Check(!TestSearchRepetitionDraw(root, hRoot1, anc, root),
+                  "rep count: cycle to root, root seen once in game (the root itself) - second, not draw");
+            Check(TestSearchRepetitionDraw(root, hRoot2, anc, root),
+                  "rep count: cycle to root, root seen twice in game - third, draw");
+            Check(!TestSearchRepetitionDraw(root, h0, anc, child),
+                  "rep count: repeat of search ancestor, no game occurrence - second, not draw");
+            Check(TestSearchRepetitionDraw(root, hChild1, anc, child),
+                  "rep count: ancestor seen once in game + once in line - node is third, draw");
+            // root de-dup only when history contains the root
+            // (25 Dec review NIT): empty history (the no-history
+            // RootIteration overload) - the path seed is the
+            // root's ONLY prior occurrence, so a line returning
+            // to the root once (ancestor) and again (node) is
+            // the third occurrence and must score draw; the old
+            // unconditional prior-- deferred it to the fourth
+            vector<GameState> ancRoot; ancRoot.push_back(root);
+            Check(TestSearchRepetitionDraw(root, h0, ancRoot, root),
+                  "rep count: empty history, two returns to root in line - third, draw");
+            Check(TestSearchRepetitionDraw(root, hRoot1, ancRoot, root),
+                  "rep count: root in history once, two returns in line - third, draw");
+        }
+    }
     // ---------- hint worker contention (v1.84 E3; forced interleavings v1.84.3) ----------
     {
         // v1.84.3: the v1.84 tests assumed their interleavings and
@@ -997,6 +1096,12 @@ int main(int, char**) {
                   currentLegal.size() == LegalMoves(state, state.wt).size(),
                   "2B fix: first move from zero-move FEN plays, cache follows");
         }
+        // fresh hunt: en-passant target + nonzero halfmove clock
+        // is contradictory (the double-push reset the clock)
+        Check(ParsePGN(fenPgn("4k3/8/8/3pP3/8/8/8/4K3 w - d6 99 40", "")) == PgnLoadResult::SetupInvalid,
+              "fresh hunt: FEN ep target with halfmove 99 refused");
+        Check(ParsePGN(fenPgn("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 40", "")) == PgnLoadResult::Loaded,
+              "fresh hunt: FEN ep target with halfmove 0 loads");
         // castling permutation, ep without adjacent pawn, counters preserved
         Check(ParsePGN(fenPgn("r3k2r/8/8/8/8/8/8/R3K2R w qK - 0 1", "")) == PgnLoadResult::Loaded &&
               BuildPGN().find(" w Kq - 0 1") != string::npos,

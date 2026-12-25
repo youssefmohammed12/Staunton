@@ -378,19 +378,75 @@ void AnisoApplyAll() {
     glBindTexture(GL_TEXTURE_2D, (GLuint)prevBind);
 }
 
+// Colour gamma tables (load-speed fix, 23 Dec 2026): the mip
+// chain used to call powf per byte on decode AND per byte on
+// every encode level - ~4M powf for one 1024x1024 map, hundreds
+// of millions across the startup texture set, the single largest
+// slice of the very long first load. Decode has only 256 possible
+// inputs, so its table holds the exact powf results. Encode
+// inverts the rounding instead: byte b is produced exactly when
+// c >= ((b-0.5)/255)^2.2, so a binary search over those 255
+// thresholds returns the same byte powf+round would, with no
+// transcendental call. Both tables build once, lazily.
+static const float* MipDecodeLut() {
+    static float lut[256];
+    static bool init = false;
+    if (!init) { for (int i = 0; i < 256; i++) lut[i] = powf(i / 255.0f, 2.2f); init = true; }
+    return lut;
+}
+static const float* MipEncodeThresholds() {
+    static float thr[255]; // thr[b-1] = smallest c that rounds to byte b (b = 1..255)
+    static bool init = false;
+    if (!init) { for (int b = 1; b <= 255; b++) thr[b - 1] = powf((b - 0.5f) / 255.0f, 2.2f); init = true; }
+    return thr;
+}
+
 static void MipDecode(const unsigned char* rgb, size_t n, TexSemantic sem, vector<float>& out) {
     out.resize(n);
-    if (sem == TEX_COLOUR) { for (size_t i = 0; i < n; i++) out[i] = powf(rgb[i] / 255.0f, 2.2f); }
+    if (sem == TEX_COLOUR) { const float* lut = MipDecodeLut(); for (size_t i = 0; i < n; i++) out[i] = lut[rgb[i]]; }
     else if (sem == TEX_NORMAL) { for (size_t i = 0; i < n; i++) out[i] = rgb[i] / 255.0f * 2.0f - 1.0f; }
     else { for (size_t i = 0; i < n; i++) out[i] = rgb[i] / 255.0f; }
 }
 
 static void MipEncode(const vector<float>& in, TexSemantic sem, vector<unsigned char>& out) {
     out.resize(in.size());
+    if (sem == TEX_COLOUR) {
+        const float* thr = MipEncodeThresholds();
+        // coarse 4096-entry seed table: the exact byte is then
+        // found by stepping over at most a threshold or two,
+        // instead of an 8-step binary search per byte
+        static unsigned char coarse[4096];
+        static bool coarseInit = false;
+        if (!coarseInit) {
+            for (int i = 0; i < 4096; i++) {
+                float c = i / 4095.0f;
+                int lo = 0, hi = 255;
+                while (lo < hi) { int mid = (lo + hi) / 2; if (thr[mid] <= c) lo = mid + 1; else hi = mid; }
+                coarse[i] = (unsigned char)lo;
+            }
+            coarseInit = true;
+        }
+        for (size_t i = 0; i < in.size(); i++) {
+            float c = in[i] < 0.0f ? 0.0f : in[i] > 1.0f ? 1.0f : in[i];
+            int lo = coarse[(int)(c * 4095.0f)];
+            while (lo < 255 && thr[lo] <= c) lo++;
+            while (lo > 0 && thr[lo - 1] > c) lo--;
+            // within float error of a threshold the table and powf
+            // can disagree by one byte (measured 9 in 3M inputs);
+            // those rare values take the original powf path, so the
+            // output is byte-identical to the pre-LUT encoder
+            if ((lo > 0 && c - thr[lo - 1] < thr[lo - 1] * 0.001f) ||
+                (lo < 255 && thr[lo] - c < thr[lo] * 0.001f)) {
+                int iv = (int)floorf(powf(c, 1.0f / 2.2f) * 255.0f + 0.5f);
+                lo = iv < 0 ? 0 : iv > 255 ? 255 : iv;
+            }
+            out[i] = (unsigned char)lo;
+        }
+        return;
+    }
     for (size_t i = 0; i < in.size(); i++) {
         float v = in[i], b;
-        if (sem == TEX_COLOUR) { float c = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; b = powf(c, 1.0f / 2.2f) * 255.0f; }
-        else if (sem == TEX_NORMAL) b = (v * 0.5f + 0.5f) * 255.0f;
+        if (sem == TEX_NORMAL) b = (v * 0.5f + 0.5f) * 255.0f;
         else b = v * 255.0f;
         int iv = (int)floorf(b + 0.5f); // round-to-nearest in every mode (127.5 -> 128, never 127)
         out[i] = (unsigned char)(iv < 0 ? 0 : iv > 255 ? 255 : iv);
@@ -401,6 +457,32 @@ static void MipDownsample(const vector<float>& src, int sw, int sh, TexSemantic 
     dw = sw / 2; if (dw < 1) dw = 1; // floor-halving: OpenGL's mip dimension rule
     dh = sh / 2; if (dh < 1) dh = 1;
     dst.assign((size_t)dw * dh * 3, 0.0f);
+    if (sw == dw * 2 && sh == dh * 2) {
+        // exact 2x2 box (every shipped map is power-of-two): the
+        // generic weighted loop below reduces to unit weights and
+        // wsum 4 here, so this unrolled form replicates its double
+        // accumulation order and division bit-for-bit, without the
+        // per-pixel floor/ceil/weight arithmetic (load-speed fix)
+        for (int j = 0; j < dh; j++) {
+            const float* r0 = &src[(size_t)(j * 2) * sw * 3];
+            const float* r1 = &src[(size_t)(j * 2 + 1) * sw * 3];
+            float* q = &dst[(size_t)j * dw * 3];
+            for (int i = 0; i < dw; i++, r0 += 6, r1 += 6, q += 3) {
+                double a0 = 0.0, a1 = 0.0, a2 = 0.0;
+                a0 += r0[0]; a1 += r0[1]; a2 += r0[2];
+                a0 += r0[3]; a1 += r0[4]; a2 += r0[5];
+                a0 += r1[0]; a1 += r1[1]; a2 += r1[2];
+                a0 += r1[3]; a1 += r1[4]; a2 += r1[5];
+                q[0] = (float)(a0 / 4.0); q[1] = (float)(a1 / 4.0); q[2] = (float)(a2 / 4.0);
+                if (sem == TEX_NORMAL) {
+                    float len = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
+                    if (len < 1e-6f) { q[0] = 0.0f; q[1] = 0.0f; q[2] = 1.0f; }
+                    else { q[0] /= len; q[1] /= len; q[2] /= len; }
+                }
+            }
+        }
+        return;
+    }
     for (int j = 0; j < dh; j++) {
         float y0 = (float)j * sh / dh, y1 = (float)(j + 1) * sh / dh;
         int sy0 = (int)floorf(y0), sy1 = (int)ceilf(y1);
@@ -468,18 +550,27 @@ static GLuint CreateSurfaceTexture(const unsigned char* rgb, int w, int h, TexSe
         guard.done = true;
         return tex;
     }
-    vector<float> cur;
-    MipDecode(rgb, (size_t)w * h * 3, sem, cur);
-    vector<unsigned char> bytes;
-    int cw = w, ch = h, level = 0;
-    for (;;) { // stream the chain: only the current float level is held
-        MipEncode(cur, sem, bytes);
-        glTexImage2D(GL_TEXTURE_2D, level, GL_RGB, cw, ch, 0, GL_RGB, GL_UNSIGNED_BYTE, bytes.data());
-        if (cw == 1 && ch == 1) break;
-        vector<float> nxt;
-        int nw, nh;
-        MipDownsample(cur, cw, ch, sem, nxt, nw, nh);
-        cur.swap(nxt); cw = nw; ch = nh; level++;
+    // Level 0 uploads the caller's bytes directly: decode then
+    // encode is the identity for every byte in all three
+    // semantics (verified over all 256 values), so re-encoding
+    // the full-size level was pure waste. The float chain is
+    // still built for the mip levels below it.
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    if (w > 1 || h > 1) {
+        vector<float> cur, nxt;
+        MipDecode(rgb, (size_t)w * h * 3, sem, cur);
+        vector<unsigned char> bytes;
+        int cw = w, ch = h, level = 0;
+        for (;;) { // stream the chain: only the current float level is held
+            if (level > 0) {
+                MipEncode(cur, sem, bytes);
+                glTexImage2D(GL_TEXTURE_2D, level, GL_RGB, cw, ch, 0, GL_RGB, GL_UNSIGNED_BYTE, bytes.data());
+            }
+            if (cw == 1 && ch == 1) break;
+            int nw, nh;
+            MipDownsample(cur, cw, ch, sem, nxt, nw, nh);
+            cur.swap(nxt); cw = nw; ch = nh; level++;
+        }
     }
     glPixelStorei(GL_UNPACK_ALIGNMENT, prevAlign);
     if (gAnisoOK) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (float)gAnisoEff); // applied at creation; the registry re-applies on change
@@ -555,6 +646,42 @@ bool MipSelfTest() {
     int w1 = dw, h1 = dh;
     MipDownsample(g, w1, h1, TEX_DATA, f, dw, dh); MipEncode(f, TEX_DATA, b);
     check("npot 5x3 -> 2x1 -> 1x1", dims && dw == 1 && dh == 1 && b[0] == 7, "want dims 2x1 then 1x1, mean 7");
+    // Differential byte-parity (25 Dec hunt): the LUT encoder
+    // must match the original powf encoder byte-for-byte, not
+    // just at level zero. Sample every threshold's neighbourhood
+    // (where the 9-in-3M disagreement lived), a dense grid, and
+    // an LCG sweep; reference is the pre-LUT formula verbatim.
+    {
+        vector<float> vals;
+        const float* thr = MipEncodeThresholds();
+        for (int i = 0; i < 255; i++) {
+            vals.push_back(thr[i]);
+            vals.push_back(thr[i] * (1.0f - 1e-6f));
+            vals.push_back(thr[i] * (1.0f + 1e-6f));
+            vals.push_back(thr[i] * 0.999f);
+            vals.push_back(thr[i] * 1.001f);
+        }
+        for (int i = 0; i <= 100000; i++) vals.push_back(i / 100000.0f);
+        unsigned int lcg = 22222u;
+        for (int i = 0; i < 200000; i++) {
+            lcg = lcg * 1664525u + 1013904223u;
+            vals.push_back((lcg >> 8) / 16777216.0f);
+        }
+        vals.push_back(-0.5f); vals.push_back(1.5f); vals.push_back(0.0f); vals.push_back(1.0f);
+        vector<unsigned char> enc;
+        MipEncode(vals, TEX_COLOUR, enc);
+        long mismatches = 0; float firstBad = -1.0f;
+        for (size_t i = 0; i < vals.size(); i++) {
+            float c = vals[i] < 0.0f ? 0.0f : vals[i] > 1.0f ? 1.0f : vals[i];
+            int iv = (int)floorf(powf(c, 1.0f / 2.2f) * 255.0f + 0.5f);
+            int want = iv < 0 ? 0 : iv > 255 ? 255 : iv;
+            if (enc[i] != want) { mismatches++; if (firstBad < 0.0f) firstBad = vals[i]; }
+        }
+        char detail[96];
+        snprintf(detail, sizeof(detail), "%zu inputs, %ld mismatches, first bad %g",
+                 vals.size(), mismatches, (double)firstBad);
+        check("encode differential vs powf", mismatches == 0, detail);
+    }
     fprintf(stderr, "[miptest] %s (%d failures)\n", fails ? "FAILED" : "ALL PASS", fails);
     return fails == 0;
 }
@@ -1028,8 +1155,13 @@ static bool ParseObjIndexField(const char* s, const char* e, long long& out) {
     long long acc = 0;
     for (const char* q = s; q < e; q++) {
         if (*q < '0' || *q > '9') return false;
+        // cap checked BEFORE the multiply (25 Dec hunt): the
+        // post-check was already overflow-safe - acc entering an
+        // iteration is <= 1e8, so acc*10+digit <= 1000000009 -
+        // but the bound now holds by construction, not by that
+        // argument. Same contract: magnitude <= 100000000.
+        if (acc > (100000000LL - (*q - '0')) / 10) return false;
         acc = acc * 10 + (*q - '0');
-        if (acc > 100000000LL) return false;
     }
     out = neg ? -acc : acc;
     return true;
@@ -2228,6 +2360,7 @@ void DrawProjectedShadows() {
     glDisable(GL_DEPTH_TEST); // the stencil only needs the 2D footprint - depth would punch holes in it
     glDisable(GL_LIGHTING);
     glEnable(GL_STENCIL_TEST);
+    glClear(GL_STENCIL_BUFFER_BIT); // own the buffer: 0 untouched, 1 primary, 2 feather-only (frame/Study clears already guarantee this; stating it here keeps the classification below independent of pass order)
     glStencilFunc(GL_ALWAYS, 1, 0xff);
     glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
     DrawShadowCasters(m, true);
@@ -2239,7 +2372,15 @@ void DrawProjectedShadows() {
         if (gl2 < 0.001f) gl2 = 1.0f;
         float m2[16];
         BuildShadowMatrix(m2, lx - lz / gl2 * 0.6f, ly, lz + lx / gl2 * 0.6f);
-        glStencilFunc(GL_NOTEQUAL, 1, 0xff);
+        // Feather-only pixels must be marked 2, but GL_REPLACE
+        // writes the glStencilFunc REFERENCE - a NOTEQUAL/1 test
+        // would write 1, giving feather pixels the full-alpha
+        // treatment and leaving the EQUAL/2 composite empty
+        // (ChatGPT expanded hunt, 25 Dec). Mask 0x01 tests only
+        // bit 0: ref 2 & 1 == 0 passes exactly where the primary
+        // pass left 0, fails on primary 1, and REPLACE still
+        // writes the full reference 2.
+        glStencilFunc(GL_EQUAL, 2, 0x01);
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         DrawShadowCasters(m2, false);
     }

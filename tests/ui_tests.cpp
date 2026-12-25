@@ -149,6 +149,19 @@ int main(int argc, char** argv) {
         ui = UI_MENU; menuPage = MenuPage::Main;
         float bx0, by0, bx1, by1;
         Check(MainMenuNewGameBand(bx0, by0, bx1, by1) && bx1 > bx0 && by1 > by0, "marker band: the New Game band resolves on the Main page");
+        // Regression (25 Dec 2026): the band must ring the New
+        // Game row itself, not Continue one row above it. The
+        // old hard-coded rowBase[1] predated the Continue row
+        // and pointed the guider at the dimmed Continue.
+        {
+            ShellLayout ML = ComputeShellLayout(winW, winH, 0);
+            float nx0, ny0, nx1, ny1, cx0, cy0, cx1, cy1;
+            ShellRowBand(ML, ML.rowBase[MAIN_NEW_GAME_STOP], nx0, ny0, nx1, ny1);
+            ShellRowBand(ML, ML.rowBase[MAIN_CONTINUE_STOP], cx0, cy0, cx1, cy1);
+            Check(bx0 == nx0 && by0 == ny0 && bx1 == nx1 && by1 == ny1,
+                  "marker band: band sits exactly on the New Game row");
+            Check(by1 < cy0, "marker band: band is below Continue, not on it");
+        }
         menuPage = MenuPage::NewGame;
         Check(!MainMenuNewGameBand(bx0, by0, bx1, by1), "marker band: no band on the New Game page itself");
         menuPage = MenuPage::Main;
@@ -466,6 +479,33 @@ int main(int argc, char** argv) {
         OnKeyboard('x', 0, 0); // confirm
         Check(gameOver && GameContinuable(),
               "bugb: a finished game stays continuable");
+        // fresh hunt 25 Dec: a zero-move FEN puzzle is a game in
+        // progress from ply 0 - Continue must reach it even
+        // though started is false and the clocks never started
+        aiEnabled = false;
+        Check(ParsePGN("[SetUp \"1\"]\n[FEN \"4k3/8/8/8/8/8/8/4K2R w - - 0 1\"]\n\n") == PgnLoadResult::Loaded &&
+              gameSetup.fromFen && !started && moveLog.empty(),
+              "fresh hunt: zero-move FEN puzzle loads unstarted");
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Check(GameContinuable() && MenuStopActionable(MAIN_CONTINUE_STOP),
+              "fresh hunt: zero-move FEN puzzle is continuable from Main Menu");
+        mainMenuSel = MAIN_CONTINUE_STOP;
+        MenuActivate();
+        Check(ui == UI_GAME && state.b[63] == ROOK && moveLog.empty() && !started,
+              "fresh hunt: Continue resumes the exact puzzle position, empty history");
+        pauseTo(PAUSE_MAIN_MENU_ROW);
+        Check(ui == UI_MENU && mainMenuSel == MAIN_CONTINUE_STOP,
+              "fresh hunt: Pause -> Main Menu lands on Continue for the puzzle");
+        MenuActivate();
+        Check(ui == UI_GAME && state.b[63] == ROOK && moveLog.empty(),
+              "fresh hunt: puzzle survives the menu round trip");
+        {   // the time-control key must not Restart over it
+            int keepTc = tcIndex;
+            OnKeyboard('k', 0, 0);
+            Check(gameSetup.fromFen && state.b[63] == ROOK && moveLog.empty(),
+                  "fresh hunt: TC key treats the unmoved puzzle as in progress, no Restart");
+            tcIndex = keepTc;
+        }
         StartGame(false);
         ui = UI_MENU; menuPage = MenuPage::Main;
         settings = keepSettings; themeIndex = keepTheme;
@@ -1738,6 +1778,12 @@ int main(int argc, char** argv) {
         writePgn("1. d4 Blah\n");
         ui = UI_MENU; menuPage = MenuPage::Main; mainMenuSel = MAIN_LOAD_PGN_STOP;
         PawnStatusDismiss();
+        // Deterministic aiWait (N2): HandleKeyChar's KickTimer
+        // fires OnTimer when the last tick is >150 ms stale,
+        // and OnTimer advances aiWait - under a slow harness
+        // that made the exact-preservation checks below flaky.
+        // A fresh tick stamp makes KickTimer a no-op here.
+        lastTickMs = glutGet(GLUT_ELAPSED_TIME);
         MenuActivate();
         Check(aiEnabled && aiPending && aiWait == 0.3f && moveLog.size() == 1,
               "2B L3: menu load failure preserves aiEnabled/aiPending exactly");
@@ -1765,6 +1811,7 @@ int main(int argc, char** argv) {
         // keyboard L failure changes nothing
         writePgn("1. g3 Blah\n");
         aiWait = 0.25f;
+        lastTickMs = glutGet(GLUT_ELAPSED_TIME); // N2: no KickTimer/OnTimer aiWait advance inside the fixture
         OnKeyboard('l', 0, 0);
         Check(aiEnabled && aiPending && aiWait == 0.25f && moveLog.size() == 1,
               "2B D6: keyboard L failure preserves AI state exactly");
@@ -1898,7 +1945,7 @@ int main(int argc, char** argv) {
             gOnline.status = OnlineStatus::Clear;
             auto onBase = capture(w,h,[]{ DrawMenu(); });
             diffBox(onWith,onBase,w,h,minX,maxX,minY,maxY,ink);
-            ShellLayout L = ComputeShellLayout(w,h,1);
+            ShellLayout L = ComputeShellLayout(w,h,3);
             auto rows = OnlineRows(); int sIdx = -1;
             for (int i=0;i<(int)rows.size();i++) if (rows[i]==ON_STATUS) sIdx=i;
             float prevBot = sIdx>0 ? L.rowBase[sIdx-1]-10.5f*s : L.py1;
@@ -2103,6 +2150,8 @@ int main(int argc, char** argv) {
         auto hoverAt = [&](float gx, float gy) { OnPassiveMotion((int)gx, (int)(winH - gy)); };
         ShellLayout ML = ComputeShellLayout(700, 700, 1);
         auto rowGy = [&](int stop) { return ML.rowBase[stop] + 6.0f * ML.s; };
+        ShellLayout OL = ComputeShellLayout(700, 700, 3); // Online ladder sits one pitch higher (25 Dec 2026)
+        auto onRowGy = [&](int stop) { return OL.rowBase[stop] + 6.0f * OL.s; };
 
         // C5: hover/click share the hit clamp; info rows dead to both.
         gOnline = OnlineGameState{}; onlineMode = 1; editField = -1;
@@ -2110,11 +2159,11 @@ int main(int argc, char** argv) {
         Check(OnlineRows().size() == 6 && OnlineRowIdAt(4) == ON_STATUS,
               "3B-inter C5: join setup rows include status info row");
         onlineSel = 3; OnlineSyncSelection(); // Connect
-        hoverAt(350, rowGy(4)); // status tile
+        hoverAt(350, onRowGy(4)); // status tile
         Check(onlineSel == 3, "3B-inter C5: hover on status row does not steal selection");
-        hoverAt(350, rowGy(7)); // tile past the row list
+        hoverAt(350, onRowGy(7)); // tile past the row list
         Check(onlineSel == 3, "3B-inter C5: hover on empty tile does not park selection past rows");
-        clickAt(350, rowGy(4));
+        clickAt(350, onRowGy(4));
         Check(onlineSel == 3 && editField < 0, "3B-inter C5: click on status row activates nothing");
         OnSpecial(GLUT_KEY_DOWN, 0, 0);
         Check(OnlineRowIdAt(onlineSel) == ON_BACK, "3B-inter C5: keyboard down skips status to Back");
@@ -2122,7 +2171,7 @@ int main(int argc, char** argv) {
         Check(OnlineRowIdAt(onlineSel) == ON_CONNECT, "3B-inter C5: keyboard up skips status to Connect");
         // Hover-then-Enter acts on the hovered actionable row.
         joinCodeText.clear(); joinName = "Player";
-        hoverAt(350, rowGy(3));
+        hoverAt(350, onRowGy(3));
         OnKeyboard(13, 0, 0);
         Check(gOnline.status == OnlineStatus::BadCodeShort && onlineMode == 1,
               "3B-inter C5: hover-then-Enter activates Connect (bad code), nothing else");
@@ -2358,57 +2407,57 @@ int main(int argc, char** argv) {
         // Online Mode + Name edit row.
         gOnline = OnlineGameState{}; onlineMode = 0; ui = UI_MENU; menuPage = MenuPage::Online;
         OnlineSelectionReset(); OnlineSyncSelection();
-        clickAt(350, rowGy(0));
+        clickAt(350, onRowGy(0));
         Check(onlineMode == 0, "3B-inter C9: Online Mode first centre click focuses only");
-        clickAt(350, rowGy(0));
+        clickAt(350, onRowGy(0));
         Check(onlineMode == 1, "3B-inter C9: Online Mode second centre click switches");
         // Fix round: the mode switch is a row-set transition, so
         // it disarms even though the gate click caused it - the
         // next centre click only focuses, it does not switch back.
-        clickAt(350, rowGy(0));
+        clickAt(350, onRowGy(0));
         Check(onlineMode == 1, "3B-inter fix C9: first centre click after mode transition only focuses");
-        clickAt(350, rowGy(0));
+        clickAt(350, onRowGy(0));
         Check(onlineMode == 0, "3B-inter fix C9: re-armed second click switches back to Host");
-        clickAt(350, rowGy(0));
+        clickAt(350, onRowGy(0));
         Check(onlineMode == 0, "3B-inter fix C9: transition disarms in both directions");
-        clickAt(350, rowGy(0));
+        clickAt(350, onRowGy(0));
         Check(onlineMode == 1, "3B-inter fix C9: second click switches to Join again");
         OnlineSyncSelection();
-        clickAt(350, rowGy(1)); // Name
+        clickAt(350, onRowGy(1)); // Name
         Check(editField < 0, "3B-inter C9: Name first centre click focuses only");
-        clickAt(350, rowGy(1));
+        clickAt(350, onRowGy(1));
         Check(editField == 0, "3B-inter C9: Name second centre click opens the edit");
         OnKeyboard(27, 0, 0);
         Check(editField < 0, "3B-inter C8: Esc cancels the edit");
         // Fix round: Esc disarmed the centre gate, so one centre
         // click only focuses instead of reopening on the stale arm.
-        clickAt(350, rowGy(1));
+        clickAt(350, onRowGy(1));
         Check(editField < 0, "3B-inter fix C9: centre click after Esc only focuses");
-        clickAt(350, rowGy(1));
+        clickAt(350, onRowGy(1));
         Check(editField == 0, "3B-inter fix C9: second click reopens the edit");
         editBuf = "Zed";
         OnKeyboard(13, 0, 0);
         Check(editField < 0 && joinName == "Zed", "3B-inter fix C8: Enter commits the name");
-        clickAt(350, rowGy(1));
+        clickAt(350, onRowGy(1));
         Check(editField < 0, "3B-inter fix C9: centre click after Enter only focuses");
-        clickAt(350, rowGy(1));
+        clickAt(350, onRowGy(1));
         Check(editField == 0, "3B-inter fix C9: second click reopens after Enter");
         // Fix round: mouse arrow adjustment commits the edit
         // first. Rejected edit: stays open, flash, Mode unchanged.
         editBuf.clear();
         { float lc, rc; MenuArrowCentres(350, MenuRowLabel(0), lc, rc);
-          clickAt(rc, rowGy(0)); }
+          clickAt(rc, onRowGy(0)); }
         Check(editField == 0 && onlineMode == 1 && joinName == "Zed" &&
               onlineFlash == UiString(UIS_ON_EDIT_NAME_INVALID),
               "3B-inter fix C8: arrow click with rejected edit adjusts nothing, edit stays open");
         // Valid edit: commits, then the arrow adjustment happens.
         editBuf = "Zed2";
         { float lc, rc; MenuArrowCentres(350, MenuRowLabel(0), lc, rc);
-          clickAt(rc, rowGy(0)); }
+          clickAt(rc, onRowGy(0)); }
         Check(editField < 0 && joinName == "Zed2" && onlineMode == 0,
               "3B-inter fix C8: arrow click commits valid edit, then adjusts Mode");
         // Back to Join for the editing fixtures below.
-        clickAt(350, rowGy(0)); clickAt(350, rowGy(0));
+        clickAt(350, onRowGy(0)); clickAt(350, onRowGy(0));
         Check(onlineMode == 1, "3B-inter fix C9: centre clicks return to Join setup");
         OnlineSyncSelection();
 
@@ -2659,20 +2708,36 @@ int main(int argc, char** argv) {
             Check(allFit && maxRows == 10 && ONLINE_MAX_ROWS == 10 &&
                   ShellLayout::ROW_CAPACITY >= ONLINE_MAX_ROWS,
                   "4A H7: every Online phase/role/mode list fits derived capacity, max 10");
-            // Kind 3 geometry: same panel and row formula as
-            // kind 1; the 10th (host-setup Back) row continues
-            // the same 36s ladder inside the panel.
+            // Kind 3 geometry: same panel as kind 1, ladder one
+            // pitch higher so the 10th (host-setup Back) row
+            // clears the footer hint instead of landing on its
+            // baseline (owner's screenshot, 25 Dec 2026: Back
+            // drew over "Arrows + Enter...").
             onlineMode = 0; onlinePublic = 1; gOnline = OnlineGameState{};
             ShellLayout on = ComputeShellLayout(700, 700, 3);
             ShellLayout ng = ComputeShellLayout(700, 700, 1);
             bool same = on.stops == (int)OnlineRows().size() && on.stops == 10 &&
                         on.px0 == ng.px0 && on.px1 == ng.px1 &&
                         on.py0 == ng.py0 && on.py1 == ng.py1 && on.hintBase == ng.hintBase;
-            for (int i = 0; i < ng.stops; i++) if (on.rowBase[i] != ng.rowBase[i]) same = false;
-            same = same && on.rowBase[9] == on.top - (168 + 9 * 36) * on.s &&
+            for (int i = 0; i < ng.stops; i++) if (on.rowBase[i] != ng.rowBase[i] + 36 * on.s) same = false;
+            same = same && on.rowBase[9] == on.top - (132 + 9 * 36) * on.s &&
                    on.rowBase[9] > on.py0;
             Check(same && MenuShellKind() != 3, // menuPage is Main here
-                  "4A H7: Online shell kind 3 geometry = New Game ladder + 10th row in panel");
+                  "4A H7: Online shell kind 3 geometry = New Game ladder one pitch up, 10th row in panel");
+            // Regression (25 Dec 2026): the last Online row's
+            // baseline must clear the footer hint baseline by
+            // at least the validator's 20s at every size, and
+            // the first tile must clear the subtitle.
+            {
+                bool clear = true;
+                const int sizes[5][2] = {{700,700},{1280,720},{1536,864},{640,480},{1920,1080}};
+                for (auto& sz : sizes) {
+                    ShellLayout L3 = ComputeShellLayout(sz[0], sz[1], 3);
+                    if (L3.hintBase > L3.rowBase[L3.stops - 1] - 20 * L3.s) clear = false;
+                    if (L3.rowBase[0] + 25.5f * L3.s >= L3.subBase - 3 * L3.s) clear = false;
+                }
+                Check(clear, "online footer: Back baseline clears hint, first tile clears subtitle, all sizes");
+            }
             menuPage = MenuPage::Online;
             Check(MenuShellKind() == 3, "4A H7: Online page maps to shell kind 3");
             menuPage = MenuPage::Main;
@@ -3041,14 +3106,52 @@ int main(int argc, char** argv) {
         gOnline.peerInMenu = true; ui = UI_GAME; paused = false;
         Check(ClocksTickNow(), "pauseclocks: rule Off, peer in menu never freezes");
         gOnline.peerInMenu = false;
-        // No-clock TC and picker/review freeze either way.
-        clocksOn = false; ui = UI_GAME; paused = false;
+        // Promotion picker (owner decision 25 Dec): reported
+        // as menu state, so the pause-clocks rule governs it
+        // symmetrically. Rule is Off here, role Joiner.
+        ui = UI_GAME; paused = false; promoPending = true;
+        Check(LocalMenuOpen(), "pauseclocks: LocalMenuOpen includes promotion picker");
+        Check(ClocksTickNow(), "pauseclocks: rule Off, joiner picker runs (charged like host)");
+        gOnline.peerInMenu = true; promoPending = false;
+        Check(ClocksTickNow(), "pauseclocks: rule Off, peer picker/menu never freezes");
+        gOnline.peerInMenu = false;
+        // Rule On: BOTH pickers freeze, whichever side promotes.
+        gOnline.pauseClocksInMenus = true; gOnline.role = OnlineRole::Host;
+        promoPending = true;
+        Check(!ClocksTickNow(), "pauseclocks: rule On, host picker freezes authoritative clock");
+        promoPending = false; gOnline.peerInMenu = true;
+        Check(!ClocksTickNow(), "pauseclocks: rule On, joiner picker (peer menu state) freezes host clock");
+        gOnline.peerInMenu = false; gOnline.role = OnlineRole::Joiner;
+        promoPending = true;
+        Check(!ClocksTickNow(), "pauseclocks: rule On, joiner picker freezes display");
+        promoPending = false;
+        Check(!LocalMenuOpen(), "pauseclocks: LocalMenuOpen clear after picker");
+        Check(ClocksTickNow(), "pauseclocks: rule On, picker exit resumes");
+        // Offline picker still freezes (historical behaviour).
+        gOnline = OnlineGameState{}; ui = UI_GAME; paused = false;
+        promoPending = true;
+        Check(!ClocksTickNow(), "pauseclocks: offline promotion picker freezes");
+        promoPending = false;
+        // No-clock TC and review freeze either way.
+        clocksOn = false;
         Check(!ClocksTickNow(), "pauseclocks: no-clock TC never ticks");
-        clocksOn = true; promoPending = true;
-        Check(!ClocksTickNow(), "pauseclocks: promotion picker freezes");
-        promoPending = false; reviewing = true;
+        clocksOn = true; reviewing = true;
         Check(!ClocksTickNow(), "pauseclocks: review freezes");
         reviewing = false;
+        // First dressed-scene transition predicate: only a
+        // dressed scene with dressing unloaded is pending.
+        {
+            int savedScene = settings.scene; bool savedRoom = roomLoaded;
+            settings.scene = 0; roomLoaded = false;
+            Check(!RoomLoadPending(), "roomload: Classic never pending");
+            settings.scene = 1;
+            Check(RoomLoadPending(), "roomload: Study pending before dressing loads");
+            roomLoaded = true;
+            Check(!RoomLoadPending(), "roomload: Study clear once dressing loaded");
+            settings.scene = 99; roomLoaded = false;
+            Check(RoomLoadPending(), "roomload: out-of-range scene clamps to dressed scene");
+            settings.scene = savedScene; roomLoaded = savedRoom;
+        }
         // Host setup row exists, toggles, labels in both states.
         gOnline = OnlineGameState{}; onlineMode = 0; onlinePauseClocks = 1;
         Check(OnlineRowLabelFor(ON_PAUSECLOCKS).find("On") != string::npos,
@@ -3076,6 +3179,44 @@ int main(int argc, char** argv) {
         gOnline = savedOnline; onlineMode = savedMode;
         onlinePauseClocks = savedPauseClocks;
         ui = UI_MENU; menuPage = MenuPage::Main; paused = false;
+    }
+
+    // Press-me cue retirement on every game entry (25 Dec hunt):
+    // menu PGN load, keyboard PGN load and Continue each retire
+    // it, so returning to Main never re-offers it. Placed last:
+    // PawnRequestReset re-arms the greeting.
+    {
+        auto writePgn2 = [](const char* bytes) {
+            FILE* f = fopen("game.pgn", "wb");
+            if (f) { fputs(bytes, f); fclose(f); }
+        };
+        auto cueStands = []() {
+            PawnRequestReset();
+            ui = UI_MENU; menuPage = MenuPage::Main; paused = false;
+            PawnTick(glutGet(GLUT_ELAPSED_TIME) + 1000);
+            return PawnPressMeCueVisible();
+        };
+        Check(cueStands(), "press-me ui: cue stands at fresh greeting (menu load setup)");
+        writePgn2("1. d4 d5\n");
+        mainMenuSel = MAIN_LOAD_PGN_STOP;
+        MenuActivate();
+        Check(ui == UI_GAME, "press-me ui: menu PGN load entered the game");
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Check(!PawnPressMeCueVisible(), "press-me ui: menu PGN load retired the cue");
+        Check(cueStands(), "press-me ui: cue stands at fresh greeting (keyboard load setup)");
+        writePgn2("1. c4\n");
+        ui = UI_GAME; paused = false;
+        OnKeyboard('l', 0, 0);
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Check(!PawnPressMeCueVisible(), "press-me ui: keyboard PGN load retired the cue");
+        Check(cueStands(), "press-me ui: cue stands at fresh greeting (Continue setup)");
+        Restart(); started = true; gameOver = false; boardFromOnline = false;
+        mainMenuSel = MAIN_CONTINUE_STOP;
+        MenuActivate();
+        Check(ui == UI_GAME, "press-me ui: Continue entered the game");
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Check(!PawnPressMeCueVisible(), "press-me ui: Continue retired the cue");
+        remove("game.pgn"); remove("game.pgn.bak");
     }
 
     AudioShutdown(); // the game shuts its stream down at exit, and so does this test - returning with a stream still playing races the driver's thread against process teardown (an exit crash on Windows taught this)

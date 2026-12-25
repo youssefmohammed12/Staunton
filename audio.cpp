@@ -394,7 +394,13 @@ static bool PlaySfxWaveOut(int kind) {
             v.prepared = false;
         }
         if (memcmp(&v.fmt, &c.fmt, sizeof(MusWfx)) != 0) {
-            if (g_WoClose) g_WoClose(v.handle);
+            // a refused close retains the voice in its old format
+            // (handle + fmt untouched) and skips this effect - the
+            // caller falls back to PlaySound - rather than leaking
+            // the WinMM handle and opening a second device over it
+            // (ChatGPT expanded hunt, 25 Dec; same retain-on-
+            // failure rule as the music stream)
+            if (!g_WoClose || g_WoClose(v.handle) != 0) return false;
             v.handle = nullptr;
         }
     }
@@ -447,7 +453,10 @@ bool PlaySfxGenerated(const short* samples, unsigned long sampleCount) {
             v.prepared = false;
         }
         if (memcmp(&v.fmt, &kGenFmt, sizeof(MusWfx)) != 0) {
-            if (g_WoClose) g_WoClose(v.handle);
+            // refused close: retain voice in old format, silence
+            // for this blip (no fallback on this path) - never
+            // leak the handle (see PlaySfxWaveOut)
+            if (!g_WoClose || g_WoClose(v.handle) != 0) return false;
             v.handle = nullptr;
         }
     }

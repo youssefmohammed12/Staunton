@@ -597,6 +597,40 @@ int main(int, char**) { // Staunton.h declares the game's main with this signatu
     Sleep(600); // leave the closing shutdown an aged stream: burst-then-shutdown survival itself is the isolation probe's regression (fresh processes, the real clock), not this suite's - its fake clock cannot age the driver
     g_clockAuto = true;
 
+    // ---------- SFX voice format change: refused waveOutClose ----------
+    // Both voice paths (clip 44.1 kHz, generated 22.05 kHz)
+    // share the pool, so alternating formats forces a close.
+    // A refused close must retain the voice in its old format
+    // and open NO second device over the leaked handle
+    // (expanded hunt, 25 Dec); the retry with close allowed
+    // must then succeed on the same voice.
+    printf("== SFX refused close retains the voice (both paths)\n");
+    ResetFaults();
+    WriteWav("sounds/move.wav", 44100, 1);
+    settings.sfxVol = 50;
+    g_VoiceNext = 0;
+    Check(PlaySfxWaveOut(0) && g_Voices[0].handle && g_Voices[0].fmt.nSamplesPerSec == 44100,
+          "sfx close: clip opens voice 0 at 44.1 kHz");
+    void* clipHandle = g_Voices[0].handle;
+    short blip[16]; for (int i = 0; i < 16; i++) blip[i] = 1;
+    closeFailFrom = closeCalls; // the next close is refused
+    ClearOrder(); g_VoiceNext = 0;
+    Check(!PlaySfxGenerated(blip, 16) && g_Voices[0].handle == clipHandle &&
+          g_Voices[0].fmt.nSamplesPerSec == 44100 && OrderPos('O') < 0,
+          "sfx close: generated path - refused close retains handle+format, no second open, silence");
+    closeFailFrom = -1; g_VoiceNext = 0;
+    Check(PlaySfxGenerated(blip, 16) && g_Voices[0].fmt.nSamplesPerSec == 22050,
+          "sfx close: generated retry succeeds once close is allowed");
+    void* genHandle = g_Voices[0].handle;
+    closeFailFrom = closeCalls;
+    ClearOrder(); g_VoiceNext = 0;
+    Check(!PlaySfxWaveOut(0) && g_Voices[0].handle == genHandle &&
+          g_Voices[0].fmt.nSamplesPerSec == 22050 && OrderPos('O') < 0,
+          "sfx close: clip path - refused close retains handle+format, no second open, falls back");
+    closeFailFrom = -1; g_VoiceNext = 0;
+    Check(PlaySfxWaveOut(0) && g_Voices[0].fmt.nSamplesPerSec == 44100,
+          "sfx close: clip retry succeeds once close is allowed");
+
     RestoreAll();
     AudioShutdown();
 #endif

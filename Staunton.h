@@ -410,8 +410,8 @@ extern unsigned long long g_c0FlightHitViolations; // cache hits served mid-flig
 extern float promoSpin;
 extern int lastTickMs;
 extern void OnTimer(int);
-bool ClocksTickNow(); // clock-run predicate (ui.cpp): online rule On freezes both clocks while either player is in a menu (synced), Off never freezes for menus
-bool LocalMenuOpen(); // engine.cpp (beside ui/paused): local player is in Pause/Settings/Graphics/Controls (the state OM_MENU_STATE reports)
+bool ClocksTickNow(); // clock-run predicate (ui.cpp): online rule On freezes both clocks while either player is in a menu or the promotion picker (synced), Off never freezes for either; offline menus/picker freeze as before
+bool LocalMenuOpen(); // engine.cpp (beside ui/paused): local player is in Pause/Settings/Graphics/Controls or the promotion picker (the state OM_MENU_STATE reports)
 extern void KickTimer();
 extern int hintFrom;
 extern int hintTo;
@@ -704,7 +704,8 @@ void PawnSettingsLoaded(); // post-parse normalization, called once after the wh
 int PawnQualityOwedClearForExplicitChoice(); void PawnQualityOwedRestore(int v); // Batch 2A D3
 void PawnTick(int nowMs); // the frame tick (OnTimer feeds it the elapsed clock): dialogue, duck envelope, idle life
 void PawnDrawPass(); // presence + bubble, drawn after the page; internally gated to the Main menu page, plus the game page under the tour's strict gate
-bool PawnClickAt(float mx, float gy); // the Pawn's own hit regions (bubble, pawn, onboarding chips); true when consumed - menu targets are never inside them
+bool PawnClickAt(float mx, float gy);
+bool PawnPressMeCueVisible(); // first-launch discoverability: pulse + "Press me" badge on the pawn during the greeting, gone once pressed or a game starts (25 Dec 2026) // the Pawn's own hit regions (bubble, pawn, onboarding chips); true when consumed - menu targets are never inside them
 void PawnNoteInput(int nowMs); // any menu input resets the long-idle clock
 // the tutorial's event seam (Phase 2): the rest of the game
 // reports what happened through these notes and stays ignorant
@@ -713,6 +714,7 @@ void PawnNoteInput(int nowMs); // any menu input resets the long-idle clock
 // who caused the event - only genuine player actions complete
 // beats or fire floating lines.
 enum { PAWN_SRC_PLAYER = 0, PAWN_SRC_TUTORIAL = 1, PAWN_SRC_SYSTEM = 2 };
+void PawnNoteGameEntered(); // any successful transition into a game (Continue/PGN load/online): retires the Press-me cue only, never tutorial progression (25 Dec 2026)
 void PawnNoteGameStarted(); // a fresh game began through StartGame (ui.cpp) - the Load-PGN path never calls this, so a loaded game is not the tour's first game
 void PawnNoteGameResumed(); // Bug B fix round: Continue returned to the in-progress game - the tour-game context re-enters around the same game (ui.cpp)
 void PawnNoteMove(int source, bool promotion, bool givesCheck); // the live-move seam (DoMove in engine.cpp), facts captured around Apply
@@ -892,8 +894,11 @@ void OrderMoves(const GameState& s, vector<Move>& mv);
 void SearchTick();
 int Quiescence(GameState& s, int alpha, int beta, int ply); // the ply parameters are part of the real signatures in engine.cpp
 int Search(GameState& s, int depth, int alpha, int beta, int ply);
-bool TryBookMove(const GameState& pos, const string& hist, Move& out);
+bool TryBookMove(const GameState& pos, const string& hist, Move& out, bool standardStart); // standardStart=false (a FEN set-up game) never consults the book: an empty coordinate history there is a puzzle, not the opening position (fresh hunt, 25 Dec)
+bool TestSearchRepetitionDraw(const GameState& root, const vector<string>& history, const vector<GameState>& ancestors, const GameState& node); // test seam: occurrence counting
 bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, int& outScore);
+bool RootIteration(const GameState& root, int depth, int tolerance, Move& out, int& outScore,
+                   const vector<string>& gameHistory); // gameHistory: positionHistory snapshot for repetition scoring
 // AI worker thread: the search runs off the main thread on a
 // snapshot; the main thread starts it, services it and applies the move
 void AIThinkStart();
@@ -997,11 +1002,13 @@ bool LoadObjAsList(const char* path, GLuint list);
 bool LoadObjList(const char* path, GLuint list); // parse/cache/compile an OBJ into a display list (render.cpp)
 bool MarkersGetCapturedMatrices(GLdouble mv[16], GLdouble proj[16], GLint vp[4]);
 void LoadRoomModels();
+bool RoomLoadPending(); // scenes.cpp: current scene draws room dressing that has not loaded yet (first dressed-scene transition)
 void DrawRoomModel(const RoomModel& m);
 void LoadTierBase();
 void LoadTierHi();
 void LoadTierLo();
 void EnsureTiersForSettings();
+void EnsurePieceTexturesForSettings(); // loads only the piece-map tier/presentation current settings bind; tops up on demand (scenes.cpp)
 void LoadModels();
 GLuint ActivePieceList(int t);
 bool UsingNewSet(int t);

@@ -1096,7 +1096,11 @@ int main(int argc, char** argv) {
         Tick(1000);
         Check(PawnFlowStep() == FLOW_GREET && strcmp(DlgId(), "greet_first") == 0, "flow: the first Main visit opens with greet_first");
         Check(PawnPresent(), "flow: he is present while asking");
+        // Discoverability (25 Dec 2026): pulse + "Press me" badge
+        // stand while the greeting is unpressed, die on the press.
+        Check(PawnPressMeCueVisible(), "press-me: cue stands at the unpressed greeting");
         DismissAndAdvance(1100);
+        Check(!PawnPressMeCueVisible(), "press-me: cue gone once he was pressed");
         Check(PawnFlowStep() == FLOW_LANGUAGE && PawnChipsVisible() && strcmp(DlgId(), "greet_language") == 0,
               "flow: dismissal advances to the language step, chips up");
         DismissViaClicks(); Tick(1200);
@@ -1125,6 +1129,29 @@ int main(int argc, char** argv) {
         PawnSettingsRowAdjust(7, 1); // an enable attempt after Declined
         Check(g_Pawn.consent == 2 && !PawnPresent() && !PawnSettingsRowAdjustable(7),
               "flow: an enable attempt after Declined changes nothing (toggle locked)");
+    }
+
+    // ---------- press-me cue: a game start retires it ----------
+    {
+        ResetPawnWorld();
+        std::error_code ec2; fs::remove("settings.txt", ec2);
+        Tick(1000);
+        Check(PawnPressMeCueVisible(), "press-me: cue stands before any game");
+        PawnNoteGameStarted();
+        Check(!PawnPressMeCueVisible(), "press-me: cue gone once a game starts, unpressed");
+        // PGN/Continue entry retires the cue without touching
+        // tutorial progression (25 Dec hunt)
+        ResetPawnWorld(); fs::remove("settings.txt", ec2); Tick(1000);
+        Check(PawnPressMeCueVisible(), "press-me: cue stands before PGN load entry");
+        PawnNoteGameEntered();
+        Check(!PawnPressMeCueVisible() && PawnBeatCursor() == 0,
+              "press-me: PGN entry retires cue, beat 0 untouched");
+        ResetPawnWorld(); fs::remove("settings.txt", ec2); Tick(1000);
+        Check(PawnPressMeCueVisible(), "press-me: cue stands before Continue");
+        PawnNoteGameResumed();
+        Check(!PawnPressMeCueVisible() && PawnBeatCursor() == 0,
+              "press-me: Continue retires cue, beat 0 untouched");
+        ResetPawnWorld();
     }
 
     // ---------- onboarding: accept, the defer question, toggle, off_back ----------
@@ -2074,6 +2101,56 @@ int main(int argc, char** argv) {
         g_Pawn.enabled = 0; Check(!PawnTourGate(), "gate: switched off closes it"); g_Pawn.enabled = 1;
         g_Pawn.consent = 2; Check(!PawnTourGate(), "gate: Declined closes it"); g_Pawn.consent = 1;
         ui = UI_MENU; Check(!PawnTourGate(), "gate: the menus are not the game page");
+    }
+
+    // ---------- tutorial contexts: New Game only, never Continue/Online (25 Dec 2026) ----------
+    {
+        // Totally new game: beat 0 speaks on Main, New Game ->
+        // Play vs AI starts it, beat 1 speaks in the game.
+        TourFixture(0);
+        ui = UI_MENU; menuPage = MenuPage::Main; boardFromOnline = false;
+        Tick(1000);
+        Check(strcmp(DlgId(), "tut_start_game") == 0, "tutorial context: beat 0 speaks on Main, ring on New Game");
+        mainMenuSel = MAIN_NEW_GAME_STOP; MenuActivate();
+        Check(menuPage == MenuPage::NewGame, "tutorial context: New Game press opens the New Game page");
+        newGameSel = NG_PLAY_AI_STOP; MenuActivate();
+        Check(ui == UI_GAME && PawnBeatCursor() == 1, "tutorial context: starting the new game completes beat 0");
+        Tick(1100); Tick(1200);
+        Check(strcmp(DlgId(), "tut_first_move") == 0, "tutorial context: pawn speaks beat 1 in the new game");
+        // Continue: a resumed game never starts the tutorial.
+        // The hard case (ChatGPT HOLD, 25 Dec 2026): the
+        // tut_start_game line is ACTIVE on Main when Continue
+        // is pressed - it must not carry into the resumed
+        // game, beat 0 stays owed, and returning to Main
+        // re-offers it.
+        TourFixture(0);
+        ui = UI_MENU; menuPage = MenuPage::Main; boardFromOnline = false;
+        started = true; gameOver = false;
+        Tick(1900);
+        Check(strcmp(DlgId(), "tut_start_game") == 0,
+              "tutorial context: tut_start_game active on Main before Continue");
+        mainMenuSel = MAIN_CONTINUE_STOP; MenuActivate();
+        Check(ui == UI_GAME && PawnBeatCursor() == 0, "tutorial context: Continue does not complete beat 0");
+        Tick(2000); Tick(2100);
+        Check(!g_Dlg.active && PawnBeatCursor() == 0,
+              "tutorial context: active tut_start_game does not carry into a continued game");
+        Check(strcmp(DlgId(), "tut_first_move") != 0,
+              "tutorial context: no tutorial line in a continued game at beat 0");
+        ui = UI_MENU; menuPage = MenuPage::Main;
+        Tick(2200); Tick(2300);
+        Check(strcmp(DlgId(), "tut_start_game") == 0 && PawnBeatCursor() == 0,
+              "tutorial context: beat 0 re-offered on Main after Continue (still owed)");
+        started = false;
+        // Online: no gate, no lines, no beat advance.
+        TourFixture(1);
+        ui = UI_GAME; boardFromOnline = true; paused = false; gameOver = false; reviewing = false;
+        Check(!PawnTourGate(), "tutorial context: tour gate closed in an online game");
+        Tick(3000); Tick(3100);
+        Check(!g_Dlg.active, "tutorial context: pawn silent in an online game");
+        PawnNoteMove(PAWN_SRC_PLAYER, false, false);
+        Check(PawnBeatCursor() == 1, "tutorial context: online move never advances the tutorial");
+        boardFromOnline = false;
+        ui = UI_MENU; menuPage = MenuPage::Main;
     }
 
     // ---------- the beat walk, seam by seam ----------

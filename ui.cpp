@@ -1055,6 +1055,7 @@ void MenuSetLook(bool wantRich) {
     if (wantRich && !RichReady()) return;
     if (settings.rich == wantRich) return;
     settings.rich = wantRich; RichOverrideClear(); // explicit Look choice clears only rich override
+    EnsurePieceTexturesForSettings(); // eager: Classic/Rich flip binds the other presentation's maps (25 Dec hunt)
     SaveSettingsOrStatus();
     glutPostRedisplay();
 }
@@ -1190,6 +1191,7 @@ void MenuActivate() {
                     aiAfterAnim = false;
                     aiWait = 0.0f;
                     paused = false; PawnStatusDismiss(); ui = UI_GAME;
+                    PawnNoteGameEntered(); // loaded game entered: cue retired, beat 0 untouched
                 } else if (loadResult == PgnLoadResult::NotFound) {
                     PawnStatusPost(POST_PGN_NOT_FOUND);
                 } else if (loadResult != PgnLoadResult::OnlineLocked) {
@@ -1776,8 +1778,13 @@ void OnlineSyncSelection() {
 // online session's board is excluded: its own Finished /
 // Leave flow owns that board's ending.
 static bool GameContinuable() {
-    return (started || gameOver) && !boardFromOnline &&
-           !OnlineSessionActive();
+    // a FEN set-up game is continuable from ply 0: the imported
+    // position itself is the game in progress, even though no
+    // move has been played and the clocks have not started
+    // (fresh hunt, 25 Dec). started keeps its own meanings
+    // (clocks, first move) - this reads the set-up record.
+    return (started || gameOver || gameSetup.fromFen) &&
+           !boardFromOnline && !OnlineSessionActive();
 }
 
 bool MenuStopActionable(int stop) {
@@ -4207,6 +4214,7 @@ void GraphicsAdjust(int dir) {
     // never enter settings early, so any OTHER row's save remains
     // safe.)
     EnsureTiersForSettings();
+    EnsurePieceTexturesForSettings(); // eager: quality/rich flip loads its piece maps here, not inside the first piece-rendering frame (25 Dec hunt); DrawShapeOnly guard stays as safety net
     PawnNoteGraphicsAdjusted(PAWN_SRC_PLAYER, qualityBefore, settings.quality); // after the save and the tier pass: a completed player adjustment only; quality-neutral rows reach it with equal values and the observer ignores them
     PawnNoteGraphicsRich(PAWN_SRC_PLAYER, richBefore, settings.rich); // Stage 3's Rich reaction, from the same call site
     {   // Stage 3's fiddle count for this page: the fingerprint
@@ -4480,13 +4488,21 @@ static ShellLayout ComputeShellLayout(int w, int h, int kind) {
         for (int stop = 0; stop < NEWGAME_STOPS; stop++) L.rowBase[stop] = L.top - (168 + stop * 36) * s;
     } else if (kind == 3) {
         // Online: New Game's geometry, Online's own row count.
-        // Defensive clamp (D4): production never writes past
-        // capacity; ValidateShellLayout FAILs loudly if the
-        // row list ever exceeds it, and the excess rows are
-        // neither drawn nor hittable - never silently shown.
+        // The ladder starts one pitch higher than New Game's
+        // (132, not 168): the host-setup-public list has ten
+        // rows, and at 168 the tenth (Back) baseline landed
+        // exactly on the footer hint's baseline - the two
+        // texts drew over each other (owner's screenshot,
+        // 25 Dec 2026). One pitch up, Back clears the hint by
+        // a full row and the first tile still clears the
+        // subtitle. Defensive clamp (D4): production never
+        // writes past capacity; ValidateShellLayout FAILs
+        // loudly if the row list ever exceeds it, and the
+        // excess rows are neither drawn nor hittable - never
+        // silently shown.
         int rows = (int)OnlineRows().size();
         L.stops = rows < ShellLayout::ROW_CAPACITY ? rows : ShellLayout::ROW_CAPACITY;
-        for (int stop = 0; stop < L.stops; stop++) L.rowBase[stop] = L.top - (168 + stop * 36) * s;
+        for (int stop = 0; stop < L.stops; stop++) L.rowBase[stop] = L.top - (132 + stop * 36) * s;
     } else {
         L.stops = PAUSE_ROWS;
         for (int i = 0; i < PAUSE_ROWS; i++) L.rowBase[i] = L.top - (168 + i * 36) * s;
@@ -4820,7 +4836,7 @@ static void ShellWash(const ShellLayout& L, float baseline) {
 bool MainMenuNewGameBand(float& x0, float& y0, float& x1, float& y1) {
     if (ui != UI_MENU || menuPage != MenuPage::Main) return false;
     ShellLayout L = ComputeShellLayout(winW, winH, 0);
-    ShellRowBand(L, L.rowBase[1], x0, y0, x1, y1);
+    ShellRowBand(L, L.rowBase[MAIN_NEW_GAME_STOP], x0, y0, x1, y1);
     return true;
 }
 
@@ -6552,7 +6568,7 @@ static void HandleKeyChar(unsigned char key) {
     else if (k == 'k') {
         if (OnlineSessionActive()) { SetGameStatus(GS_ONLINE_LOCKED); glutPostRedisplay(); return; }
         tcIndex = (tcIndex + 1) % TC_COUNT;
-        if (!started || gameOver) {
+        if ((!started && !gameSetup.fromFen) || gameOver) { // an unmoved set-up game is in progress: next-game, never a Restart over the puzzle
             Restart();
             PawnNoteFreshGame(); // only the restarting branch is a fresh game; the "next game" branch leaves the recorder on the current one
             SetGameStatus(GS_TC_SET); gameStatus.payload.tcIndex = tcIndex;
@@ -6570,7 +6586,8 @@ static void HandleKeyChar(unsigned char key) {
             // commit re-arms aiPending when the AI is to move in
             // the loaded game, and a failure changes nothing
             PgnLoadResult loadResult = LoadPGN();
-            (void)loadResult; // the typed result's status already carries the news
+            if (loadResult == PgnLoadResult::Loaded) PawnNoteGameEntered(); // cue retired, beat 0 untouched
+            // the typed result's status already carries the news
         }
     }
     else if (key == '1' || key == '2' || key == '3') {
@@ -6716,30 +6733,35 @@ void OnIdle() {
 
 // Whether the chess clocks are charged this tick.
 // Offline: historical behaviour - clocks run only on the
-// unpaused game screen.
+// unpaused game screen, and the promotion picker freezes.
 // Online, host rule "Pause clocks in menus: On" (default):
 // BOTH clocks freeze while EITHER player is in Pause /
-// Settings / Graphics / Controls. Menu state is synchronized
-// (OM_MENU_STATE, edge-triggered from OnlinePoll): the host's
-// authoritative clock stops when the joiner reports in-menu,
-// and the joiner's display extrapolation stops when the host
-// does. Flag fall cannot occur while frozen - it is declared
-// host-side only, from this same predicate.
-// Online, rule Off: menus never freeze the clocks, either
-// side; they run through Pause/Settings/Graphics/Controls.
-// Promotion picker and review freeze the local tick either
-// way (they are not menu state and are not reported: a
-// promotion is part of the mover's own move, so the host
-// clock keeps charging it). No-clock TCs never tick. A peer
-// on an older build never reports menu state, so its menus
-// degrade to the pre-sync local-only behaviour; ours still
-// freeze our own side (and an older host keeps charging
-// through our menus - its clock is authoritative).
+// Settings / Graphics / Controls OR the promotion picker.
+// Menu state is synchronized (OM_MENU_STATE, edge-triggered
+// from OnlinePoll; LocalMenuOpen includes promoPending since
+// the owner's 25 Dec 2026 decision): the host's authoritative
+// clock stops when the joiner reports in-menu/in-picker, and
+// the joiner's display extrapolation stops when the host
+// does. Before that decision the picker was local-only, so a
+// host promotion froze the authoritative clock while a
+// joiner promotion was charged by a host who never learned
+// of the picker. Flag fall cannot occur while frozen - it is
+// declared host-side only, from this same predicate.
+// Online, rule Off: menus and picker never freeze the
+// clocks, either side - the same rule for both players,
+// which is the fairness the decision asked for; picker time
+// is charged like any other thinking time.
+// Review freezes the local tick either way (not menu state,
+// not reported). No-clock TCs never tick. A peer on an older
+// build never reports menu state, so its menus/picker degrade
+// to the pre-sync local-only behaviour; ours still freeze
+// our own side under rule On (and an older host keeps
+// charging through our menus - its clock is authoritative).
 bool ClocksTickNow() {
-    if (!started || gameOver || promoPending || reviewing || !clocksOn)
+    if (!started || gameOver || reviewing || !clocksOn)
         return false;
     if (!OnlineActive())
-        return ui == UI_GAME && !paused;
+        return ui == UI_GAME && !paused && !promoPending;
     if (ui != UI_GAME && ui != UI_SETTINGS &&
         ui != UI_GRAPHICS && ui != UI_CONTROLS)
         return false;

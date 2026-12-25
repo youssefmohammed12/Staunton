@@ -425,7 +425,8 @@ static bool SettingsSerializeOurs(SettingsKeyLines& mainLines,
 }
 
 // Re-read settings.txt for the merge. False = do not merge
-// (absent/unreadable/oversize/overlong/preserved-overflow):
+// (absent/unreadable/read-error/oversize/overlong/
+// preserved-overflow):
 // the caller saves ours + the loaded snapshot instead.
 static bool SettingsReadDiskForMerge(std::map<string,string>& diskNorm,
                                      std::map<string,string>& diskRaw,
@@ -461,7 +462,12 @@ static bool SettingsReadDiskForMerge(std::map<string,string>& diskNorm,
             diskPreserved.push_back(line);
         }
     }
-    return !reader.truncated();
+    // A mid-read I/O error surfaces as EOF from get(); badbit
+    // is the only witness. Merging from a partial snapshot
+    // would overwrite the unread portion's keys with ours -
+    // exactly what the merge exists to prevent (ChatGPT bug
+    // hunt, 25 Dec 2026). Clean EOF sets eof/fail, never bad.
+    return !reader.truncated() && !in.bad();
 }
 
 bool SaveSettings() {
@@ -1868,6 +1874,49 @@ bool PlayWav(const char* file) {
 #endif
 
 
+// One plain loading frame, presented (swapped) before a
+// synchronous load so the wait reads as loading, not a hang:
+// startup asset loads (23 Dec 2026) and the first transition
+// into a dressed scene, whose room dressing loads on first
+// need (owner decision, 25 Dec 2026 - measured ~2.8 s on the
+// VM). GLUT bitmap text only: at startup the font backend is
+// not up yet, and one shared frame keeps both waits identical.
+// State discipline: everything this frame touches is restored
+// before the swap - enables/current colour via attrib push,
+// the CLEAR colour too (GL_COLOR_BUFFER_BIT; N1, 25 Dec hunt:
+// the startup frame's dark clear colour otherwise leaked
+// past the attrib restore), viewport, and both matrices with
+// the entry matrix mode. Callers must be outside the world
+// render (default framebuffer, no Rich program bound):
+// startup before glutMainLoop, DisplayAll before OnDisplay.
+static void PresentLoadingFrame() {
+    glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT |
+                 GL_VIEWPORT_BIT | GL_SCISSOR_BIT | GL_DEPTH_BUFFER_BIT);
+    int lw = glutGet(GLUT_WINDOW_WIDTH), lh = glutGet(GLUT_WINDOW_HEIGHT);
+    if (lw < 1) lw = 700;
+    if (lh < 1) lh = 700;
+    glViewport(0, 0, lw, lh);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.08f, 0.07f, 0.06f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    GLint entryMode = GL_MODELVIEW;
+    glGetIntegerv(GL_MATRIX_MODE, &entryMode);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity();
+    gluOrtho2D(0, lw, 0, lh);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glDisable(GL_LIGHTING); glDisable(GL_TEXTURE_2D);
+    glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_FOG);
+    glColor3f(0.92f, 0.87f, 0.78f);
+    const char* msg = "Staunton - loading...";
+    int tw = glutBitmapLength(GLUT_BITMAP_HELVETICA_18, (const unsigned char*)msg);
+    glRasterPos2i((lw - tw) / 2, lh / 2);
+    for (const char* p = msg; *p; p++) glutBitmapCharacter(GLUT_BITMAP_HELVETICA_18, *p);
+    glPopMatrix(); glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glMatrixMode((GLenum)entryMode);
+    glPopAttrib();
+    glutSwapBuffers();
+}
+
 void OnDisplay() {
     KickTimer();
     PerfTimerFrameBegin(); //harvests a previous frame's timer queries (a no-op unless perftiming=1)
@@ -2784,6 +2833,20 @@ void DisplayAll() {
     ResConfirmTick(); //the confirmation verification deadline and countdown timeout advance every frame, drawn or not
     if (benchActive) BenchOnFrame(); //stamps the frame and drives the run's phases (may end the process at the run's end)
     PerfFrameTick();
+    // First transition into a dressed scene: present the
+    // loading frame BEFORE the synchronous room load, here -
+    // outside OnDisplay, where the default framebuffer is
+    // bound and no Rich program is active - then load, then
+    // render the scene normally below. Inside DrawScene a
+    // swap would present a half-rendered (possibly HDR-FBO)
+    // frame. Bench preloads the dressing at startup and solo
+    // steps its frames deliberately; neither takes this path.
+    // Direct OnDisplay callers (diagnostics/captures) still
+    // load through DrawScene's own guard, frame-identical.
+    if (!benchActive && soloIdx < 0 && RoomLoadPending()) {
+        PresentLoadingFrame();
+        LoadRoomModels();
+    }
     OnDisplay();
     if (PostSkipPresentation()) { //an HDR MSAA resolve failed inside that OnDisplay - present nothing this frame (no UI draw, no swap: a swapped back buffer is not guaranteed to hold the previous frame). The next frame renders single-sample and presents normally
         if (benchActive) BenchInvalidate("HDR MSAA resolve failed during the run");
@@ -2825,6 +2888,32 @@ void InitGraphics(int argc, char** argv) {
     glutInitWindowSize(initW, initH);
     glutInitWindowPosition(100, 100);
     glutCreateWindow(STAUNTON_WINDOW_TITLE);
+#ifdef _WIN32
+    // Window/taskbar icon: freeglut registers its window class with
+    // no icon, so the embedded .exe icon (staunton.rc, resource 1)
+    // shows in Explorer but not on the open window or taskbar.
+    // Load that same embedded icon and set it on the window
+    // (WM_SETICON, big + small) and the class, so title bar,
+    // Alt-Tab and taskbar all carry it. A missing resource (a
+    // build without the .rc) leaves the default icon, no failure.
+    if (HWND hwnd = GameHwnd()) {
+        HINSTANCE inst = GetModuleHandleA(nullptr);
+        HICON iconBig = (HICON)LoadImageA(inst, MAKEINTRESOURCEA(1), IMAGE_ICON,
+                                          GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
+                                          LR_DEFAULTCOLOR);
+        HICON iconSmall = (HICON)LoadImageA(inst, MAKEINTRESOURCEA(1), IMAGE_ICON,
+                                            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                            LR_DEFAULTCOLOR);
+        if (iconBig) {
+            SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)iconBig);
+            SetClassLongPtrA(hwnd, GCLP_HICON, (LONG_PTR)iconBig);
+        }
+        if (iconSmall) {
+            SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)iconSmall);
+            SetClassLongPtrA(hwnd, GCLP_HICONSM, (LONG_PTR)iconSmall);
+        }
+    }
+#endif
     UpdateUiScale(false);
     glutCloseFunc(ShutdownGame); // the window X restores any display mode Staunton changed, alongside the AI shutdown
     glEnable(GL_DEPTH_TEST);
@@ -2844,48 +2933,27 @@ void InitGraphics(int argc, char** argv) {
         const char* msEnv = getenv("STAUNTON_MAPSIZE");
         if (msEnv && strcmp(msEnv, "4096") == 0) { settings.mapsize = 4096; g_mapsizeOverride = true; printf("[stage4] STAUNTON_MAPSIZE=4096: shadow maps at 4096 for this session (file value %d preserved)\n", g_fileMapsize); fflush(stdout); } //exact string match (review) - atoi would also have accepted "4096abc"
     }
+    // Loading frame (23 Dec 2026): the asset loads below run
+    // synchronously before glutMainLoop, so without this the
+    // window sat blank and unresponsive for the whole load and
+    // read as hung. Shared with the first dressed-scene
+    // transition (PresentLoadingFrame, above OnDisplay).
+    PresentLoadingFrame();
     LoadModels();
     MakeWoodTexture(woodLightTex, 256, 0.98f, 0.93f, 0.82f, 0.90f, 0.80f, 0.62f); //the board woods stay 256 - the mip chain is their minification fix
     MakeWoodTexture(woodDarkTex, 256, 0.30f, 0.20f, 0.12f, 0.11f, 0.07f, 0.04f);
-    {
-        // Texture chapter: per-piece baked maps live per tier
-        // (textures/hi|lo/light|dark_<piece>.bmp) - the hi and lo
-        // models carry different UV layouts, so their maps are not
-        // interchangeable. A missing map is a LOUD diagnostic, never
-        // a silent one: the piece falls back to the procedural wood
-        // and this line says so (D-T6).
-        const char* pn[7] = {"", "pawn", "knight", "bishop", "rook", "queen", "king"};
-        const char* tn[2] = {"hi", "lo"};
-        for (int tier = 0; tier < 2; tier++)
-            for (int t = 1; t <= 6; t++) {
-                char pathBuf[80];
-                snprintf(pathBuf, sizeof(pathBuf), "textures/%s/light_%s.bmp", tn[tier], pn[t]);
-                pieceTexLight[tier][t] = LoadBmpTexture(pathBuf);
-                snprintf(pathBuf, sizeof(pathBuf), "textures/%s/dark_%s.bmp", tn[tier], pn[t]);
-                pieceTexDark[tier][t] = LoadBmpTexture(pathBuf);
-                printf("[textures] %s %s: light %s, dark %s\n", tn[tier], pn[t],
-                       pieceTexLight[tier][t] ? "loaded" : "ABSENT (procedural fallback)",
-                       pieceTexDark[tier][t] ? "loaded" : "ABSENT (procedural fallback)");
-                // Option A: Classic-presentation derivatives live
-                // beside the canonical maps (classic_light|dark_*).
-                // A missing derivative is diagnosed and Classic
-                // falls back to the canonical map for that slot.
-                snprintf(pathBuf, sizeof(pathBuf), "textures/%s/classic_light_%s.bmp", tn[tier], pn[t]);
-                pieceTexLightClassic[tier][t] = LoadBmpTexture(pathBuf);
-                snprintf(pathBuf, sizeof(pathBuf), "textures/%s/classic_dark_%s.bmp", tn[tier], pn[t]);
-                pieceTexDarkClassic[tier][t] = LoadBmpTexture(pathBuf);
-                printf("[textures] %s %s classic: light %s, dark %s\n", tn[tier], pn[t],
-                       pieceTexLightClassic[tier][t] ? "loaded"
-                           : pieceTexLight[tier][t] ? "ABSENT (canonical used)"
-                                                    : "ABSENT (canonical also absent; procedural fallback)",
-                       pieceTexDarkClassic[tier][t] ? "loaded"
-                           : pieceTexDark[tier][t] ? "ABSENT (canonical used)"
-                                                   : "ABSENT (canonical also absent; procedural fallback)");
-                fflush(stdout);
-            }
-    }
+    // Per-piece baked maps: only the tier/presentation the
+    // current settings bind loads now (12 maps at most, none on
+    // Low); the rest tops up on demand if quality/renderer
+    // changes mid-session (EnsurePieceTexturesForSettings,
+    // scenes.cpp - load-speed fix, 23 Dec 2026).
+    EnsurePieceTexturesForSettings();
     boardTex = LoadBmpTexture("textures/planks.bmp");
-    LoadRoomModels();
+    // Room dressing only when the starting scene draws it (or a
+    // bench run will cycle scenes); otherwise DrawScene loads it
+    // on first need - Classic startup no longer pays for 41
+    // furniture models and their maps (load-speed fix).
+    if (settings.scene != 0 || settings.bench) LoadRoomModels();
     InitRichRenderer();
     UITextInit(); //the font backend initialises after Rich - window and context exist, capability is known; any failure degrades to bitmap/GLUT text and never blocks startup
     MakeWoodTexture(grainTex, 512, 0.96f, 0.96f, 0.96f, 0.83f, 0.83f, 0.83f); // the grain grows to 512 (the grain maps build on it)
@@ -3251,6 +3319,23 @@ static void EnableDpiAwareness() {
 int main(int argc, char** argv) {
 #ifdef _WIN32
     EnableDpiAwareness();
+    // GUI subsystem (package script / .cbp link -mwindows): a
+    // double-click launch opens no console window. Diagnostics
+    // stay reachable two ways: launched from a terminal, attach
+    // to its console so printf logs land there as before;
+    // STAUNTON_CONSOLE=1 allocates a fresh console for a
+    // double-click debug run.
+    {
+        const char* wantConsole = getenv("STAUNTON_CONSOLE");
+        bool attached = false;
+        if (wantConsole && wantConsole[0] == '1') attached = AllocConsole() != 0;
+        else attached = AttachConsole(ATTACH_PARENT_PROCESS) != 0;
+        if (attached) {
+            FILE* dummy = nullptr;
+            freopen_s(&dummy, "CONOUT$", "w", stdout);
+            freopen_s(&dummy, "CONOUT$", "w", stderr);
+        }
+    }
 #endif
     ResolveAssetRootAtStartup(); // before settings/assets: cwd if it holds the game files, else the executable's folder
     srand((unsigned)time(0));

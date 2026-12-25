@@ -3347,6 +3347,7 @@ void OnlineHostStartGame() {
     gOnline.peerGone = true;
     gOnline.peerGoneSinceMs = gNowMs ? gNowMs : 1;
     ui = UI_GAME;
+    PawnNoteGameEntered(); // online game entered: Press-me cue retired, tutorial untouched
     SetPhase(OnlinePhase::InGame, OnlineStatus::Syncing);
 }
 
@@ -3783,6 +3784,7 @@ static void HandlePeerEvent(OnlineSession* sess, uint64_t gen,
         gOnline.peerState = OnlinePeerState::Live;
         gSyncDeadlineMs = 0;
         ui = UI_GAME;
+        PawnNoteGameEntered(); // online game entered: Press-me cue retired, tutorial untouched
         SetPhase(OnlinePhase::InGame, OnlineStatus::Connected);
         break;
     case OnlineEventKind::ProposeReceived: {
@@ -4251,7 +4253,13 @@ static void ServicePeerChannel(uint64_t nowMs) {
                 sess->SendMenuState(inMenu)) {
                 gMenuSentValid = true;
                 gMenuSentState = inMenu;
-                gPeerChan->Flush(nowMs, 0);
+                // One nonblocking Pump hands the queued frame
+                // to the socket this tick. Flush(nowMs, 0)
+                // here was a no-op: Flush returns at once when
+                // its budget is zero and the outbox nonempty,
+                // so the frame waited for the next tick's Pump
+                // (ChatGPT bug hunt, 25 Dec 2026).
+                gPeerChan->Pump(nowMs, 0);
             }
         }
         if (gPeer == sess && alive && !sess->IsClosed() &&
